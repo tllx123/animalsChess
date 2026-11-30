@@ -1223,6 +1223,18 @@ export class GameEngine {
             : `脚下一滑！确认后将后退 ${Math.abs(eff.delta)} 格！`;
         break;
       }
+
+      case 'trigger_star': {
+        const starDescMap: Record<string, string> = {
+          red: '🔴 红星擂台（挑对手动物决斗）',
+          green: '🟢 绿星祝福（骑行动物攻击 +200）',
+          blue: '🔵 蓝星疾风（免费收服或夺取前方最近 1 只）',
+          yellow: '🟡 黄星契约（半价购入或夺取后方最近 1 只）',
+          black: '⚫ 黑星换乘（自由更换骑行坐骑）',
+        };
+        outcomeText = `星辰之力降临！确认后立即触发【${starDescMap[eff.starColor] ?? eff.starColor}】！`;
+        break;
+      }
     }
 
     // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
@@ -1237,6 +1249,7 @@ export class GameEngine {
 
     const pendingGotoJail = card.effect.kind === 'goto_jail' ? true : undefined;
     const pendingMoveDelta = card.effect.kind === 'move_steps' ? card.effect.delta : undefined;
+    const pendingStarColor = card.effect.kind === 'trigger_star' ? card.effect.starColor : undefined;
 
     state.phase = 'CHANCE_DISPLAY';
     state.pendingAction = {
@@ -1252,6 +1265,7 @@ export class GameEngine {
       splitCreditorIds,
       pendingGotoJail,
       pendingMoveDelta,
+      pendingStarColor,
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
@@ -1290,6 +1304,10 @@ export class GameEngine {
         return this.advanceSteps(state, player, pending.pendingMoveDelta, undefined, [player.position], undefined, 0);
       }
       return this.retreatSteps(state, player, Math.abs(pending.pendingMoveDelta), [player.position], 0);
+    }
+
+    if (pending.pendingStarColor) {
+      return this.resolveStarTile(state, player, pending.pendingStarColor);
     }
 
     return this.endTurn(state);

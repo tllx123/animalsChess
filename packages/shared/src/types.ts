@@ -106,7 +106,8 @@ export type ChanceEffect =
   | { kind: 'swap_position_random' }
   | { kind: 'goto_jail' }
   | { kind: 'gain_jail_card' }
-  | { kind: 'move_steps'; delta: number };
+  | { kind: 'move_steps'; delta: number }
+  | { kind: 'trigger_star'; starColor: StarColor };
 
 export interface WordSetDef {
   id: string;
@@ -229,6 +230,7 @@ export interface PendingChance {
   splitCreditorIds?: string[];
   pendingGotoJail?: boolean;
   pendingMoveDelta?: number;
+  pendingStarColor?: StarColor;
 }
 
 export interface PendingDebt {

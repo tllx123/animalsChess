@@ -611,4 +611,52 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.lastStep?.pathTaken).toContain('branch_c2_15');
     expect(state.lastStep?.pathTaken).toContain(exitNode.id);
   });
+
+  it('奇遇卡五色星辰：卡池权重蓝1/黄1/红2/绿2/黑3，抽中确认后触发对应星格事件', () => {
+    const starCards = CHANCE_CARDS.filter((c) => c.effect.kind === 'trigger_star');
+    const countByColor = (color: string) =>
+      starCards.filter((c) => c.effect.kind === 'trigger_star' && c.effect.starColor === color).length;
+
+    expect(countByColor('blue')).toBe(1);
+    expect(countByColor('yellow')).toBe(1);
+    expect(countByColor('red')).toBe(2);
+    expect(countByColor('green')).toBe(2);
+    expect(countByColor('black')).toBe(3);
+
+    // 先用默认引擎初始化棋盘，再用精确固定骰子+抽卡索引的 engine 推进回合
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST_STAR_CARD', makeSlots(2), FIXED_START_CFG);
+
+    // 测试抽中黑星卡（给 p1 先加一只动物以便弹窗选择换乘）
+    const blackIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_star_black_1');
+    const engine = new GameEngine(fixedRng([0.01, (blackIdx + 0.5) / CHANCE_CARDS.length]));
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'p1_ani_1',
+      animalId: state.board['seg_forest_1'].animalId!,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'p1_ani_1';
+
+    state.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('STAR_BLACK_SELECT');
+    engine.applyAction(state, 'p1', { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'p1_ani_1' });
+    expect(state.phase).toBe('WAIT_ROLL');
+
+    // 测试抽中稀有蓝星卡，确认后进入 STAR_BLUE_CONFIRM
+    const blueIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_star_blue_1');
+    const engineBlue = new GameEngine(fixedRng([0.01, (blueIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    engineBlue.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+  });
 });
