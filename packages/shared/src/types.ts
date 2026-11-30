@@ -2,6 +2,7 @@
 
 export type AnimalTag =
   | 'douShouQi'   // 斗兽棋成员
+  | 'zodiac'      // 十二生肖
   | 'climb'       // 会爬树
   | 'swim'        // 会游水
   | 'fly'         // 会飞翔
@@ -92,13 +93,18 @@ export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
 
 export type ChanceEffect =
   | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
+  | { kind: 'bonus_if_tag_count'; tag: AnimalTag; minCount: number; amount: number; fallbackAmount?: number }
+  | { kind: 'bonus_if_riding_tag'; tag: AnimalTag; amount: number; fallbackAmount?: number }
+  | { kind: 'buff_riding_attack'; amount: number; requiredTag?: AnimalTag }
   | { kind: 'bonus_per_tag'; tag: AnimalTag; amountPerAnimal: number; maxCap?: number }
+  | { kind: 'bonus_per_animal'; amountPerAnimal: number; maxCap?: number }
   | { kind: 'bonus_if_has_category'; category: AnimalCategory; amount: number }
   | { kind: 'bonus_flat'; amount: number }
   | { kind: 'penalty_if_missing_tag'; tag: AnimalTag; amount: number }
   | { kind: 'penalty_per_animal'; amountPerAnimal: number }
   | { kind: 'penalty_flat'; amount: number }
   | { kind: 'collect_word'; setId: string; char?: string }
+  | { kind: 'collect_word_multi'; setId: string; count: number }
   | { kind: 'each_player_gives_you'; amount: number }
   | { kind: 'you_give_each_player'; amount: number }
   | { kind: 'steal_from_richest'; amount: number }
@@ -440,6 +446,7 @@ export type GameActionPayload =
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',
+  zodiac: '十二生肖',
   climb: '会爬树',
   swim: '会游水',
   fly: '会飞翔',

@@ -5,6 +5,7 @@ import {
   MAP_NODES,
   START_CORNERS,
   START_CORNER_MAP,
+  TAG_LABELS,
   WORD_SET_MAP,
   findNearestAnimalTile,
   getAnimalDef,
@@ -1169,6 +1170,67 @@ export class GameEngine {
         break;
       }
 
+      case 'bonus_if_tag_count': {
+        const count = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag)).length;
+        const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
+        if (count >= eff.minCount) {
+          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          cashDelta = eff.amount;
+          outcomeText = `已拥有 ${count} 只【${tagLabel}】动物（达标 ≥${eff.minCount}），狂揽 +${eff.amount} 金币！`;
+        } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
+          this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】安慰奖`);
+          cashDelta = eff.fallbackAmount;
+          outcomeText = `当前仅 ${count}/${eff.minCount} 只【${tagLabel}】动物，发放安慰奖 +${eff.fallbackAmount} 金币！`;
+        } else {
+          outcomeText = `当前仅 ${count}/${eff.minCount} 只【${tagLabel}】动物，未达标。`;
+        }
+        break;
+      }
+
+      case 'bonus_if_riding_tag': {
+        const riding = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : undefined;
+        const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
+        const matched = riding ? getAnimalDef(riding.animalId).tags.includes(eff.tag) : false;
+        if (riding && matched) {
+          const rDef = getAnimalDef(riding.animalId);
+          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          cashDelta = eff.amount;
+          outcomeText = `正在骑行【${tagLabel}】成员「${rDef.name}」，荣获 +${eff.amount} 金币赏金！`;
+        } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
+          this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`);
+          cashDelta = eff.fallbackAmount;
+          outcomeText = riding
+            ? `当前坐骑不属于【${tagLabel}】，改发探险补贴 +${eff.fallbackAmount} 金币！`
+            : `暂未骑行【${tagLabel}】动物，发放鼓励补贴 +${eff.fallbackAmount} 金币！`;
+        } else {
+          outcomeText = `当前未骑行【${tagLabel}】动物，未能领奖。`;
+        }
+        break;
+      }
+
+      case 'buff_riding_attack': {
+        const riding = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : undefined;
+        const rDef = riding ? getAnimalDef(riding.animalId) : null;
+        const tagOk = !eff.requiredTag || (rDef ? rDef.tags.includes(eff.requiredTag) : false);
+        if (riding && rDef && tagOk) {
+          riding.bonusAttack += eff.amount;
+          outcomeText = `【${rDef.name}】获得神力灌注！攻击力永久 +${eff.amount}（当前战力 ${this.getAnimalPower(riding)}）！`;
+        } else {
+          const fallback = 200;
+          this.changeCash(player, fallback, `奇遇卡【${card.title}】补助`);
+          cashDelta = fallback;
+          const reqName = eff.requiredTag ? `【${TAG_LABELS[eff.requiredTag] ?? eff.requiredTag}】` : '';
+          outcomeText = riding
+            ? `当前坐骑不符合${reqName}强化条件，改发 +${fallback} 金币补助！`
+            : `当前未骑行动物，改发 +${fallback} 金币强化基金！`;
+        }
+        break;
+      }
+
       case 'bonus_per_tag': {
         const count = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag)).length;
         const raw = count * eff.amountPerAnimal;
@@ -1179,6 +1241,20 @@ export class GameEngine {
           outcomeText = `共拥有 ${count} 只符合条件动物，获得 +${total} 金币！`;
         } else {
           outcomeText = '名下暂无符合条件的动物，奖励为 0。';
+        }
+        break;
+      }
+
+      case 'bonus_per_animal': {
+        const count = player.animals.length;
+        const raw = count * eff.amountPerAnimal;
+        const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
+        if (total > 0) {
+          this.changeCash(player, total, `奇遇卡【${card.title}】`);
+          cashDelta = total;
+          outcomeText = `名下共 ${count} 只动物，发放分红 +${total} 金币！`;
+        } else {
+          outcomeText = '当前名下暂无动物，未领到分红。';
         }
         break;
       }
@@ -1256,6 +1332,40 @@ export class GameEngine {
           outcomeText = `抽中「${char}」字，成功集齐【${setDef.name}】全部字牌！立即狂揽 +${setDef.reward} 金币！`;
         } else {
           outcomeText = `抽中字牌「${char}」！当前【${setDef.name}】进度：${owned.length}/${setDef.chars.length}`;
+        }
+        break;
+      }
+
+      case 'collect_word_multi': {
+        const setDef = WORD_SET_MAP[eff.setId];
+        let owned = [...(player.wordProgress[setDef.id] ?? [])];
+        const drawnChars: string[] = [];
+        let totalReward = 0;
+
+        for (let i = 0; i < eff.count; i++) {
+          const missing = setDef.chars.filter((c) => !owned.includes(c));
+          const pool = missing.length > 0 ? missing : setDef.chars;
+          const char = pool[Math.floor(this.rng() * pool.length)];
+          drawnChars.push(char);
+          if (!owned.includes(char)) {
+            owned.push(char);
+          }
+          if (setDef.chars.every((c) => owned.includes(c))) {
+            this.changeCash(player, setDef.reward, `集齐【${setDef.name}】字牌大奖`);
+            totalReward += setDef.reward;
+            owned = [];
+            player.completedWordSets += 1;
+            completedSetName = setDef.name;
+            completedSetReward = (completedSetReward ?? 0) + setDef.reward;
+          }
+        }
+        player.wordProgress[setDef.id] = owned;
+        collectedChar = drawnChars.join('、');
+        cashDelta = totalReward;
+        if (totalReward > 0) {
+          outcomeText = `连抽「${drawnChars.join('」「')}」字牌并成功集齐【${setDef.name}】！狂揽 +${totalReward} 金币！`;
+        } else {
+          outcomeText = `连抽字牌「${drawnChars.join('」「')}」！当前【${setDef.name}】进度：${owned.length}/${setDef.chars.length}`;
         }
         break;
       }

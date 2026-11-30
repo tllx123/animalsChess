@@ -674,4 +674,109 @@ describe('GameEngine 核心规则引擎', () => {
     engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(state.phase).toBe('STAR_BLUE_CONFIRM');
   });
+
+  it('十二生肖标签与扩展地图：12 生肖全齐、机会格加密且全图连通无碰撞', () => {
+    const zodiacAnimals = ANIMALS.filter((a) => a.tags.includes('zodiac'));
+    expect(zodiacAnimals).toHaveLength(12);
+    const zodiacIds = new Set(zodiacAnimals.map((a) => a.id));
+    for (const expectedId of [
+      'm_mouse',
+      'm_yak',
+      'm_tiger',
+      'm_rabbit',
+      'r_komodo',
+      'r_king_cobra',
+      'm_horse',
+      'm_goat',
+      'm_monkey',
+      'b_rooster',
+      'm_dog',
+      'm_boar',
+    ]) {
+      expect(zodiacIds.has(expectedId)).toBe(true);
+    }
+
+    // 扩展地图总格数与机会格密度验证
+    expect(MAP_NODES.length).toBeGreaterThanOrEqual(130);
+    const chanceNodes = MAP_NODES.filter((n) => n.type === 'chance');
+    expect(chanceNodes.length).toBeGreaterThanOrEqual(40);
+
+    // 验证全图从 n_start 可达，且任意两格间距 >= 80px 无重叠
+    const visited = new Set<string>(['n_start']);
+    const queue = ['n_start'];
+    while (queue.length > 0) {
+      const curId = queue.shift()!;
+      for (const nxt of MAP_NODE_MAP[curId].next) {
+        if (!visited.has(nxt)) {
+          visited.add(nxt);
+          queue.push(nxt);
+        }
+      }
+    }
+    expect(visited.size).toBe(MAP_NODES.length);
+
+    let minDist = Infinity;
+    for (let i = 0; i < MAP_NODES.length; i++) {
+      for (let j = i + 1; j < MAP_NODES.length; j++) {
+        const dx = MAP_NODES[i].x - MAP_NODES[j].x;
+        const dy = MAP_NODES[i].y - MAP_NODES[j].y;
+        const d = Math.hypot(dx, dy);
+        if (d < minDist) minDist = d;
+      }
+    }
+    expect(minDist).toBeGreaterThanOrEqual(80);
+  });
+
+  it('奇遇卡十二生肖与斗兽棋玩法：达标重赏、安慰奖、御驾强化与双倍集字正常结算', () => {
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST_ZODIAC', makeSlots(2), FIXED_START_CFG);
+
+    state.players[0].animals.push(
+      { instanceId: 'z1', animalId: 'm_tiger', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'z2', animalId: 'm_mouse', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'z3', animalId: 'm_horse', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 }
+    );
+    state.players[0].ridingAnimalId = 'z1';
+
+    // 1) 十二生肖三阳开泰（需要>=3只生肖，已满足：虎/鼠/马）-> +1500 金币
+    const zodiac3Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_zodiac_2');
+    const engine1 = new GameEngine(fixedRng([0.01, (zodiac3Idx + 0.5) / CHANCE_CARDS.length]));
+    const cash0 = state.players[0].cash;
+    state.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
+    engine1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    expect(state.players[0].cash).toBe(cash0 + 1500);
+    engine1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 2) 斗兽棋四强阵（需要>=4只斗兽棋，当前仅虎+鼠2只未达标）-> 触发安慰奖 +350
+    const dsq4Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_dsq_2');
+    const engine2 = new GameEngine(fixedRng([0.01, (dsq4Idx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const cash1 = state.players[0].cash;
+    engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(cash1 + 350);
+    engine2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 3) 十二生肖本命守护神力：骑行 m_tiger（生肖）攻击永久 +300
+    const buffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_zodiac_5');
+    const engine3 = new GameEngine(fixedRng([0.01, (buffIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    engine3.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].animals[0].bonusAttack).toBe(300);
+    engine3.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 4) 双字集字卡：一口气连抽 2 张【森林之王】字牌
+    const doubleIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_word_double_forest');
+    const engine4 = new GameEngine(fixedRng([0.01, (doubleIdx + 0.5) / CHANCE_CARDS.length, 0.01, 0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    engine4.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].wordProgress['set_forest_king']).toHaveLength(2);
+    engine4.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+  });
 });

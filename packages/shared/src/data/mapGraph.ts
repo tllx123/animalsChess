@@ -234,8 +234,8 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 A 分支 1（外环草原大道，14 格）
-  const branchA1 = lerpPoints('branch_a1', 14, [450, 120], [1880, 120], [
+  // 岔路 A 分支 1（外环草原大道，16 格）
+  const branchA1 = lerpPoints('branch_a1', 16, [450, 120], [1890, 120], [
     { type: 'animal', biome: 'savanna' },
     { type: 'animal', biome: 'savanna' },
     { type: 'chance', biome: 'savanna', name: '草原风向' },
@@ -250,11 +250,13 @@ function buildMapNodes(): MapNode[] {
     { type: 'animal', biome: 'savanna' },
     { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
     { type: 'animal', biome: 'savanna' },
+    { type: 'chance', biome: 'savanna', name: '草原集字驿站' },
+    { type: 'chance', biome: 'savanna', name: '草原万兽抽卡' },
   ]);
   specs.push(...branchA1);
 
-  // 岔路 A 分支 2（内环雨林秘径，10 格）
-  const branchA2 = lerpPoints('branch_a2', 10, [480, 410], [1760, 410], [
+  // 岔路 A 分支 2（内环雨林秘径，16 格：前 10 格直行，后 6 格折入雨林中庭）
+  const branchA2a = lerpPoints('branch_a2', 10, [480, 410], [1470, 410], [
     { type: 'animal', biome: 'forest' },
     { type: 'chance', biome: 'wetland', name: '雨林神龛' },
     { type: 'animal', biome: 'forest' },
@@ -266,6 +268,20 @@ function buildMapNodes(): MapNode[] {
     { type: 'chance', biome: 'wetland', name: '藤蔓奇遇' },
     { type: 'animal', biome: 'forest' },
   ]);
+  const branchA2b = lerpPoints('branch_a2_b', 3, [1550, 515], [1760, 555], [
+    { type: 'chance', biome: 'wetland', name: '雨林生肖祈愿' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'chance', biome: 'forest', name: '古树图腾盲盒' },
+  ]);
+  const branchA2c = lerpPoints('branch_a2_c', 3, [1855, 495], [1955, 315], [
+    { type: 'chance', biome: 'forest', name: '森林斗兽演武' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'wetland', name: '雨林宝库抽卡' },
+  ]);
+  const branchA2 = [...branchA2a, ...branchA2b, ...branchA2c].map((item, idx) => ({
+    ...item,
+    id: `branch_a2_${idx + 1}`,
+  }));
   specs.push(...branchA2);
 
   // 汇合点 A-B：全图核心「动物收容监狱」（路过探监安全，被抓关押在此停 3 回合）
@@ -287,7 +303,7 @@ function buildMapNodes(): MapNode[] {
     { type: 'star', biome: 'mountain', starColor: 'black', name: '黑星·山巅换乘' },
     { type: 'start', biome: 'mountain', name: '东北·山海起点' },
   ]);
-  const segWetRight = lerpPoints('seg_wet', 6, [2830, 270], [2830, 820], [
+  const segWetA = lerpPoints('seg_wet', 6, [2830, 270], [2830, 770], [
     { type: 'chance', biome: 'wetland', name: '芦苇盲盒' },
     { type: 'chance', biome: 'wetland', name: '湿地潮汐' },
     { type: 'animal', biome: 'wetland' },
@@ -295,6 +311,18 @@ function buildMapNodes(): MapNode[] {
     { type: 'animal', biome: 'ocean' },
     { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
   ]);
+  const segWetB = lerpPoints('seg_wet_b', 2, [2715, 710], [2585, 635], [
+    { type: 'chance', biome: 'wetland', name: '海湾奇遇抽卡' },
+    { type: 'animal', biome: 'wetland' },
+  ]);
+  const segWetC = lerpPoints('seg_wet_c', 2, [2585, 770], [2705, 835], [
+    { type: 'chance', biome: 'ocean', name: '珊瑚星运占卜' },
+    { type: 'chance', biome: 'ocean', name: '潮汐宝库抽卡' },
+  ]);
+  const segWetRight = [...segWetA, ...segWetB, ...segWetC].map((item, idx) => ({
+    ...item,
+    id: `seg_wet_${idx + 1}`,
+  }));
   specs.push(...segMountTop, ...segWetRight);
 
   // 5. 岔路口 B：深海或海岸
@@ -394,8 +422,8 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 C 分支 1（极地冰原内环，11 格，含唯一黄星 + 黑星）
-  const branchC1 = lerpPoints('branch_c1', 11, [1690, 1410], [640, 1410], [
+  // 岔路 C 分支 1（极地冰原内环，16 格，含唯一黄星 + 黑星 + 冰川奇遇回廊）
+  const branchC1a = lerpPoints('branch_c1', 11, [1690, 1410], [590, 1410], [
     { type: 'animal', biome: 'polar' },
     { type: 'animal', biome: 'polar' },
     { type: 'chance', biome: 'polar', name: '极光许愿' },
@@ -408,6 +436,19 @@ function buildMapNodes(): MapNode[] {
     { type: 'chance', biome: 'polar', name: '冰川补给站' },
     { type: 'animal', biome: 'polar' },
   ]);
+  const branchC1b = lerpPoints('branch_c1_b', 2, [465, 1410], [390, 1510], [
+    { type: 'chance', biome: 'polar', name: '极地生肖抽卡' },
+    { type: 'animal', biome: 'polar' },
+  ]);
+  const branchC1c = lerpPoints('branch_c1_c', 3, [495, 1585], [725, 1565], [
+    { type: 'chance', biome: 'polar', name: '冰川斗兽祝福' },
+    { type: 'chance', biome: 'polar', name: '极夜寻宝抽卡' },
+    { type: 'chance', biome: 'polar', name: '极光祈福抽卡' },
+  ]);
+  const branchC1 = [...branchC1a, ...branchC1b, ...branchC1c].map((item, idx) => ({
+    ...item,
+    id: `branch_c1_${idx + 1}`,
+  }));
   specs.push(...branchC1);
 
   // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，停在出口格或踩中第 15 格逆流退回(-3步)方可出圈）
@@ -435,13 +476,14 @@ function buildMapNodes(): MapNode[] {
   ]);
   specs.push(...branchC2);
 
-  // 7. 汇合后归途大道 (5 格) -> 回到 n_start (150, 1680)
-  const segReturn = lerpPoints('seg_return', 5, [660, 1680], [255, 1680], [
+  // 7. 汇合后归途大道 (6 格) -> 回到 n_start (150, 1680)
+  const segReturn = lerpPoints('seg_return', 6, [725, 1680], [255, 1680], [
     { type: 'animal', biome: 'forest' },
     { type: 'chance', biome: 'forest', name: '终点前哨卡' },
     { type: 'slip', biome: 'wetland', name: '迷雾沼泽(-2步)', stepDelta: -2 },
     { type: 'animal', biome: 'wetland' },
     { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'forest', name: '凯旋迎新抽卡' },
   ]);
   specs.push(...segReturn);
 

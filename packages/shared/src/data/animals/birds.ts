@@ -10,7 +10,7 @@ const BIRD_ROWS: CompactAnimalTuple[] = [
   ['b_shoebill', '鲸头鹳', 'Shoebill', 'wetland', 'rare', 480, ['carnivore', 'fly', 'swim', 'endangered'], '🦤', '呆立沼泽如雕像，捕食小鳄毫不手软。'],
   ['b_swan', '白天鹅', 'Swan', 'wetland', 'common', 380, ['herbivore', 'fly', 'swim'], '🦢', '优雅水面贵族，护巢时战斗力不容小觑。'],
   ['b_pelican', '白鹈鹕', 'Pelican', 'wetland', 'common', 380, ['carnivore', 'fly', 'swim'], '🦆', '巨大喉囊堪比便携式大网兜。'],
-  ['b_rooster', '大公鸡', 'Rooster', 'savanna', 'common', 380, ['omnivore'], '🐓', '每日准时打鸣的农庄霸主。'],
+  ['b_rooster', '大公鸡', 'Rooster', 'savanna', 'common', 380, ['zodiac', 'omnivore'], '🐓', '每日准时打鸣的农庄霸主。'],
   ['b_peacock', '蓝孔雀', 'Peacock', 'forest', 'common', 340, ['omnivore', 'fly', 'climb'], '🦚', '开屏时华美无比，其实也能短距飞行与上树。'],
   ['b_parrot', '金刚鹦鹉', 'Macaw Parrot', 'forest', 'rare', 340, ['herbivore', 'fly', 'climb', 'endangered'], '🦜', '色彩斑斓的热带话痨，喙力足以咬开硬核。'],
   ['b_flamingo', '火烈鸟', 'Flamingo', 'wetland', 'common', 320, ['omnivore', 'fly', 'swim'], '🦩', '单脚站立在盐湖中的粉红舞者。'],
