@@ -61,24 +61,171 @@ export function GameView({
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
 
-  // 骰子翻滚动画 + 逐格慢速走棋动画状态
+  // 骰子翻滚动画 + 逐格慢速走棋动画状态（使用串行队列，保证前一位完全走完再播放下一位）
   const [diceAnim, setDiceAnim] = useState<DiceAnimPayload | null>(null);
   const [visualPositions, setVisualPositions] = useState<Record<string, string>>({});
   const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
+  const [animActorId, setAnimActorId] = useState<string | null>(null);
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const lastSeqRef = useRef<number>(0);
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const isPlayingRef = useRef<boolean>(false);
+  const animQueueRef = useRef<
+    Array<{
+      seq: number;
+      actorId: string;
+      actorName: string;
+      actorEmoji: string;
+      actorColor: string;
+      finalVal?: number;
+      kind: DiceAnimPayload['kind'];
+      subtitle?: string;
+      path: string[];
+      chosenCornerId?: string;
+    }>
+  >([]);
 
   const clearAnimTimers = () => {
     animTimersRef.current.forEach((t) => clearTimeout(t));
     animTimersRef.current = [];
   };
 
-  // 组件卸载时再统一清理定时器
+  // 组件卸载时统一清理定时器与队列
   useEffect(() => {
-    return () => clearAnimTimers();
+    return () => {
+      clearAnimTimers();
+      animQueueRef.current = [];
+      isPlayingRef.current = false;
+    };
   }, []);
+
+  const playNextInQueue = () => {
+    clearAnimTimers();
+    const item = animQueueRef.current.shift();
+    if (!item) {
+      isPlayingRef.current = false;
+      setDiceAnim(null);
+      setVisualPositions({});
+      setActiveStepNodeId(null);
+      setAnimActorId(null);
+      setStepProgress(null);
+      setIsAnimating(false);
+      return;
+    }
+
+    isPlayingRef.current = true;
+    setIsAnimating(true);
+    setAnimActorId(item.actorId);
+    const timers = animTimersRef.current;
+
+    const finishCurrentItem = () => {
+      setDiceAnim(null);
+      setActiveStepNodeId(null);
+      setStepProgress(null);
+      const nextSameActor = animQueueRef.current.find((q) => q.actorId === item.actorId);
+      setVisualPositions((prev) => {
+        if (nextSameActor) {
+          const nextStart = nextSameActor.kind === 'start' ? 'n_start' : nextSameActor.path[0];
+          return nextStart ? { ...prev, [item.actorId]: nextStart } : prev;
+        }
+        const copy = { ...prev };
+        delete copy[item.actorId];
+        return copy;
+      });
+      if (animQueueRef.current.length > 0) {
+        timers.push(setTimeout(() => playNextInQueue(), 220));
+      } else {
+        playNextInQueue();
+      }
+    };
+
+    // 抽卡/机关纯位移（无骰子点数）
+    if (!item.finalVal) {
+      const startNode = item.path[0];
+      if (startNode) {
+        setVisualPositions((prev) => ({ ...prev, [item.actorId]: startNode }));
+        setActiveStepNodeId(startNode);
+      }
+      setStepProgress({ current: 0, total: item.path.length - 1 });
+      const stepDelay = 400;
+      for (let i = 1; i < item.path.length; i++) {
+        const nodeId = item.path[i];
+        timers.push(
+          setTimeout(() => {
+            setVisualPositions((prev) => ({ ...prev, [item.actorId]: nodeId }));
+            setActiveStepNodeId(nodeId);
+            setStepProgress({ current: i, total: item.path.length - 1 });
+            soundService.playDice();
+          }, 120 + (i - 1) * stepDelay)
+        );
+      }
+      const endAt = 120 + (item.path.length - 1) * stepDelay + 450;
+      timers.push(setTimeout(finishCurrentItem, endAt));
+      return;
+    }
+
+    // 掷骰流程：锁定起始视觉位置 -> 滚骰 -> 定格 -> 隐藏骰子 -> 逐格走步
+    const initNode = item.kind === 'start' ? 'n_start' : item.path[0];
+    if (initNode) {
+      setVisualPositions((prev) => ({ ...prev, [item.actorId]: initNode }));
+      if (item.kind !== 'start') setActiveStepNodeId(initNode);
+    }
+    setStepProgress(null);
+
+    setDiceAnim({
+      id: item.seq,
+      playerName: item.actorName,
+      playerEmoji: item.actorEmoji,
+      playerColor: item.actorColor,
+      finalValue: item.finalVal,
+      kind: item.kind,
+      stage: 'rolling',
+      subtitle: item.subtitle,
+    });
+    soundService.playDice();
+
+    // 650ms：骰子定格亮出最终点数
+    timers.push(
+      setTimeout(() => {
+        setDiceAnim((prev) => (prev && prev.id === item.seq ? { ...prev, stage: 'result' } : prev));
+        if (item.kind === 'start' && item.chosenCornerId) {
+          const cid = item.chosenCornerId;
+          setVisualPositions((prev) => ({ ...prev, [item.actorId]: cid }));
+          setActiveStepNodeId(cid);
+        }
+      }, 650)
+    );
+
+    if (item.path.length > 1) {
+      // 1160ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
+      const moveStart = 1200;
+      const stepDelay = 420;
+      timers.push(
+        setTimeout(() => {
+          setDiceAnim(null);
+          setStepProgress({ current: 0, total: item.path.length - 1 });
+        }, 1160)
+      );
+
+      for (let i = 1; i < item.path.length; i++) {
+        const nodeId = item.path[i];
+        timers.push(
+          setTimeout(() => {
+            setVisualPositions((prev) => ({ ...prev, [item.actorId]: nodeId }));
+            setActiveStepNodeId(nodeId);
+            setStepProgress({ current: i, total: item.path.length - 1 });
+            soundService.playDice();
+          }, moveStart + (i - 1) * stepDelay)
+        );
+      }
+
+      const endAt = moveStart + (item.path.length - 1) * stepDelay + 480;
+      timers.push(setTimeout(finishCurrentItem, endAt));
+    } else {
+      timers.push(setTimeout(finishCurrentItem, 1550));
+    }
+  };
 
   useEffect(() => {
     if (panelScrollRef.current) {
@@ -86,8 +233,7 @@ export function GameView({
     }
   }, [rightTab, inspectPlayerId]);
 
-  // 监听后端每次新的骰子/移动动作，按“先骰子动画 -> 定格亮点数 -> 逐格缓慢走步 -> 弹出落脚弹窗”顺序播放
-  // 仅依赖 actionSeq 原始数字，避免同一步的状态重复广播或其它字段刷新意外清掉定时器
+  // 监听后端每次新的骰子/移动动作，入队串行播放，绝不打断正在移动的棋子
   const currentActionSeq = game.lastStep?.actionSeq ?? 0;
   useEffect(() => {
     const step = game.lastStep;
@@ -96,43 +242,8 @@ export function GameView({
     const finalVal = step.diceValue ?? step.forkDiceValue ?? step.startCornerDiceValue;
     const path = step.pathTaken ?? [];
     const actor = game.players.find((p) => p.id === step.dicePlayerId);
-    if (!actor || (!finalVal && path.length <= 1)) {
-      lastSeqRef.current = currentActionSeq;
-      return;
-    }
-
     lastSeqRef.current = currentActionSeq;
-    clearAnimTimers();
-    const timers = animTimersRef.current;
-    const seq = currentActionSeq;
-
-    // 抽卡触发纯位移（无骰子点数）时，直接跳过滚骰子，按格播放位移轨迹
-    if (!finalVal) {
-      setIsAnimating(true);
-      setVisualPositions({ [actor.id]: path[0] });
-      setActiveStepNodeId(path[0]);
-      setStepProgress({ current: 0, total: path.length - 1 });
-      const stepDelay = 360;
-      for (let i = 1; i < path.length; i++) {
-        const nodeId = path[i];
-        timers.push(
-          setTimeout(() => {
-            setVisualPositions({ [actor.id]: nodeId });
-            setActiveStepNodeId(nodeId);
-            setStepProgress({ current: i, total: path.length - 1 });
-            soundService.playDice();
-          }, 120 + (i - 1) * stepDelay)
-        );
-      }
-      const endAt = 120 + (path.length - 1) * stepDelay + 260;
-      timers.push(
-        setTimeout(() => {
-          setVisualPositions({});
-          setActiveStepNodeId(null);
-          setStepProgress(null);
-          setIsAnimating(false);
-        }, endAt)
-      );
+    if (!actor || (!finalVal && path.length <= 1)) {
       return;
     }
 
@@ -149,88 +260,33 @@ export function GameView({
           : '幸运高点！请自由挑选一个出发角'
         : undefined;
 
-    setIsAnimating(true);
-    setStepProgress(null);
-
-    // 锁定起始视觉位置（先不瞬间跳到终点，等骰子定格后再一步步走）
-    if (kind === 'start') {
-      setVisualPositions({ [actor.id]: 'n_start' });
-    } else if (path.length > 0) {
-      setVisualPositions({ [actor.id]: path[0] });
-      setActiveStepNodeId(path[0]);
+    const startNode = kind === 'start' ? 'n_start' : path[0];
+    if (isPlayingRef.current && startNode) {
+      // 如果前面玩家还没播完，先把新入队玩家稳在起点，避免提前瞬移到终点
+      setVisualPositions((prev) => ({ ...prev, [actor.id]: prev[actor.id] ?? startNode }));
     }
 
-    setDiceAnim({
-      id: seq,
-      playerName: actor.name,
-      playerEmoji: actor.avatarEmoji,
-      playerColor: actor.color,
-      finalValue: finalVal,
+    animQueueRef.current.push({
+      seq: currentActionSeq,
+      actorId: actor.id,
+      actorName: actor.name,
+      actorEmoji: actor.avatarEmoji,
+      actorColor: actor.color,
+      finalVal,
       kind,
-      stage: 'rolling',
       subtitle,
+      path,
+      chosenCornerId: step.chosenCornerId,
     });
-    soundService.playDice();
 
-    // 650ms：骰子定格亮出最终点数
-    timers.push(
-      setTimeout(() => {
-        setDiceAnim((prev) => (prev && prev.id === seq ? { ...prev, stage: 'result' } : prev));
-        if (kind === 'start' && step.chosenCornerId) {
-          setVisualPositions({ [actor.id]: step.chosenCornerId });
-          setActiveStepNodeId(step.chosenCornerId);
-        }
-      }, 650)
-    );
-
-    if (path.length > 1) {
-      // 1160ms：开步走之前先收起骰子弹窗，避免小屏幕手机端遮挡棋盘与走步轨迹！
-      const moveStart = 1200;
-      const stepDelay = 380;
-      timers.push(
-        setTimeout(() => {
-          setDiceAnim(null);
-          setStepProgress({ current: 0, total: path.length - 1 });
-        }, 1160)
-      );
-
-      for (let i = 1; i < path.length; i++) {
-        const nodeId = path[i];
-        timers.push(
-          setTimeout(() => {
-            setVisualPositions({ [actor.id]: nodeId });
-            setActiveStepNodeId(nodeId);
-            setStepProgress({ current: i, total: path.length - 1 });
-            soundService.playDice();
-          }, moveStart + (i - 1) * stepDelay)
-        );
-      }
-
-      const endAt = moveStart + (path.length - 1) * stepDelay + 280;
-      timers.push(
-        setTimeout(() => {
-          setDiceAnim(null);
-          setVisualPositions({});
-          setActiveStepNodeId(null);
-          setStepProgress(null);
-          setIsAnimating(false);
-        }, endAt)
-      );
-    } else {
-      timers.push(
-        setTimeout(() => {
-          setDiceAnim(null);
-          setVisualPositions({});
-          setActiveStepNodeId(null);
-          setStepProgress(null);
-          setIsAnimating(false);
-        }, 1450)
-      );
+    if (!isPlayingRef.current) {
+      playNextInQueue();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [currentActionSeq]);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
+  const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
   const isHost = mySlotId === room.hostSlotId;
 
   // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
@@ -329,6 +385,7 @@ export function GameView({
               game={game}
               visualPositions={visualPositions}
               activeStepNodeId={activeStepNodeId}
+              focusPlayerId={animActorId}
               onSelectTile={(id) => setInspectTileId(id)}
             />
             <DiceOverlay anim={diceAnim} />
@@ -393,13 +450,13 @@ export function GameView({
             <div className="flex min-w-0 items-center gap-2 sm:gap-3">
               <div
                 className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 bg-amber-50 text-lg sm:h-10 sm:w-10 sm:text-xl"
-                style={{ borderColor: currentPlayer?.color }}
+                style={{ borderColor: displayActor?.color }}
               >
-                {currentPlayer?.avatarEmoji}
+                {displayActor?.avatarEmoji}
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
-                  <span className="truncate">{currentPlayer?.name}</span>
+                  <span className="truncate">{displayActor?.name}</span>
                   {game.lastStep?.diceValue && (
                     <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white sm:hidden">
                       🎲{game.lastStep.diceValue}
@@ -407,7 +464,7 @@ export function GameView({
                   )}
                 </div>
                 <div className="truncate text-[11px] text-slate-500 sm:text-xs">
-                  {MAP_NODE_MAP[currentPlayer?.position ?? 'n_start']?.name}
+                  {MAP_NODE_MAP[(displayActor ? visualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
                 </div>
               </div>
             </div>

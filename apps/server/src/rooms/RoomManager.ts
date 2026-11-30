@@ -24,6 +24,7 @@ export class RoomManager {
   private rooms = new Map<string, RoomState>();
   private socketToRoom = new Map<string, { roomId: string; slotId: string }>();
   private aiTimers = new Map<string, NodeJS.Timeout>();
+  private lastPlayedSeqByRoom = new Map<string, number>();
   private engine = new GameEngine();
   private aiController = new AIController();
   private onRoomUpdated: (room: RoomState) => void;
@@ -248,6 +249,7 @@ export class RoomManager {
       throw new Error('只有房主可以重置房间');
     }
     this.clearAITimer(room.roomId);
+    this.lastPlayedSeqByRoom.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
     this.onRoomUpdated(room);
@@ -359,18 +361,35 @@ export class RoomManager {
     const current = room.game.players[room.game.currentPlayerIndex];
     if (!current || !current.isAI || current.bankrupt) return;
 
-    // 留出足够的视觉动画播放时间，让玩家看清 AI 投了多少点、一步步走到哪
-    const stepCount = room.game.lastStep?.pathTaken ? Math.max(0, room.game.lastStep.pathTaken.length - 1) : 0;
+    // 留出足够的视觉动画播放时间：确保前一位玩家完全走完棋子并停稳后，再轮到下一个 AI 行动
+    const currentSeq = room.game.lastStep?.actionSeq ?? 0;
+    const lastPlayedSeq = this.lastPlayedSeqByRoom.get(room.roomId) ?? 0;
+    const isNewStep = currentSeq > lastPlayedSeq;
+    if (isNewStep) {
+      this.lastPlayedSeqByRoom.set(room.roomId, currentSeq);
+    }
+
+    const stepCount = room.game.lastStep?.pathTaken
+      ? Math.max(0, room.game.lastStep.pathTaken.length - 1)
+      : 0;
     const hasDiceAnim = Boolean(
       room.game.lastStep?.diceValue ||
         room.game.lastStep?.forkDiceValue ||
         room.game.lastStep?.startCornerDiceValue
     );
-    const delayMs = hasDiceAnim
-      ? 1650 + stepCount * 360
-      : room.game.phase === 'CHANCE_DISPLAY'
-        ? 1450
-        : 850;
+
+    let delayMs: number;
+    if (isNewStep) {
+      if (hasDiceAnim) {
+        delayMs = stepCount > 0 ? 1200 + stepCount * 420 + 1150 : 2100;
+      } else if (stepCount > 0) {
+        delayMs = 120 + stepCount * 400 + 1000;
+      } else {
+        delayMs = 1250;
+      }
+    } else {
+      delayMs = room.game.phase === 'CHANCE_DISPLAY' ? 1550 : 1150;
+    }
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
       const action = this.aiController.decideAction(room.game);

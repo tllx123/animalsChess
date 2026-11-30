@@ -58,10 +58,17 @@ interface BoardCanvasProps {
   game: GameState;
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
+  focusPlayerId?: string | null;
   onSelectTile?: (nodeId: string) => void;
 }
 
-export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectTile }: BoardCanvasProps) {
+export function BoardCanvas({
+  game,
+  visualPositions,
+  activeStepNodeId,
+  focusPlayerId,
+  onSelectTile,
+}: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [tiltDeg, setTiltDeg] = useState(44);
@@ -77,8 +84,10 @@ export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectT
   const isOverviewRef = useRef(false);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
-  const currentVisualPos = currentPlayer
-    ? (visualPositions?.[currentPlayer.id] ?? currentPlayer.position)
+  const focusPlayer =
+    (focusPlayerId ? game.players.find((p) => p.id === focusPlayerId) : null) ?? currentPlayer;
+  const currentVisualPos = focusPlayer
+    ? (visualPositions?.[focusPlayer.id] ?? focusPlayer.position)
     : undefined;
 
   const centerOnNode = (nodeId: string, targetScale?: number) => {
@@ -129,7 +138,7 @@ export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectT
 
   // 合并初始居中与自动跟随，避免首次挂载时 fitAll 与 centerOnNode 竞争覆盖
   useEffect(() => {
-    if (followCurrent && currentPlayer && currentVisualPos) {
+    if (followCurrent && focusPlayer && currentVisualPos) {
       const cw = containerRef.current?.clientWidth ?? 800;
       const initScale = cw < 640 ? 0.36 : 0.48;
       centerOnNode(currentVisualPos, Math.max(scale, initScale));
@@ -137,7 +146,7 @@ export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectT
       fitAll();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentPlayer?.id, currentVisualPos, followCurrent]);
+  }, [focusPlayer?.id, currentVisualPos, followCurrent]);
 
   // 容器尺寸变化（如手机端展开/收起底部面板）时保持全图或焦点居中
   useEffect(() => {
