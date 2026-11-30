@@ -28,12 +28,64 @@
   }
 }
 
+@keyframes tollShake {
+  0%, 100% { transform: translateX(0) scale(1); }
+  12% { transform: translateX(-8px) rotate(-1.5deg) scale(1.03); }
+  25% { transform: translateX(8px) rotate(1.5deg) scale(1.03); }
+  37% { transform: translateX(-6px) rotate(-1deg) scale(1.02); }
+  50% { transform: translateX(6px) rotate(1deg) scale(1.01); }
+  65% { transform: translateX(-3px); }
+  80% { transform: translateX(3px); }
+}
+
+@keyframes coinFallDown {
+  0% {
+    opacity: 0;
+    transform: translateY(-20px) scale(0.7) rotate(0deg);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(0px) scale(1.15) rotate(15deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(95px) scale(0.85) rotate(75deg);
+  }
+}
+
+@keyframes coinFlyRight {
+  0% {
+    opacity: 0;
+    transform: translateX(-28px) scale(0.8);
+  }
+  30% {
+    opacity: 1;
+    transform: translateX(0px) scale(1.15);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(34px) scale(0.9);
+  }
+}
+
 .animate-float-up {
   animation: floatUp 2.6s ease-out forwards;
 }
 
 .animate-pulse-ring {
   animation: pulseRing 1.8s infinite;
+}
+
+.animate-toll-shake {
+  animation: tollShake 0.65s ease-in-out;
+}
+
+.animate-coin-fall {
+  animation: coinFallDown 1.6s ease-in infinite;
+}
+
+.animate-coin-fly {
+  animation: coinFlyRight 1.1s ease-in-out infinite;
 }
 
 /* 自定义细滚动条 */

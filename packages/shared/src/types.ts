@@ -314,6 +314,21 @@ export interface GameConfig {
   jailCardPrice?: number;      // 向玩家购买出狱券价格，默认 500
 }
 
+export interface TollEvent {
+  payerId: string;
+  payerName: string;
+  payerEmoji: string;
+  payerColor: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmoji: string;
+  ownerColor: string;
+  animalId: string;
+  animalName: string;
+  tileName: string;
+  amount: number;
+}
+
 export interface LastStepResult {
   actionSeq?: number; // 递增序列号，方便前端识别每次新的投骰/移动动画
   dicePlayerId?: string;
@@ -322,6 +337,7 @@ export interface LastStepResult {
   startCornerDiceValue?: number;
   chosenCornerId?: string;
   pathTaken?: string[];
+  tollEvent?: TollEvent;
   battleSummary?: {
     attackerId: string;
     defenderId: string;

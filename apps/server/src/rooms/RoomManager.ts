@@ -378,17 +378,21 @@ export class RoomManager {
         room.game.lastStep?.startCornerDiceValue
     );
 
+    const hasTollEvent = Boolean(room.game.lastStep?.tollEvent);
+    const tollExtraMs = hasTollEvent ? 1400 : 0;
+
     let delayMs: number;
     if (isNewStep) {
       if (hasDiceAnim) {
-        delayMs = stepCount > 0 ? 1200 + stepCount * 420 + 1150 : 2100;
+        // 前端：0~1650ms骰子演出 -> 每620ms走1格 -> 950ms落脚停稳 -> 若有过路费额外留出特效阅读时间
+        delayMs = (stepCount > 0 ? 1650 + stepCount * 620 + 1850 : 2600) + tollExtraMs;
       } else if (stepCount > 0) {
-        delayMs = 120 + stepCount * 400 + 1000;
+        delayMs = 150 + stepCount * 580 + 1600 + tollExtraMs;
       } else {
-        delayMs = 1250;
+        delayMs = 1600 + tollExtraMs;
       }
     } else {
-      delayMs = room.game.phase === 'CHANCE_DISPLAY' ? 1550 : 1150;
+      delayMs = room.game.phase === 'CHANCE_DISPLAY' ? 2100 : 1550;
     }
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;

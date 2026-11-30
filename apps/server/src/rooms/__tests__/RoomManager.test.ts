@@ -85,7 +85,7 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
 
     // 确认已轮到 AI（index 1），快进计时器让 AI 自动走完回合
     if (room.game && room.game.players[room.game.currentPlayerIndex].isAI) {
-      vi.advanceTimersByTime(30000);
+      vi.advanceTimersByTime(60000);
       expect(room.game.round).toBeGreaterThanOrEqual(1);
     }
 

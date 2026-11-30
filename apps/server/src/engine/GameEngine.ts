@@ -636,6 +636,25 @@ export class GameEngine {
       if (player.cash >= toll) {
         this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
         this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
+        if (toll > 0) {
+          state.lastStep = {
+            ...state.lastStep,
+            tollEvent: {
+              payerId: player.id,
+              payerName: player.name,
+              payerEmoji: player.avatarEmoji,
+              payerColor: player.color,
+              ownerId: owner.id,
+              ownerName: owner.name,
+              ownerEmoji: owner.avatarEmoji,
+              ownerColor: owner.color,
+              animalId: animal.id,
+              animalName: animal.name,
+              tileName: node.name,
+              amount: toll,
+            },
+          };
+        }
         this.addLog(
           state,
           'toll',

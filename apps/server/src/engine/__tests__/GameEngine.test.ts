@@ -154,6 +154,10 @@ describe('GameEngine 核心规则引擎', () => {
       expect(state.recentCashChanges?.linkedActionSeq).toBe(state.lastStep?.actionSeq);
       expect(state.recentCashChanges?.items.some((i) => i.playerId === 'p2' && i.delta === -animal.defense)).toBe(true);
       expect(state.recentCashChanges?.items.some((i) => i.playerId === 'p1' && i.delta === animal.defense)).toBe(true);
+      expect(state.lastStep?.tollEvent?.payerId).toBe('p2');
+      expect(state.lastStep?.tollEvent?.ownerId).toBe('p1');
+      expect(state.lastStep?.tollEvent?.animalId).toBe(animal.id);
+      expect(state.lastStep?.tollEvent?.amount).toBe(animal.defense);
     }
   });
 

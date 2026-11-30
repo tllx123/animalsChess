@@ -51,6 +51,13 @@ class SoundService {
     this.playTone(210, 0.2, 'sawtooth', 0.05, 0.14);
   }
 
+  public playLoseCoins() {
+    this.playTone(640, 0.09, 'triangle', 0.09, 0);
+    this.playTone(460, 0.1, 'triangle', 0.09, 0.09);
+    this.playTone(320, 0.14, 'sawtooth', 0.07, 0.18);
+    this.playTone(220, 0.24, 'sawtooth', 0.06, 0.28);
+  }
+
   public playStar() {
     this.playTone(523, 0.1, 'sine', 0.08, 0);
     this.playTone(659, 0.1, 'sine', 0.08, 0.08);
