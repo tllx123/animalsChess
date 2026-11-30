@@ -205,6 +205,9 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.phase).toBe('STAR_RED_SELECT');
 
     engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+    expect(state.publicBroadcast?.battleSummary?.attackerId).toBe('p1');
+    expect(state.publicBroadcast?.battleSummary?.defenderId).toBe('p2');
+    expect(state.publicBroadcast?.battleSummary?.winnerId).toBe('p1');
     expect(state.players[0].animals.map((a) => a.animalId)).toContain('m_cat');
     // p2 还有老虎，但失去骑行的猫之后骑行状态必须为 null（不自动切换成老虎）
     expect(state.players[1].animals).toHaveLength(1);

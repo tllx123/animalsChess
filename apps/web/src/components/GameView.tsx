@@ -8,6 +8,7 @@ import {
   type CashChangeItem,
   type GameActionPayload,
   type GameState,
+  type PublicBroadcast,
   type RoomState,
   type TollEvent,
 } from '@animal-monopoly/shared';
@@ -33,6 +34,7 @@ import { AnimalAvatar } from './AnimalAvatar';
 import { ActionModals } from './ActionModals';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
+import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
 import { soundService } from '../services/sound';
 
 interface GameViewProps {
@@ -71,6 +73,7 @@ export function GameView({
   const [cashBannerItems, setCashBannerItems] = useState<CashChangeItem[]>([]);
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
   const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
+  const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -80,18 +83,22 @@ export function GameView({
   const [isAnimating, setIsAnimating] = useState(false);
   const lastSeqRef = useRef<number>(0);
   const lastCashSeqRef = useRef<number>(0);
+  const lastBroadcastSeqRef = useRef<number>(0);
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lossOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPlayingRef = useRef<boolean>(false);
   const currentPlayingRef = useRef<{
     seq: number;
     cashItems?: CashChangeItem[];
     tollEvent?: TollEvent;
+    broadcast?: PublicBroadcast;
   } | null>(null);
   const deferredCashRef = useRef<CashChangeItem[]>([]);
+  const deferredBroadcastRef = useRef<PublicBroadcast | null>(null);
   const animQueueRef = useRef<
     Array<{
       seq: number;
@@ -106,6 +113,7 @@ export function GameView({
       chosenCornerId?: string;
       cashItems?: CashChangeItem[];
       tollEvent?: TollEvent;
+      broadcast?: PublicBroadcast;
     }>
   >([]);
 
@@ -173,6 +181,17 @@ export function GameView({
     }, 5500);
   };
 
+  const showPublicBroadcast = (b: PublicBroadcast) => {
+    if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
+    setActiveBroadcast(b);
+    if (b.battleSummary) {
+      soundService.playStar();
+    }
+    broadcastTimerRef.current = setTimeout(() => {
+      setActiveBroadcast(null);
+    }, b.battleSummary ? 5200 : 4500);
+  };
+
   // 组件卸载时统一清理定时器与队列
   useEffect(() => {
     return () => {
@@ -180,9 +199,11 @@ export function GameView({
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
       if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
       if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+      if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       animQueueRef.current = [];
       deferredCashRef.current = [];
+      deferredBroadcastRef.current = null;
       currentPlayingRef.current = null;
       isPlayingRef.current = false;
     };
@@ -206,6 +227,11 @@ export function GameView({
         deferredCashRef.current = [];
         showCashFeedback(pendingItems);
       }
+      if (deferredBroadcastRef.current) {
+        const pendingBroadcast = deferredBroadcastRef.current;
+        deferredBroadcastRef.current = null;
+        showPublicBroadcast(pendingBroadcast);
+      }
       return;
     }
 
@@ -218,6 +244,7 @@ export function GameView({
     const finishCurrentItem = () => {
       const finishedCash = item.cashItems ?? currentPlayingRef.current?.cashItems;
       const finishedToll = item.tollEvent ?? currentPlayingRef.current?.tollEvent;
+      const finishedBroadcast = item.broadcast ?? currentPlayingRef.current?.broadcast;
       currentPlayingRef.current = null;
       setDiceAnim(null);
       setActiveStepNodeId(null);
@@ -244,6 +271,10 @@ export function GameView({
           return copy;
         });
         showCashFeedback(finishedCash, Boolean(finishedToll));
+      }
+
+      if (finishedBroadcast) {
+        showPublicBroadcast(finishedBroadcast);
       }
 
       const nextSameActor = animQueueRef.current.find((q) => q.actorId === item.actorId);
@@ -356,9 +387,10 @@ export function GameView({
     }
   }, [rightTab, inspectPlayerId]);
 
-  // 监听后端每次新的骰子/移动动作与资金变动，确保“走完棋子再扣/加钱 + 清晰显示原因”
+  // 监听后端每次新的骰子/移动动作、资金变动与全局战斗/大事播报
   const currentActionSeq = game.lastStep?.actionSeq ?? 0;
   const currentCashSeq = game.recentCashChanges?.seq ?? 0;
+  const currentBroadcastSeq = game.publicBroadcast?.seq ?? 0;
   useEffect(() => {
     let newlyEnqueued: (typeof animQueueRef.current)[number] | null = null;
 
@@ -441,11 +473,29 @@ export function GameView({
       }
     }
 
+    const broadcast = game.publicBroadcast;
+    if (broadcast && currentBroadcastSeq && currentBroadcastSeq !== lastBroadcastSeqRef.current) {
+      lastBroadcastSeqRef.current = currentBroadcastSeq;
+      const linkedSeq = broadcast.linkedActionSeq;
+      const targetAnim =
+        (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
+        (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
+        (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
+
+      if (targetAnim) {
+        targetAnim.broadcast = broadcast;
+      } else if (isPlayingRef.current || animQueueRef.current.length > 0) {
+        deferredBroadcastRef.current = broadcast;
+      } else {
+        showPublicBroadcast(broadcast);
+      }
+    }
+
     if (newlyEnqueued && !isPlayingRef.current) {
       playNextInQueue();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentActionSeq, currentCashSeq]);
+  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq]);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
   const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
@@ -552,7 +602,8 @@ export function GameView({
                 isAnimating ||
                 cashBannerItems.length > 0 ||
                 Boolean(activeTollEvent) ||
-                lossOverlayItems.length > 0
+                lossOverlayItems.length > 0 ||
+                Boolean(activeBroadcast)
               }
               onSelectTile={(id) => setInspectTileId(id)}
             />
@@ -562,9 +613,23 @@ export function GameView({
               lossItems={lossOverlayItems}
               mySlotId={mySlotId}
             />
+            <PublicBroadcastOverlay
+              broadcast={
+                activeBroadcast &&
+                !(canOperateCurrent && game.phase === 'CHANCE_DISPLAY') &&
+                (activeBroadcast.battleSummary || (!activeTollEvent && lossOverlayItems.length === 0))
+                  ? activeBroadcast
+                  : null
+              }
+              players={game.players}
+            />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}
-            {cashBannerItems.length > 0 && !diceAnim && !activeTollEvent && lossOverlayItems.length === 0 && (
+            {cashBannerItems.length > 0 &&
+              !diceAnim &&
+              !activeTollEvent &&
+              lossOverlayItems.length === 0 &&
+              !activeBroadcast && (
               <div className="pointer-events-none absolute inset-x-2 top-11 z-30 flex justify-center sm:top-14">
                 <div className="w-full max-w-md rounded-2xl border-2 border-amber-300 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md">
                   <div className="mb-1 flex items-center gap-1.5 text-[11px] font-black text-amber-800">

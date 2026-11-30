@@ -379,15 +379,16 @@ export class RoomManager {
     );
 
     const hasTollEvent = Boolean(room.game.lastStep?.tollEvent);
+    const hasBattle = Boolean(room.game.lastStep?.battleSummary);
     const hasCashLoss = Boolean(
       room.game.recentCashChanges?.items.some((i) => i.delta < 0)
     );
-    const effectExtraMs = hasTollEvent || hasCashLoss ? 2000 : 0;
+    const effectExtraMs = hasBattle ? 2600 : hasTollEvent || hasCashLoss ? 2000 : 0;
 
     let delayMs: number;
     if (isNewStep) {
       if (hasDiceAnim) {
-        // 前端：0~2100ms骰子演出 -> 每780ms走1格 -> 1300ms落脚停稳 -> 留出扣钱大特效观看时间
+        // 前端：0~2100ms骰子演出 -> 每780ms走1格 -> 1300ms落脚停稳 -> 留出扣钱/战斗大特效观看时间
         delayMs = (stepCount > 0 ? 2100 + stepCount * 780 + 2200 : 3200) + effectExtraMs;
       } else if (stepCount > 0) {
         delayMs = 150 + stepCount * 700 + 2000 + effectExtraMs;
@@ -395,7 +396,9 @@ export class RoomManager {
         delayMs = 2000 + effectExtraMs;
       }
     } else {
-      delayMs = (room.game.phase === 'CHANCE_DISPLAY' ? 2500 : 1900) + (hasCashLoss ? 1400 : 0);
+      delayMs =
+        (room.game.phase === 'CHANCE_DISPLAY' ? 2500 : 1900) +
+        (hasBattle ? 2600 : hasCashLoss ? 1400 : 0);
     }
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;

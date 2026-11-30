@@ -16,9 +16,11 @@ import {
   type GameConfig,
   type GameLogEntry,
   type GameState,
+  type LastStepResult,
   type LobbyPlayerSlot,
   type OwnedAnimal,
   type PlayerState,
+  type PublicBroadcast,
   type RankingEntry,
 } from '@animal-monopoly/shared';
 
@@ -50,6 +52,7 @@ export class GameEngine {
   private rng: () => number;
   private seqCounter = 1;
   private turnCashItems: CashChangeItem[] = [];
+  private turnBroadcast: Omit<PublicBroadcast, 'seq' | 'linkedActionSeq'> | null = null;
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
@@ -58,6 +61,26 @@ export class GameEngine {
   private nextSeq(): number {
     this.seqCounter += 1;
     return this.seqCounter;
+  }
+
+  private setBroadcast(
+    player: PlayerState,
+    title: string,
+    detail: string,
+    tone: PublicBroadcast['tone'],
+    extra?: { animalId?: string; battleSummary?: LastStepResult['battleSummary'] }
+  ): void {
+    this.turnBroadcast = {
+      actorId: player.id,
+      actorName: player.name,
+      actorEmoji: player.avatarEmoji,
+      actorColor: player.color,
+      title,
+      detail,
+      tone,
+      animalId: extra?.animalId,
+      battleSummary: extra?.battleSummary,
+    };
   }
 
   private changeCash(player: PlayerState, delta: number, reason: string): void {
@@ -118,6 +141,7 @@ export class GameEngine {
         : null,
       lastStep: null,
       recentCashChanges: null,
+      publicBroadcast: null,
       logs: [],
       rankings: null,
       winnerId: null,
@@ -178,9 +202,10 @@ export class GameEngine {
       throw new Error('当前不是你的回合');
     }
 
-    // 清除上一手瞬时战斗摘要与本回合资金记录池
+    // 清除上一手瞬时战斗摘要与本回合资金/播报池
     state.lastStep = null;
     this.turnCashItems = [];
+    this.turnBroadcast = null;
 
     const resultState = this.dispatchAction(state, currentPlayer, action);
     if (this.turnCashItems.length > 0) {
@@ -190,7 +215,16 @@ export class GameEngine {
         items: [...this.turnCashItems],
       };
     }
+    const broadcastPayload = this.turnBroadcast as Omit<PublicBroadcast, 'seq' | 'linkedActionSeq'> | null;
+    if (broadcastPayload) {
+      resultState.publicBroadcast = {
+        ...broadcastPayload,
+        seq: this.nextSeq(),
+        linkedActionSeq: resultState.lastStep?.actionSeq,
+      };
+    }
     this.turnCashItems = [];
+    this.turnBroadcast = null;
     return resultState;
   }
 
@@ -579,6 +613,7 @@ export class GameEngine {
         'move',
         `🚪 ${player.avatarEmoji} ${player.name} 恰好踩中【${node.name}】，成功脱离魔鬼转盘回到主线！`
       );
+      this.setBroadcast(player, '🚪 成功走出魔鬼转盘！', `恰好停在【${node.name}】，平安重返主线赛道！`, 'good');
       this.setFloatingNotice(state, '精准踩中出口！走出转盘！', 'gold');
       return this.endTurn(state);
     }
@@ -748,6 +783,13 @@ export class GameEngine {
           'star',
           `${player.avatarEmoji} ${player.name} 触发绿星祝福！骑行的【${def.name}】攻击力 +200（当前 ${def.attack + riding.bonusAttack}）！`
         );
+        this.setBroadcast(
+          player,
+          '🟢 绿星力量强化！',
+          `骑行的【${def.name}】攻击力永久 +200（当前 ${def.attack + riding.bonusAttack}）`,
+          'good',
+          { animalId: riding.animalId }
+        );
         this.setFloatingNotice(state, `${def.name} 攻击 +200！`, 'gold');
         return this.endTurn(state);
       }
@@ -877,23 +919,31 @@ export class GameEngine {
 
     if (myPower === targetPower) {
       // 攻击力相同直接平局，无事发生
+      const summary = {
+        attackerId: player.id,
+        defenderId: targetPlayer.id,
+        attackerAnimalId: myAnimal.animalId,
+        defenderAnimalId: targetAnimal.animalId,
+        attackerPower: myPower,
+        defenderPower: targetPower,
+        winnerId: null,
+      };
       state.lastStep = {
         ...state.lastStep,
-        battleSummary: {
-          attackerId: player.id,
-          defenderId: targetPlayer.id,
-          attackerAnimalId: myAnimal.animalId,
-          defenderAnimalId: targetAnimal.animalId,
-          attackerPower: myPower,
-          defenderPower: targetPower,
-          winnerId: null,
-        },
+        battleSummary: summary,
         floatingNotice: {
           id: uid('notice'),
           text: `平局！双方攻防相等 (${myPower}) 无事发生`,
           tone: 'neutral',
         },
       };
+      this.setBroadcast(
+        player,
+        '⚔️ 红星动物擂台决斗',
+        `${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】势均力敌打成平手！`,
+        'battle',
+        { battleSummary: summary }
+      );
       this.addLog(
         state,
         'battle',
@@ -909,23 +959,31 @@ export class GameEngine {
 
     this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
 
+    const summary = {
+      attackerId: player.id,
+      defenderId: targetPlayer.id,
+      attackerAnimalId: myAnimal.animalId,
+      defenderAnimalId: targetAnimal.animalId,
+      attackerPower: myPower,
+      defenderPower: targetPower,
+      winnerId: winner.id,
+    };
     state.lastStep = {
       ...state.lastStep,
-      battleSummary: {
-        attackerId: player.id,
-        defenderId: targetPlayer.id,
-        attackerAnimalId: myAnimal.animalId,
-        defenderAnimalId: targetAnimal.animalId,
-        attackerPower: myPower,
-        defenderPower: targetPower,
-        winnerId: winner.id,
-      },
+      battleSummary: summary,
       floatingNotice: {
         id: uid('notice'),
         text: `${winner.name} 胜出并夺走【${loserDef.name}】！`,
         tone: winner.id === player.id ? 'gold' : 'bad',
       },
     };
+    this.setBroadcast(
+      player,
+      '⚔️ 红星动物擂台决斗',
+      `${winner.name} 胜出！从 ${loser.name} 手中夺走【${loserDef.name}】！`,
+      'battle',
+      { battleSummary: summary }
+    );
 
     this.addLog(
       state,
@@ -967,6 +1025,13 @@ export class GameEngine {
       `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星疾风！${
         oldOwnerName ? `从 ${oldOwnerName} 手中免费夺取了` : '免费收服了前方最近的'
       }【${animal.name}】！`
+    );
+    this.setBroadcast(
+      player,
+      '🔵 蓝星免费收服！',
+      oldOwnerName ? `从 ${oldOwnerName} 手中免费夺取了【${animal.name}】` : `免费收服前方最近的【${animal.name}】`,
+      'good',
+      { animalId: animal.id }
     );
     this.setFloatingNotice(state, `蓝星免费夺得 ${animal.name}！`, 'gold');
 
@@ -1027,6 +1092,13 @@ export class GameEngine {
         oldOwnerName ? `给 ${oldOwnerName} 并强行夺取了` : '买下了后方最近的'
       }【${animal.name}】！`
     );
+    this.setBroadcast(
+      player,
+      '🟡 黄星半价契约！',
+      `花 ${pending.halfPrice} 金币${oldOwnerName ? `从 ${oldOwnerName} 夺得` : '买下'}【${animal.name}】`,
+      'good',
+      { animalId: animal.id }
+    );
     this.setFloatingNotice(state, `黄星半价购得 ${animal.name} (-${pending.halfPrice})`, 'gold');
 
     if (this.checkWinAndFinish(state)) {
@@ -1060,6 +1132,13 @@ export class GameEngine {
       state,
       'star',
       `⚫ ${player.avatarEmoji} ${player.name} 触发黑星换乘，改骑【${def.name}】（攻 ${this.getAnimalPower(chosen)}）！`
+    );
+    this.setBroadcast(
+      player,
+      '⚫ 黑星更换坐骑',
+      `改骑【${def.name}】（攻击力 ${this.getAnimalPower(chosen)}）`,
+      'neutral',
+      { animalId: chosen.animalId }
     );
     this.setFloatingNotice(state, `改骑 ${def.name}！`, 'good');
     return this.endTurn(state);
@@ -1324,6 +1403,7 @@ export class GameEngine {
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
+    this.setBroadcast(player, `🃏 抽中奇遇卡【${card.title}】`, outcomeText, 'chance');
     return state;
   }
 
@@ -1462,6 +1542,7 @@ export class GameEngine {
 
     state.pendingAction = null;
     this.addLog(state, 'debt', `💀 ${player.avatarEmoji} ${player.name} 资不抵债，遗憾破产淘汰！`);
+    this.setBroadcast(player, '💀 破产淘汰', '资不抵债清空资产，遗憾退出角逐！', 'bad');
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -1647,6 +1728,7 @@ export class GameEngine {
       'chance',
       `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合！`
     );
+    this.setBroadcast(player, '🚔 抓入生态监狱！', `因${reason}被关押，停赛 ${turns} 回合！`, 'bad');
     this.setFloatingNotice(state, `入狱坐牢 ${turns} 回合！`, 'bad');
   }
 
@@ -1675,6 +1757,7 @@ export class GameEngine {
         'chance',
         `🎫 ${player.avatarEmoji} ${player.name} 使用了手中的【出狱券】，立即恢复自由，本回合可正常掷骰！`
       );
+      this.setBroadcast(player, '🎫 使用出狱券自由！', '凭手中【出狱券】立即释放，本回合可正常掷骰！', 'good');
       this.setFloatingNotice(state, '使用出狱券重获自由！', 'good');
       return state;
     }
@@ -1717,6 +1800,7 @@ export class GameEngine {
         'move',
         `⛓️ ${player.avatarEmoji} ${player.name} 刑满释放！下回合起恢复正常行动。`
       );
+      this.setBroadcast(player, '⛓️ 刑满释放', '已服完监狱刑期，下回合起恢复自由！', 'good');
       this.setFloatingNotice(state, '刑满释放！下回合可行动', 'good');
     } else {
       this.addLog(
@@ -1724,6 +1808,7 @@ export class GameEngine {
         'move',
         `⛓️ ${player.avatarEmoji} ${player.name} 本回合在监狱反思，还需停赛 ${player.jailTurnsLeft} 回合。`
       );
+      this.setBroadcast(player, '⛓️ 狱中停赛 1 回合', `当前在监狱反思休息，还剩 ${player.jailTurnsLeft} 回合`, 'neutral');
       this.setFloatingNotice(state, `坐牢休息（余 ${player.jailTurnsLeft} 轮）`, 'neutral');
     }
     return this.endTurn(state);

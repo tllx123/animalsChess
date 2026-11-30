@@ -371,6 +371,20 @@ export interface RecentCashChanges {
   items: CashChangeItem[];
 }
 
+export interface PublicBroadcast {
+  seq: number;
+  linkedActionSeq?: number;
+  actorId: string;
+  actorName: string;
+  actorEmoji: string;
+  actorColor: string;
+  title: string;
+  detail: string;
+  tone: 'battle' | 'good' | 'bad' | 'chance' | 'neutral';
+  animalId?: string;
+  battleSummary?: LastStepResult['battleSummary'];
+}
+
 export interface GameState {
   roomId: string;
   round: number;
@@ -382,6 +396,7 @@ export interface GameState {
   pendingAction: PendingAction | null;
   lastStep: LastStepResult | null;
   recentCashChanges?: RecentCashChanges | null;
+  publicBroadcast?: PublicBroadcast | null;
   logs: GameLogEntry[];
   rankings: RankingEntry[] | null;
   winnerId: string | null;
