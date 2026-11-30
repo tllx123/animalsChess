@@ -1028,11 +1028,30 @@ export function BoardCanvas({
                       <div key={p.id} className="relative flex flex-col items-center">
                         <div
                           style={{ borderColor: p.color }}
-                          className={`relative flex h-9 w-9 items-center justify-center rounded-full border-[3px] bg-white text-lg shadow-lg ${
-                            isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''
-                          }`}
+                          className={`relative flex h-9 w-9 items-center justify-center border-[3px] text-lg shadow-lg ${
+                            p.isAI
+                              ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
+                              : 'rounded-full bg-white ring-2 ring-amber-300/60'
+                          } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''}`}
                         >
                           {p.avatarEmoji}
+                          {p.isAI && (
+                            <span
+                              title="AI 电脑玩家"
+                              className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
+                            >
+                              🤖
+                            </span>
+                          )}
+                          {!p.isAI && (
+                            <span
+                              title="真人玩家"
+                              className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow"
+                              style={{ backgroundColor: p.color }}
+                            >
+                              人
+                            </span>
+                          )}
                           {p.jailTurnsLeft > 0 && (
                             <span
                               title={`坐牢余 ${p.jailTurnsLeft} 回合`}
@@ -1044,7 +1063,7 @@ export function BoardCanvas({
                         </div>
                         {is3D && (
                           <div
-                            className="-mt-1 h-2 w-6 rounded-full opacity-75 blur-[1px]"
+                            className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
                             style={{ backgroundColor: p.color }}
                           />
                         )}

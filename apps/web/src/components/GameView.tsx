@@ -288,7 +288,7 @@ export function GameView({
         return copy;
       });
       if (animQueueRef.current.length > 0) {
-        timers.push(setTimeout(() => playNextInQueue(), 900));
+        timers.push(setTimeout(() => playNextInQueue(), 450));
       } else {
         playNextInQueue();
       }
@@ -302,7 +302,7 @@ export function GameView({
         setActiveStepNodeId(startNode);
       }
       setStepProgress({ current: 0, total: item.path.length - 1 });
-      const stepDelay = 700;
+      const stepDelay = 340;
       for (let i = 1; i < item.path.length; i++) {
         const nodeId = item.path[i];
         timers.push(
@@ -311,15 +311,15 @@ export function GameView({
             setActiveStepNodeId(nodeId);
             setStepProgress({ current: i, total: item.path.length - 1 });
             soundService.playDice();
-          }, 150 + (i - 1) * stepDelay)
+          }, 120 + (i - 1) * stepDelay)
         );
       }
-      const endAt = 150 + (item.path.length - 1) * stepDelay + 1200;
+      const endAt = 120 + (item.path.length - 1) * stepDelay + 650;
       timers.push(setTimeout(finishCurrentItem, endAt));
       return;
     }
 
-    // 掷骰流程：锁定起始视觉位置 -> 从容滚骰(1000ms) -> 清晰定格(1050ms) -> 隐藏骰子 -> 慢速走步(780ms/格)
+    // 掷骰流程：滚骰(680ms) -> 清晰定格(620ms) -> 隐藏骰子 -> 明快走步(360ms/格) -> 落脚停稳(750ms)
     const initNode = item.kind === 'start' ? 'n_start' : item.path[0];
     if (initNode) {
       setVisualPositions((prev) => ({ ...prev, [item.actorId]: initNode }));
@@ -339,7 +339,7 @@ export function GameView({
     });
     soundService.playDice();
 
-    // 1000ms：骰子定格亮出最终点数，让玩家充分看清点数
+    // 680ms：骰子定格亮出最终点数
     timers.push(
       setTimeout(() => {
         setDiceAnim((prev) => (prev && prev.id === item.seq ? { ...prev, stage: 'result' } : prev));
@@ -348,18 +348,18 @@ export function GameView({
           setVisualPositions((prev) => ({ ...prev, [item.actorId]: cid }));
           setActiveStepNodeId(cid);
         }
-      }, 1000)
+      }, 680)
     );
 
     if (item.path.length > 1) {
-      // 2050ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
-      const moveStart = 2100;
-      const stepDelay = 780;
+      // 1300ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
+      const moveStart = 1340;
+      const stepDelay = 360;
       timers.push(
         setTimeout(() => {
           setDiceAnim(null);
           setStepProgress({ current: 0, total: item.path.length - 1 });
-        }, 2050)
+        }, 1300)
       );
 
       for (let i = 1; i < item.path.length; i++) {
@@ -374,10 +374,10 @@ export function GameView({
         );
       }
 
-      const endAt = moveStart + (item.path.length - 1) * stepDelay + 1300;
+      const endAt = moveStart + (item.path.length - 1) * stepDelay + 750;
       timers.push(setTimeout(finishCurrentItem, endAt));
     } else {
-      timers.push(setTimeout(finishCurrentItem, 2500));
+      timers.push(setTimeout(finishCurrentItem, 1900));
     }
   };
 
@@ -867,17 +867,30 @@ export function GameView({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2.5">
                           <div
-                            className="flex h-9 w-9 items-center justify-center rounded-full border-2 bg-white text-lg"
+                            className={`flex h-9 w-9 items-center justify-center border-2 text-lg ${
+                              p.isAI ? 'rounded-xl bg-slate-200' : 'rounded-full bg-white'
+                            }`}
                             style={{ borderColor: p.color }}
                           >
                             {p.avatarEmoji}
                           </div>
                           <div>
-                            <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
                               {p.name}
-                              {p.id === mySlotId && (
+                              {p.id === mySlotId ? (
                                 <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] text-white">
                                   我
+                                </span>
+                              ) : p.isAI ? (
+                                <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
+                                  🤖 AI
+                                </span>
+                              ) : (
+                                <span
+                                  className="rounded px-1.5 py-0.5 text-[10px] text-white"
+                                  style={{ backgroundColor: p.color }}
+                                >
+                                  真人
                                 </span>
                               )}
                               {START_CORNER_MAP[p.homeCornerId] && game.round >= 1 && (

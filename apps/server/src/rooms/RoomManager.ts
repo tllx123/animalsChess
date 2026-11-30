@@ -1,6 +1,7 @@
 import {
+  AI_COLORS,
+  HUMAN_COLORS,
   PLAYER_AVATARS,
-  PLAYER_COLORS,
   type GameActionPayload,
   type GameConfig,
   type LobbyPlayerSlot,
@@ -67,7 +68,7 @@ export class RoomManager {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
       name: playerName.trim() || '玩家1',
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
-      color: PLAYER_COLORS[0],
+      color: HUMAN_COLORS[0],
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -136,7 +137,7 @@ export class RoomManager {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
       name: cleanName,
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[usedIdx % PLAYER_AVATARS.length],
-      color: this.pickNextColor(room),
+      color: this.pickNextColor(room, false),
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -176,7 +177,7 @@ export class RoomManager {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
       name: customName?.trim() || defaultName,
       avatarEmoji: PLAYER_AVATARS[idx % PLAYER_AVATARS.length],
-      color: this.pickNextColor(room),
+      color: this.pickNextColor(room, kind === 'ai'),
       isAI: kind === 'ai',
       isLocalHuman: kind === 'local',
       socketId: kind === 'local' ? socketId : null,
@@ -388,17 +389,17 @@ export class RoomManager {
     let delayMs: number;
     if (isNewStep) {
       if (hasDiceAnim) {
-        // 前端：0~2100ms骰子演出 -> 每780ms走1格 -> 1300ms落脚停稳 -> 留出扣钱/战斗大特效观看时间
-        delayMs = (stepCount > 0 ? 2100 + stepCount * 780 + 2200 : 3200) + effectExtraMs;
+        // 前端：0~1300ms骰子演出 -> 每360ms快步走1格 -> 750ms落脚停稳 -> 留出扣钱/战斗大特效观看时间
+        delayMs = (stepCount > 0 ? 1340 + stepCount * 360 + 1350 : 2100) + effectExtraMs;
       } else if (stepCount > 0) {
-        delayMs = 150 + stepCount * 700 + 2000 + effectExtraMs;
+        delayMs = 120 + stepCount * 340 + 1200 + effectExtraMs;
       } else {
-        delayMs = 2000 + effectExtraMs;
+        delayMs = 1500 + effectExtraMs;
       }
     } else {
       delayMs =
-        (room.game.phase === 'CHANCE_DISPLAY' ? 2500 : 1900) +
-        (hasBattle ? 2600 : hasCashLoss ? 1400 : 0);
+        (room.game.phase === 'CHANCE_DISPLAY' ? 1900 : 1400) +
+        (hasBattle ? 2200 : hasCashLoss ? 1200 : 0);
     }
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
@@ -436,8 +437,10 @@ export class RoomManager {
     return { room, slotId: ref.slotId };
   }
 
-  private pickNextColor(room: RoomState): string {
+  private pickNextColor(room: RoomState, isAI: boolean): string {
+    const palette = isAI ? AI_COLORS : HUMAN_COLORS;
     const used = new Set(room.slots.map((s) => s.color));
-    return PLAYER_COLORS.find((c) => !used.has(c)) ?? PLAYER_COLORS[room.slots.length % PLAYER_COLORS.length];
+    const countSameRole = room.slots.filter((s) => s.isAI === isAI).length;
+    return palette.find((c) => !used.has(c)) ?? palette[countSameRole % palette.length];
   }
 }
