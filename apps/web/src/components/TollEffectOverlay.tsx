@@ -1,8 +1,9 @@
-import type { TollEvent } from '@animal-monopoly/shared';
+import type { CashChangeItem, TollEvent } from '@animal-monopoly/shared';
 import { AnimalAvatar } from './AnimalAvatar';
 
 interface TollEffectOverlayProps {
   event: TollEvent | null;
+  lossItems?: CashChangeItem[];
   mySlotId: string | null;
 }
 
@@ -15,27 +16,122 @@ const FALLING_COINS = [
   { left: '90%', delay: '0.4s', emoji: '🪙' },
 ];
 
-export function TollEffectOverlay({ event, mySlotId }: TollEffectOverlayProps) {
-  if (!event) return null;
+export function TollEffectOverlay({ event, lossItems = [], mySlotId }: TollEffectOverlayProps) {
+  if (!event && lossItems.length === 0) return null;
 
-  const isMePaying = event.payerId === mySlotId;
-  const isMeEarning = event.ownerId === mySlotId;
+  // 1. 专属场景：踩到他人动物赔付过路费（含双方大头像 + 被踩动物立绘）
+  if (event) {
+    const isMePaying = event.payerId === mySlotId;
+    const isMeEarning = event.ownerId === mySlotId;
+
+    return (
+      <div className="pointer-events-none fixed inset-x-0 top-16 z-50 flex justify-center px-3 sm:top-20">
+        <div
+          className={`animate-toll-shake relative w-full max-w-md overflow-hidden rounded-3xl border-[3px] px-4 py-3.5 shadow-2xl backdrop-blur-md sm:px-5 sm:py-4 ${
+            isMeEarning
+              ? 'border-emerald-400 bg-gradient-to-br from-emerald-50/95 via-white/95 to-amber-50/95'
+              : 'border-rose-400 bg-gradient-to-br from-rose-50/95 via-white/95 to-amber-50/95'
+          }`}
+        >
+          <div className="pointer-events-none absolute inset-0 overflow-hidden">
+            {FALLING_COINS.map((c, idx) => (
+              <span
+                key={idx}
+                className="animate-coin-fall absolute top-1 text-lg opacity-85 sm:text-xl"
+                style={{ left: c.left, animationDelay: c.delay }}
+              >
+                {c.emoji}
+              </span>
+            ))}
+          </div>
+
+          <div className="relative flex items-center justify-between gap-2">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black text-white shadow-xs ${
+                isMeEarning ? 'bg-emerald-600' : 'bg-rose-600'
+              }`}
+            >
+              {isMeEarning ? '🤑 收取过路费进账！' : isMePaying ? '😭 惨踩别人地盘 · 亏钱啦！' : '💸 过路费赔付现场'}
+            </span>
+            <span className="text-[11px] font-extrabold text-slate-600">
+              误入【{event.animalName}】领地
+            </span>
+          </div>
+
+          <div className="relative mt-3 flex items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 flex-col items-center text-center">
+              <div className="relative">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-md sm:h-12 sm:w-12"
+                  style={{ borderColor: event.payerColor }}
+                >
+                  {event.payerEmoji}
+                </div>
+                <span className="absolute -top-1.5 -right-2 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white shadow">
+                  付
+                </span>
+              </div>
+              <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
+                {event.payerName}
+              </div>
+              <div className="mt-0.5 rounded-lg bg-rose-100 px-2 py-0.5 text-sm font-black text-rose-600">
+                -{event.amount} 💸
+              </div>
+            </div>
+
+            <div className="flex shrink-0 flex-col items-center px-1">
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-amber-300 bg-white shadow-md sm:h-14 sm:w-14">
+                <AnimalAvatar
+                  animalId={event.animalId}
+                  className="h-10 w-10 sm:h-11 sm:w-11"
+                  emojiClassName="text-2xl"
+                />
+              </div>
+              <div className="mt-1 text-[11px] font-black text-amber-900">
+                【{event.animalName}】
+              </div>
+              <div className="mt-0.5 flex items-center gap-1 text-xs font-black text-rose-500">
+                <span className="animate-coin-fly inline-block">💸 ──▶</span>
+              </div>
+            </div>
+
+            <div className="flex min-w-0 flex-1 flex-col items-center text-center">
+              <div className="relative">
+                <div
+                  className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-md sm:h-12 sm:w-12"
+                  style={{ borderColor: event.ownerColor }}
+                >
+                  {event.ownerEmoji}
+                </div>
+                <span className="absolute -top-1.5 -right-2 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-black text-white shadow">
+                  收
+                </span>
+              </div>
+              <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
+                {event.ownerName}
+              </div>
+              <div className="mt-0.5 rounded-lg bg-emerald-100 px-2 py-0.5 text-sm font-black text-emerald-700">
+                +{event.amount} 🪙
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  // 2. 通用场景：任意其他扣钱（踩-300陷阱、买动物、买出狱券、奇遇卡罚金、发红包、还债等）
+  const primaryLoss = lossItems[0];
+  const isMe = primaryLoss.playerId === mySlotId;
 
   return (
-    <div className="pointer-events-none fixed inset-x-0 top-16 z-40 flex justify-center px-3 sm:top-20">
-      <div
-        className={`animate-toll-shake relative w-full max-w-md overflow-hidden rounded-3xl border-[3px] px-4 py-3.5 shadow-2xl backdrop-blur-md sm:px-5 sm:py-4 ${
-          isMeEarning
-            ? 'border-emerald-400 bg-gradient-to-br from-emerald-50/95 via-white/95 to-amber-50/95'
-            : 'border-rose-400 bg-gradient-to-br from-rose-50/95 via-white/95 to-amber-50/95'
-        }`}
-      >
-        {/* 飘落金币/钞票亏钱特效粒子 */}
+    <div className="pointer-events-none fixed inset-x-0 top-16 z-50 flex justify-center px-3 sm:top-20">
+      <div className="animate-toll-shake relative w-full max-w-md overflow-hidden rounded-3xl border-[3px] border-rose-400 bg-gradient-to-br from-rose-50/95 via-white/95 to-amber-50/95 px-4 py-3.5 shadow-2xl backdrop-blur-md sm:px-5 sm:py-4">
         <div className="pointer-events-none absolute inset-0 overflow-hidden">
           {FALLING_COINS.map((c, idx) => (
             <span
               key={idx}
-              className="animate-coin-fall absolute top-1 text-lg opacity-80 sm:text-xl"
+              className="animate-coin-fall absolute top-1 text-lg opacity-85 sm:text-xl"
               style={{ left: c.left, animationDelay: c.delay }}
             >
               {c.emoji}
@@ -43,80 +139,47 @@ export function TollEffectOverlay({ event, mySlotId }: TollEffectOverlayProps) {
           ))}
         </div>
 
-        {/* 顶部标题条 */}
         <div className="relative flex items-center justify-between gap-2">
-          <span
-            className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black text-white shadow-xs ${
-              isMeEarning ? 'bg-emerald-600' : 'bg-rose-600'
-            }`}
-          >
-            {isMeEarning ? '🤑 收取过路费进账！' : isMePaying ? '😭 惨踩别人地盘 · 亏钱啦！' : '💸 过路费赔付现场'}
+          <span className="inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-xs">
+            {isMe ? '😭 荷包大出血 · 扣钱提示！' : '💸 金币扣款提示'}
           </span>
-          <span className="text-[11px] font-extrabold text-slate-600">
-            误入【{event.animalName}】领地
+          <span className="text-[11px] font-extrabold text-rose-700">
+            共 {lossItems.length} 笔支出
           </span>
         </div>
 
-        {/* 谁 -> 踩了谁的动物 -> 给多少钱 */}
-        <div className="relative mt-3 flex items-center justify-between gap-2">
-          {/* 付款方（亏钱） */}
-          <div className="flex min-w-0 flex-1 flex-col items-center text-center">
-            <div className="relative">
-              <div
-                className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-md sm:h-12 sm:w-12"
-                style={{ borderColor: event.payerColor }}
-              >
-                {event.payerEmoji}
+        <div className="relative mt-2.5 space-y-2">
+          {lossItems.map((item) => (
+            <div
+              key={item.id}
+              className="flex items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white/90 px-3 py-2 shadow-2xs"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <div
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-lg shadow-xs"
+                  style={{ borderColor: item.playerColor }}
+                >
+                  {item.playerEmoji}
+                </div>
+                <div className="min-w-0">
+                  <div className="truncate text-xs font-black text-slate-900">
+                    {item.playerName}
+                  </div>
+                  <div className="truncate text-[11px] font-bold text-rose-700">
+                    原因：{item.reason}
+                  </div>
+                </div>
               </div>
-              <span className="absolute -top-1.5 -right-2 rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white shadow">
-                付
-              </span>
-            </div>
-            <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
-              {event.payerName}
-            </div>
-            <div className="mt-0.5 rounded-lg bg-rose-100 px-2 py-0.5 text-sm font-black text-rose-600">
-              -{event.amount} 💸
-            </div>
-          </div>
-
-          {/* 中央：踩中的动物格子 + 飞驰的钱币箭头 */}
-          <div className="flex shrink-0 flex-col items-center px-1">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl border-2 border-amber-300 bg-white shadow-md sm:h-14 sm:w-14">
-              <AnimalAvatar
-                animalId={event.animalId}
-                className="h-10 w-10 sm:h-11 sm:w-11"
-                emojiClassName="text-2xl"
-              />
-            </div>
-            <div className="mt-1 text-[11px] font-black text-amber-900">
-              【{event.animalName}】
-            </div>
-            <div className="mt-0.5 flex items-center gap-1 text-xs font-black text-rose-500">
-              <span className="animate-coin-fly inline-block">💸 ──▶</span>
-            </div>
-          </div>
-
-          {/* 收款方（房主） */}
-          <div className="flex min-w-0 flex-1 flex-col items-center text-center">
-            <div className="relative">
-              <div
-                className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-md sm:h-12 sm:w-12"
-                style={{ borderColor: event.ownerColor }}
-              >
-                {event.ownerEmoji}
+              <div className="shrink-0 text-right">
+                <div className="rounded-lg bg-rose-100 px-2 py-0.5 text-sm font-black text-rose-600">
+                  {item.delta} 💸
+                </div>
+                <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                  余额 {item.balanceAfter}
+                </div>
               </div>
-              <span className="absolute -top-1.5 -right-2 rounded-full bg-emerald-600 px-1.5 py-0.5 text-[10px] font-black text-white shadow">
-                收
-              </span>
             </div>
-            <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
-              {event.ownerName}
-            </div>
-            <div className="mt-0.5 rounded-lg bg-emerald-100 px-2 py-0.5 text-sm font-black text-emerald-700">
-              +{event.amount} 🪙
-            </div>
-          </div>
+          ))}
         </div>
       </div>
     </div>

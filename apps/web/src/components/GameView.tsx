@@ -70,6 +70,7 @@ export function GameView({
   const [visualCashMap, setVisualCashMap] = useState<Record<string, number>>({});
   const [cashBannerItems, setCashBannerItems] = useState<CashChangeItem[]>([]);
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
+  const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -82,6 +83,7 @@ export function GameView({
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lossOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPlayingRef = useRef<boolean>(false);
   const currentPlayingRef = useRef<{
@@ -114,6 +116,8 @@ export function GameView({
 
   const showTollEffect = (event: TollEvent) => {
     if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+    if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+    setLossOverlayItems([]);
     setActiveTollEvent(event);
     if (event.ownerId === mySlotId) {
       soundService.playCoin();
@@ -122,25 +126,36 @@ export function GameView({
     }
     tollTimerRef.current = setTimeout(() => {
       setActiveTollEvent(null);
-    }, 3200);
+    }, 4800);
   };
 
-  const showCashFeedback = (items: CashChangeItem[], skipBanner = false) => {
+  const showCashFeedback = (items: CashChangeItem[], hasToll = false) => {
     if (!items || items.length === 0) return;
     if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
 
-    if (!skipBanner) {
-      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-      const hasLoss = items.some((i) => i.delta < 0);
-      if (hasLoss) {
-        soundService.playLoseCoins();
-      } else {
-        soundService.playCoin();
-      }
-      setCashBannerItems(items);
-      bannerTimerRef.current = setTimeout(() => {
+    const lossList = items.filter((i) => i.delta < 0);
+    if (!hasToll) {
+      if (lossList.length > 0) {
+        // 所有的非过路费扣钱（陷阱/买动物/罚金/买出狱券/发红包等）也弹出大张亏钱特效卡
+        if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+        if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        setActiveTollEvent(null);
         setCashBannerItems([]);
-      }, 3400);
+        setLossOverlayItems(lossList);
+        soundService.playLoseCoins();
+        lossOverlayTimerRef.current = setTimeout(() => {
+          setLossOverlayItems([]);
+        }, 4800);
+      } else {
+        // 纯进账：展示金色明细条 4.5 秒
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        soundService.playCoin();
+        setCashBannerItems(items);
+        bannerTimerRef.current = setTimeout(() => {
+          setCashBannerItems([]);
+        }, 4500);
+      }
     }
 
     const summary: Record<string, { delta: number; reason: string }> = {};
@@ -155,7 +170,7 @@ export function GameView({
     setPlayerCashBadges(summary);
     badgeTimerRef.current = setTimeout(() => {
       setPlayerCashBadges({});
-    }, 3800);
+    }, 5500);
   };
 
   // 组件卸载时统一清理定时器与队列
@@ -164,6 +179,7 @@ export function GameView({
       clearAnimTimers();
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
       if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+      if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       animQueueRef.current = [];
       deferredCashRef.current = [];
@@ -241,7 +257,7 @@ export function GameView({
         return copy;
       });
       if (animQueueRef.current.length > 0) {
-        timers.push(setTimeout(() => playNextInQueue(), 650));
+        timers.push(setTimeout(() => playNextInQueue(), 900));
       } else {
         playNextInQueue();
       }
@@ -255,7 +271,7 @@ export function GameView({
         setActiveStepNodeId(startNode);
       }
       setStepProgress({ current: 0, total: item.path.length - 1 });
-      const stepDelay = 580;
+      const stepDelay = 700;
       for (let i = 1; i < item.path.length; i++) {
         const nodeId = item.path[i];
         timers.push(
@@ -267,12 +283,12 @@ export function GameView({
           }, 150 + (i - 1) * stepDelay)
         );
       }
-      const endAt = 150 + (item.path.length - 1) * stepDelay + 850;
+      const endAt = 150 + (item.path.length - 1) * stepDelay + 1200;
       timers.push(setTimeout(finishCurrentItem, endAt));
       return;
     }
 
-    // 掷骰流程：锁定起始视觉位置 -> 慢速滚骰(850ms) -> 清晰定格(800ms) -> 隐藏骰子 -> 从容走步(620ms/格)
+    // 掷骰流程：锁定起始视觉位置 -> 从容滚骰(1000ms) -> 清晰定格(1050ms) -> 隐藏骰子 -> 慢速走步(780ms/格)
     const initNode = item.kind === 'start' ? 'n_start' : item.path[0];
     if (initNode) {
       setVisualPositions((prev) => ({ ...prev, [item.actorId]: initNode }));
@@ -292,7 +308,7 @@ export function GameView({
     });
     soundService.playDice();
 
-    // 850ms：骰子定格亮出最终点数，让玩家有充分时间看清点数
+    // 1000ms：骰子定格亮出最终点数，让玩家充分看清点数
     timers.push(
       setTimeout(() => {
         setDiceAnim((prev) => (prev && prev.id === item.seq ? { ...prev, stage: 'result' } : prev));
@@ -301,18 +317,18 @@ export function GameView({
           setVisualPositions((prev) => ({ ...prev, [item.actorId]: cid }));
           setActiveStepNodeId(cid);
         }
-      }, 850)
+      }, 1000)
     );
 
     if (item.path.length > 1) {
-      // 1650ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
-      const moveStart = 1700;
-      const stepDelay = 620;
+      // 2050ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
+      const moveStart = 2100;
+      const stepDelay = 780;
       timers.push(
         setTimeout(() => {
           setDiceAnim(null);
           setStepProgress({ current: 0, total: item.path.length - 1 });
-        }, 1650)
+        }, 2050)
       );
 
       for (let i = 1; i < item.path.length; i++) {
@@ -327,10 +343,10 @@ export function GameView({
         );
       }
 
-      const endAt = moveStart + (item.path.length - 1) * stepDelay + 950;
+      const endAt = moveStart + (item.path.length - 1) * stepDelay + 1300;
       timers.push(setTimeout(finishCurrentItem, endAt));
     } else {
-      timers.push(setTimeout(finishCurrentItem, 2100));
+      timers.push(setTimeout(finishCurrentItem, 2500));
     }
   };
 
@@ -532,59 +548,50 @@ export function GameView({
               visualPositions={visualPositions}
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={animActorId}
-              suppressNotice={isAnimating || cashBannerItems.length > 0 || Boolean(activeTollEvent)}
+              suppressNotice={
+                isAnimating ||
+                cashBannerItems.length > 0 ||
+                Boolean(activeTollEvent) ||
+                lossOverlayItems.length > 0
+              }
               onSelectTile={(id) => setInspectTileId(id)}
             />
             <DiceOverlay anim={diceAnim} />
-            <TollEffectOverlay event={activeTollEvent} mySlotId={mySlotId} />
+            <TollEffectOverlay
+              event={activeTollEvent}
+              lossItems={lossOverlayItems}
+              mySlotId={mySlotId}
+            />
 
-            {/* 棋子落脚后展示清晰金币流水明细，写明谁因何事增减多少钱（带亏钱震动特效） */}
-            {cashBannerItems.length > 0 && !diceAnim && !activeTollEvent && (() => {
-              const hasLoss = cashBannerItems.some((c) => c.delta < 0);
-              return (
-                <div className="pointer-events-none absolute inset-x-2 top-11 z-30 flex justify-center sm:top-14">
-                  <div
-                    className={`w-full max-w-md rounded-2xl border-2 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md ${
-                      hasLoss
-                        ? 'animate-toll-shake border-rose-400 bg-gradient-to-br from-rose-50/95 via-white/95 to-amber-50/95'
-                        : 'border-amber-300'
-                    }`}
-                  >
-                    <div
-                      className={`mb-1 flex items-center gap-1.5 text-[11px] font-black ${
-                        hasLoss ? 'text-rose-700' : 'text-amber-800'
-                      }`}
-                    >
-                      <Coins className={`h-3.5 w-3.5 ${hasLoss ? 'text-rose-600' : 'text-amber-600'}`} />
-                      {hasLoss ? '💸 资金支出 / 变动明细' : '💰 金币进账明细'}
-                    </div>
-                    <div className="space-y-1">
-                      {cashBannerItems.map((item) => (
-                        <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
-                          <div className="flex min-w-0 items-center gap-1.5 font-bold text-slate-800">
-                            <span className="shrink-0">{item.playerEmoji}</span>
-                            <span className="shrink-0">{item.playerName}</span>
-                            <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1.5">
-                            <span
-                              className={`font-black ${
-                                item.delta >= 0 ? 'text-emerald-600' : 'text-rose-600'
-                              }`}
-                            >
-                              {item.delta >= 0 ? `+${item.delta}` : item.delta}
-                            </span>
-                            <span className="text-[10px] font-semibold text-slate-400">
-                              (余{item.balanceAfter})
-                            </span>
-                          </div>
+            {/* 棋子落脚后展示清晰金币进账明细 */}
+            {cashBannerItems.length > 0 && !diceAnim && !activeTollEvent && lossOverlayItems.length === 0 && (
+              <div className="pointer-events-none absolute inset-x-2 top-11 z-30 flex justify-center sm:top-14">
+                <div className="w-full max-w-md rounded-2xl border-2 border-amber-300 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-black text-amber-800">
+                    <Coins className="h-3.5 w-3.5 text-amber-600" /> 💰 金币进账明细
+                  </div>
+                  <div className="space-y-1">
+                    {cashBannerItems.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-1.5 font-bold text-slate-800">
+                          <span className="shrink-0">{item.playerEmoji}</span>
+                          <span className="shrink-0">{item.playerName}</span>
+                          <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
                         </div>
-                      ))}
-                    </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="font-black text-emerald-600">
+                            +{item.delta}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            (余{item.balanceAfter})
+                          </span>
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              );
-            })()}
+              </div>
+            )}
 
             {/* 点击格子查看详情悬浮窗 */}
             {inspectTileInfo && (
