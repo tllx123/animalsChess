@@ -80,8 +80,8 @@ export function DiceOverlay({ anim }: { anim: DiceAnimPayload | null }) {
         : '前进掷骰';
 
   return (
-    <div className="pointer-events-none absolute inset-x-0 top-14 z-30 flex justify-center px-4 sm:top-16">
-      <div className="flex flex-col items-center gap-2.5 rounded-3xl border-2 border-amber-300 bg-white/95 px-6 py-4 shadow-2xl backdrop-blur-md transition-all">
+    <div className="pointer-events-none absolute inset-x-0 top-11 z-30 flex justify-center px-3 sm:top-16 sm:px-4">
+      <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-300 bg-white/95 px-5 py-3.5 shadow-2xl backdrop-blur-md transition-all sm:gap-2.5 sm:px-6 sm:py-4">
         <div className="flex items-center gap-2 text-xs font-extrabold text-amber-800">
           <span
             className="flex h-6 w-6 items-center justify-center rounded-full border-2 bg-white text-sm"

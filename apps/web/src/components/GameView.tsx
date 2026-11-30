@@ -65,6 +65,7 @@ export function GameView({
   const [diceAnim, setDiceAnim] = useState<DiceAnimPayload | null>(null);
   const [visualPositions, setVisualPositions] = useState<Record<string, string>>({});
   const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
+  const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const lastSeqRef = useRef<number>(0);
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
@@ -110,13 +111,15 @@ export function GameView({
       setIsAnimating(true);
       setVisualPositions({ [actor.id]: path[0] });
       setActiveStepNodeId(path[0]);
-      const stepDelay = 320;
+      setStepProgress({ current: 0, total: path.length - 1 });
+      const stepDelay = 360;
       for (let i = 1; i < path.length; i++) {
         const nodeId = path[i];
         timers.push(
           setTimeout(() => {
             setVisualPositions({ [actor.id]: nodeId });
             setActiveStepNodeId(nodeId);
+            setStepProgress({ current: i, total: path.length - 1 });
             soundService.playDice();
           }, 120 + (i - 1) * stepDelay)
         );
@@ -126,6 +129,7 @@ export function GameView({
         setTimeout(() => {
           setVisualPositions({});
           setActiveStepNodeId(null);
+          setStepProgress(null);
           setIsAnimating(false);
         }, endAt)
       );
@@ -146,6 +150,7 @@ export function GameView({
         : undefined;
 
     setIsAnimating(true);
+    setStepProgress(null);
 
     // 锁定起始视觉位置（先不瞬间跳到终点，等骰子定格后再一步步走）
     if (kind === 'start') {
@@ -167,7 +172,7 @@ export function GameView({
     });
     soundService.playDice();
 
-    // 680ms：骰子定格亮出最终点数
+    // 650ms：骰子定格亮出最终点数
     timers.push(
       setTimeout(() => {
         setDiceAnim((prev) => (prev && prev.id === seq ? { ...prev, stage: 'result' } : prev));
@@ -175,19 +180,27 @@ export function GameView({
           setVisualPositions({ [actor.id]: step.chosenCornerId });
           setActiveStepNodeId(step.chosenCornerId);
         }
-      }, 680)
+      }, 650)
     );
 
     if (path.length > 1) {
-      // 1120ms 起每 360ms 走 1 格，让玩家看清每一步轨迹
-      const moveStart = 1120;
-      const stepDelay = 360;
+      // 1160ms：开步走之前先收起骰子弹窗，避免小屏幕手机端遮挡棋盘与走步轨迹！
+      const moveStart = 1200;
+      const stepDelay = 380;
+      timers.push(
+        setTimeout(() => {
+          setDiceAnim(null);
+          setStepProgress({ current: 0, total: path.length - 1 });
+        }, 1160)
+      );
+
       for (let i = 1; i < path.length; i++) {
         const nodeId = path[i];
         timers.push(
           setTimeout(() => {
             setVisualPositions({ [actor.id]: nodeId });
             setActiveStepNodeId(nodeId);
+            setStepProgress({ current: i, total: path.length - 1 });
             soundService.playDice();
           }, moveStart + (i - 1) * stepDelay)
         );
@@ -199,6 +212,7 @@ export function GameView({
           setDiceAnim(null);
           setVisualPositions({});
           setActiveStepNodeId(null);
+          setStepProgress(null);
           setIsAnimating(false);
         }, endAt)
       );
@@ -208,6 +222,7 @@ export function GameView({
           setDiceAnim(null);
           setVisualPositions({});
           setActiveStepNodeId(null);
+          setStepProgress(null);
           setIsAnimating(false);
         }, 1450)
       );
@@ -400,7 +415,8 @@ export function GameView({
             <div className="shrink-0">
               {isAnimating ? (
                 <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
-                  <Dices className="h-4 w-4 animate-spin" /> 移动中...
+                  <Dices className="h-4 w-4 animate-spin" />{' '}
+                  {stepProgress ? `走步 ${stepProgress.current}/${stepProgress.total}` : '掷骰中...'}
                 </div>
               ) : game.phase === 'START_CORNER_ROLL' && canOperateCurrent && currentPlayer ? (
                 <button
