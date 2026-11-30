@@ -3,7 +3,7 @@ import { buildAnimals, type CompactAnimalTuple } from './helper.js';
 // 爬行与两栖类（7 种）：湾鳄领衔，按自然战力排布
 const REPTILE_ROWS: CompactAnimalTuple[] = [
   ['r_saltwater_croc', '湾鳄', 'Saltwater Crocodile', 'wetland', 'legendary', 1280, ['carnivore', 'swim', 'giant'], '🐊', '全鳄族唯一代表，死亡翻滚威力无人能挡。'],
-  ['r_komodo', '科莫多巨蜥', 'Komodo Dragon', 'savanna', 'epic', 920, ['zodiac', 'carnivore', 'venom', 'giant', 'endangered'], '🦎', '地球现存最大蜥蜴（亦作生肖龙代表），唾液含剧毒。'],
+  ['r_komodo', '科莫多巨蜥', 'Komodo Dragon', 'savanna', 'epic', 920, ['carnivore', 'venom', 'giant', 'endangered'], '🦎', '地球现存最大蜥蜴，唾液含剧毒。'],
   ['r_king_cobra', '眼镜王蛇', 'King Cobra', 'forest', 'epic', 760, ['zodiac', 'carnivore', 'venom', 'climb', 'swim'], '🐍', '全蛇族唯一代表，不仅能游泳还会攀爬树干。'],
   ['r_poison_frog', '黄金箭毒蛙', 'Golden Poison Frog', 'forest', 'rare', 420, ['carnivore', 'venom', 'climb', 'endangered'], '🐸', '全蛙族唯一代表，剧毒亮黄雨林小精灵。'],
   ['r_sea_turtle', '绿海龟', 'Green Sea Turtle', 'ocean', 'common', 400, ['herbivore', 'swim', 'endangered'], '🐢', '全龟族唯一代表，横跨大洋的海洋长寿使者。'],

@@ -250,7 +250,7 @@ function buildMapNodes(): MapNode[] {
     { type: 'animal', biome: 'savanna' },
     { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
     { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '草原集字驿站' },
+    { type: 'chance', biome: 'savanna', name: '草原幸运抽奖' },
     { type: 'chance', biome: 'savanna', name: '草原万兽抽卡' },
   ]);
   specs.push(...branchA1);

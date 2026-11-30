@@ -691,7 +691,7 @@ export function GameView({
                     {inspectTileInfo.node.type === 'fork'
                       ? '经过或从此格出发时，将投掷命运骰子决定接下来的支线方向。'
                       : inspectTileInfo.node.type === 'chance'
-                        ? '踩到此格抽取一张随机奇遇卡（奖励 / 惩罚 / 坐牢 / 出狱券 / 步数机关）。'
+                        ? '踩到此格抽取一张幸运抽奖卡（现金大奖 / 生肖斗兽棋赏金 / 惩罚 / 出狱券 / 步数机关 / 极稀有集字）。'
                         : inspectTileInfo.node.type === 'jail'
                           ? '生态监狱：路过此格平安探监；被抓入狱则需在此停赛 3 回合（可使用或 500 金币购买出狱券）。'
                           : inspectTileInfo.node.type === 'goto_jail'

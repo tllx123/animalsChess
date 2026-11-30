@@ -474,8 +474,8 @@ describe('GameEngine 核心规则引擎', () => {
     state.players[0].wordProgress['set_forest_king'] = ['森', '林', '之'];
     const cashBefore = state.players[0].cash;
 
-    const colIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_col_11');
-    const engine2 = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length]));
+    const colIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_col_12');
+    const engine2 = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
     state.players[0].position = 'seg_forest_2'; // 下一步是 seg_forest_3 (chance)
     engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
@@ -675,16 +675,17 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.phase).toBe('STAR_BLUE_CONFIRM');
   });
 
-  it('十二生肖标签与扩展地图：12 生肖全齐、机会格加密且全图连通无碰撞', () => {
+  it('生肖剔除巨蜥、集字转化抽奖卡池、且扩展地图全图连通无碰撞', () => {
     const zodiacAnimals = ANIMALS.filter((a) => a.tags.includes('zodiac'));
-    expect(zodiacAnimals).toHaveLength(12);
     const zodiacIds = new Set(zodiacAnimals.map((a) => a.id));
+    // 已按要求剔除科莫多巨蜥，现有其余 11 生肖齐备（待图像模型配额恢复补入中国神龙）
+    expect(zodiacIds.has('r_komodo')).toBe(false);
+    expect(zodiacAnimals.length).toBeGreaterThanOrEqual(11);
     for (const expectedId of [
       'm_mouse',
       'm_yak',
       'm_tiger',
       'm_rabbit',
-      'r_komodo',
       'r_king_cobra',
       'm_horse',
       'm_goat',
@@ -695,6 +696,11 @@ describe('GameEngine 核心规则引擎', () => {
     ]) {
       expect(zodiacIds.has(expectedId)).toBe(true);
     }
+
+    // 集字已大幅精简并转化为抽奖奖励卡：仅保留少数精选智能集字，绝大部分为直接抽奖玩法
+    const collectCards = CHANCE_CARDS.filter((c) => c.category === 'collect');
+    expect(collectCards.length).toBeLessThanOrEqual(4);
+    expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(80);
 
     // 扩展地图总格数与机会格密度验证
     expect(MAP_NODES.length).toBeGreaterThanOrEqual(130);

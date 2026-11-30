@@ -890,7 +890,7 @@ export function BoardCanvas({
 
               {node.type === 'chance' && (
                 <>
-                  <div className="text-[10px] font-bold text-violet-700">奇遇</div>
+                  <div className="text-[10px] font-bold text-violet-700">抽奖</div>
                   <div className="text-2xl leading-none">🎴</div>
                   <div className="w-full truncate text-center text-[10px] font-bold text-violet-900">
                     {node.name}
