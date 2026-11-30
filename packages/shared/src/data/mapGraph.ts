@@ -410,7 +410,7 @@ function buildMapNodes(): MapNode[] {
   ]);
   specs.push(...branchC1);
 
-  // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，必须刚好停在第 12 格 loop_exit 才能脱离出圈！）
+  // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，踩中出口或借助顺风/逆流机关刚好落到出口即可出圈）
   const branchC2 = buildLoopPoints('branch_c2', 1220, 2120, 410, 410, [
     { type: 'animal', biome: 'savanna' },
     { type: 'tax', biome: 'mountain', name: '尖刺陷阱(-300)', cashDelta: -300 },
@@ -419,16 +419,16 @@ function buildMapNodes(): MapNode[] {
     { type: 'slip', biome: 'savanna', name: '流沙倒滑(-2步)', stepDelta: -2 },
     { type: 'animal', biome: 'savanna' },
     { type: 'tax', biome: 'mountain', name: '噬金漩涡(-300)', cashDelta: -300 },
-    { type: 'boost', biome: 'savanna', name: '转盘顺风(+2步)', stepDelta: 2 },
+    { type: 'boost', biome: 'savanna', name: '出口顺风(+4步)', stepDelta: 4 },
     { type: 'animal', biome: 'forest' },
     { type: 'star', biome: 'mountain', starColor: 'red', name: '红星·转盘决斗' },
     { type: 'tax', biome: 'mountain', name: '黑岩陷阱(-200)', cashDelta: -200 },
     { type: 'loop_exit', biome: 'forest', name: '转盘出口(出圈)', loopExitTargetId: 'seg_return_1' },
-    { type: 'chance', biome: 'forest', name: '转盘盲盒' },
-    { type: 'animal', biome: 'wetland' },
     { type: 'tax', biome: 'savanna', name: '转盘暗雷(-300)', cashDelta: -300 },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'slip', biome: 'forest', name: '逆流退回(-3步)', stepDelta: -3 },
     { type: 'star', biome: 'mountain', starColor: 'green', name: '绿星·困兽觉醒' },
-    { type: 'slip', biome: 'wetland', name: '泥潭打滑(-3步)', stepDelta: -3 },
+    { type: 'slip', biome: 'wetland', name: '泥潭滑退(-2步)', stepDelta: -2 },
     { type: 'animal', biome: 'savanna' },
     { type: 'boost', biome: 'savanna', name: '转盘加速(+3步)', stepDelta: 3 },
     { type: 'chance', biome: 'savanna', name: '转盘抽奖' },

@@ -594,5 +594,23 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.players[0].position).toBe('seg_return_1');
     expect(state.lastStep?.pathTaken).toEqual([exitPrev, exitNode.id, 'seg_return_1']);
+
+    // 4) 踩中 branch_c2_8(+4步) 或 branch_c2_15(-3步) 机关也能精准落入出口脱离转盘
+    const engineHelper = new GameEngine(fixedRng([0.01, 0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'branch_c2_7';
+    engineHelper.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走1步踩 branch_c2_8(+4) -> 到 branch_c2_12 -> 出圈 seg_return_1
+    expect(state.players[0].position).toBe('seg_return_1');
+    expect(state.lastStep?.pathTaken).toContain('branch_c2_8');
+    expect(state.lastStep?.pathTaken).toContain(exitNode.id);
+
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'branch_c2_14';
+    engineHelper.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走1步踩 branch_c2_15(-3) -> 退到 branch_c2_12 -> 出圈 seg_return_1
+    expect(state.players[0].position).toBe('seg_return_1');
+    expect(state.lastStep?.pathTaken).toContain('branch_c2_15');
+    expect(state.lastStep?.pathTaken).toContain(exitNode.id);
   });
 });

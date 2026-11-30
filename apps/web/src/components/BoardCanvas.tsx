@@ -596,7 +596,7 @@ export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectT
           <div className="mt-4 w-full max-w-[390px] rounded-2xl border border-rose-300/80 bg-rose-50/90 px-4 py-2 text-xs leading-relaxed font-bold text-rose-800">
             🎡 <b>南境魔鬼转盘（顺时针 20 步）</b>
             <div className="text-[11px] font-semibold text-rose-700">
-              进入后必须恰好停在【🚪转盘出口】方可脱离，否则持续在圈内绕行（内含 -300 金币陷阱）
+              停在【🚪转盘出口】或踩中直达机关(+4/-3)即可脱离，否则继续绕圈受罚
             </div>
           </div>
         </div>
