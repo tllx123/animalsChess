@@ -59,6 +59,7 @@ interface BoardCanvasProps {
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
   focusPlayerId?: string | null;
+  suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
 }
 
@@ -67,6 +68,7 @@ export function BoardCanvas({
   visualPositions,
   activeStepNodeId,
   focusPlayerId,
+  suppressNotice = false,
   onSelectTile,
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
@@ -370,7 +372,7 @@ export function BoardCanvas({
       }}
     >
       {/* 顶部浮动操作提示 */}
-      {game.lastStep?.floatingNotice && (
+      {!suppressNotice && game.lastStep?.floatingNotice && (
         <div
           key={game.lastStep.floatingNotice.id}
           className={`animate-float-up pointer-events-none absolute top-16 left-1/2 z-30 rounded-full px-5 py-2 text-sm font-extrabold shadow-xl ${

@@ -139,14 +139,22 @@ describe('GameEngine 核心规则引擎', () => {
 
     engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
     expect(state.players[0].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.attack);
+    expect(state.recentCashChanges?.linkedActionSeq).toBeUndefined();
+    expect(state.recentCashChanges?.items[0].delta).toBe(-animal.attack);
+    expect(state.recentCashChanges?.items[0].reason).toContain('收服');
     expect(state.players[0].animals).toHaveLength(1);
     expect(state.players[0].ridingAnimalId).toBe(state.players[0].animals[0].instanceId);
     expect(state.board[tileId].ownerId).toBe('p1');
 
-    // 轮到 p2 投出 1 点踩同一格，需付防守价
+    // 轮到 p2 投出 1 点踩同一格，需付防守价（且绑定该次走步 actionSeq 的资金流水）
     engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
     expect(state.players[1].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.defense);
     expect(state.players[0].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.attack + animal.defense);
+    if (animal.defense > 0) {
+      expect(state.recentCashChanges?.linkedActionSeq).toBe(state.lastStep?.actionSeq);
+      expect(state.recentCashChanges?.items.some((i) => i.playerId === 'p2' && i.delta === -animal.defense)).toBe(true);
+      expect(state.recentCashChanges?.items.some((i) => i.playerId === 'p1' && i.delta === animal.defense)).toBe(true);
+    }
   });
 
   it('红星战斗：胜者夺取败者骑行动物；败者失去骑行后置空不自动切换；平局直接无事发生', () => {

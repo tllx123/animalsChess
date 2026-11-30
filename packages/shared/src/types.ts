@@ -338,6 +338,23 @@ export interface LastStepResult {
   };
 }
 
+export interface CashChangeItem {
+  id: string;
+  playerId: string;
+  playerName: string;
+  playerEmoji: string;
+  playerColor: string;
+  delta: number; // 正为进账，负为扣费
+  balanceAfter: number;
+  reason: string;
+}
+
+export interface RecentCashChanges {
+  seq: number;
+  linkedActionSeq?: number; // 若由投骰/位移步骤同时产生，关联对应的 actionSeq 以便前端走完再扣钱
+  items: CashChangeItem[];
+}
+
 export interface GameState {
   roomId: string;
   round: number;
@@ -348,6 +365,7 @@ export interface GameState {
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;
   lastStep: LastStepResult | null;
+  recentCashChanges?: RecentCashChanges | null;
   logs: GameLogEntry[];
   rankings: RankingEntry[] | null;
   winnerId: string | null;

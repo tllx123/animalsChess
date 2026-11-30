@@ -5,6 +5,7 @@ import {
   START_CORNER_MAP,
   WORD_SETS,
   getAnimalDef,
+  type CashChangeItem,
   type GameActionPayload,
   type GameState,
   type RoomState,
@@ -64,13 +65,23 @@ export function GameView({
   // 骰子翻滚动画 + 逐格慢速走棋动画状态（使用串行队列，保证前一位完全走完再播放下一位）
   const [diceAnim, setDiceAnim] = useState<DiceAnimPayload | null>(null);
   const [visualPositions, setVisualPositions] = useState<Record<string, string>>({});
+  const [visualCashMap, setVisualCashMap] = useState<Record<string, number>>({});
+  const [cashBannerItems, setCashBannerItems] = useState<CashChangeItem[]>([]);
+  const [playerCashBadges, setPlayerCashBadges] = useState<
+    Record<string, { delta: number; reason: string }>
+  >({});
   const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
   const [animActorId, setAnimActorId] = useState<string | null>(null);
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const lastSeqRef = useRef<number>(0);
+  const lastCashSeqRef = useRef<number>(0);
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+  const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPlayingRef = useRef<boolean>(false);
+  const currentPlayingRef = useRef<{ seq: number; cashItems?: CashChangeItem[] } | null>(null);
+  const deferredCashRef = useRef<CashChangeItem[]>([]);
   const animQueueRef = useRef<
     Array<{
       seq: number;
@@ -83,6 +94,7 @@ export function GameView({
       subtitle?: string;
       path: string[];
       chosenCornerId?: string;
+      cashItems?: CashChangeItem[];
     }>
   >([]);
 
@@ -91,11 +103,40 @@ export function GameView({
     animTimersRef.current = [];
   };
 
+  const showCashFeedback = (items: CashChangeItem[]) => {
+    if (!items || items.length === 0) return;
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
+
+    setCashBannerItems(items);
+    bannerTimerRef.current = setTimeout(() => {
+      setCashBannerItems([]);
+    }, 3200);
+
+    const summary: Record<string, { delta: number; reason: string }> = {};
+    for (const it of items) {
+      if (!summary[it.playerId]) {
+        summary[it.playerId] = { delta: it.delta, reason: it.reason };
+      } else {
+        summary[it.playerId].delta += it.delta;
+        summary[it.playerId].reason = `${summary[it.playerId].reason} / ${it.reason}`;
+      }
+    }
+    setPlayerCashBadges(summary);
+    badgeTimerRef.current = setTimeout(() => {
+      setPlayerCashBadges({});
+    }, 3600);
+  };
+
   // 组件卸载时统一清理定时器与队列
   useEffect(() => {
     return () => {
       clearAnimTimers();
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+      if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       animQueueRef.current = [];
+      deferredCashRef.current = [];
+      currentPlayingRef.current = null;
       isPlayingRef.current = false;
     };
   }, []);
@@ -105,24 +146,54 @@ export function GameView({
     const item = animQueueRef.current.shift();
     if (!item) {
       isPlayingRef.current = false;
+      currentPlayingRef.current = null;
       setDiceAnim(null);
       setVisualPositions({});
+      setVisualCashMap({});
       setActiveStepNodeId(null);
       setAnimActorId(null);
       setStepProgress(null);
       setIsAnimating(false);
+      if (deferredCashRef.current.length > 0) {
+        const pendingItems = deferredCashRef.current;
+        deferredCashRef.current = [];
+        showCashFeedback(pendingItems);
+      }
       return;
     }
 
     isPlayingRef.current = true;
+    currentPlayingRef.current = item;
     setIsAnimating(true);
     setAnimActorId(item.actorId);
     const timers = animTimersRef.current;
 
     const finishCurrentItem = () => {
+      const finishedCash = item.cashItems ?? currentPlayingRef.current?.cashItems;
+      currentPlayingRef.current = null;
       setDiceAnim(null);
       setActiveStepNodeId(null);
       setStepProgress(null);
+
+      // 棋子走完落地，释放本步相关玩家的资金锁定并展示清晰明细
+      if (finishedCash && finishedCash.length > 0) {
+        setVisualCashMap((prev) => {
+          const copy = { ...prev };
+          for (const c of finishedCash) {
+            const stillQueued = animQueueRef.current.some((q) =>
+              q.cashItems?.some((qi) => qi.playerId === c.playerId)
+            );
+            if (stillQueued) {
+              copy[c.playerId] = c.balanceAfter;
+            } else {
+              delete copy[c.playerId];
+            }
+          }
+          return copy;
+        });
+        showCashFeedback(finishedCash);
+      }
+
       const nextSameActor = animQueueRef.current.find((q) => q.actorId === item.actorId);
       setVisualPositions((prev) => {
         if (nextSameActor) {
@@ -134,7 +205,7 @@ export function GameView({
         return copy;
       });
       if (animQueueRef.current.length > 0) {
-        timers.push(setTimeout(() => playNextInQueue(), 220));
+        timers.push(setTimeout(() => playNextInQueue(), 260));
       } else {
         playNextInQueue();
       }
@@ -233,57 +304,95 @@ export function GameView({
     }
   }, [rightTab, inspectPlayerId]);
 
-  // 监听后端每次新的骰子/移动动作，入队串行播放，绝不打断正在移动的棋子
+  // 监听后端每次新的骰子/移动动作与资金变动，确保“走完棋子再扣/加钱 + 清晰显示原因”
   const currentActionSeq = game.lastStep?.actionSeq ?? 0;
+  const currentCashSeq = game.recentCashChanges?.seq ?? 0;
   useEffect(() => {
+    let newlyEnqueued: (typeof animQueueRef.current)[number] | null = null;
+
     const step = game.lastStep;
-    if (!step || !currentActionSeq || currentActionSeq === lastSeqRef.current) return;
+    if (step && currentActionSeq && currentActionSeq !== lastSeqRef.current) {
+      const finalVal = step.diceValue ?? step.forkDiceValue ?? step.startCornerDiceValue;
+      const path = step.pathTaken ?? [];
+      const actor = game.players.find((p) => p.id === step.dicePlayerId);
+      lastSeqRef.current = currentActionSeq;
 
-    const finalVal = step.diceValue ?? step.forkDiceValue ?? step.startCornerDiceValue;
-    const path = step.pathTaken ?? [];
-    const actor = game.players.find((p) => p.id === step.dicePlayerId);
-    lastSeqRef.current = currentActionSeq;
-    if (!actor || (!finalVal && path.length <= 1)) {
-      return;
+      if (actor && (finalVal || path.length > 1)) {
+        const kind: DiceAnimPayload['kind'] = step.startCornerDiceValue
+          ? 'start'
+          : step.forkDiceValue
+            ? 'fork'
+            : 'move';
+
+        const subtitle =
+          kind === 'start'
+            ? step.chosenCornerId
+              ? `降落【${START_CORNER_MAP[step.chosenCornerId]?.name ?? ''}】出发！`
+              : '幸运高点！请自由挑选一个出发角'
+            : undefined;
+
+        const startNode = kind === 'start' ? 'n_start' : path[0];
+        if (isPlayingRef.current && startNode) {
+          setVisualPositions((prev) => ({ ...prev, [actor.id]: prev[actor.id] ?? startNode }));
+        }
+
+        newlyEnqueued = {
+          seq: currentActionSeq,
+          actorId: actor.id,
+          actorName: actor.name,
+          actorEmoji: actor.avatarEmoji,
+          actorColor: actor.color,
+          finalVal,
+          kind,
+          subtitle,
+          path,
+          chosenCornerId: step.chosenCornerId,
+        };
+        animQueueRef.current.push(newlyEnqueued);
+      }
     }
 
-    const kind: DiceAnimPayload['kind'] = step.startCornerDiceValue
-      ? 'start'
-      : step.forkDiceValue
-        ? 'fork'
-        : 'move';
+    const cashChanges = game.recentCashChanges;
+    if (cashChanges && currentCashSeq && currentCashSeq !== lastCashSeqRef.current) {
+      lastCashSeqRef.current = currentCashSeq;
+      const items = cashChanges.items;
+      if (items.length > 0) {
+        const linkedSeq = cashChanges.linkedActionSeq;
+        const targetAnim =
+          (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
+          (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
+          (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
 
-    const subtitle =
-      kind === 'start'
-        ? step.chosenCornerId
-          ? `降落【${START_CORNER_MAP[step.chosenCornerId]?.name ?? ''}】出发！`
-          : '幸运高点！请自由挑选一个出发角'
-        : undefined;
-
-    const startNode = kind === 'start' ? 'n_start' : path[0];
-    if (isPlayingRef.current && startNode) {
-      // 如果前面玩家还没播完，先把新入队玩家稳在起点，避免提前瞬移到终点
-      setVisualPositions((prev) => ({ ...prev, [actor.id]: prev[actor.id] ?? startNode }));
+        if (targetAnim) {
+          // 绑定到走步动画上：走步过程中暂锁旧余额，落脚停稳后再同步余额与弹出明细
+          targetAnim.cashItems = items;
+          const netByPlayer: Record<string, number> = {};
+          for (const it of items) {
+            netByPlayer[it.playerId] = (netByPlayer[it.playerId] ?? 0) + it.delta;
+          }
+          setVisualCashMap((prev) => {
+            const next = { ...prev };
+            for (const [pid, net] of Object.entries(netByPlayer)) {
+              if (next[pid] === undefined) {
+                const p = game.players.find((x) => x.id === pid);
+                if (p) next[pid] = p.cash - net;
+              }
+            }
+            return next;
+          });
+        } else if (isPlayingRef.current || animQueueRef.current.length > 0) {
+          deferredCashRef.current.push(...items);
+        } else {
+          showCashFeedback(items);
+        }
+      }
     }
 
-    animQueueRef.current.push({
-      seq: currentActionSeq,
-      actorId: actor.id,
-      actorName: actor.name,
-      actorEmoji: actor.avatarEmoji,
-      actorColor: actor.color,
-      finalVal,
-      kind,
-      subtitle,
-      path,
-      chosenCornerId: step.chosenCornerId,
-    });
-
-    if (!isPlayingRef.current) {
+    if (newlyEnqueued && !isPlayingRef.current) {
       playNextInQueue();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentActionSeq]);
+  }, [currentActionSeq, currentCashSeq]);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
   const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
@@ -386,9 +495,44 @@ export function GameView({
               visualPositions={visualPositions}
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={animActorId}
+              suppressNotice={isAnimating || cashBannerItems.length > 0}
               onSelectTile={(id) => setInspectTileId(id)}
             />
             <DiceOverlay anim={diceAnim} />
+
+            {/* 棋子落脚后展示清晰金币流水明细，写明谁因何事增减多少钱 */}
+            {cashBannerItems.length > 0 && !diceAnim && (
+              <div className="pointer-events-none absolute inset-x-2 top-11 z-30 flex justify-center sm:top-14">
+                <div className="w-full max-w-md rounded-2xl border-2 border-amber-300 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md">
+                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-black text-amber-800">
+                    <Coins className="h-3.5 w-3.5 text-amber-600" /> 金币变动明细
+                  </div>
+                  <div className="space-y-1">
+                    {cashBannerItems.map((item) => (
+                      <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 items-center gap-1.5 font-bold text-slate-800">
+                          <span className="shrink-0">{item.playerEmoji}</span>
+                          <span className="shrink-0">{item.playerName}</span>
+                          <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span
+                            className={`font-black ${
+                              item.delta >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                            }`}
+                          >
+                            {item.delta >= 0 ? `+${item.delta}` : item.delta}
+                          </span>
+                          <span className="text-[10px] font-semibold text-slate-400">
+                            (余{item.balanceAfter})
+                          </span>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
 
             {/* 点击格子查看详情悬浮窗 */}
             {inspectTileInfo && (
@@ -634,10 +778,25 @@ export function GameView({
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
-                              <span className="inline-flex items-center gap-0.5 text-amber-700">
-                                <Coins className="h-3 w-3" /> {p.cash}
+                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
+                              <span className="inline-flex items-center gap-0.5 font-bold text-amber-700">
+                                <Coins className="h-3 w-3" /> {visualCashMap[p.id] ?? p.cash}
                               </span>
+                              {playerCashBadges[p.id] && (
+                                <span
+                                  title={playerCashBadges[p.id].reason}
+                                  className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 text-[10px] font-black ${
+                                    playerCashBadges[p.id].delta >= 0
+                                      ? 'bg-emerald-100 text-emerald-700'
+                                      : 'bg-rose-100 text-rose-700'
+                                  }`}
+                                >
+                                  {playerCashBadges[p.id].delta >= 0
+                                    ? `+${playerCashBadges[p.id].delta}`
+                                    : playerCashBadges[p.id].delta}{' '}
+                                  {playerCashBadges[p.id].reason}
+                                </span>
+                              )}
                               <span>·</span>
                               <span className="font-bold text-emerald-700">
                                 🐾 {p.animals.length}/{game.config.winAnimalCount}

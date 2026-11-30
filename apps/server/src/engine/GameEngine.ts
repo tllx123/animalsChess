@@ -10,6 +10,7 @@ import {
   getAnimalDef,
   getMapNode,
   type BoardTileState,
+  type CashChangeItem,
   type ChanceCardDef,
   type GameActionPayload,
   type GameConfig,
@@ -48,6 +49,7 @@ function uid(prefix: string): string {
 export class GameEngine {
   private rng: () => number;
   private seqCounter = 1;
+  private turnCashItems: CashChangeItem[] = [];
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
@@ -56,6 +58,21 @@ export class GameEngine {
   private nextSeq(): number {
     this.seqCounter += 1;
     return this.seqCounter;
+  }
+
+  private changeCash(player: PlayerState, delta: number, reason: string): void {
+    if (delta === 0) return;
+    player.cash += delta;
+    this.turnCashItems.push({
+      id: uid('cash'),
+      playerId: player.id,
+      playerName: player.name,
+      playerEmoji: player.avatarEmoji,
+      playerColor: player.color,
+      delta,
+      balanceAfter: player.cash,
+      reason,
+    });
   }
 
   public createInitialGameState(
@@ -100,6 +117,7 @@ export class GameEngine {
         ? { type: 'START_CORNER_ROLL', playerId: players[0].id }
         : null,
       lastStep: null,
+      recentCashChanges: null,
       logs: [],
       rankings: null,
       winnerId: null,
@@ -160,9 +178,23 @@ export class GameEngine {
       throw new Error('当前不是你的回合');
     }
 
-    // 清除上一手瞬时战斗摘要，保留浮动提示按本次动作更新
+    // 清除上一手瞬时战斗摘要与本回合资金记录池
     state.lastStep = null;
+    this.turnCashItems = [];
 
+    const resultState = this.dispatchAction(state, currentPlayer, action);
+    if (this.turnCashItems.length > 0) {
+      resultState.recentCashChanges = {
+        seq: this.nextSeq(),
+        linkedActionSeq: resultState.lastStep?.actionSeq,
+        items: [...this.turnCashItems],
+      };
+    }
+    this.turnCashItems = [];
+    return resultState;
+  }
+
+  private dispatchAction(state: GameState, currentPlayer: PlayerState, action: GameActionPayload): GameState {
     switch (action.type) {
       case 'ROLL_START_CORNER':
         return this.handleRollStartCorner(state, currentPlayer);
@@ -421,14 +453,14 @@ export class GameEngine {
 
       if (nextNodeId === player.homeCornerId) {
         if (remaining > 0) {
-          player.cash += state.config.passStartBonus;
+          this.changeCash(player, state.config.passStartBonus, '经过自家起点补贴');
           this.addLog(
             state,
             'move',
             `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${state.config.passStartBonus} 金币！`
           );
         } else {
-          player.cash += state.config.landStartBonus;
+          this.changeCash(player, state.config.landStartBonus, '停靠自家起点大奖');
           this.addLog(
             state,
             'move',
@@ -554,14 +586,14 @@ export class GameEngine {
     if (node.type === 'tax') {
       const cashDelta = node.cashDelta ?? 0;
       if (cashDelta >= 0) {
-        player.cash += cashDelta;
+        this.changeCash(player, cashDelta, `拾获【${node.name}】`);
         this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
         this.setFloatingNotice(state, `${node.name} +${cashDelta}`, 'gold');
         return this.endTurn(state);
       }
       const owe = -cashDelta;
       if (player.cash >= owe) {
-        player.cash -= owe;
+        this.changeCash(player, -owe, `踩中【${node.name}】`);
         this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币。`);
         this.setFloatingNotice(state, `${node.name} -${owe}`, 'bad');
         return this.endTurn(state);
@@ -602,8 +634,8 @@ export class GameEngine {
       const owner = this.getPlayer(state, tile.ownerId);
       const toll = animal.defense;
       if (player.cash >= toll) {
-        player.cash -= toll;
-        owner.cash += toll;
+        this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
+        this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
         this.addLog(
           state,
           'toll',
@@ -659,7 +691,7 @@ export class GameEngine {
       throw new Error('金币不足，无法购买该动物');
     }
 
-    player.cash -= pending.price;
+    this.changeCash(player, -pending.price, `收服【${animal.name}】`);
     this.grantAnimalToPlayer(state, pending.tileId, player.id);
 
     this.addLog(
@@ -955,11 +987,15 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
-    player.cash -= pending.halfPrice;
+    this.changeCash(
+      player,
+      -pending.halfPrice,
+      `黄星半价收服【${animal.name}】`
+    );
     let oldOwnerName: string | null = null;
     if (pending.ownerId) {
       const owner = this.getPlayer(state, pending.ownerId);
-      owner.cash += pending.halfPrice;
+      this.changeCash(owner, pending.halfPrice, `黄星强夺赔款（${animal.name}）`);
       oldOwnerName = owner.name;
     }
 
@@ -1026,7 +1062,7 @@ export class GameEngine {
       case 'bonus_if_has_tag': {
         const has = player.animals.some((a) => getAnimalDef(a.animalId).tags.includes(eff.tag));
         if (has) {
-          player.cash += eff.amount;
+          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
           outcomeText = `条件达成！获得 +${eff.amount} 金币！`;
         } else {
@@ -1040,7 +1076,7 @@ export class GameEngine {
         const raw = count * eff.amountPerAnimal;
         const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
         if (total > 0) {
-          player.cash += total;
+          this.changeCash(player, total, `奇遇卡【${card.title}】`);
           cashDelta = total;
           outcomeText = `共拥有 ${count} 只符合条件动物，获得 +${total} 金币！`;
         } else {
@@ -1052,7 +1088,7 @@ export class GameEngine {
       case 'bonus_if_has_category': {
         const has = player.animals.some((a) => getAnimalDef(a.animalId).category === eff.category);
         if (has) {
-          player.cash += eff.amount;
+          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
           outcomeText = `图鉴达标！获得 +${eff.amount} 金币！`;
         } else {
@@ -1062,7 +1098,7 @@ export class GameEngine {
       }
 
       case 'bonus_flat': {
-        player.cash += eff.amount;
+        this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
         cashDelta = eff.amount;
         outcomeText = `获得意外之喜 +${eff.amount} 金币！`;
         break;
@@ -1113,7 +1149,7 @@ export class GameEngine {
 
         const isCompleted = setDef.chars.every((c) => owned.includes(c));
         if (isCompleted) {
-          player.cash += setDef.reward;
+          this.changeCash(player, setDef.reward, `集齐【${setDef.name}】字牌大奖`);
           cashDelta = setDef.reward;
           player.wordProgress[setDef.id] = [];
           player.completedWordSets += 1;
@@ -1131,8 +1167,8 @@ export class GameEngine {
         let gained = 0;
         for (const other of others) {
           const paid = Math.min(other.cash, eff.amount);
-          other.cash -= paid;
-          player.cash += paid;
+          this.changeCash(other, -paid, `随份子给 ${player.name}（${card.title}）`);
+          this.changeCash(player, paid, `收到 ${other.name} 礼金（${card.title}）`);
           gained += paid;
         }
         cashDelta = gained;
@@ -1149,9 +1185,9 @@ export class GameEngine {
         if (others.length === 0) {
           outcomeText = '场上暂无其他玩家。';
         } else if (player.cash >= totalNeed) {
-          player.cash -= totalNeed;
+          this.changeCash(player, -totalNeed, `请客派发红包（${card.title}）`);
           for (const other of others) {
-            other.cash += eff.amount;
+            this.changeCash(other, eff.amount, `收到 ${player.name} 红包（${card.title}）`);
           }
           cashDelta = -totalNeed;
           outcomeText = `已向其他 ${others.length} 位玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
@@ -1172,8 +1208,8 @@ export class GameEngine {
           outcomeText = '你已经是全场首富（或无人现金超过你），未征收资金。';
         } else {
           const taken = Math.min(richest.cash, eff.amount);
-          richest.cash -= taken;
-          player.cash += taken;
+          this.changeCash(richest, -taken, `被 ${player.name} 征收资金（${card.title}）`);
+          this.changeCash(player, taken, `向首富 ${richest.name} 征税（${card.title}）`);
           cashDelta = taken;
           outcomeText = `向现金最多的 ${richest.name} 征收了 ${taken} 金币！`;
         }
@@ -1182,7 +1218,7 @@ export class GameEngine {
 
       case 'all_players_bonus': {
         for (const p of state.players) {
-          if (!p.bankrupt) p.cash += eff.amount;
+          if (!p.bankrupt) this.changeCash(p, eff.amount, `奇遇卡【${card.title}】`);
         }
         cashDelta = eff.amount;
         outcomeText = `全员普惠！所有未破产玩家每人获得 +${eff.amount} 金币！`;
@@ -1241,7 +1277,7 @@ export class GameEngine {
     if (cashDelta < 0 && card.effect.kind !== 'you_give_each_player') {
       const owe = -cashDelta;
       if (player.cash >= owe) {
-        player.cash -= owe;
+        this.changeCash(player, -owe, `奇遇卡【${card.title}】罚金`);
       } else {
         needsDebtSettle = true;
       }
@@ -1338,7 +1374,7 @@ export class GameEngine {
       state.board[owned.tileId].ownerId = null;
     }
 
-    player.cash += refund;
+    this.changeCash(player, refund, `折价变卖【${def.name}】`);
     this.addLog(
       state,
       'debt',
@@ -1347,15 +1383,15 @@ export class GameEngine {
 
     const pending = state.pendingAction;
     if (player.cash >= pending.amountOwed) {
-      player.cash -= pending.amountOwed;
+      this.changeCash(player, -pending.amountOwed, `还清债务`);
       if (pending.creditorId) {
         const creditor = this.getPlayer(state, pending.creditorId);
-        creditor.cash += pending.amountOwed;
+        this.changeCash(creditor, pending.amountOwed, `收回 ${player.name} 欠款`);
       } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0) {
         const each = Math.floor(pending.amountOwed / pending.splitCreditorIds.length);
         for (const cid of pending.splitCreditorIds) {
           const c = state.players.find((p) => p.id === cid && !p.bankrupt);
-          if (c) c.cash += each;
+          if (c) this.changeCash(c, each, `收回 ${player.name} 欠款`);
         }
       }
       this.addLog(
@@ -1387,17 +1423,20 @@ export class GameEngine {
 
     if (pending.creditorId && player.cash > 0) {
       const creditor = this.getPlayer(state, pending.creditorId);
-      creditor.cash += player.cash;
+      const give = player.cash;
+      this.changeCash(creditor, give, `${player.name} 破产清算转交余款`);
     } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0 && player.cash > 0) {
       const receivers = pending.splitCreditorIds
         .map((cid) => state.players.find((p) => p.id === cid && !p.bankrupt))
         .filter((p): p is PlayerState => Boolean(p));
       if (receivers.length > 0) {
         const each = Math.floor(player.cash / receivers.length);
-        for (const r of receivers) r.cash += each;
+        for (const r of receivers) this.changeCash(r, each, `${player.name} 破产清算分账`);
       }
     }
-    player.cash = 0;
+    if (player.cash > 0) {
+      this.changeCash(player, -player.cash, '破产清算归零');
+    }
     player.bankrupt = true;
     const alreadyBankruptCount = state.players.filter((p) => p.bankrupt).length;
     player.bankruptOrder = alreadyBankruptCount;
@@ -1635,8 +1674,8 @@ export class GameEngine {
         throw new Error(`金币不足 ${price}，无法购买出狱券`);
       }
 
-      player.cash -= price;
-      seller.cash += price;
+      this.changeCash(player, -price, `向 ${seller.name} 购得【出狱券】`);
+      this.changeCash(seller, price, `向 ${player.name} 售出【出狱券】`);
       seller.jailFreeCards -= 1;
       player.jailTurnsLeft = 0;
       state.pendingAction = null;
