@@ -1,0 +1,432 @@
+import { useEffect, useState } from 'react';
+import { ANIMALS, MAP_NODES, PLAYER_AVATARS, type GameConfig, type RoomState } from '@animal-monopoly/shared';
+import {
+  BookOpen,
+  Bot,
+  Copy,
+  Crown,
+  Dices,
+  Plus,
+  RefreshCw,
+  Trash2,
+  UserPlus,
+  Users,
+  Wifi,
+} from 'lucide-react';
+
+interface PublicRoomSummary {
+  roomId: string;
+  playerCount: number;
+  status: RoomState['status'];
+  hostName: string;
+}
+
+interface LobbyViewProps {
+  connected: boolean;
+  room: RoomState | null;
+  mySlotId: string | null;
+  errorMsg: string | null;
+  onCreateRoom: (name: string, avatar: string) => void;
+  onJoinRoom: (roomId: string, name: string, avatar: string) => void;
+  onAddSlot: (kind: 'ai' | 'local', name?: string) => void;
+  onRemoveSlot: (slotId: string) => void;
+  onUpdateConfig: (patch: Partial<GameConfig>) => void;
+  onStartGame: () => void;
+  onLeaveRoom: () => void;
+  onOpenDex: () => void;
+}
+
+export function LobbyView({
+  connected,
+  room,
+  mySlotId,
+  errorMsg,
+  onCreateRoom,
+  onJoinRoom,
+  onAddSlot,
+  onRemoveSlot,
+  onUpdateConfig,
+  onStartGame,
+  onLeaveRoom,
+  onOpenDex,
+}: LobbyViewProps) {
+  const [playerName, setPlayerName] = useState('森林探险家');
+  const [avatar, setAvatar] = useState(PLAYER_AVATARS[0]);
+  const [joinCode, setJoinCode] = useState('');
+  const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
+  const [copied, setCopied] = useState(false);
+
+  const fetchRooms = async () => {
+    try {
+      const res = await fetch('/api/rooms');
+      if (res.ok) {
+        const data = (await res.json()) as { rooms: PublicRoomSummary[] };
+        setPublicRooms(data.rooms);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  useEffect(() => {
+    if (!room) {
+      void fetchRooms();
+    }
+  }, [room]);
+
+  const isHost = Boolean(room && mySlotId === room.hostSlotId);
+
+  const copyRoomCode = () => {
+    if (!room) return;
+    void navigator.clipboard?.writeText(room.roomId);
+    setCopied(true);
+    setTimeout(() => setCopied(false), 1800);
+  };
+
+  return (
+    <div className="min-h-screen bg-[#F6F1E6] px-4 py-8">
+      <div className="mx-auto max-w-5xl">
+        {/* 顶部标题栏 */}
+        <header className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-amber-200 bg-white/85 px-6 py-4 shadow-sm backdrop-blur">
+          <div className="flex items-center gap-3.5">
+            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-2xl shadow-md">
+              🦁
+            </div>
+            <div>
+              <h1 className="text-2xl font-black tracking-tight text-slate-900">
+                动物大富翁 · 百兽争霸
+              </h1>
+              <p className="text-xs font-medium text-slate-500">
+                {ANIMALS.length} 种动物图鉴 · {MAP_NODES.length} 格多岔路大地图 · 支持 1-8 人联机 / 本地同屏 / AI
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2.5">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+                connected ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
+              }`}
+            >
+              <Wifi className="h-3.5 w-3.5" />
+              {connected ? '联机服务已连接' : '连接服务器中...'}
+            </span>
+            <button
+              onClick={onOpenDex}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100"
+            >
+              <BookOpen className="h-4 w-4" />
+              查看 {ANIMALS.length} 动物图鉴
+            </button>
+          </div>
+        </header>
+
+        {errorMsg && (
+          <div className="mt-4 rounded-2xl border border-rose-300 bg-rose-50 px-4 py-3 text-sm font-bold text-rose-700">
+            {errorMsg}
+          </div>
+        )}
+
+        {/* 未进房间：创建 / 加入面板 */}
+        {!room ? (
+          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            {/* 左侧个人名片 + 创建/加入 */}
+            <div className="space-y-5 rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-7">
+              <h2 className="text-lg font-black text-slate-900">1. 选择你的形象与昵称</h2>
+              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-500">玩家昵称</label>
+                  <input
+                    value={playerName}
+                    onChange={(e) => setPlayerName(e.target.value)}
+                    maxLength={14}
+                    placeholder="输入昵称"
+                    className="mt-1 w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5 text-sm font-bold outline-none focus:border-amber-500"
+                  />
+                </div>
+                <div>
+                  <label className="text-xs font-bold text-slate-500">棋子头像</label>
+                  <div className="mt-1 flex flex-wrap gap-1.5">
+                    {PLAYER_AVATARS.map((em) => (
+                      <button
+                        key={em}
+                        onClick={() => setAvatar(em)}
+                        className={`flex h-10 w-10 items-center justify-center rounded-xl border-2 text-xl transition ${
+                          avatar === em
+                            ? 'border-amber-500 bg-amber-100 scale-105'
+                            : 'border-slate-200 bg-white hover:bg-slate-50'
+                        }`}
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="border-t border-slate-100 pt-5">
+                <h2 className="text-lg font-black text-slate-900">2. 创建房间 或 加入好友房间</h2>
+                <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                  <button
+                    disabled={!connected}
+                    onClick={() => onCreateRoom(playerName, avatar)}
+                    className="flex flex-col items-start justify-between rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 p-4 text-left text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
+                  >
+                    <div className="flex items-center gap-2 text-base font-black">
+                      <Plus className="h-5 w-5" /> 创建新房间
+                    </div>
+                    <p className="mt-1 text-xs text-amber-50">
+                      支持 1人单机、加AI电脑、本地热座多人、或分享房间码给好友联机
+                    </p>
+                  </button>
+
+                  <div className="flex flex-col justify-between rounded-2xl border-2 border-amber-200 bg-amber-50/40 p-4">
+                    <div className="text-sm font-black text-slate-900">输入房间码加入联机</div>
+                    <div className="mt-2 flex gap-2">
+                      <input
+                        value={joinCode}
+                        onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                        placeholder="如 AB3K9"
+                        maxLength={6}
+                        className="w-full rounded-xl border border-amber-300 bg-white px-3 py-2 text-sm font-black uppercase tracking-widest outline-none focus:border-amber-500"
+                      />
+                      <button
+                        disabled={!connected || !joinCode.trim()}
+                        onClick={() => onJoinRoom(joinCode, playerName, avatar)}
+                        className="shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-40"
+                      >
+                        加入
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              {/* 公开房间快捷列表 */}
+              <div className="border-t border-slate-100 pt-4">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-slate-500">当前活跃房间列表</span>
+                  <button
+                    onClick={fetchRooms}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:underline"
+                  >
+                    <RefreshCw className="h-3 w-3" /> 刷新
+                  </button>
+                </div>
+                {publicRooms.length === 0 ? (
+                  <div className="mt-2 rounded-xl bg-slate-50 py-3 text-center text-xs text-slate-400">
+                    暂无房间，点击上方“创建新房间”即可立即开局
+                  </div>
+                ) : (
+                  <div className="mt-2 space-y-2">
+                    {publicRooms.map((r) => (
+                      <div
+                        key={r.roomId}
+                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2"
+                      >
+                        <div className="text-xs">
+                          <span className="font-black text-slate-900">#{r.roomId}</span>
+                          <span className="mx-2 text-slate-400">·</span>
+                          <span className="text-slate-600">房主 {r.hostName}</span>
+                          <span className="mx-2 text-slate-400">·</span>
+                          <span className="font-semibold text-amber-700">{r.playerCount}/8 人</span>
+                        </div>
+                        <button
+                          disabled={r.status !== 'lobby'}
+                          onClick={() => onJoinRoom(r.roomId, playerName, avatar)}
+                          className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-white hover:bg-amber-600 disabled:bg-slate-300"
+                        >
+                          {r.status === 'lobby' ? '加入' : '对局中'}
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {/* 右侧玩法速览 */}
+            <div className="rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-5">
+              <h2 className="text-lg font-black text-slate-900">核心玩法规则速览</h2>
+              <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-600">
+                <li className="rounded-2xl bg-emerald-50/80 p-3">
+                  <strong className="text-emerald-900">🐾 攻防双属性动物卡：</strong>
+                  买下动物花「攻击力」金币；他人踩到你的动物付「防守」过路费。首只购买或未骑行时获赠自动设为骑行动物。
+                </li>
+                <li className="rounded-2xl bg-amber-50/80 p-3">
+                  <strong className="text-amber-900">⭐ 五色星星格：</strong>
+                  <div className="mt-1 space-y-0.5">
+                    <div>🔴 <b>红星</b>：选对手比拼骑行攻击力，胜者夺其骑行动物（平局无事）</div>
+                    <div>🟢 <b>绿星</b>：当前骑行动物攻击力 +200</div>
+                    <div>🔵 <b>蓝星(全图唯一)</b>：免费夺取前方最近一格动物</div>
+                    <div>🟡 <b>黄星(全图唯一)</b>：半价买/夺后方最近一格动物</div>
+                    <div>⚫ <b>黑星</b>：更换当前骑行动物</div>
+                  </div>
+                </li>
+                <li className="rounded-2xl bg-violet-50/80 p-3">
+                  <strong className="text-violet-900">🎴 抽奖与集字系统：</strong>
+                  拥有「斗兽棋 / 会爬树 / 会游水 / 会飞」等标签可触发奖励或免除惩罚；集齐「动物大富翁」或「森林之王」字牌爆奖 1500/1000！
+                </li>
+                <li className="rounded-2xl bg-sky-50/80 p-3">
+                  <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>
+                  开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>10 只动物</b> 立即获胜，其余按「现金 + 动物买入价」排序！
+                </li>
+              </ul>
+            </div>
+          </div>
+        ) : (
+          /* 已进房间：大厅等待与玩家配置 */
+          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
+            <div className="rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-8">
+              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+                <div>
+                  <div className="text-xs font-bold text-slate-500">联机房间号（分享给局域网/在线好友）</div>
+                  <div className="mt-1 flex items-center gap-2">
+                    <span className="rounded-xl bg-amber-100 px-3.5 py-1 text-2xl font-black tracking-widest text-amber-900">
+                      {room.roomId}
+                    </span>
+                    <button
+                      onClick={copyRoomCode}
+                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                    >
+                      <Copy className="h-3.5 w-3.5" /> {copied ? '已复制' : '复制'}
+                    </button>
+                  </div>
+                </div>
+
+                <button
+                  onClick={onLeaveRoom}
+                  className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                >
+                  退出房间
+                </button>
+              </div>
+
+              {/* 玩家列表 */}
+              <div className="mt-4 flex items-center justify-between">
+                <div className="inline-flex items-center gap-1.5 text-sm font-black text-slate-900">
+                  <Users className="h-4 w-4 text-amber-600" />
+                  参赛玩家 ({room.slots.length} / 8)
+                </div>
+                {isHost && room.slots.length < 8 && (
+                  <div className="flex flex-wrap gap-2">
+                    <button
+                      onClick={() => onAddSlot('ai')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100"
+                    >
+                      <Bot className="h-3.5 w-3.5" /> + 添加 AI 对手
+                    </button>
+                    <button
+                      onClick={() => onAddSlot('local')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+                    >
+                      <UserPlus className="h-3.5 w-3.5" /> + 添加本地同屏玩家
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {room.slots.map((s) => (
+                  <div
+                    key={s.id}
+                    className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/60 p-3"
+                  >
+                    <div className="flex items-center gap-3">
+                      <div
+                        className="flex h-10 w-10 items-center justify-center rounded-full border-2 bg-white text-xl"
+                        style={{ borderColor: s.color }}
+                      >
+                        {s.avatarEmoji}
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                          {s.name}
+                          {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
+                        </div>
+                        <div className="text-[11px] font-semibold text-slate-500">
+                          {s.isAI ? '🤖 AI 自动选手' : s.isLocalHuman ? '🎮 本地同屏玩家' : '🌐 在线玩家'}
+                        </div>
+                      </div>
+                    </div>
+
+                    {isHost && s.id !== room.hostSlotId && (
+                      <button
+                        onClick={() => onRemoveSlot(s.id)}
+                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                        title="移除"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            {/* 房主设置 & 开局按钮 */}
+            <div className="flex flex-col justify-between rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-4">
+              <div>
+                <h2 className="text-lg font-black text-slate-900">对局参数设置</h2>
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <div className="flex justify-between text-xs font-bold text-slate-600">
+                      <span>初始资金</span>
+                      <span className="text-amber-700">{room.config.startingCash} 金币</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={1500}
+                      max={8000}
+                      step={500}
+                      disabled={!isHost}
+                      value={room.config.startingCash}
+                      onChange={(e) => onUpdateConfig({ startingCash: Number(e.target.value) })}
+                      className="mt-1.5 w-full accent-amber-500"
+                    />
+                  </div>
+
+                  <div>
+                    <div className="flex justify-between text-xs font-bold text-slate-600">
+                      <span>获胜所需动物数量</span>
+                      <span className="text-amber-700">{room.config.winAnimalCount} 只</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={5}
+                      max={15}
+                      step={1}
+                      disabled={!isHost}
+                      value={room.config.winAnimalCount}
+                      onChange={(e) => onUpdateConfig({ winAnimalCount: Number(e.target.value) })}
+                      className="mt-1.5 w-full accent-amber-500"
+                    />
+                  </div>
+
+                  <div className="rounded-2xl bg-amber-50 p-3 text-xs text-amber-900">
+                    💡 提示：支持 1 人单独游玩（或添加 1-7 个 AI/本地玩家随时凑成 2-8 人激战）！
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-6">
+                {isHost ? (
+                  <button
+                    onClick={onStartGame}
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-4 text-base font-black text-white shadow-lg transition hover:brightness-105"
+                  >
+                    <Dices className="h-5 w-5" /> 开始动物大富翁！
+                  </button>
+                ) : (
+                  <div className="rounded-2xl bg-slate-100 py-3.5 text-center text-sm font-bold text-slate-600">
+                    等待房主开始游戏...
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

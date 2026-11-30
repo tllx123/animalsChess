@@ -1,0 +1,101 @@
+import { io, type Socket } from 'socket.io-client';
+import type { GameActionPayload, GameConfig, RoomState } from '@animal-monopoly/shared';
+
+interface AckResponse<T> {
+  ok: boolean;
+  data?: T;
+  error?: string;
+}
+
+class SocketService {
+  private socket: Socket | null = null;
+
+  public connect(): Socket {
+    if (!this.socket) {
+      this.socket = io({
+        transports: ['websocket', 'polling'],
+        reconnection: true,
+      });
+    }
+    return this.socket;
+  }
+
+  public onRoomState(cb: (room: RoomState) => void): () => void {
+    const s = this.connect();
+    s.on('room:state', cb);
+    return () => {
+      s.off('room:state', cb);
+    };
+  }
+
+  public onConnectChange(cb: (connected: boolean) => void): () => void {
+    const s = this.connect();
+    const onConn = () => cb(true);
+    const onDisc = () => cb(false);
+    s.on('connect', onConn);
+    s.on('disconnect', onDisc);
+    cb(s.connected);
+    return () => {
+      s.off('connect', onConn);
+      s.off('disconnect', onDisc);
+    };
+  }
+
+  private emitAck<T>(event: string, payload?: unknown): Promise<T> {
+    const s = this.connect();
+    return new Promise((resolve, reject) => {
+      s.emit(event, payload ?? {}, (res: AckResponse<T>) => {
+        if (res?.ok) {
+          resolve(res.data as T);
+        } else {
+          reject(new Error(res?.error || '请求失败'));
+        }
+      });
+    });
+  }
+
+  public createRoom(playerName: string, avatarEmoji?: string) {
+    return this.emitAck<{ room: RoomState; mySlotId: string }>('room:create', {
+      playerName,
+      avatarEmoji,
+    });
+  }
+
+  public joinRoom(roomId: string, playerName: string, avatarEmoji?: string) {
+    return this.emitAck<{ room: RoomState; mySlotId: string }>('room:join', {
+      roomId,
+      playerName,
+      avatarEmoji,
+    });
+  }
+
+  public addSlot(kind: 'ai' | 'local', name?: string) {
+    return this.emitAck<RoomState>('room:add_slot', { kind, name });
+  }
+
+  public removeSlot(slotId: string) {
+    return this.emitAck<RoomState>('room:remove_slot', { slotId });
+  }
+
+  public updateConfig(patch: Partial<GameConfig>) {
+    return this.emitAck<RoomState>('room:update_config', patch);
+  }
+
+  public startGame() {
+    return this.emitAck<RoomState>('room:start');
+  }
+
+  public restartToLobby() {
+    return this.emitAck<RoomState>('room:restart');
+  }
+
+  public leaveRoom() {
+    return this.emitAck<boolean>('room:leave');
+  }
+
+  public sendAction(actorPlayerId: string, action: GameActionPayload) {
+    return this.emitAck<RoomState>('game:action', { actorPlayerId, action });
+  }
+}
+
+export const socketService = new SocketService();

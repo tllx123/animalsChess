@@ -1,0 +1,149 @@
+import { useEffect, useRef, useState } from 'react';
+import type { GameActionPayload, GameConfig, RoomState } from '@animal-monopoly/shared';
+import { socketService } from './services/socket';
+import { soundService } from './services/sound';
+import { LobbyView } from './components/LobbyView';
+import { GameView } from './components/GameView';
+import { AnimalDexModal } from './components/AnimalDexModal';
+
+export function App() {
+  const [connected, setConnected] = useState(false);
+  const [room, setRoom] = useState<RoomState | null>(null);
+  const [mySlotId, setMySlotId] = useState<string | null>(null);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [dexOpen, setDexOpen] = useState(false);
+  const [muted, setMuted] = useState(soundService.muted);
+  const lastLogIdRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const offConn = socketService.onConnectChange(setConnected);
+    const offRoom = socketService.onRoomState((nextRoom) => {
+      setRoom(nextRoom);
+      const topLog = nextRoom.game?.logs[0];
+      if (topLog && topLog.id !== lastLogIdRef.current) {
+        lastLogIdRef.current = topLog.id;
+        if (topLog.type === 'win') soundService.playWin();
+        else if (topLog.type === 'battle' || topLog.type === 'star') soundService.playStar();
+        else if (topLog.type === 'buy') soundService.playCoin();
+        else if (topLog.type === 'toll' || topLog.type === 'debt') soundService.playAlert();
+        else if (topLog.type === 'move') soundService.playDice();
+      }
+    });
+    return () => {
+      offConn();
+      offRoom();
+    };
+  }, []);
+
+  const toggleMute = () => {
+    soundService.muted = !muted;
+    setMuted(soundService.muted);
+  };
+
+  const runSafe = async <T,>(fn: () => Promise<T>) => {
+    setErrorMsg(null);
+    try {
+      return await fn();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '操作失败';
+      setErrorMsg(msg);
+      return undefined;
+    }
+  };
+
+  const handleCreateRoom = async (name: string, avatar: string) => {
+    const res = await runSafe(() => socketService.createRoom(name, avatar));
+    if (res) {
+      setRoom(res.room);
+      setMySlotId(res.mySlotId);
+    }
+  };
+
+  const handleJoinRoom = async (roomId: string, name: string, avatar: string) => {
+    const res = await runSafe(() => socketService.joinRoom(roomId, name, avatar));
+    if (res) {
+      setRoom(res.room);
+      setMySlotId(res.mySlotId);
+    }
+  };
+
+  const handleAddSlot = async (kind: 'ai' | 'local', name?: string) => {
+    const next = await runSafe(() => socketService.addSlot(kind, name));
+    if (next) setRoom(next);
+  };
+
+  const handleRemoveSlot = async (slotId: string) => {
+    const next = await runSafe(() => socketService.removeSlot(slotId));
+    if (next) setRoom(next);
+  };
+
+  const handleUpdateConfig = async (patch: Partial<GameConfig>) => {
+    const next = await runSafe(() => socketService.updateConfig(patch));
+    if (next) setRoom(next);
+  };
+
+  const handleStartGame = async () => {
+    const next = await runSafe(() => socketService.startGame());
+    if (next) setRoom(next);
+  };
+
+  const handleRestartToLobby = async () => {
+    const next = await runSafe(() => socketService.restartToLobby());
+    if (next) setRoom(next);
+  };
+
+  const handleLeaveRoom = async () => {
+    await runSafe(() => socketService.leaveRoom());
+    setRoom(null);
+    setMySlotId(null);
+  };
+
+  const handleAction = async (actorId: string, action: GameActionPayload) => {
+    const next = await runSafe(() => socketService.sendAction(actorId, action));
+    if (next) setRoom(next);
+  };
+
+  return (
+    <>
+      {room && room.status !== 'lobby' && room.game ? (
+        <div className="relative">
+          {errorMsg && (
+            <div className="fixed top-14 left-1/2 z-50 -translate-x-1/2 rounded-full bg-rose-600 px-4 py-1.5 text-xs font-bold text-white shadow-lg">
+              {errorMsg}
+            </div>
+          )}
+          <GameView
+            room={room}
+            game={room.game}
+            mySlotId={mySlotId}
+            muted={muted}
+            onToggleMute={toggleMute}
+            onAction={handleAction}
+            onRestartToLobby={handleRestartToLobby}
+            onLeaveRoom={handleLeaveRoom}
+            onOpenDex={() => setDexOpen(true)}
+          />
+        </div>
+      ) : (
+        <LobbyView
+          connected={connected}
+          room={room}
+          mySlotId={mySlotId}
+          errorMsg={errorMsg}
+          onCreateRoom={handleCreateRoom}
+          onJoinRoom={handleJoinRoom}
+          onAddSlot={handleAddSlot}
+          onRemoveSlot={handleRemoveSlot}
+          onUpdateConfig={handleUpdateConfig}
+          onStartGame={handleStartGame}
+          onLeaveRoom={handleLeaveRoom}
+          onOpenDex={() => setDexOpen(true)}
+        />
+      )}
+
+      <AnimalDexModal open={dexOpen} onClose={() => setDexOpen(false)} />
+    </>
+  );
+}
+
+export default App;

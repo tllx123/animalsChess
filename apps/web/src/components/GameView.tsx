@@ -1,0 +1,731 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  MAP_NODE_MAP,
+  STAR_LABELS,
+  START_CORNER_MAP,
+  WORD_SETS,
+  getAnimalDef,
+  type GameActionPayload,
+  type GameState,
+  type RoomState,
+} from '@animal-monopoly/shared';
+import {
+  BookOpen,
+  ChevronDown,
+  ChevronUp,
+  Coins,
+  Compass,
+  Dices,
+  History,
+  LogOut,
+  PawPrint,
+  Swords,
+  Users,
+  Volume2,
+  VolumeX,
+  X,
+} from 'lucide-react';
+import { BoardCanvas } from './BoardCanvas';
+import { AnimalCard } from './AnimalCard';
+import { AnimalAvatar } from './AnimalAvatar';
+import { ActionModals } from './ActionModals';
+import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
+import { soundService } from '../services/sound';
+
+interface GameViewProps {
+  room: RoomState;
+  game: GameState;
+  mySlotId: string | null;
+  muted: boolean;
+  onToggleMute: () => void;
+  onAction: (actorId: string, action: GameActionPayload) => void;
+  onRestartToLobby: () => void;
+  onLeaveRoom: () => void;
+  onOpenDex: () => void;
+}
+
+export function GameView({
+  room,
+  game,
+  mySlotId,
+  muted,
+  onToggleMute,
+  onAction,
+  onRestartToLobby,
+  onLeaveRoom,
+  onOpenDex,
+}: GameViewProps) {
+  const [rightTab, setRightTab] = useState<'players' | 'deck' | 'logs'>('players');
+  const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
+  const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
+  const [inspectTileId, setInspectTileId] = useState<string | null>(null);
+  const panelScrollRef = useRef<HTMLDivElement | null>(null);
+
+  // 骰子翻滚动画 + 逐格慢速走棋动画状态
+  const [diceAnim, setDiceAnim] = useState<DiceAnimPayload | null>(null);
+  const [visualPositions, setVisualPositions] = useState<Record<string, string>>({});
+  const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
+  const [isAnimating, setIsAnimating] = useState(false);
+  const lastSeqRef = useRef<number>(0);
+  const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
+
+  const clearAnimTimers = () => {
+    animTimersRef.current.forEach((t) => clearTimeout(t));
+    animTimersRef.current = [];
+  };
+
+  // 组件卸载时再统一清理定时器
+  useEffect(() => {
+    return () => clearAnimTimers();
+  }, []);
+
+  useEffect(() => {
+    if (panelScrollRef.current) {
+      panelScrollRef.current.scrollTop = 0;
+    }
+  }, [rightTab, inspectPlayerId]);
+
+  // 监听后端每次新的骰子/移动动作，按“先骰子动画 -> 定格亮点数 -> 逐格缓慢走步 -> 弹出落脚弹窗”顺序播放
+  // 仅依赖 actionSeq 原始数字，避免同一步的状态重复广播或其它字段刷新意外清掉定时器
+  const currentActionSeq = game.lastStep?.actionSeq ?? 0;
+  useEffect(() => {
+    const step = game.lastStep;
+    if (!step || !currentActionSeq || currentActionSeq === lastSeqRef.current) return;
+
+    const finalVal = step.diceValue ?? step.forkDiceValue ?? step.startCornerDiceValue;
+    const path = step.pathTaken ?? [];
+    const actor = game.players.find((p) => p.id === step.dicePlayerId);
+    if (!actor || (!finalVal && path.length <= 1)) {
+      lastSeqRef.current = currentActionSeq;
+      return;
+    }
+
+    lastSeqRef.current = currentActionSeq;
+    clearAnimTimers();
+    const timers = animTimersRef.current;
+    const seq = currentActionSeq;
+
+    // 抽卡触发纯位移（无骰子点数）时，直接跳过滚骰子，按格播放位移轨迹
+    if (!finalVal) {
+      setIsAnimating(true);
+      setVisualPositions({ [actor.id]: path[0] });
+      setActiveStepNodeId(path[0]);
+      const stepDelay = 320;
+      for (let i = 1; i < path.length; i++) {
+        const nodeId = path[i];
+        timers.push(
+          setTimeout(() => {
+            setVisualPositions({ [actor.id]: nodeId });
+            setActiveStepNodeId(nodeId);
+            soundService.playDice();
+          }, 120 + (i - 1) * stepDelay)
+        );
+      }
+      const endAt = 120 + (path.length - 1) * stepDelay + 260;
+      timers.push(
+        setTimeout(() => {
+          setVisualPositions({});
+          setActiveStepNodeId(null);
+          setIsAnimating(false);
+        }, endAt)
+      );
+      return;
+    }
+
+    const kind: DiceAnimPayload['kind'] = step.startCornerDiceValue
+      ? 'start'
+      : step.forkDiceValue
+        ? 'fork'
+        : 'move';
+
+    const subtitle =
+      kind === 'start'
+        ? step.chosenCornerId
+          ? `降落【${START_CORNER_MAP[step.chosenCornerId]?.name ?? ''}】出发！`
+          : '幸运高点！请自由挑选一个出发角'
+        : undefined;
+
+    setIsAnimating(true);
+
+    // 锁定起始视觉位置（先不瞬间跳到终点，等骰子定格后再一步步走）
+    if (kind === 'start') {
+      setVisualPositions({ [actor.id]: 'n_start' });
+    } else if (path.length > 0) {
+      setVisualPositions({ [actor.id]: path[0] });
+      setActiveStepNodeId(path[0]);
+    }
+
+    setDiceAnim({
+      id: seq,
+      playerName: actor.name,
+      playerEmoji: actor.avatarEmoji,
+      playerColor: actor.color,
+      finalValue: finalVal,
+      kind,
+      stage: 'rolling',
+      subtitle,
+    });
+    soundService.playDice();
+
+    // 680ms：骰子定格亮出最终点数
+    timers.push(
+      setTimeout(() => {
+        setDiceAnim((prev) => (prev && prev.id === seq ? { ...prev, stage: 'result' } : prev));
+        if (kind === 'start' && step.chosenCornerId) {
+          setVisualPositions({ [actor.id]: step.chosenCornerId });
+          setActiveStepNodeId(step.chosenCornerId);
+        }
+      }, 680)
+    );
+
+    if (path.length > 1) {
+      // 1120ms 起每 360ms 走 1 格，让玩家看清每一步轨迹
+      const moveStart = 1120;
+      const stepDelay = 360;
+      for (let i = 1; i < path.length; i++) {
+        const nodeId = path[i];
+        timers.push(
+          setTimeout(() => {
+            setVisualPositions({ [actor.id]: nodeId });
+            setActiveStepNodeId(nodeId);
+            soundService.playDice();
+          }, moveStart + (i - 1) * stepDelay)
+        );
+      }
+
+      const endAt = moveStart + (path.length - 1) * stepDelay + 280;
+      timers.push(
+        setTimeout(() => {
+          setDiceAnim(null);
+          setVisualPositions({});
+          setActiveStepNodeId(null);
+          setIsAnimating(false);
+        }, endAt)
+      );
+    } else {
+      timers.push(
+        setTimeout(() => {
+          setDiceAnim(null);
+          setVisualPositions({});
+          setActiveStepNodeId(null);
+          setIsAnimating(false);
+        }, 1450)
+      );
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentActionSeq]);
+
+  const currentPlayer = game.players[game.currentPlayerIndex];
+  const isHost = mySlotId === room.hostSlotId;
+
+  // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
+  const canOperateCurrent = useMemo(() => {
+    if (!currentPlayer || currentPlayer.isAI || currentPlayer.bankrupt) return false;
+    if (currentPlayer.id === mySlotId) return true;
+    if (currentPlayer.isLocalHuman && isHost) return true;
+    return false;
+  }, [currentPlayer, mySlotId, isHost]);
+
+  // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
+  const deckTargetPlayer = useMemo(() => {
+    if (inspectPlayerId) {
+      const picked = game.players.find((p) => p.id === inspectPlayerId);
+      if (picked) return picked;
+    }
+    if (canOperateCurrent && currentPlayer) return currentPlayer;
+    return game.players.find((p) => p.id === mySlotId) ?? currentPlayer;
+  }, [inspectPlayerId, canOperateCurrent, currentPlayer, game.players, mySlotId]);
+
+  const inspectTileInfo = useMemo(() => {
+    if (!inspectTileId) return null;
+    const node = MAP_NODE_MAP[inspectTileId];
+    const tile = game.board[inspectTileId];
+    if (!node) return null;
+    const owner = tile?.ownerId ? game.players.find((p) => p.id === tile.ownerId) : null;
+    return { node, tile, owner };
+  }, [inspectTileId, game.board, game.players]);
+
+  return (
+    <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#F6F1E6]">
+      {/* 顶部控制条（手机端单行极简不折行） */}
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-white/95 px-3 py-1.5 shadow-xs sm:gap-3 sm:px-4 sm:py-2.5">
+        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          <span className="shrink-0 text-xl sm:text-2xl">🦁</span>
+          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
+            <span className="truncate text-sm font-black whitespace-nowrap text-slate-900 sm:text-base">
+              动物大富翁
+            </span>
+            <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-amber-800 sm:px-2 sm:text-xs">
+              {game.round === 0 ? '选角阶段' : `第${game.round}轮`}
+            </span>
+            <span className="hidden rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600 sm:inline">
+              房间 #{room.roomId}
+            </span>
+          </div>
+        </div>
+
+        {/* 桌面端中间回合状态指示（手机端由底部操纵栏承担，避免撑高Header） */}
+        <div className="hidden items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-1.5 md:flex">
+          <span className="text-xl">{currentPlayer?.avatarEmoji}</span>
+          <div className="text-xs">
+            <span className="font-black text-slate-900">{currentPlayer?.name}</span>
+            <span className="ml-1.5 text-slate-600">
+              {currentPlayer?.isAI ? '（AI 思考中...）' : canOperateCurrent ? '（轮到你行动！）' : '（行动中）'}
+            </span>
+          </div>
+          {game.lastStep?.diceValue && (
+            <span className="ml-1 rounded-lg bg-amber-500 px-2 py-0.5 text-xs font-black text-white">
+              🎲 {game.lastStep.diceValue}
+            </span>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          <button
+            onClick={onOpenDex}
+            className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 sm:px-3"
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span className="hidden sm:inline">图鉴</span>
+          </button>
+          <button
+            onClick={onToggleMute}
+            title={muted ? '开启音效' : '静音'}
+            className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
+          >
+            {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
+          </button>
+          <button
+            onClick={onLeaveRoom}
+            title="退出对局"
+            className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-rose-50 hover:text-rose-600"
+          >
+            <LogOut className="h-4 w-4" />
+          </button>
+        </div>
+      </header>
+
+      {/* 主体：左/上大地图 + 右/下可折叠信息面板 */}
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:gap-3 sm:p-3 lg:flex-row">
+        {/* 左侧棋盘画布 + 底部掷骰条 */}
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden sm:gap-2.5">
+          <div className="relative min-h-[220px] min-w-0 flex-1 overflow-hidden">
+            <BoardCanvas
+              game={game}
+              visualPositions={visualPositions}
+              activeStepNodeId={activeStepNodeId}
+              onSelectTile={(id) => setInspectTileId(id)}
+            />
+            <DiceOverlay anim={diceAnim} />
+
+            {/* 点击格子查看详情悬浮窗 */}
+            {inspectTileInfo && (
+              <div className="absolute inset-x-2 bottom-2 z-30 rounded-2xl border-2 border-amber-300 bg-white/95 p-3 shadow-2xl backdrop-blur sm:inset-x-auto sm:bottom-4 sm:left-4 sm:w-80">
+                <div className="mb-2 flex items-center justify-between">
+                  <span className="text-xs font-black text-slate-500">{inspectTileInfo.node.name}</span>
+                  <button
+                    onClick={() => setInspectTileId(null)}
+                    className="rounded-lg p-1 text-slate-400 hover:bg-slate-100"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+                {inspectTileInfo.node.type === 'animal' && inspectTileInfo.tile?.animalId ? (
+                  <AnimalCard
+                    animalId={inspectTileInfo.tile.animalId}
+                    ownerBadge={
+                      inspectTileInfo.owner
+                        ? { name: inspectTileInfo.owner.name, color: inspectTileInfo.owner.color }
+                        : undefined
+                    }
+                  />
+                ) : inspectTileInfo.node.type === 'star' && inspectTileInfo.node.starColor ? (
+                  <div className="text-xs leading-relaxed text-slate-700">
+                    <div className="font-extrabold text-slate-900">
+                      {STAR_LABELS[inspectTileInfo.node.starColor].name}
+                    </div>
+                    <p className="mt-1">{STAR_LABELS[inspectTileInfo.node.starColor].desc}</p>
+                  </div>
+                ) : (
+                  <div className="text-xs text-slate-600">
+                    {inspectTileInfo.node.type === 'fork'
+                      ? '经过或从此格出发时，将投掷命运骰子决定接下来的支线方向。'
+                      : inspectTileInfo.node.type === 'chance'
+                        ? '踩到此格抽取一张随机奇遇卡（奖励 / 惩罚 / 坐牢 / 出狱券 / 步数机关）。'
+                        : inspectTileInfo.node.type === 'jail'
+                          ? '生态监狱：路过此格平安探监；被抓入狱则需在此停赛 3 回合（可使用或 500 金币购买出狱券）。'
+                          : inspectTileInfo.node.type === 'goto_jail'
+                            ? '警报！踩到此格立即被押送进生态监狱停赛 3 回合！'
+                            : inspectTileInfo.node.type === 'boost'
+                              ? `疾风机关：踩中后立即顺路向前加速 ${inspectTileInfo.node.stepDelta ?? 2} 格！`
+                              : inspectTileInfo.node.type === 'slip'
+                                ? `沼泽陷阱：踩中后滑倒后退 ${Math.abs(inspectTileInfo.node.stepDelta ?? -2)} 格！`
+                                  : inspectTileInfo.node.type === 'loop_exit'
+                                    ? '转盘唯一出口！只有恰好停在此格时才能脱离转盘回到主线；若路过未停下则需继续留在转盘中绕圈。'
+                                    : inspectTileInfo.node.type === 'tax'
+                                      ? (inspectTileInfo.node.cashDelta ?? 0) >= 0
+                                        ? `宝藏格：停在此格可直接拾获 +${inspectTileInfo.node.cashDelta} 金币！`
+                                        : `陷阱扣费格：踩中此格需失去 ${Math.abs(inspectTileInfo.node.cashDelta ?? 0)} 金币。`
+                                      : `经过起点奖励 +${game.config.passStartBonus}，停留起点奖励 +${game.config.landStartBonus} 金币！`}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 底部行动操控台（手机端单行紧凑排布） */}
+          <div className="flex shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-white px-3 py-2 shadow-sm sm:gap-3 sm:px-4 sm:py-2.5">
+            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+              <div
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 bg-amber-50 text-lg sm:h-10 sm:w-10 sm:text-xl"
+                style={{ borderColor: currentPlayer?.color }}
+              >
+                {currentPlayer?.avatarEmoji}
+              </div>
+              <div className="min-w-0">
+                <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
+                  <span className="truncate">{currentPlayer?.name}</span>
+                  {game.lastStep?.diceValue && (
+                    <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white sm:hidden">
+                      🎲{game.lastStep.diceValue}
+                    </span>
+                  )}
+                </div>
+                <div className="truncate text-[11px] text-slate-500 sm:text-xs">
+                  {MAP_NODE_MAP[currentPlayer?.position ?? 'n_start']?.name}
+                </div>
+              </div>
+            </div>
+
+            <div className="shrink-0">
+              {isAnimating ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
+                  <Dices className="h-4 w-4 animate-spin" /> 移动中...
+                </div>
+              ) : game.phase === 'START_CORNER_ROLL' && canOperateCurrent && currentPlayer ? (
+                <button
+                  onClick={() => onAction(currentPlayer.id, { type: 'ROLL_START_CORNER' })}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                >
+                  <Compass className="h-4 w-4 sm:h-5 sm:w-5" /> 投骰选出发角！
+                </button>
+              ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
+                <button
+                  onClick={() => onAction(currentPlayer.id, { type: 'ROLL_DICE' })}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                >
+                  <Dices className="h-4 w-4 sm:h-5 sm:w-5" /> 投掷骰子！
+                </button>
+              ) : (
+                <div className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600 sm:px-4 sm:py-2 sm:text-xs">
+                  {currentPlayer?.isAI
+                    ? 'AI 思考中...'
+                    : game.phase === 'START_CORNER_ROLL'
+                      ? `等待 ${currentPlayer?.name} 选角`
+                      : game.phase === 'JAIL_TURN'
+                        ? `${currentPlayer?.name} 狱中抉择...`
+                        : game.phase === 'WAIT_ROLL'
+                          ? `等待 ${currentPlayer?.name}`
+                          : `处理事件中...`}
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* 右侧/移动端底部可折叠面板：玩家榜单 / 卡组 / 战报 */}
+        <aside
+          className={`flex w-full shrink-0 flex-col overflow-hidden rounded-2xl border border-amber-200 bg-white shadow-sm transition-all sm:rounded-3xl lg:h-auto lg:w-96 ${
+            mobilePanelMode === 'collapsed'
+              ? 'h-11'
+              : mobilePanelMode === 'expanded'
+                ? 'h-72'
+                : 'h-36'
+          }`}
+        >
+          <div className="flex shrink-0 items-center border-b border-slate-100 bg-amber-50/50 p-1 sm:p-1.5">
+            <div className="grid flex-1 grid-cols-3">
+              <button
+                onClick={() => {
+                  setRightTab('players');
+                  if (mobilePanelMode === 'collapsed') setMobilePanelMode('compact');
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-extrabold transition sm:py-2 sm:text-xs ${
+                  rightTab === 'players' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-500'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" /> 战况({game.players.length})
+              </button>
+              <button
+                onClick={() => {
+                  setRightTab('deck');
+                  if (mobilePanelMode === 'collapsed') setMobilePanelMode('compact');
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-extrabold transition sm:py-2 sm:text-xs ${
+                  rightTab === 'deck' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-500'
+                }`}
+              >
+                <PawPrint className="h-3.5 w-3.5" /> 卡组
+              </button>
+              <button
+                onClick={() => {
+                  setRightTab('logs');
+                  if (mobilePanelMode === 'collapsed') setMobilePanelMode('compact');
+                }}
+                className={`inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-extrabold transition sm:py-2 sm:text-xs ${
+                  rightTab === 'logs' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-500'
+                }`}
+              >
+                <History className="h-3.5 w-3.5" /> 战报
+              </button>
+            </div>
+            {/* 移动端折叠/半屏展开切换按钮 */}
+            <button
+              onClick={() =>
+                setMobilePanelMode((m) =>
+                  m === 'compact' ? 'expanded' : m === 'expanded' ? 'collapsed' : 'compact'
+                )
+              }
+              title="切换底部面板高度"
+              className="ml-1 inline-flex items-center justify-center rounded-xl bg-amber-100/80 px-2 py-1.5 text-[11px] font-bold text-amber-900 lg:hidden"
+            >
+              {mobilePanelMode === 'expanded' ? (
+                <ChevronDown className="h-4 w-4" />
+              ) : (
+                <ChevronUp className="h-4 w-4" />
+              )}
+            </button>
+          </div>
+
+          <div ref={panelScrollRef} className="flex-1 overflow-y-auto p-3">
+            {rightTab === 'players' && (
+              <div className="space-y-2.5">
+                {game.players.map((p, idx) => {
+                  const isTurn = idx === game.currentPlayerIndex;
+                  const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
+                  const ridingDef = riding ? getAnimalDef(riding.animalId) : null;
+                  const ridingPower = riding && ridingDef ? ridingDef.attack + riding.bonusAttack : 0;
+
+                  return (
+                    <div
+                      key={p.id}
+                      onClick={() => {
+                        setInspectPlayerId(p.id);
+                        setRightTab('deck');
+                        setMobilePanelMode('expanded');
+                      }}
+                      title="点击查看该玩家的完整动物卡组与集字进度"
+                      className={`cursor-pointer rounded-2xl border-2 p-3 transition hover:border-amber-400 hover:shadow-md ${
+                        p.bankrupt
+                          ? 'border-slate-200 bg-slate-100 opacity-55'
+                          : isTurn
+                            ? 'border-amber-400 bg-amber-50/70 shadow-sm'
+                            : 'border-slate-100 bg-slate-50/50'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-2.5">
+                          <div
+                            className="flex h-9 w-9 items-center justify-center rounded-full border-2 bg-white text-lg"
+                            style={{ borderColor: p.color }}
+                          >
+                            {p.avatarEmoji}
+                          </div>
+                          <div>
+                            <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                              {p.name}
+                              {p.id === mySlotId && (
+                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] text-white">
+                                  我
+                                </span>
+                              )}
+                              {START_CORNER_MAP[p.homeCornerId] && game.round >= 1 && (
+                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                                  {START_CORNER_MAP[p.homeCornerId].emoji}
+                                  {START_CORNER_MAP[p.homeCornerId].shortName}
+                                </span>
+                              )}
+                              {p.jailTurnsLeft > 0 && (
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-white">
+                                  ⛓️狱{p.jailTurnsLeft}轮
+                                </span>
+                              )}
+                              {p.jailFreeCards > 0 && (
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                  🎫×{p.jailFreeCards}
+                                </span>
+                              )}
+                              {p.bankrupt && (
+                                <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
+                                  破产
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-xs font-semibold text-slate-500">
+                              <span className="inline-flex items-center gap-0.5 text-amber-700">
+                                <Coins className="h-3 w-3" /> {p.cash}
+                              </span>
+                              <span>·</span>
+                              <span className="font-bold text-emerald-700">
+                                🐾 {p.animals.length}/{game.config.winAnimalCount}
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        {riding && ridingDef ? (
+                          <div className="rounded-xl bg-white px-2.5 py-1 text-right shadow-2xs">
+                            <div className="flex items-center justify-end gap-1 text-xs font-bold text-slate-800">
+                              <AnimalAvatar animalId={ridingDef.id} className="h-4 w-4" emojiClassName="text-xs" />
+                              <span>{ridingDef.name}</span>
+                            </div>
+                            <div className="inline-flex items-center gap-0.5 text-[11px] font-black text-rose-600">
+                              <Swords className="h-3 w-3" /> {ridingPower}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="rounded-xl bg-slate-200/70 px-2 py-1 text-[11px] font-semibold text-slate-500">
+                            未骑行
+                          </div>
+                        )}
+                      </div>
+
+                      {/* 直接展示拥有的动物小标签，点卡片可进详细卡组 */}
+                      {p.animals.length > 0 && (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-slate-200/60 pt-2">
+                          {p.animals.map((a) => {
+                            const def = getAnimalDef(a.animalId);
+                            const isR = a.instanceId === p.ridingAnimalId;
+                            return (
+                              <span
+                                key={a.instanceId}
+                                className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-bold ${
+                                  isR
+                                    ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
+                                    : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                                }`}
+                              >
+                                <AnimalAvatar animalId={def.id} className="h-3.5 w-3.5" emojiClassName="text-[11px]" />
+                                {def.name}
+                                {a.bonusAttack > 0 && (
+                                  <span className="text-[10px] text-emerald-600">+{a.bonusAttack}</span>
+                                )}
+                              </span>
+                            );
+                          })}
+                          <span className="ml-auto text-[10px] font-bold text-amber-700">详情 ›</span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {rightTab === 'deck' && deckTargetPlayer && (
+              <div className="space-y-3">
+                {/* 玩家切换栏，随时切换查看自己或对手动物 */}
+                <div className="flex flex-wrap gap-1.5">
+                  {game.players.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setInspectPlayerId(p.id)}
+                      className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold transition ${
+                        deckTargetPlayer.id === p.id
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
+                      }`}
+                    >
+                      <span>{p.avatarEmoji}</span>
+                      <span>{p.id === mySlotId ? `${p.name}(我)` : p.name}</span>
+                      <span className="opacity-80">{p.animals.length}</span>
+                    </button>
+                  ))}
+                </div>
+                <div className="rounded-2xl bg-amber-50 p-3">
+                  <div className="text-xs font-black text-amber-900">
+                    {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的集字进度
+                  </div>
+                  <div className="mt-2 space-y-1.5">
+                    {WORD_SETS.map((ws) => {
+                      const owned = deckTargetPlayer.wordProgress[ws.id] ?? [];
+                      return (
+                        <div key={ws.id} className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-slate-700">
+                            {ws.name} (奖{ws.reward})
+                          </span>
+                          <div className="flex gap-1">
+                            {ws.chars.map((c) => (
+                              <span
+                                key={c}
+                                className={`flex h-5 w-5 items-center justify-center rounded font-black ${
+                                  owned.includes(c)
+                                    ? 'bg-amber-500 text-white'
+                                    : 'bg-white text-slate-300'
+                                }`}
+                              >
+                                {c}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                <div className="text-xs font-extrabold text-slate-600">
+                  已拥有动物 ({deckTargetPlayer.animals.length}/{game.config.winAnimalCount})
+                </div>
+
+                {deckTargetPlayer.animals.length === 0 ? (
+                  <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
+                    尚未收服动物，快投骰子去占领栖息地吧！
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {deckTargetPlayer.animals.map((a) => (
+                      <AnimalCard
+                        key={a.instanceId}
+                        compact
+                        animalId={a.animalId}
+                        bonusAttack={a.bonusAttack}
+                        isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {rightTab === 'logs' && (
+              <div className="space-y-2">
+                {game.logs.map((log) => (
+                  <div
+                    key={log.id}
+                    className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs leading-relaxed text-slate-700"
+                  >
+                    <span className="mr-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-bold text-slate-600">
+                      R{log.round}
+                    </span>
+                    {log.message}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </aside>
+      </div>
+
+      {/* 局内所有互动弹窗 & 终局结算 */}
+      <ActionModals
+        game={game}
+        canControlCurrent={canOperateCurrent}
+        suppressModal={isAnimating}
+        onAction={onAction}
+        isHost={isHost}
+        onRestartToLobby={onRestartToLobby}
+      />
+    </div>
+  );
+}

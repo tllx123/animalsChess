@@ -1,0 +1,1691 @@
+import {
+  ANIMALS,
+  CHANCE_CARDS,
+  JAIL_NODE_ID,
+  MAP_NODES,
+  START_CORNERS,
+  START_CORNER_MAP,
+  WORD_SET_MAP,
+  findNearestAnimalTile,
+  getAnimalDef,
+  getMapNode,
+  type BoardTileState,
+  type ChanceCardDef,
+  type GameActionPayload,
+  type GameConfig,
+  type GameLogEntry,
+  type GameState,
+  type LobbyPlayerSlot,
+  type OwnedAnimal,
+  type PlayerState,
+  type RankingEntry,
+} from '@animal-monopoly/shared';
+
+export const DEFAULT_GAME_CONFIG: GameConfig = {
+  startingCash: 3000,
+  winAnimalCount: 10,
+  passStartBonus: 500,
+  landStartBonus: 800,
+  sellRefundRate: 0.6,
+  randomStartCorner: true,
+  jailTurns: 3,
+  jailCardPrice: 500,
+};
+
+function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+function uid(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+export class GameEngine {
+  private rng: () => number;
+  private seqCounter = 1;
+
+  constructor(rng: () => number = Math.random) {
+    this.rng = rng;
+  }
+
+  private nextSeq(): number {
+    this.seqCounter += 1;
+    return this.seqCounter;
+  }
+
+  public createInitialGameState(
+    roomId: string,
+    slots: LobbyPlayerSlot[],
+    config: GameConfig = DEFAULT_GAME_CONFIG
+  ): GameState {
+    const board = this.generateBoardTiles();
+    const useCornerRoll = config.randomStartCorner !== false;
+
+    const players: PlayerState[] = slots.map((slot) => ({
+      id: slot.id,
+      name: slot.name,
+      avatarEmoji: slot.avatarEmoji,
+      color: slot.color,
+      isAI: slot.isAI,
+      isLocalHuman: slot.isLocalHuman,
+      ownerSocketId: slot.socketId,
+      cash: config.startingCash,
+      homeCornerId: 'n_start',
+      position: 'n_start',
+      jailTurnsLeft: 0,
+      jailFreeCards: 0,
+      animals: [],
+      ridingAnimalId: null,
+      wordProgress: {},
+      completedWordSets: 0,
+      bankrupt: false,
+      bankruptOrder: null,
+      connected: slot.connected,
+    }));
+
+    const state: GameState = {
+      roomId,
+      round: useCornerRoll ? 0 : 1,
+      currentPlayerIndex: 0,
+      phase: useCornerRoll ? 'START_CORNER_ROLL' : 'WAIT_ROLL',
+      config: { ...config },
+      players,
+      board,
+      pendingAction: useCornerRoll
+        ? { type: 'START_CORNER_ROLL', playerId: players[0].id }
+        : null,
+      lastStep: null,
+      logs: [],
+      rankings: null,
+      winnerId: null,
+    };
+
+    this.addLog(
+      state,
+      'system',
+      useCornerRoll
+        ? `动物大富翁开局！共 ${players.length} 名玩家入场，请先投掷骰子决定从四个角中的哪一个出发（1=西南 / 2=西北 / 3=东北 / 4=东南 / 5~6=自选）！`
+        : `动物大富翁开局！共 ${players.length} 名玩家入场，集齐 ${config.winAnimalCount} 只动物即刻获胜！`
+    );
+
+    return state;
+  }
+
+  /**
+   * 按地图生态区域从 229 种动物池中不重复抽取铺设动物格
+   */
+  private generateBoardTiles(): Record<string, BoardTileState> {
+    const board: Record<string, BoardTileState> = {};
+    const usedAnimalIds = new Set<string>();
+    const shuffledPool = shuffle(ANIMALS, this.rng);
+
+    for (const node of MAP_NODES) {
+      if (node.type !== 'animal') {
+        board[node.id] = { nodeId: node.id, ownerId: null };
+        continue;
+      }
+
+      // 优先选择同生态区域尚未上场的动物
+      let chosen = shuffledPool.find((a) => a.biome === node.biome && !usedAnimalIds.has(a.id));
+      if (!chosen) {
+        chosen = shuffledPool.find((a) => !usedAnimalIds.has(a.id));
+      }
+      if (!chosen) {
+        throw new Error('Animal pool exhausted while building board');
+      }
+
+      usedAnimalIds.add(chosen.id);
+      board[node.id] = {
+        nodeId: node.id,
+        animalId: chosen.id,
+        ownerId: null,
+      };
+    }
+
+    return board;
+  }
+
+  public applyAction(state: GameState, actorPlayerId: string, action: GameActionPayload): GameState {
+    if (state.phase === 'GAME_OVER') {
+      throw new Error('游戏已结束');
+    }
+
+    const currentPlayer = state.players[state.currentPlayerIndex];
+    if (!currentPlayer || currentPlayer.id !== actorPlayerId) {
+      throw new Error('当前不是你的回合');
+    }
+
+    // 清除上一手瞬时战斗摘要，保留浮动提示按本次动作更新
+    state.lastStep = null;
+
+    switch (action.type) {
+      case 'ROLL_START_CORNER':
+        return this.handleRollStartCorner(state, currentPlayer);
+      case 'PICK_START_CORNER':
+        return this.handlePickStartCorner(state, currentPlayer, action.cornerNodeId);
+      case 'ROLL_DICE':
+        return this.handleRollDice(state, currentPlayer);
+      case 'JAIL_DECISION':
+        return this.handleJailDecision(state, currentPlayer, action.choice, action.sellerId);
+      case 'ROLL_FORK_DICE':
+        return this.handleRollForkDice(state, currentPlayer);
+      case 'BUY_DECISION':
+        return this.handleBuyDecision(state, currentPlayer, action.buy);
+      case 'STAR_RED_CHOOSE':
+        return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId);
+      case 'STAR_BLUE_CONFIRM':
+        return this.handleStarBlueConfirm(state, currentPlayer);
+      case 'STAR_YELLOW_CONFIRM':
+        return this.handleStarYellowConfirm(state, currentPlayer, action.accept);
+      case 'STAR_BLACK_CHOOSE':
+        return this.handleStarBlackChoose(state, currentPlayer, action.animalInstanceId);
+      case 'CHANCE_CONFIRM':
+        return this.handleChanceConfirm(state, currentPlayer);
+      case 'DEBT_SELL_ANIMAL':
+        return this.handleDebtSellAnimal(state, currentPlayer, action.animalInstanceId);
+      case 'DEBT_DECLARE_BANKRUPT':
+        return this.handleDeclareBankrupt(state, currentPlayer);
+      default:
+        throw new Error('未知操作类型');
+    }
+  }
+
+  private rollD6(): number {
+    return Math.floor(this.rng() * 6) + 1;
+  }
+
+  private handleRollStartCorner(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'START_CORNER_ROLL') {
+      throw new Error('当前不在开局选角掷骰阶段');
+    }
+
+    const dice = this.rollD6();
+    if (dice <= 4) {
+      const corner = START_CORNERS[dice - 1];
+      player.homeCornerId = corner.nodeId;
+      player.position = corner.nodeId;
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        startCornerDiceValue: dice,
+        chosenCornerId: corner.nodeId,
+        floatingNotice: {
+          id: uid('notice'),
+          text: `${player.name} 掷出 ${dice} 点 → ${corner.shortName}出发！`,
+          tone: 'gold',
+        },
+      };
+      this.addLog(
+        state,
+        'move',
+        `🎲 ${player.avatarEmoji} ${player.name} 开局掷出 ${dice} 点，决定从【${corner.name}】出发！`
+      );
+      return this.advanceStartCornerTurn(state);
+    }
+
+    // 5 或 6 点可自由任选 4 个出发角
+    state.phase = 'START_CORNER_PICK';
+    state.pendingAction = {
+      type: 'START_CORNER_PICK',
+      playerId: player.id,
+      diceValue: dice,
+    };
+    state.lastStep = {
+      actionSeq: this.nextSeq(),
+      dicePlayerId: player.id,
+      startCornerDiceValue: dice,
+      floatingNotice: {
+        id: uid('notice'),
+        text: `${player.name} 掷出幸运 ${dice} 点！可自选出发角`,
+        tone: 'gold',
+      },
+    };
+    this.addLog(
+      state,
+      'move',
+      `🌟 ${player.avatarEmoji} ${player.name} 掷出幸运 ${dice} 点，可自由选择任意出发角！`
+    );
+    return state;
+  }
+
+  private handlePickStartCorner(state: GameState, player: PlayerState, cornerNodeId: string): GameState {
+    if (state.phase !== 'START_CORNER_PICK' || state.pendingAction?.type !== 'START_CORNER_PICK') {
+      throw new Error('当前不在自选出发角阶段');
+    }
+    const corner = START_CORNER_MAP[cornerNodeId];
+    if (!corner) {
+      throw new Error('无效的出发角节点');
+    }
+
+    player.homeCornerId = corner.nodeId;
+    player.position = corner.nodeId;
+    state.pendingAction = null;
+    state.lastStep = {
+      actionSeq: this.nextSeq(),
+      dicePlayerId: player.id,
+      chosenCornerId: corner.nodeId,
+      floatingNotice: {
+        id: uid('notice'),
+        text: `${player.name} 选定【${corner.shortName}】出发！`,
+        tone: 'good',
+      },
+    };
+    this.addLog(
+      state,
+      'move',
+      `${player.avatarEmoji} ${player.name} 选定从【${corner.name}】出发！`
+    );
+    return this.advanceStartCornerTurn(state);
+  }
+
+  private advanceStartCornerTurn(state: GameState): GameState {
+    const nextIdx = state.currentPlayerIndex + 1;
+    if (nextIdx < state.players.length) {
+      state.currentPlayerIndex = nextIdx;
+      state.phase = 'START_CORNER_ROLL';
+      state.pendingAction = {
+        type: 'START_CORNER_ROLL',
+        playerId: state.players[nextIdx].id,
+      };
+      return state;
+    }
+
+    // 全部玩家已确定出发角，正式开启第 1 回合！
+    state.round = 1;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    this.addLog(
+      state,
+      'system',
+      `🏁 全体玩家落位四大角！第 1 回合正式开始，集齐 ${state.config.winAnimalCount} 只动物获胜！`
+    );
+    return state;
+  }
+
+  private handleRollDice(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('当前阶段不可投骰子');
+    }
+
+    const dice = this.rollD6();
+    this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${dice} 点`);
+
+    const currentNode = getMapNode(player.position);
+    if (currentNode.type === 'fork' && currentNode.forkBranches && currentNode.forkBranches.length > 0) {
+      // 刚好停在岔路口起步时，先投命运岔路骰
+      state.phase = 'FORK_CHOICE';
+      state.pendingAction = {
+        type: 'FORK_CHOICE',
+        playerId: player.id,
+        forkNodeId: currentNode.id,
+        remainingSteps: dice,
+        branches: currentNode.forkBranches,
+      };
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        diceValue: dice,
+        pathTaken: [player.position],
+      };
+      return state;
+    }
+
+    return this.advanceSteps(state, player, dice, dice, [player.position]);
+  }
+
+  private handleRollForkDice(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'FORK_CHOICE' || state.pendingAction?.type !== 'FORK_CHOICE') {
+      throw new Error('当前不在岔路口抉择阶段');
+    }
+
+    const pending = state.pendingAction;
+    const forkDice = this.rollD6();
+    const chosenBranch =
+      pending.branches.find((b) => b.diceValues.includes(forkDice)) ?? pending.branches[0];
+
+    this.addLog(
+      state,
+      'move',
+      `${player.avatarEmoji} ${player.name} 岔路命运骰投出 ${forkDice} 点，进入【${chosenBranch.label}】！`
+    );
+
+    // 进入所选分支的首格并消耗 1 步
+    const firstNodeId = chosenBranch.targetNodeId;
+    player.position = firstNodeId;
+    const pathTaken = [pending.forkNodeId, firstNodeId];
+    const remaining = pending.remainingSteps - 1;
+
+    state.pendingAction = null;
+
+    if (remaining <= 0) {
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        forkDiceValue: forkDice,
+        pathTaken,
+      };
+      return this.resolveLandingTile(state, player);
+    }
+
+    return this.advanceSteps(state, player, remaining, undefined, pathTaken, forkDice);
+  }
+
+  private advanceSteps(
+    state: GameState,
+    player: PlayerState,
+    steps: number,
+    diceValue?: number,
+    initialPath: string[] = [player.position],
+    forkDiceValue?: number,
+    trapDepth = 0
+  ): GameState {
+    let remaining = steps;
+    const pathTaken = [...initialPath];
+
+    while (remaining > 0) {
+      const currNode = getMapNode(player.position);
+      if (currNode.type === 'fork' && currNode.forkBranches && currNode.forkBranches.length > 0) {
+        // 途中遇到岔路口，暂停并请求玩家投岔路骰子
+        state.phase = 'FORK_CHOICE';
+        state.pendingAction = {
+          type: 'FORK_CHOICE',
+          playerId: player.id,
+          forkNodeId: currNode.id,
+          remainingSteps: remaining,
+          branches: currNode.forkBranches,
+        };
+        state.lastStep = {
+          actionSeq: this.nextSeq(),
+          dicePlayerId: player.id,
+          diceValue,
+          forkDiceValue,
+          pathTaken,
+        };
+        return state;
+      }
+
+      const nextNodeId = currNode.next[0];
+      if (!nextNodeId) {
+        throw new Error(`Node ${currNode.id} has no next node`);
+      }
+
+      player.position = nextNodeId;
+      pathTaken.push(nextNodeId);
+      remaining -= 1;
+
+      if (nextNodeId === player.homeCornerId) {
+        if (remaining > 0) {
+          player.cash += state.config.passStartBonus;
+          this.addLog(
+            state,
+            'move',
+            `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${state.config.passStartBonus} 金币！`
+          );
+        } else {
+          player.cash += state.config.landStartBonus;
+          this.addLog(
+            state,
+            'move',
+            `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${state.config.landStartBonus} 金币！`
+          );
+        }
+      }
+    }
+
+    state.lastStep = {
+      actionSeq: this.nextSeq(),
+      dicePlayerId: player.id,
+      diceValue,
+      forkDiceValue,
+      pathTaken,
+    };
+
+    return this.resolveLandingTile(state, player, trapDepth);
+  }
+
+  /**
+   * 沿前置路径后退指定步数（用于踩到滑倒陷阱或后退抽奖卡）
+   */
+  private retreatSteps(
+    state: GameState,
+    player: PlayerState,
+    steps: number,
+    initialPath: string[] = [player.position],
+    trapDepth = 0
+  ): GameState {
+    let remaining = steps;
+    const pathTaken = [...initialPath];
+
+    while (remaining > 0) {
+      const currNode = getMapNode(player.position);
+      const prevNodeId = currNode.prev[0];
+      if (!prevNodeId) {
+        break;
+      }
+      player.position = prevNodeId;
+      pathTaken.push(prevNodeId);
+      remaining -= 1;
+    }
+
+    state.lastStep = {
+      actionSeq: this.nextSeq(),
+      dicePlayerId: player.id,
+      diceValue: state.lastStep?.dicePlayerId === player.id ? state.lastStep.diceValue : undefined,
+      forkDiceValue: state.lastStep?.dicePlayerId === player.id ? state.lastStep.forkDiceValue : undefined,
+      pathTaken,
+    };
+
+    return this.resolveLandingTile(state, player, trapDepth);
+  }
+
+  private resolveLandingTile(state: GameState, player: PlayerState, trapDepth = 0): GameState {
+    const node = getMapNode(player.position);
+    const tile = state.board[node.id];
+
+    if (node.type === 'start' || node.type === 'fork') {
+      // 刚好停在起点或岔路口上，结束本回合
+      if (node.type === 'fork') {
+        this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 停在岔路口，下回合投骰前将决定路线。`);
+      }
+      return this.endTurn(state);
+    }
+
+    if (node.type === 'jail') {
+      this.addLog(state, 'move', `⛓️ ${player.avatarEmoji} ${player.name} 路过【${node.name}】探监参观，平安离开。`);
+      this.setFloatingNotice(state, '路过监狱（探监）', 'neutral');
+      return this.endTurn(state);
+    }
+
+    if (node.type === 'goto_jail') {
+      this.sendPlayerToJail(state, player, `踩到【${node.name}】`);
+      return this.endTurn(state);
+    }
+
+    if (node.type === 'boost' || node.type === 'slip') {
+      const delta = node.stepDelta ?? (node.type === 'boost' ? 2 : -2);
+      if (trapDepth >= 2) {
+        this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 停在【${node.name}】，本轮位移机关已达上限。`);
+        return this.endTurn(state);
+      }
+      if (delta > 0) {
+        this.addLog(state, 'move', `🚀 ${player.avatarEmoji} ${player.name} 触发【${node.name}】，疾风加速前进 ${delta} 格！`);
+        this.setFloatingNotice(state, `${node.name} +${delta}格！`, 'good');
+        const currentPath = state.lastStep?.pathTaken ?? [player.position];
+        return this.advanceSteps(
+          state,
+          player,
+          delta,
+          state.lastStep?.diceValue,
+          currentPath,
+          state.lastStep?.forkDiceValue,
+          trapDepth + 1
+        );
+      }
+      const backSteps = Math.abs(delta);
+      this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格！`);
+      this.setFloatingNotice(state, `${node.name} -${backSteps}格！`, 'bad');
+      const currentPath = state.lastStep?.pathTaken ?? [player.position];
+      return this.retreatSteps(state, player, backSteps, currentPath, trapDepth + 1);
+    }
+
+    if (node.type === 'loop_exit' && node.loopExitTargetId) {
+      player.position = node.loopExitTargetId;
+      if (state.lastStep?.pathTaken) {
+        const last = state.lastStep.pathTaken[state.lastStep.pathTaken.length - 1];
+        if (last !== node.loopExitTargetId) {
+          state.lastStep.pathTaken.push(node.loopExitTargetId);
+        }
+      }
+      this.addLog(
+        state,
+        'move',
+        `🚪 ${player.avatarEmoji} ${player.name} 恰好踩中【${node.name}】，成功脱离魔鬼转盘回到主线！`
+      );
+      this.setFloatingNotice(state, '精准踩中出口！走出转盘！', 'gold');
+      return this.endTurn(state);
+    }
+
+    if (node.type === 'tax') {
+      const cashDelta = node.cashDelta ?? 0;
+      if (cashDelta >= 0) {
+        player.cash += cashDelta;
+        this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
+        this.setFloatingNotice(state, `${node.name} +${cashDelta}`, 'gold');
+        return this.endTurn(state);
+      }
+      const owe = -cashDelta;
+      if (player.cash >= owe) {
+        player.cash -= owe;
+        this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币。`);
+        this.setFloatingNotice(state, `${node.name} -${owe}`, 'bad');
+        return this.endTurn(state);
+      }
+      state.phase = 'DEBT_SETTLE';
+      state.pendingAction = {
+        type: 'DEBT_SETTLE',
+        playerId: player.id,
+        amountOwed: owe,
+        creditorId: null,
+        reason: `踩中【${node.name}】需扣除 ${owe} 金币`,
+      };
+      this.addLog(state, 'debt', `${player.avatarEmoji} ${player.name} 现金不足以承担【${node.name}】的 ${owe} 金币损失，需变卖动物抵债！`);
+      return state;
+    }
+
+    if (node.type === 'animal' && tile.animalId) {
+      const animal = getAnimalDef(tile.animalId);
+      if (tile.ownerId === null) {
+        state.phase = 'BUY_PROMPT';
+        state.pendingAction = {
+          type: 'BUY_PROMPT',
+          playerId: player.id,
+          tileId: node.id,
+          animalId: animal.id,
+          price: animal.attack,
+        };
+        return state;
+      }
+
+      if (tile.ownerId === player.id) {
+        this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 来到了自家领地【${animal.name}】，安心休憩。`);
+        this.setFloatingNotice(state, `自家领地：${animal.name}`, 'neutral');
+        return this.endTurn(state);
+      }
+
+      // 他人动物，支付防守过路费
+      const owner = this.getPlayer(state, tile.ownerId);
+      const toll = animal.defense;
+      if (player.cash >= toll) {
+        player.cash -= toll;
+        owner.cash += toll;
+        this.addLog(
+          state,
+          'toll',
+          `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币。`
+        );
+        this.setFloatingNotice(state, `支付防守费 -${toll}`, 'bad');
+        return this.endTurn(state);
+      }
+
+      // 现金不足，进入抵债流程
+      state.phase = 'DEBT_SETTLE';
+      state.pendingAction = {
+        type: 'DEBT_SETTLE',
+        playerId: player.id,
+        amountOwed: toll,
+        creditorId: owner.id,
+        reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币`,
+      };
+      this.addLog(
+        state,
+        'debt',
+        `${player.avatarEmoji} ${player.name} 现金不足以支付 ${toll} 金币过路费，需变卖动物抵债！`
+      );
+      return state;
+    }
+
+    if (node.type === 'star' && node.starColor) {
+      return this.resolveStarTile(state, player, node.starColor);
+    }
+
+    if (node.type === 'chance') {
+      return this.resolveChanceTile(state, player);
+    }
+
+    return this.endTurn(state);
+  }
+
+  private handleBuyDecision(state: GameState, player: PlayerState, buy: boolean): GameState {
+    if (state.phase !== 'BUY_PROMPT' || state.pendingAction?.type !== 'BUY_PROMPT') {
+      throw new Error('当前不在购买动物阶段');
+    }
+
+    const pending = state.pendingAction;
+    const animal = getAnimalDef(pending.animalId);
+    state.pendingAction = null;
+
+    if (!buy) {
+      this.addLog(state, 'buy', `${player.avatarEmoji} ${player.name} 放弃购买【${animal.name}】。`);
+      return this.endTurn(state);
+    }
+
+    if (player.cash < pending.price) {
+      throw new Error('金币不足，无法购买该动物');
+    }
+
+    player.cash -= pending.price;
+    this.grantAnimalToPlayer(state, pending.tileId, player.id);
+
+    this.addLog(
+      state,
+      'buy',
+      `${player.avatarEmoji} ${player.name} 花费 ${pending.price} 金币购得【${animal.name}】${
+        player.animals.length === 1 ? '（默认设为骑行动物！）' : ''
+      }`
+    );
+    this.setFloatingNotice(state, `购得 ${animal.name} (-${pending.price})`, 'good');
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  private resolveStarTile(state: GameState, player: PlayerState, color: string): GameState {
+    switch (color) {
+      case 'green': {
+        if (!player.ridingAnimalId) {
+          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到绿星，但当前未骑行任何动物，强化无效。`);
+          this.setFloatingNotice(state, '绿星：未骑行动物', 'neutral');
+          return this.endTurn(state);
+        }
+        const riding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+        if (!riding) {
+          player.ridingAnimalId = null;
+          return this.endTurn(state);
+        }
+        riding.bonusAttack += 200;
+        const def = getAnimalDef(riding.animalId);
+        this.addLog(
+          state,
+          'star',
+          `${player.avatarEmoji} ${player.name} 触发绿星祝福！骑行的【${def.name}】攻击力 +200（当前 ${def.attack + riding.bonusAttack}）！`
+        );
+        this.setFloatingNotice(state, `${def.name} 攻击 +200！`, 'gold');
+        return this.endTurn(state);
+      }
+
+      case 'black': {
+        if (player.animals.length === 0) {
+          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到黑星，但名下暂无动物可骑行。`);
+          this.setFloatingNotice(state, '黑星：暂无动物', 'neutral');
+          return this.endTurn(state);
+        }
+        state.phase = 'STAR_BLACK_SELECT';
+        state.pendingAction = {
+          type: 'STAR_BLACK_SELECT',
+          playerId: player.id,
+          animals: [...player.animals],
+          currentRidingId: player.ridingAnimalId,
+        };
+        return state;
+      }
+
+      case 'red': {
+        if (!player.ridingAnimalId) {
+          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但当前未骑行动物，无法发起战斗！`);
+          this.setFloatingNotice(state, '红星：未骑行无法战斗', 'neutral');
+          return this.endTurn(state);
+        }
+        const myRiding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+        if (!myRiding) {
+          player.ridingAnimalId = null;
+          return this.endTurn(state);
+        }
+
+        const candidates = state.players
+          .filter((p) => p.id !== player.id && !p.bankrupt && p.ridingAnimalId !== null)
+          .map((p) => {
+            const pRiding = p.animals.find((a) => a.instanceId === p.ridingAnimalId)!;
+            return {
+              playerId: p.id,
+              playerName: p.name,
+              ridingAnimal: pRiding,
+              attack: this.getAnimalPower(pRiding),
+            };
+          });
+
+        if (candidates.length === 0) {
+          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但其他玩家均无骑行动物，跳过战斗。`);
+          this.setFloatingNotice(state, '红星：暂无可挑战对手', 'neutral');
+          return this.endTurn(state);
+        }
+
+        state.phase = 'STAR_RED_SELECT';
+        state.pendingAction = {
+          type: 'STAR_RED_SELECT',
+          playerId: player.id,
+          myRidingAnimal: myRiding,
+          myAttack: this.getAnimalPower(myRiding),
+          candidates,
+        };
+        return state;
+      }
+
+      case 'blue': {
+        const nearestTileId = findNearestAnimalTile(state.board, player.position, 'forward');
+        if (!nearestTileId) {
+          return this.endTurn(state);
+        }
+        const tile = state.board[nearestTileId];
+        state.phase = 'STAR_BLUE_CONFIRM';
+        state.pendingAction = {
+          type: 'STAR_BLUE_CONFIRM',
+          playerId: player.id,
+          targetTileId: nearestTileId,
+          animalId: tile.animalId!,
+          ownerId: tile.ownerId,
+          isOwnAnimal: tile.ownerId === player.id,
+        };
+        return state;
+      }
+
+      case 'yellow': {
+        const nearestTileId = findNearestAnimalTile(state.board, player.position, 'backward');
+        if (!nearestTileId) {
+          return this.endTurn(state);
+        }
+        const tile = state.board[nearestTileId];
+        const animal = getAnimalDef(tile.animalId!);
+        const halfPrice = Math.floor(animal.attack / 2);
+        state.phase = 'STAR_YELLOW_CONFIRM';
+        state.pendingAction = {
+          type: 'STAR_YELLOW_CONFIRM',
+          playerId: player.id,
+          targetTileId: nearestTileId,
+          animalId: animal.id,
+          ownerId: tile.ownerId,
+          halfPrice,
+          isOwnAnimal: tile.ownerId === player.id,
+          canAfford: player.cash >= halfPrice,
+        };
+        return state;
+      }
+
+      default:
+        return this.endTurn(state);
+    }
+  }
+
+  private handleStarRedChoose(state: GameState, player: PlayerState, targetPlayerId: string): GameState {
+    if (state.phase !== 'STAR_RED_SELECT' || state.pendingAction?.type !== 'STAR_RED_SELECT') {
+      throw new Error('当前不在红星选择对手阶段');
+    }
+
+    const pending = state.pendingAction;
+    const candidate = pending.candidates.find((c) => c.playerId === targetPlayerId);
+    if (!candidate) {
+      throw new Error('无效的战斗目标');
+    }
+
+    const targetPlayer = this.getPlayer(state, targetPlayerId);
+    const myAnimal = pending.myRidingAnimal;
+    const targetAnimal = candidate.ridingAnimal;
+    const myDef = getAnimalDef(myAnimal.animalId);
+    const targetDef = getAnimalDef(targetAnimal.animalId);
+    const myPower = pending.myAttack;
+    const targetPower = candidate.attack;
+
+    state.pendingAction = null;
+
+    if (myPower === targetPower) {
+      // 攻击力相同直接平局，无事发生
+      state.lastStep = {
+        ...state.lastStep,
+        battleSummary: {
+          attackerId: player.id,
+          defenderId: targetPlayer.id,
+          attackerAnimalId: myAnimal.animalId,
+          defenderAnimalId: targetAnimal.animalId,
+          attackerPower: myPower,
+          defenderPower: targetPower,
+          winnerId: null,
+        },
+        floatingNotice: {
+          id: uid('notice'),
+          text: `平局！双方攻防相等 (${myPower}) 无事发生`,
+          tone: 'neutral',
+        },
+      };
+      this.addLog(
+        state,
+        'battle',
+        `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】—— 势均力敌平局，无事发生！`
+      );
+      return this.endTurn(state);
+    }
+
+    const winner = myPower > targetPower ? player : targetPlayer;
+    const loser = myPower > targetPower ? targetPlayer : player;
+    const loserAnimal = myPower > targetPower ? targetAnimal : myAnimal;
+    const loserDef = getAnimalDef(loserAnimal.animalId);
+
+    this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
+
+    state.lastStep = {
+      ...state.lastStep,
+      battleSummary: {
+        attackerId: player.id,
+        defenderId: targetPlayer.id,
+        attackerAnimalId: myAnimal.animalId,
+        defenderAnimalId: targetAnimal.animalId,
+        attackerPower: myPower,
+        defenderPower: targetPower,
+        winnerId: winner.id,
+      },
+      floatingNotice: {
+        id: uid('notice'),
+        text: `${winner.name} 胜出并夺走【${loserDef.name}】！`,
+        tone: winner.id === player.id ? 'gold' : 'bad',
+      },
+    };
+
+    this.addLog(
+      state,
+      'battle',
+      `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】—— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
+    );
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  private handleStarBlueConfirm(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'STAR_BLUE_CONFIRM' || state.pendingAction?.type !== 'STAR_BLUE_CONFIRM') {
+      throw new Error('当前不在蓝星确认阶段');
+    }
+
+    const pending = state.pendingAction;
+    const animal = getAnimalDef(pending.animalId);
+    state.pendingAction = null;
+
+    if (pending.isOwnAnimal) {
+      this.addLog(
+        state,
+        'star',
+        `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星，但前方最近动物【${animal.name}】已归自己所有，无事发生。`
+      );
+      this.setFloatingNotice(state, `蓝星：${animal.name} 已归己有`, 'neutral');
+      return this.endTurn(state);
+    }
+
+    const oldOwnerName = pending.ownerId ? this.getPlayer(state, pending.ownerId).name : null;
+    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
+
+    this.addLog(
+      state,
+      'star',
+      `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星疾风！${
+        oldOwnerName ? `从 ${oldOwnerName} 手中免费夺取了` : '免费收服了前方最近的'
+      }【${animal.name}】！`
+    );
+    this.setFloatingNotice(state, `蓝星免费夺得 ${animal.name}！`, 'gold');
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  private handleStarYellowConfirm(state: GameState, player: PlayerState, accept: boolean): GameState {
+    if (state.phase !== 'STAR_YELLOW_CONFIRM' || state.pendingAction?.type !== 'STAR_YELLOW_CONFIRM') {
+      throw new Error('当前不在黄星确认阶段');
+    }
+
+    const pending = state.pendingAction;
+    const animal = getAnimalDef(pending.animalId);
+    state.pendingAction = null;
+
+    if (pending.isOwnAnimal) {
+      this.addLog(
+        state,
+        'star',
+        `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但后方最近动物【${animal.name}】已归自己所有，无事发生。`
+      );
+      this.setFloatingNotice(state, `黄星：${animal.name} 已归己有`, 'neutral');
+      return this.endTurn(state);
+    }
+
+    if (!accept || !pending.canAfford) {
+      this.addLog(
+        state,
+        'star',
+        `⭐ ${player.avatarEmoji} ${player.name} ${
+          pending.canAfford ? '放弃了' : '因金币不足错过了'
+        }黄星半价契约【${animal.name}】。`
+      );
+      return this.endTurn(state);
+    }
+
+    player.cash -= pending.halfPrice;
+    let oldOwnerName: string | null = null;
+    if (pending.ownerId) {
+      const owner = this.getPlayer(state, pending.ownerId);
+      owner.cash += pending.halfPrice;
+      oldOwnerName = owner.name;
+    }
+
+    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
+
+    this.addLog(
+      state,
+      'star',
+      `⭐ ${player.avatarEmoji} ${player.name} 触发黄星契约！支付半价 ${pending.halfPrice} 金币${
+        oldOwnerName ? `给 ${oldOwnerName} 并强行夺取了` : '买下了后方最近的'
+      }【${animal.name}】！`
+    );
+    this.setFloatingNotice(state, `黄星半价购得 ${animal.name} (-${pending.halfPrice})`, 'gold');
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  private handleStarBlackChoose(
+    state: GameState,
+    player: PlayerState,
+    animalInstanceId: string | null
+  ): GameState {
+    if (state.phase !== 'STAR_BLACK_SELECT' || state.pendingAction?.type !== 'STAR_BLACK_SELECT') {
+      throw new Error('当前不在黑星换乘阶段');
+    }
+
+    state.pendingAction = null;
+    if (!animalInstanceId) {
+      this.addLog(state, 'star', `⚫ ${player.avatarEmoji} ${player.name} 保持当前骑行状态。`);
+      return this.endTurn(state);
+    }
+
+    const chosen = player.animals.find((a) => a.instanceId === animalInstanceId);
+    if (!chosen) {
+      throw new Error('你并不拥有该动物');
+    }
+    player.ridingAnimalId = chosen.instanceId;
+    const def = getAnimalDef(chosen.animalId);
+    this.addLog(
+      state,
+      'star',
+      `⚫ ${player.avatarEmoji} ${player.name} 触发黑星换乘，改骑【${def.name}】（攻 ${this.getAnimalPower(chosen)}）！`
+    );
+    this.setFloatingNotice(state, `改骑 ${def.name}！`, 'good');
+    return this.endTurn(state);
+  }
+
+  private resolveChanceTile(state: GameState, player: PlayerState): GameState {
+    const card: ChanceCardDef = CHANCE_CARDS[Math.floor(this.rng() * CHANCE_CARDS.length)];
+    let outcomeText = '';
+    let cashDelta = 0;
+    let collectedChar: string | undefined;
+    let completedSetName: string | undefined;
+    let completedSetReward: number | undefined;
+    let needsDebtSettle = false;
+    let splitCreditorIds: string[] | undefined;
+
+    const eff = card.effect;
+
+    switch (eff.kind) {
+      case 'bonus_if_has_tag': {
+        const has = player.animals.some((a) => getAnimalDef(a.animalId).tags.includes(eff.tag));
+        if (has) {
+          player.cash += eff.amount;
+          cashDelta = eff.amount;
+          outcomeText = `条件达成！获得 +${eff.amount} 金币！`;
+        } else {
+          outcomeText = '暂未拥有符合条件标签的动物，未能领奖。';
+        }
+        break;
+      }
+
+      case 'bonus_per_tag': {
+        const count = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag)).length;
+        const raw = count * eff.amountPerAnimal;
+        const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
+        if (total > 0) {
+          player.cash += total;
+          cashDelta = total;
+          outcomeText = `共拥有 ${count} 只符合条件动物，获得 +${total} 金币！`;
+        } else {
+          outcomeText = '名下暂无符合条件的动物，奖励为 0。';
+        }
+        break;
+      }
+
+      case 'bonus_if_has_category': {
+        const has = player.animals.some((a) => getAnimalDef(a.animalId).category === eff.category);
+        if (has) {
+          player.cash += eff.amount;
+          cashDelta = eff.amount;
+          outcomeText = `图鉴达标！获得 +${eff.amount} 金币！`;
+        } else {
+          outcomeText = '名下暂无该分类动物，无事发生。';
+        }
+        break;
+      }
+
+      case 'bonus_flat': {
+        player.cash += eff.amount;
+        cashDelta = eff.amount;
+        outcomeText = `获得意外之喜 +${eff.amount} 金币！`;
+        break;
+      }
+
+      case 'penalty_if_missing_tag': {
+        const has = player.animals.some((a) => getAnimalDef(a.animalId).tags.includes(eff.tag));
+        if (has) {
+          outcomeText = '凭借对应动物的帮助成功化解危机，免于罚款！';
+        } else {
+          cashDelta = -eff.amount;
+          outcomeText = `缺少对应能力动物，需扣除 ${eff.amount} 金币！`;
+        }
+        break;
+      }
+
+      case 'penalty_per_animal': {
+        const cost = player.animals.length * eff.amountPerAnimal;
+        if (cost > 0) {
+          cashDelta = -cost;
+          outcomeText = `共饲养 ${player.animals.length} 只动物，需缴纳 ${cost} 金币费用！`;
+        } else {
+          outcomeText = '你还没有动物，免缴任何费用！';
+        }
+        break;
+      }
+
+      case 'penalty_flat': {
+        cashDelta = -eff.amount;
+        outcomeText = `需缴纳 ${eff.amount} 金币罚金！`;
+        break;
+      }
+
+      case 'collect_word': {
+        const setDef = WORD_SET_MAP[eff.setId];
+        const owned = player.wordProgress[setDef.id] ?? [];
+        let char = eff.char;
+        if (!char) {
+          const missing = setDef.chars.filter((c) => !owned.includes(c));
+          const pool = missing.length > 0 ? missing : setDef.chars;
+          char = pool[Math.floor(this.rng() * pool.length)];
+        }
+        collectedChar = char;
+        if (!owned.includes(char)) {
+          owned.push(char);
+        }
+        player.wordProgress[setDef.id] = owned;
+
+        const isCompleted = setDef.chars.every((c) => owned.includes(c));
+        if (isCompleted) {
+          player.cash += setDef.reward;
+          cashDelta = setDef.reward;
+          player.wordProgress[setDef.id] = [];
+          player.completedWordSets += 1;
+          completedSetName = setDef.name;
+          completedSetReward = setDef.reward;
+          outcomeText = `抽中「${char}」字，成功集齐【${setDef.name}】全部字牌！立即狂揽 +${setDef.reward} 金币！`;
+        } else {
+          outcomeText = `抽中字牌「${char}」！当前【${setDef.name}】进度：${owned.length}/${setDef.chars.length}`;
+        }
+        break;
+      }
+
+      case 'each_player_gives_you': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        let gained = 0;
+        for (const other of others) {
+          const paid = Math.min(other.cash, eff.amount);
+          other.cash -= paid;
+          player.cash += paid;
+          gained += paid;
+        }
+        cashDelta = gained;
+        outcomeText =
+          others.length > 0
+            ? `其他 ${others.length} 位玩家为你送上礼金，共收到 +${gained} 金币！`
+            : '场上暂无其他对手。';
+        break;
+      }
+
+      case 'you_give_each_player': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const totalNeed = others.length * eff.amount;
+        if (others.length === 0) {
+          outcomeText = '场上暂无其他玩家。';
+        } else if (player.cash >= totalNeed) {
+          player.cash -= totalNeed;
+          for (const other of others) {
+            other.cash += eff.amount;
+          }
+          cashDelta = -totalNeed;
+          outcomeText = `已向其他 ${others.length} 位玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
+        } else {
+          cashDelta = -totalNeed;
+          needsDebtSettle = true;
+          splitCreditorIds = others.map((o) => o.id);
+          outcomeText = `需支付其他 ${others.length} 位玩家共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
+        }
+        break;
+      }
+
+      case 'steal_from_richest': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const maxCash = Math.max(0, ...others.map((o) => o.cash));
+        const richest = others.find((o) => o.cash === maxCash);
+        if (!richest || player.cash >= richest.cash) {
+          outcomeText = '你已经是全场首富（或无人现金超过你），未征收资金。';
+        } else {
+          const taken = Math.min(richest.cash, eff.amount);
+          richest.cash -= taken;
+          player.cash += taken;
+          cashDelta = taken;
+          outcomeText = `向现金最多的 ${richest.name} 征收了 ${taken} 金币！`;
+        }
+        break;
+      }
+
+      case 'all_players_bonus': {
+        for (const p of state.players) {
+          if (!p.bankrupt) p.cash += eff.amount;
+        }
+        cashDelta = eff.amount;
+        outcomeText = `全员普惠！所有未破产玩家每人获得 +${eff.amount} 金币！`;
+        break;
+      }
+
+      case 'swap_position_random': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        if (others.length === 0) {
+          outcomeText = '场上暂无可换位对手。';
+        } else {
+          const target = others[Math.floor(this.rng() * others.length)];
+          const tempPos = player.position;
+          player.position = target.position;
+          target.position = tempPos;
+          const newTileName = getMapNode(player.position).name;
+          outcomeText = `时空置换！你与 ${target.name} 互换了位置，你来到了【${newTileName}】！`;
+        }
+        break;
+      }
+
+      case 'goto_jail': {
+        const turns = state.config.jailTurns ?? 3;
+        outcomeText = `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合！`;
+        break;
+      }
+
+      case 'gain_jail_card': {
+        player.jailFreeCards += 1;
+        outcomeText = `幸运！获得 1 张【出狱券】（当前持有 ${player.jailFreeCards} 张），被关或他人在狱时可使用或出售 500 金币！`;
+        break;
+      }
+
+      case 'move_steps': {
+        outcomeText =
+          eff.delta > 0
+            ? `精力充沛！确认后立即向前疾行 ${eff.delta} 格！`
+            : `脚下一滑！确认后将后退 ${Math.abs(eff.delta)} 格！`;
+        break;
+      }
+    }
+
+    // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
+    if (cashDelta < 0 && card.effect.kind !== 'you_give_each_player') {
+      const owe = -cashDelta;
+      if (player.cash >= owe) {
+        player.cash -= owe;
+      } else {
+        needsDebtSettle = true;
+      }
+    }
+
+    const pendingGotoJail = card.effect.kind === 'goto_jail' ? true : undefined;
+    const pendingMoveDelta = card.effect.kind === 'move_steps' ? card.effect.delta : undefined;
+
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: player.id,
+      card,
+      outcomeText,
+      cashDelta,
+      collectedChar,
+      completedSetName,
+      completedSetReward,
+      needsDebtSettle,
+      splitCreditorIds,
+      pendingGotoJail,
+      pendingMoveDelta,
+    };
+
+    this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
+    return state;
+  }
+
+  private handleChanceConfirm(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'CHANCE_DISPLAY' || state.pendingAction?.type !== 'CHANCE_DISPLAY') {
+      throw new Error('当前不在抽奖卡展示阶段');
+    }
+
+    const pending = state.pendingAction;
+    state.pendingAction = null;
+
+    if (pending.needsDebtSettle && pending.cashDelta < 0) {
+      const owe = -pending.cashDelta;
+      state.phase = 'DEBT_SETTLE';
+      state.pendingAction = {
+        type: 'DEBT_SETTLE',
+        playerId: player.id,
+        amountOwed: owe,
+        creditorId: null,
+        splitCreditorIds: pending.splitCreditorIds,
+        reason: `抽奖卡【${pending.card.title}】需支付 ${owe} 金币`,
+      };
+      return state;
+    }
+
+    if (pending.pendingGotoJail) {
+      this.sendPlayerToJail(state, player, `抽中抽奖卡【${pending.card.title}】`);
+      return this.endTurn(state);
+    }
+
+    if (pending.pendingMoveDelta && pending.pendingMoveDelta !== 0) {
+      if (pending.pendingMoveDelta > 0) {
+        return this.advanceSteps(state, player, pending.pendingMoveDelta, undefined, [player.position], undefined, 0);
+      }
+      return this.retreatSteps(state, player, Math.abs(pending.pendingMoveDelta), [player.position], 0);
+    }
+
+    return this.endTurn(state);
+  }
+
+  private handleDebtSellAnimal(state: GameState, player: PlayerState, animalInstanceId: string): GameState {
+    if (state.phase !== 'DEBT_SETTLE' || state.pendingAction?.type !== 'DEBT_SETTLE') {
+      throw new Error('当前不在抵债阶段');
+    }
+
+    const idx = player.animals.findIndex((a) => a.instanceId === animalInstanceId);
+    if (idx === -1) {
+      throw new Error('未找到该动物');
+    }
+
+    const owned = player.animals[idx];
+    const def = getAnimalDef(owned.animalId);
+    const refund = Math.floor(def.attack * state.config.sellRefundRate);
+
+    player.animals.splice(idx, 1);
+    if (player.ridingAnimalId === owned.instanceId) {
+      // 失去骑行动物不自动切换，置为空
+      player.ridingAnimalId = null;
+    }
+
+    // 动物格恢复无主
+    if (state.board[owned.tileId]) {
+      state.board[owned.tileId].ownerId = null;
+    }
+
+    player.cash += refund;
+    this.addLog(
+      state,
+      'debt',
+      `💸 ${player.avatarEmoji} ${player.name} 折价变卖了【${def.name}】，收回 ${refund} 金币（当前现金 ${player.cash}）。`
+    );
+
+    const pending = state.pendingAction;
+    if (player.cash >= pending.amountOwed) {
+      player.cash -= pending.amountOwed;
+      if (pending.creditorId) {
+        const creditor = this.getPlayer(state, pending.creditorId);
+        creditor.cash += pending.amountOwed;
+      } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0) {
+        const each = Math.floor(pending.amountOwed / pending.splitCreditorIds.length);
+        for (const cid of pending.splitCreditorIds) {
+          const c = state.players.find((p) => p.id === cid && !p.bankrupt);
+          if (c) c.cash += each;
+        }
+      }
+      this.addLog(
+        state,
+        'debt',
+        `${player.avatarEmoji} ${player.name} 凑齐并还清了 ${pending.amountOwed} 金币债务！`
+      );
+      state.pendingAction = null;
+      return this.endTurn(state);
+    }
+
+    return state;
+  }
+
+  private handleDeclareBankrupt(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'DEBT_SETTLE' || state.pendingAction?.type !== 'DEBT_SETTLE') {
+      throw new Error('当前不在抵债阶段');
+    }
+
+    const pending = state.pendingAction;
+    // 清空名下残余动物返还公海
+    for (const owned of player.animals) {
+      if (state.board[owned.tileId]) {
+        state.board[owned.tileId].ownerId = null;
+      }
+    }
+    player.animals = [];
+    player.ridingAnimalId = null;
+
+    if (pending.creditorId && player.cash > 0) {
+      const creditor = this.getPlayer(state, pending.creditorId);
+      creditor.cash += player.cash;
+    } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0 && player.cash > 0) {
+      const receivers = pending.splitCreditorIds
+        .map((cid) => state.players.find((p) => p.id === cid && !p.bankrupt))
+        .filter((p): p is PlayerState => Boolean(p));
+      if (receivers.length > 0) {
+        const each = Math.floor(player.cash / receivers.length);
+        for (const r of receivers) r.cash += each;
+      }
+    }
+    player.cash = 0;
+    player.bankrupt = true;
+    const alreadyBankruptCount = state.players.filter((p) => p.bankrupt).length;
+    player.bankruptOrder = alreadyBankruptCount;
+
+    state.pendingAction = null;
+    this.addLog(state, 'debt', `💀 ${player.avatarEmoji} ${player.name} 资不抵债，遗憾破产淘汰！`);
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  /**
+   * 公共动物所有权转移逻辑：
+   * 1. 若原主失去的是正在骑行的动物，原主骑行状态置空（不自动切换）
+   * 2. 新主若当前没有骑行动物，默认设为骑行该新动物
+   */
+  private grantAnimalToPlayer(state: GameState, tileId: string, newOwnerId: string): OwnedAnimal {
+    const tile = state.board[tileId];
+    if (!tile || !tile.animalId) {
+      throw new Error(`Tile ${tileId} is not an animal tile`);
+    }
+
+    const newOwner = this.getPlayer(state, newOwnerId);
+    let bonusAttack = 0;
+
+    if (tile.ownerId) {
+      const oldOwner = this.getPlayer(state, tile.ownerId);
+      const oldIdx = oldOwner.animals.findIndex((a) => a.tileId === tileId);
+      if (oldIdx !== -1) {
+        const [removed] = oldOwner.animals.splice(oldIdx, 1);
+        bonusAttack = removed.bonusAttack;
+        if (oldOwner.ridingAnimalId === removed.instanceId) {
+          oldOwner.ridingAnimalId = null;
+        }
+      }
+    }
+
+    const newInstance: OwnedAnimal = {
+      instanceId: uid('ani'),
+      animalId: tile.animalId,
+      tileId,
+      bonusAttack,
+      acquiredRound: state.round,
+    };
+
+    newOwner.animals.push(newInstance);
+    tile.ownerId = newOwnerId;
+
+    if (newOwner.ridingAnimalId === null) {
+      newOwner.ridingAnimalId = newInstance.instanceId;
+    }
+
+    return newInstance;
+  }
+
+  public getAnimalPower(owned: OwnedAnimal): number {
+    return getAnimalDef(owned.animalId).attack + owned.bonusAttack;
+  }
+
+  private checkWinAndFinish(state: GameState): boolean {
+    const winnerByCount = state.players.find(
+      (p) => !p.bankrupt && p.animals.length >= state.config.winAnimalCount
+    );
+    const activePlayers = state.players.filter((p) => !p.bankrupt);
+
+    let winner: PlayerState | undefined = winnerByCount;
+    if (!winner && activePlayers.length === 1) {
+      winner = activePlayers[0];
+    }
+
+    if (!winner) {
+      return false;
+    }
+
+    state.phase = 'GAME_OVER';
+    state.pendingAction = null;
+    state.winnerId = winner.id;
+    state.rankings = this.computeRankings(state, winner.id);
+
+    this.addLog(
+      state,
+      'win',
+      `🏆 恭喜 ${winner.avatarEmoji} ${winner.name} 集齐 ${winner.animals.length} 只动物夺得本局大富翁冠军！`
+    );
+    return true;
+  }
+
+  private computeRankings(state: GameState, winnerId: string): RankingEntry[] {
+    const entries = state.players.map((p) => {
+      const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+      return {
+        rank: 0,
+        playerId: p.id,
+        playerName: p.name,
+        avatarEmoji: p.avatarEmoji,
+        color: p.color,
+        animalCount: p.animals.length,
+        cash: p.cash,
+        animalValue,
+        totalAssets: p.cash + animalValue,
+        isWinner: p.id === winnerId,
+        bankrupt: p.bankrupt,
+        bankruptOrder: p.bankruptOrder ?? 0,
+      };
+    });
+
+    entries.sort((a, b) => {
+      if (a.isWinner !== b.isWinner) return a.isWinner ? -1 : 1;
+      if (a.bankrupt !== b.bankrupt) return a.bankrupt ? 1 : -1;
+      if (a.bankrupt && b.bankrupt) return b.bankruptOrder - a.bankruptOrder;
+      if (b.totalAssets !== a.totalAssets) return b.totalAssets - a.totalAssets;
+      return b.animalCount - a.animalCount;
+    });
+
+    return entries.map((e, idx) => ({
+      rank: idx + 1,
+      playerId: e.playerId,
+      playerName: e.playerName,
+      avatarEmoji: e.avatarEmoji,
+      color: e.color,
+      animalCount: e.animalCount,
+      cash: e.cash,
+      animalValue: e.animalValue,
+      totalAssets: e.totalAssets,
+      isWinner: e.isWinner,
+      bankrupt: e.bankrupt,
+    }));
+  }
+
+  private endTurn(state: GameState): GameState {
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+
+    const total = state.players.length;
+    let nextIdx = state.currentPlayerIndex;
+    let wrapped = false;
+
+    for (let i = 0; i < total; i++) {
+      nextIdx = (nextIdx + 1) % total;
+      if (nextIdx === 0) wrapped = true;
+      if (!state.players[nextIdx].bankrupt) {
+        break;
+      }
+    }
+
+    if (wrapped) {
+      state.round += 1;
+    }
+
+    state.currentPlayerIndex = nextIdx;
+    const nextPlayer = state.players[nextIdx];
+    if (nextPlayer.jailTurnsLeft > 0) {
+      const cardPrice = state.config.jailCardPrice ?? 500;
+      const sellers = state.players
+        .filter((p) => p.id !== nextPlayer.id && !p.bankrupt && p.jailFreeCards > 0)
+        .map((p) => ({
+          playerId: p.id,
+          playerName: p.name,
+          avatarEmoji: p.avatarEmoji,
+          cardCount: p.jailFreeCards,
+        }));
+      state.phase = 'JAIL_TURN';
+      state.pendingAction = {
+        type: 'JAIL_TURN',
+        playerId: nextPlayer.id,
+        jailTurnsLeft: nextPlayer.jailTurnsLeft,
+        hasOwnCard: nextPlayer.jailFreeCards > 0,
+        cardPrice,
+        sellers,
+        canAffordBuy: nextPlayer.cash >= cardPrice,
+      };
+      return state;
+    }
+
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    return state;
+  }
+
+  private sendPlayerToJail(state: GameState, player: PlayerState, reason: string): void {
+    const turns = state.config.jailTurns ?? 3;
+    player.position = JAIL_NODE_ID;
+    player.jailTurnsLeft = turns;
+    this.addLog(
+      state,
+      'chance',
+      `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合！`
+    );
+    this.setFloatingNotice(state, `入狱坐牢 ${turns} 回合！`, 'bad');
+  }
+
+  private handleJailDecision(
+    state: GameState,
+    player: PlayerState,
+    choice: 'use_own' | 'buy_from_player' | 'wait',
+    sellerId?: string
+  ): GameState {
+    if (state.phase !== 'JAIL_TURN' || state.pendingAction?.type !== 'JAIL_TURN') {
+      throw new Error('当前不在监狱决策阶段');
+    }
+
+    const pending = state.pendingAction;
+
+    if (choice === 'use_own') {
+      if (player.jailFreeCards <= 0) {
+        throw new Error('你当前没有出狱券');
+      }
+      player.jailFreeCards -= 1;
+      player.jailTurnsLeft = 0;
+      state.pendingAction = null;
+      state.phase = 'WAIT_ROLL';
+      this.addLog(
+        state,
+        'chance',
+        `🎫 ${player.avatarEmoji} ${player.name} 使用了手中的【出狱券】，立即恢复自由，本回合可正常掷骰！`
+      );
+      this.setFloatingNotice(state, '使用出狱券重获自由！', 'good');
+      return state;
+    }
+
+    if (choice === 'buy_from_player') {
+      const targetSellerId = sellerId ?? pending.sellers[0]?.playerId;
+      if (!targetSellerId) {
+        throw new Error('当前没有玩家拥有出狱券可供购买');
+      }
+      const seller = this.getPlayer(state, targetSellerId);
+      if (seller.bankrupt || seller.id === player.id || seller.jailFreeCards <= 0) {
+        throw new Error('所选玩家暂无可用的出狱券');
+      }
+      const price = pending.cardPrice;
+      if (player.cash < price) {
+        throw new Error(`金币不足 ${price}，无法购买出狱券`);
+      }
+
+      player.cash -= price;
+      seller.cash += price;
+      seller.jailFreeCards -= 1;
+      player.jailTurnsLeft = 0;
+      state.pendingAction = null;
+      state.phase = 'WAIT_ROLL';
+      this.addLog(
+        state,
+        'buy',
+        `🎫 ${player.avatarEmoji} ${player.name} 花费 ${price} 金币向 ${seller.name} 购得【出狱券】，立即出狱并可正常掷骰！`
+      );
+      this.setFloatingNotice(state, `花费 ${price} 购券出狱！`, 'gold');
+      return state;
+    }
+
+    // 选择在狱中等待 1 回合
+    player.jailTurnsLeft = Math.max(0, player.jailTurnsLeft - 1);
+    state.pendingAction = null;
+    if (player.jailTurnsLeft === 0) {
+      this.addLog(
+        state,
+        'move',
+        `⛓️ ${player.avatarEmoji} ${player.name} 刑满释放！下回合起恢复正常行动。`
+      );
+      this.setFloatingNotice(state, '刑满释放！下回合可行动', 'good');
+    } else {
+      this.addLog(
+        state,
+        'move',
+        `⛓️ ${player.avatarEmoji} ${player.name} 本回合在监狱反思，还需停赛 ${player.jailTurnsLeft} 回合。`
+      );
+      this.setFloatingNotice(state, `坐牢休息（余 ${player.jailTurnsLeft} 轮）`, 'neutral');
+    }
+    return this.endTurn(state);
+  }
+
+  private getPlayer(state: GameState, playerId: string): PlayerState {
+    const p = state.players.find((x) => x.id === playerId);
+    if (!p) {
+      throw new Error(`Unknown player: ${playerId}`);
+    }
+    return p;
+  }
+
+  private setFloatingNotice(
+    state: GameState,
+    text: string,
+    tone: 'good' | 'bad' | 'neutral' | 'gold'
+  ): void {
+    state.lastStep = {
+      ...state.lastStep,
+      floatingNotice: {
+        id: uid('notice'),
+        text,
+        tone,
+      },
+    };
+  }
+
+  private addLog(state: GameState, type: GameLogEntry['type'], message: string): void {
+    state.logs.unshift({
+      id: uid('log'),
+      round: state.round,
+      timestamp: Date.now(),
+      type,
+      message,
+    });
+    if (state.logs.length > 120) {
+      state.logs.length = 120;
+    }
+  }
+}

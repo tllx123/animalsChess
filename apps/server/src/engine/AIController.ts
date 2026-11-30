@@ -1,0 +1,143 @@
+import { START_CORNERS, getAnimalDef, type GameActionPayload, type GameState } from '@animal-monopoly/shared';
+
+export class AIController {
+  /**
+   * 为当前处于操作状态的 AI 玩家决定下一步合法指令
+   */
+  public decideAction(state: GameState): GameActionPayload | null {
+    if (state.phase === 'GAME_OVER') return null;
+
+    const currentPlayer = state.players[state.currentPlayerIndex];
+    if (!currentPlayer || !currentPlayer.isAI || currentPlayer.bankrupt) {
+      return null;
+    }
+
+    switch (state.phase) {
+      case 'START_CORNER_ROLL':
+        return { type: 'ROLL_START_CORNER' };
+
+      case 'START_CORNER_PICK': {
+        // 挑目前人最少的角出发，保持棋盘分布均衡
+        const counts = new Map<string, number>(START_CORNERS.map((c) => [c.nodeId, 0]));
+        for (let i = 0; i < state.currentPlayerIndex; i++) {
+          const p = state.players[i];
+          counts.set(p.homeCornerId, (counts.get(p.homeCornerId) ?? 0) + 1);
+        }
+        const bestCorner = [...START_CORNERS].sort(
+          (a, b) => (counts.get(a.nodeId) ?? 0) - (counts.get(b.nodeId) ?? 0)
+        )[0];
+        return { type: 'PICK_START_CORNER', cornerNodeId: bestCorner.nodeId };
+      }
+
+      case 'WAIT_ROLL':
+        return { type: 'ROLL_DICE' };
+
+      case 'JAIL_TURN': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'JAIL_TURN') return null;
+        if (pending.hasOwnCard) {
+          return { type: 'JAIL_DECISION', choice: 'use_own' };
+        }
+        // AI 若资金宽裕（留足 300 缓冲后能买出狱券），向持有者购买
+        if (
+          pending.sellers.length > 0 &&
+          pending.canAffordBuy &&
+          currentPlayer.cash - pending.cardPrice >= 300
+        ) {
+          return {
+            type: 'JAIL_DECISION',
+            choice: 'buy_from_player',
+            sellerId: pending.sellers[0].playerId,
+          };
+        }
+        return { type: 'JAIL_DECISION', choice: 'wait' };
+      }
+
+      case 'FORK_CHOICE':
+        return { type: 'ROLL_FORK_DICE' };
+
+      case 'BUY_PROMPT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'BUY_PROMPT') return null;
+        if (currentPlayer.cash < pending.price) {
+          return { type: 'BUY_DECISION', buy: false };
+        }
+        // AI 策略：只要买完还能留出 >= 200 缓冲（或只差 <=2 只就能赢）就果断买
+        const remainAfterBuy = currentPlayer.cash - pending.price;
+        const nearWin = currentPlayer.animals.length >= state.config.winAnimalCount - 2;
+        const shouldBuy = nearWin || remainAfterBuy >= 180 || currentPlayer.animals.length === 0;
+        return { type: 'BUY_DECISION', buy: shouldBuy };
+      }
+
+      case 'STAR_RED_SELECT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'STAR_RED_SELECT') return null;
+        // 优先挑自己能打赢且对方攻击力最高的对手；若都打不赢，挑攻击力最小的（或平局）
+        const winnable = pending.candidates
+          .filter((c) => pending.myAttack > c.attack)
+          .sort((a, b) => b.attack - a.attack);
+
+        if (winnable.length > 0) {
+          return { type: 'STAR_RED_CHOOSE', targetPlayerId: winnable[0].playerId };
+        }
+
+        const tie = pending.candidates.find((c) => pending.myAttack === c.attack);
+        if (tie) {
+          return { type: 'STAR_RED_CHOOSE', targetPlayerId: tie.playerId };
+        }
+
+        const weakest = [...pending.candidates].sort((a, b) => a.attack - b.attack)[0];
+        return { type: 'STAR_RED_CHOOSE', targetPlayerId: weakest.playerId };
+      }
+
+      case 'STAR_BLUE_CONFIRM':
+        return { type: 'STAR_BLUE_CONFIRM' };
+
+      case 'STAR_YELLOW_CONFIRM': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'STAR_YELLOW_CONFIRM') return null;
+        if (pending.isOwnAnimal) {
+          return { type: 'STAR_YELLOW_CONFIRM', accept: false };
+        }
+        return { type: 'STAR_YELLOW_CONFIRM', accept: pending.canAfford };
+      }
+
+      case 'STAR_BLACK_SELECT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'STAR_BLACK_SELECT') return null;
+        if (pending.animals.length === 0) {
+          return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: null };
+        }
+        // 挑选综合攻击力最高的那只骑行
+        const best = [...pending.animals].sort((a, b) => {
+          const pa = getAnimalDef(a.animalId).attack + a.bonusAttack;
+          const pb = getAnimalDef(b.animalId).attack + b.bonusAttack;
+          return pb - pa;
+        })[0];
+        return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: best.instanceId };
+      }
+
+      case 'CHANCE_DISPLAY':
+        return { type: 'CHANCE_CONFIRM' };
+
+      case 'DEBT_SETTLE': {
+        if (currentPlayer.animals.length === 0) {
+          return { type: 'DEBT_DECLARE_BANKRUPT' };
+        }
+        // 优先卖掉非当前骑行、且价值较低的动物；实在不行再卖骑行动物
+        const sorted = [...currentPlayer.animals].sort((a, b) => {
+          const aRiding = a.instanceId === currentPlayer.ridingAnimalId ? 1 : 0;
+          const bRiding = b.instanceId === currentPlayer.ridingAnimalId ? 1 : 0;
+          if (aRiding !== bRiding) return aRiding - bRiding;
+          const pa = getAnimalDef(a.animalId).attack + a.bonusAttack;
+          const pb = getAnimalDef(b.animalId).attack + b.bonusAttack;
+          return pa - pb;
+        });
+        return { type: 'DEBT_SELL_ANIMAL', animalInstanceId: sorted[0].instanceId };
+      }
+
+      default:
+        return null;
+    }
+  }
+}

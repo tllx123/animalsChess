@@ -1,0 +1,450 @@
+// 共享核心领域模型、地图结构、动物图鉴与 Socket 协议定义
+
+export type AnimalTag =
+  | 'douShouQi'   // 斗兽棋成员
+  | 'climb'       // 会爬树
+  | 'swim'        // 会游水
+  | 'fly'         // 会飞翔
+  | 'carnivore'   // 肉食动物
+  | 'herbivore'   // 草食动物
+  | 'omnivore'    // 杂食动物
+  | 'polar'       // 极地耐寒
+  | 'desert'      // 沙漠耐旱
+  | 'nocturnal'   // 夜行动物
+  | 'venom'       // 有毒生物
+  | 'giant'       // 巨型生物
+  | 'fast'        // 疾速生物
+  | 'endangered'; // 珍稀保护
+
+export type AnimalCategory = 'mammal' | 'bird' | 'aquatic' | 'reptile' | 'insect';
+export type BiomeType = 'forest' | 'savanna' | 'ocean' | 'polar' | 'mountain' | 'wetland';
+export type RarityType = 'common' | 'rare' | 'epic' | 'legendary';
+
+export interface AnimalDef {
+  id: string;
+  name: string;
+  englishName: string;
+  category: AnimalCategory;
+  biome: BiomeType;
+  rarity: RarityType;
+  attack: number;   // 购买价格 & 战斗基础攻击力
+  defense: number;  // 他人踩到时的过路费
+  tags: AnimalTag[];
+  emoji: string;
+  image?: string;   // 专属 AI 绘本风透明头像路径
+  description: string;
+}
+
+export interface OwnedAnimal {
+  instanceId: string;
+  animalId: string;
+  tileId: string;       // 对应的地图格子 ID
+  bonusAttack: number;  // 绿星叠加攻击力 (+200/次)
+  acquiredRound: number;
+}
+
+export type StarColor = 'red' | 'green' | 'blue' | 'yellow' | 'black';
+
+export type TileType =
+  | 'start'
+  | 'animal'
+  | 'chance'
+  | 'star'
+  | 'fork'
+  | 'jail'       // 监狱所在格（普通路过为探监）
+  | 'goto_jail'  // 入狱陷阱：踩到立马坐牢 3 回合
+  | 'boost'      // 加速陷阱：强制前进 N 步
+  | 'slip'       // 滑坡陷阱：强制后退 N 步
+  | 'tax'        // 生态税收 / 意外宝箱格
+  | 'loop_exit'; // 转盘出口：仅当刚好停在此格时才能脱离转盘出去
+
+export interface ForkBranch {
+  label: string;
+  diceValues: number[]; // 投出这些点数走该分支
+  targetNodeId: string;
+  description: string;
+}
+
+export interface MapNode {
+  id: string;
+  index: number;
+  type: TileType;
+  biome: BiomeType;
+  name: string;
+  x: number; // 画布逻辑坐标
+  y: number; // 画布逻辑坐标
+  next: string[]; // 正常情况只有 1 个后续节点；fork 节点有 2 个分支
+  prev: string[]; // 前驱节点，用于黄星反向 BFS 与后退陷阱查找
+  starColor?: StarColor;
+  forkBranches?: ForkBranch[];
+  stepDelta?: number; // boost/slip 格子的强制步数（正为前进，负为后退）
+  cashDelta?: number; // tax/宝箱格的固定金币增减
+  loopExitTargetId?: string; // loop_exit 格子出圈后落地的主线节点 ID
+}
+
+export interface BoardTileState {
+  nodeId: string;
+  animalId?: string;
+  ownerId: string | null;
+}
+
+export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
+
+export type ChanceEffect =
+  | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
+  | { kind: 'bonus_per_tag'; tag: AnimalTag; amountPerAnimal: number; maxCap?: number }
+  | { kind: 'bonus_if_has_category'; category: AnimalCategory; amount: number }
+  | { kind: 'bonus_flat'; amount: number }
+  | { kind: 'penalty_if_missing_tag'; tag: AnimalTag; amount: number }
+  | { kind: 'penalty_per_animal'; amountPerAnimal: number }
+  | { kind: 'penalty_flat'; amount: number }
+  | { kind: 'collect_word'; setId: string; char?: string }
+  | { kind: 'each_player_gives_you'; amount: number }
+  | { kind: 'you_give_each_player'; amount: number }
+  | { kind: 'steal_from_richest'; amount: number }
+  | { kind: 'all_players_bonus'; amount: number }
+  | { kind: 'swap_position_random' }
+  | { kind: 'goto_jail' }
+  | { kind: 'gain_jail_card' }
+  | { kind: 'move_steps'; delta: number };
+
+export interface WordSetDef {
+  id: string;
+  name: string;
+  chars: string[];
+  reward: number;
+}
+
+export interface ChanceCardDef {
+  id: string;
+  title: string;
+  category: ChanceCategory;
+  description: string;
+  effect: ChanceEffect;
+}
+
+export interface PlayerState {
+  id: string;
+  name: string;
+  avatarEmoji: string;
+  color: string;
+  isAI: boolean;
+  isLocalHuman: boolean; // 是否为房主本机热座操作玩家
+  ownerSocketId: string | null;
+  cash: number;
+  homeCornerId: string; // 开局掷骰决定的所属出发角 MapNode id
+  position: string; // 当前所在 MapNode id
+  animals: OwnedAnimal[];
+  ridingAnimalId: string | null; // 当前骑行的 OwnedAnimal.instanceId，失去后置空
+  wordProgress: Record<string, string[]>; // setId -> 已收集字列表
+  completedWordSets: number;
+  jailTurnsLeft: number;  // >0 表示坐牢中，剩余停止回合数（默认 3）
+  jailFreeCards: number;  // 持有的出狱券数量
+  bankrupt: boolean;
+  bankruptOrder: number | null; // 淘汰顺序（越晚淘汰越大）
+  connected: boolean;
+}
+
+export type TurnPhase =
+  | 'START_CORNER_ROLL'  // 开局阶段：依次投骰决定从哪个角出发
+  | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
+  | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
+  | 'WAIT_ROLL'          // 等待投骰子
+  | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
+  | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买
+  | 'STAR_RED_SELECT'    // 红星：选择战斗对手
+  | 'STAR_BLUE_CONFIRM'  // 蓝星：确认免费夺取前方最近动物
+  | 'STAR_YELLOW_CONFIRM'// 黄星：确认半价购买/夺取后方最近动物
+  | 'STAR_BLACK_SELECT'  // 黑星：选择更换骑行动物
+  | 'CHANCE_DISPLAY'     // 展示抽奖卡结果，等待确认继续
+  | 'DEBT_SETTLE'        // 资金不足，卖动物抵债或宣布破产
+  | 'GAME_OVER';         // 游戏结束
+
+export interface PendingBuy {
+  type: 'BUY_PROMPT';
+  playerId: string;
+  tileId: string;
+  animalId: string;
+  price: number;
+}
+
+export interface PendingFork {
+  type: 'FORK_CHOICE';
+  playerId: string;
+  forkNodeId: string;
+  remainingSteps: number;
+  branches: ForkBranch[];
+}
+
+export interface PendingStarRed {
+  type: 'STAR_RED_SELECT';
+  playerId: string;
+  myRidingAnimal: OwnedAnimal;
+  myAttack: number;
+  candidates: Array<{
+    playerId: string;
+    playerName: string;
+    ridingAnimal: OwnedAnimal;
+    attack: number;
+  }>;
+}
+
+export interface PendingStarBlue {
+  type: 'STAR_BLUE_CONFIRM';
+  playerId: string;
+  targetTileId: string;
+  animalId: string;
+  ownerId: string | null; // null=无主，自己=己方无事发生，别人=强夺
+  isOwnAnimal: boolean;
+}
+
+export interface PendingStarYellow {
+  type: 'STAR_YELLOW_CONFIRM';
+  playerId: string;
+  targetTileId: string;
+  animalId: string;
+  ownerId: string | null;
+  halfPrice: number;
+  isOwnAnimal: boolean;
+  canAfford: boolean;
+}
+
+export interface PendingStarBlack {
+  type: 'STAR_BLACK_SELECT';
+  playerId: string;
+  animals: OwnedAnimal[];
+  currentRidingId: string | null;
+}
+
+export interface PendingChance {
+  type: 'CHANCE_DISPLAY';
+  playerId: string;
+  card: ChanceCardDef;
+  outcomeText: string;
+  cashDelta: number;
+  collectedChar?: string;
+  completedSetName?: string;
+  completedSetReward?: number;
+  needsDebtSettle?: boolean;
+  splitCreditorIds?: string[];
+  pendingGotoJail?: boolean;
+  pendingMoveDelta?: number;
+}
+
+export interface PendingDebt {
+  type: 'DEBT_SETTLE';
+  playerId: string;
+  amountOwed: number;
+  creditorId: string | null; // null 表示欠银行
+  splitCreditorIds?: string[]; // 群发请客抵债时的收款人列表
+  reason: string;
+}
+
+export interface PendingStartCornerRoll {
+  type: 'START_CORNER_ROLL';
+  playerId: string;
+}
+
+export interface PendingStartCornerPick {
+  type: 'START_CORNER_PICK';
+  playerId: string;
+  diceValue: number;
+}
+
+export interface PendingJailTurn {
+  type: 'JAIL_TURN';
+  playerId: string;
+  jailTurnsLeft: number;
+  hasOwnCard: boolean;
+  cardPrice: number;
+  sellers: Array<{
+    playerId: string;
+    playerName: string;
+    avatarEmoji: string;
+    cardCount: number;
+  }>;
+  canAffordBuy: boolean;
+}
+
+export type PendingAction =
+  | PendingStartCornerRoll
+  | PendingStartCornerPick
+  | PendingJailTurn
+  | PendingBuy
+  | PendingFork
+  | PendingStarRed
+  | PendingStarBlue
+  | PendingStarYellow
+  | PendingStarBlack
+  | PendingChance
+  | PendingDebt;
+
+export interface GameLogEntry {
+  id: string;
+  round: number;
+  timestamp: number;
+  type: 'move' | 'buy' | 'toll' | 'star' | 'chance' | 'battle' | 'debt' | 'win' | 'system';
+  message: string;
+}
+
+export interface RankingEntry {
+  rank: number;
+  playerId: string;
+  playerName: string;
+  avatarEmoji: string;
+  color: string;
+  animalCount: number;
+  cash: number;
+  animalValue: number;
+  totalAssets: number;
+  isWinner: boolean;
+  bankrupt: boolean;
+}
+
+export interface GameConfig {
+  startingCash: number;
+  winAnimalCount: number;
+  passStartBonus: number;
+  landStartBonus: number;
+  sellRefundRate: number; // 默认 0.6
+  randomStartCorner?: boolean; // 默认 true：开局掷骰选四个出发角
+  jailTurns?: number;          // 默认 3 回合
+  jailCardPrice?: number;      // 向玩家购买出狱券价格，默认 500
+}
+
+export interface LastStepResult {
+  actionSeq?: number; // 递增序列号，方便前端识别每次新的投骰/移动动画
+  dicePlayerId?: string;
+  diceValue?: number;
+  forkDiceValue?: number;
+  startCornerDiceValue?: number;
+  chosenCornerId?: string;
+  pathTaken?: string[];
+  battleSummary?: {
+    attackerId: string;
+    defenderId: string;
+    attackerAnimalId: string;
+    defenderAnimalId: string;
+    attackerPower: number;
+    defenderPower: number;
+    winnerId: string | null; // null 表示平局无事发生
+  };
+  floatingNotice?: {
+    id: string;
+    text: string;
+    tone: 'good' | 'bad' | 'neutral' | 'gold';
+  };
+}
+
+export interface GameState {
+  roomId: string;
+  round: number;
+  currentPlayerIndex: number;
+  phase: TurnPhase;
+  config: GameConfig;
+  players: PlayerState[];
+  board: Record<string, BoardTileState>; // nodeId -> tile state
+  pendingAction: PendingAction | null;
+  lastStep: LastStepResult | null;
+  logs: GameLogEntry[];
+  rankings: RankingEntry[] | null;
+  winnerId: string | null;
+}
+
+export interface LobbyPlayerSlot {
+  id: string;
+  name: string;
+  avatarEmoji: string;
+  color: string;
+  isAI: boolean;
+  isLocalHuman: boolean;
+  socketId: string | null;
+  ready: boolean;
+  connected: boolean;
+}
+
+export interface RoomState {
+  roomId: string;
+  hostSlotId: string;
+  status: 'lobby' | 'playing' | 'finished';
+  config: GameConfig;
+  slots: LobbyPlayerSlot[];
+  game: GameState | null;
+}
+
+export type GameActionPayload =
+  | { type: 'ROLL_START_CORNER' }
+  | { type: 'PICK_START_CORNER'; cornerNodeId: string }
+  | { type: 'JAIL_DECISION'; choice: 'use_own' | 'buy_from_player' | 'wait'; sellerId?: string }
+  | { type: 'ROLL_DICE' }
+  | { type: 'ROLL_FORK_DICE' }
+  | { type: 'BUY_DECISION'; buy: boolean }
+  | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string }
+  | { type: 'STAR_BLUE_CONFIRM' }
+  | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }
+  | { type: 'STAR_BLACK_CHOOSE'; animalInstanceId: string | null }
+  | { type: 'CHANCE_CONFIRM' }
+  | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
+  | { type: 'DEBT_DECLARE_BANKRUPT' };
+
+export const TAG_LABELS: Record<AnimalTag, string> = {
+  douShouQi: '斗兽棋',
+  climb: '会爬树',
+  swim: '会游水',
+  fly: '会飞翔',
+  carnivore: '肉食',
+  herbivore: '草食',
+  omnivore: '杂食',
+  polar: '极地',
+  desert: '沙漠',
+  nocturnal: '夜行',
+  venom: '有毒',
+  giant: '巨型',
+  fast: '疾速',
+  endangered: '珍稀',
+};
+
+export const CATEGORY_LABELS: Record<AnimalCategory, string> = {
+  mammal: '哺乳动物',
+  bird: '飞禽鸟类',
+  aquatic: '海洋水生',
+  reptile: '爬行两栖',
+  insect: '奇趣昆虫',
+};
+
+export const BIOME_LABELS: Record<BiomeType, string> = {
+  forest: '翠绿森林',
+  savanna: '辽阔草原',
+  ocean: '蔚蓝深海',
+  polar: '极地冰原',
+  mountain: '险峻山地',
+  wetland: '秘境湿地',
+};
+
+export const RARITY_LABELS: Record<RarityType, string> = {
+  common: '常见',
+  rare: '稀有',
+  epic: '史诗',
+  legendary: '传说',
+};
+
+export const STAR_LABELS: Record<StarColor, { name: string; desc: string }> = {
+  red: { name: '红星 · 动物擂台', desc: '挑选一名玩家进行骑行动物攻击力比拼，胜者免费夺取对方骑行动物，平局则无事发生' },
+  green: { name: '绿星 · 狂野强化', desc: '正在骑行的动物攻击力永久 +200' },
+  blue: { name: '蓝星 · 疾风掠夺', desc: '免费获取或强夺前方最近一格的动物（若该格已属于自己则无事发生）' },
+  yellow: { name: '黄星 · 黄金契约', desc: '半价购买或强夺后方最近一格的动物，资金付给原主人（若已属于自己则无事发生）' },
+  black: { name: '黑星 · 更换坐骑', desc: '从已拥有的动物中更换一只作为当前骑行动物' },
+};
+
+export const PLAYER_COLORS = [
+  '#E11D48', // 玫瑰红
+  '#2563EB', // 宝石蓝
+  '#16A34A', // 翡翠绿
+  '#D97706', // 琥珀金
+  '#9333EA', // 紫罗兰
+  '#0891B2', // 青碧蓝
+  '#EA580C', // 烈焰橙
+  '#DB2777', // 樱桃粉
+];
+
+export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '🐯', '🦄'];

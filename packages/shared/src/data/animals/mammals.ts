@@ -1,0 +1,58 @@
+import { buildAnimals, type CompactAnimalTuple } from './helper.js';
+
+// 哺乳动物（48 种）：按真实自然界战斗力梯度定价（1000+ 仅顶级霸主，大多数 <= 600）
+const MAMMAL_ROWS: CompactAnimalTuple[] = [
+  // 斗兽棋核心八兽（严格遵循 象 > 狮 > 虎 > 豹 > 狼 > 狗 > 猫 > 鼠 阶梯）
+  ['m_elephant', '非洲象', 'African Elephant', 'savanna', 'legendary', 1400, ['douShouQi', 'herbivore', 'giant', 'endangered'], '🐘', '陆地最大巨兽，斗兽棋顶阶战力。'],
+  ['m_lion', '狮子', 'Lion', 'savanna', 'legendary', 1250, ['douShouQi', 'carnivore', 'fast'], '🦁', '百兽之王、草原霸主，威猛咆哮震慑四方。'],
+  ['m_tiger', '老虎', 'Tiger', 'forest', 'legendary', 1180, ['douShouQi', 'carnivore', 'swim', 'endangered'], '🐯', '山林猛虎，兼具惊人爆发力与水性。'],
+  ['m_leopard', '金钱豹', 'Leopard', 'forest', 'epic', 880, ['douShouQi', 'carnivore', 'climb', 'fast', 'nocturnal'], '🐆', '敏捷猎手，擅长爬树伏击。'],
+  ['m_wolf', '灰狼', 'Gray Wolf', 'mountain', 'epic', 700, ['douShouQi', 'carnivore', 'fast'], '🐺', '群居狩猎大师，耐力极其惊人。'],
+  ['m_dog', '柴犬', 'Shiba Dog', 'savanna', 'common', 450, ['douShouQi', 'omnivore', 'fast'], '🐕', '人类最忠诚的伙伴，嗅觉灵敏。'],
+  ['m_cat', '橘猫', 'Tabby Cat', 'forest', 'common', 380, ['douShouQi', 'carnivore', 'climb', 'nocturnal'], '🐱', '灵巧的抓捕高手，夜视能力出众。'],
+  ['m_mouse', '小老鼠', 'Mouse', 'forest', 'common', 150, ['douShouQi', 'omnivore', 'nocturnal', 'climb'], '🐭', '虽小却能在斗兽棋中克制巨象。'],
+
+  // 独立非重复哺乳物种（40 种，严格按自然战力排行）
+  ['m_blue_whale', '蓝鲸', 'Blue Whale', 'ocean', 'legendary', 1500, ['carnivore', 'swim', 'giant', 'endangered'], '🐳', '全鲸族唯一代表，地球史上最大动物。'],
+  ['m_polar_bear', '北极熊', 'Polar Bear', 'polar', 'legendary', 1140, ['carnivore', 'polar', 'swim', 'giant', 'endangered'], '🐻‍❄️', '冰海霸主，可连续游泳数十公里。'],
+  ['m_rhino', '犀牛', 'Rhinoceros', 'savanna', 'legendary', 1120, ['herbivore', 'giant', 'endangered'], '🦏', '移动装甲坦克，皮糙肉厚攻防一体。'],
+  ['m_hippo', '河马', 'Hippopotamus', 'wetland', 'legendary', 1100, ['herbivore', 'giant', 'swim'], '🦛', '看似温顺实则领地意识极强的水陆巨兽。'],
+  ['m_gorilla', '大猩猩', 'Gorilla', 'forest', 'legendary', 1020, ['herbivore', 'giant', 'climb', 'endangered'], '🦍', '力大无穷的丛林守护者。'],
+  ['m_panda', '大熊猫', 'Giant Panda', 'forest', 'epic', 780, ['herbivore', 'climb', 'endangered', 'giant'], '🐼', '国宝萌神，看似憨厚实则咬合力惊人。'],
+  ['m_boar', '野猪', 'Wild Boar', 'forest', 'epic', 760, ['omnivore', 'fast', 'swim'], '🐗', '冲撞力十足的森林莽夫。'],
+  ['m_walrus', '海象', 'Walrus', 'polar', 'epic', 740, ['carnivore', 'swim', 'polar', 'giant'], '🦭', '双牙威武、脂肪厚实的极地重量级选手。'],
+  ['m_yak', '牦牛', 'Yak', 'mountain', 'epic', 720, ['herbivore', 'polar', 'giant'], '🐂', '青藏高原耐寒耐缺氧的重装行者。'],
+  ['m_hyena', '鬣狗', 'Hyena', 'savanna', 'rare', 680, ['carnivore', 'fast', 'nocturnal'], '🐺', '咬合力极强的群居掠食者。'],
+  ['m_giraffe', '长颈鹿', 'Giraffe', 'savanna', 'rare', 660, ['herbivore', 'giant'], '🦒', '陆地最高动物，一脚踢击威力惊人。'],
+  ['m_horse', '汗血宝马', 'Horse', 'savanna', 'rare', 620, ['herbivore', 'fast'], '🐎', '日行千里的传奇神骏，耐力与速度俱佳。'],
+  ['m_kangaroo', '袋鼠', 'Kangaroo', 'savanna', 'rare', 600, ['herbivore', 'fast'], '🦘', '弹跳力惊人的澳洲拳击冠军。'],
+  ['m_camel', '双峰驼', 'Camel', 'savanna', 'rare', 580, ['herbivore', 'desert', 'giant'], '🐫', '沙漠之舟，能忍耐极端干旱与温差。'],
+  ['m_badger', '蜜獾', 'Honey Badger', 'savanna', 'rare', 560, ['omnivore', 'nocturnal', 'venom'], '🦡', '无所畏惧的平头哥，自带抗毒体质。'],
+  ['m_zebra', '斑马', 'Zebra', 'savanna', 'rare', 550, ['herbivore', 'fast'], '🦓', '黑白条纹不仅美观，还能迷惑捕食者。'],
+  ['m_dolphin', '海豚', 'Dolphin', 'ocean', 'rare', 520, ['carnivore', 'swim', 'fast'], '🐬', '海洋中的声呐艺术家与冲浪高手。'],
+  ['m_monkey', '金丝猴', 'Golden Monkey', 'mountain', 'rare', 500, ['herbivore', 'climb', 'endangered'], '🐒', '全猴族唯一代表，身披金色长毛的高山精灵。'],
+  ['m_goat', '野山羊', 'Mountain Goat', 'mountain', 'rare', 460, ['herbivore', 'climb'], '🐐', '能在近乎垂直的悬崖峭壁上攀爬如飞。'],
+  ['m_raccoon', '浣熊', 'Raccoon', 'forest', 'common', 450, ['omnivore', 'climb', 'swim', 'nocturnal'], '🦝', '喜欢清洗食物的夜行小贼。'],
+  ['m_pangolin', '穿山甲', 'Pangolin', 'forest', 'rare', 450, ['omnivore', 'climb', 'nocturnal', 'endangered'], '🦔', '身披坚硬鳞甲，极难突破的超强防守。'],
+  ['m_fox', '赤狐', 'Red Fox', 'forest', 'common', 420, ['omnivore', 'fast', 'nocturnal'], '🦊', '狡黠机敏，足迹遍布森林与草原。'],
+  ['m_otter', '水獭', 'Otter', 'wetland', 'common', 420, ['carnivore', 'swim', 'endangered'], '🦦', '手牵手入眠的可爱潜水捕猎者。'],
+  ['m_tapir', '马来貘', 'Tapir', 'wetland', 'rare', 420, ['herbivore', 'swim', 'nocturnal', 'endangered'], '🐗', '黑白双色外观宛如戴着睡衣的远古奇兽。'],
+  ['m_deer', '梅花鹿', 'Sika Deer', 'forest', 'common', 380, ['herbivore', 'fast'], '🦌', '全鹿族代表，林间跃动的优雅生灵。'],
+  ['m_alpaca', '羊驼', 'Alpaca', 'mountain', 'common', 380, ['herbivore'], '🦙', '毛茸茸的高原萌兽，心情不好会吐口水。'],
+  ['m_anteater', '食蚁兽', 'Giant Anteater', 'savanna', 'common', 380, ['carnivore'], '🦡', '长舌如鞭，一分钟可伸舌上百次。'],
+  ['m_seal', '海豹', 'Seal', 'polar', 'common', 360, ['carnivore', 'swim', 'polar'], '🦭', '圆滚滚的潜水萌物，水下优雅至极。'],
+  ['m_capybara', '水豚', 'Capybara', 'wetland', 'common', 360, ['herbivore', 'swim'], '🦫', '情绪极度稳定的动物界社交天花板。'],
+  ['m_beaver', '河狸', 'Beaver', 'wetland', 'common', 350, ['herbivore', 'swim'], '🦫', '动物界基建狂魔，擅长筑坝建巢。'],
+  ['m_koala', '考拉', 'Koala', 'forest', 'common', 340, ['herbivore', 'climb', 'nocturnal'], '🐨', '每日睡二十小时的桉树攀爬专家。'],
+  ['m_skunk', '臭鼬', 'Skunk', 'forest', 'common', 340, ['omnivore', 'nocturnal'], '🦨', '极具威慑力的防身喷雾使它难以近身。'],
+  ['m_platypus', '鸭嘴兽', 'Platypus', 'wetland', 'rare', 340, ['carnivore', 'swim', 'venom', 'nocturnal'], '🦆', '卵生哺乳奇葩，后足还带有毒刺。'],
+  ['m_sloth', '树懒', 'Sloth', 'forest', 'common', 300, ['herbivore', 'climb', 'swim'], '🦥', '慢吞吞的树栖达人，意外擅长游泳。'],
+  ['m_hedgehog', '刺猬', 'Hedgehog', 'forest', 'common', 300, ['omnivore', 'nocturnal'], '🦔', '浑身尖刺的小型夜行防卫兵。'],
+  ['m_armadillo', '犰狳', 'Armadillo', 'savanna', 'common', 300, ['omnivore', 'nocturnal'], '🦔', '遇险便缩成坚固铁球。'],
+  ['m_bat', '蝙蝠', 'Bat', 'forest', 'common', 240, ['omnivore', 'fly', 'nocturnal', 'climb'], '🦇', '真正能振翅飞翔的夜间哺乳动物。'],
+  ['m_meerkat', '狐獴', 'Meerkat', 'savanna', 'common', 240, ['omnivore', 'desert'], '🦝', '直立放哨的沙漠小卫士。'],
+  ['m_squirrel', '松鼠', 'Squirrel', 'forest', 'common', 220, ['herbivore', 'climb', 'fast'], '🐿️', '囤粮小能手，树枝间飞跃自如。'],
+  ['m_rabbit', '垂耳兔', 'Rabbit', 'forest', 'common', 200, ['herbivore', 'fast'], '🐇', '软绵绵的毛球，三瓣嘴永远闲不住。'],
+];
+
+export const MAMMALS = buildAnimals('mammal', MAMMAL_ROWS);

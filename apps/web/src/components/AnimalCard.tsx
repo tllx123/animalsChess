@@ -1,0 +1,197 @@
+import {
+  BIOME_LABELS,
+  CATEGORY_LABELS,
+  RARITY_LABELS,
+  TAG_LABELS,
+  getAnimalDef,
+  type BiomeType,
+  type RarityType,
+} from '@animal-monopoly/shared';
+import { Shield, Swords } from 'lucide-react';
+import { AnimalAvatar } from './AnimalAvatar';
+
+const RARITY_STYLES: Record<RarityType, string> = {
+  common: 'border-slate-300 bg-white',
+  rare: 'border-sky-400 bg-gradient-to-br from-white to-sky-50',
+  epic: 'border-purple-400 bg-gradient-to-br from-white to-purple-50',
+  legendary: 'border-amber-400 bg-gradient-to-br from-amber-50 via-white to-orange-50 shadow-amber-200/60',
+};
+
+const RARITY_BADGE: Record<RarityType, string> = {
+  common: 'bg-slate-100 text-slate-600',
+  rare: 'bg-sky-100 text-sky-700',
+  epic: 'bg-purple-100 text-purple-700',
+  legendary: 'bg-amber-100 text-amber-800',
+};
+
+const BIOME_GRADIENT: Record<BiomeType, string> = {
+  forest: 'from-emerald-500/15 to-green-600/5 text-emerald-800',
+  savanna: 'from-amber-500/15 to-yellow-600/5 text-amber-800',
+  ocean: 'from-cyan-500/15 to-blue-600/5 text-cyan-900',
+  polar: 'from-sky-300/25 to-indigo-400/10 text-sky-900',
+  mountain: 'from-stone-500/15 to-slate-600/5 text-stone-800',
+  wetland: 'from-teal-500/15 to-emerald-600/5 text-teal-900',
+};
+
+interface AnimalCardProps {
+  animalId: string;
+  bonusAttack?: number;
+  isRiding?: boolean;
+  compact?: boolean;
+  ownerBadge?: { name: string; color: string };
+  onClick?: () => void;
+  selected?: boolean;
+}
+
+export function AnimalCard({
+  animalId,
+  bonusAttack = 0,
+  isRiding = false,
+  compact = false,
+  ownerBadge,
+  onClick,
+  selected = false,
+}: AnimalCardProps) {
+  const animal = getAnimalDef(animalId);
+  const totalAttack = animal.attack + bonusAttack;
+
+  if (compact) {
+    return (
+      <div
+        onClick={onClick}
+        className={`relative flex items-center gap-2.5 rounded-xl border-2 p-2.5 transition-all ${
+          RARITY_STYLES[animal.rarity]
+        } ${onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md' : ''} ${
+          selected ? 'ring-2 ring-amber-500 ring-offset-2' : ''
+        }`}
+      >
+        <div
+          className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br p-1 ${
+            BIOME_GRADIENT[animal.biome]
+          }`}
+        >
+          <AnimalAvatar animalId={animal.id} className="h-10 w-10" emojiClassName="text-2xl" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5">
+            <span className="truncate text-sm font-bold text-slate-900">{animal.name}</span>
+            {isRiding && (
+              <span className="shrink-0 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                骑行中
+              </span>
+            )}
+          </div>
+          <div className="mt-1 flex items-center gap-3 text-xs font-semibold">
+            <span className="inline-flex items-center gap-1 text-rose-600">
+              <Swords className="h-3.5 w-3.5" />
+              {totalAttack}
+              {bonusAttack > 0 && <span className="text-emerald-600">(+{bonusAttack})</span>}
+            </span>
+            <span className="inline-flex items-center gap-1 text-sky-700">
+              <Shield className="h-3.5 w-3.5" />
+              {animal.defense}
+            </span>
+          </div>
+          <div className="mt-1 flex flex-wrap gap-1">
+            {animal.tags.map((t) => (
+              <span
+                key={t}
+                className="rounded bg-amber-100/80 px-1 py-0.5 text-[10px] font-semibold text-amber-900"
+              >
+                {TAG_LABELS[t]}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onClick={onClick}
+      className={`relative flex flex-col justify-between rounded-2xl border-2 p-4 shadow-sm transition-all ${
+        RARITY_STYLES[animal.rarity]
+      } ${onClick ? 'cursor-pointer hover:-translate-y-0.5 hover:shadow-md' : ''} ${
+        selected ? 'ring-2 ring-amber-500 ring-offset-2' : ''
+      }`}
+    >
+      <div>
+        {/* 头部生态与稀有度 */}
+        <div className="flex items-center justify-between gap-2">
+          <span className="rounded-full bg-slate-900/5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+            {BIOME_LABELS[animal.biome]} · {CATEGORY_LABELS[animal.category]}
+          </span>
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${RARITY_BADGE[animal.rarity]}`}>
+            {RARITY_LABELS[animal.rarity]}
+          </span>
+        </div>
+
+        {/* 动物徽章主视觉 */}
+        <div
+          className={`mt-3 flex items-center gap-3 rounded-2xl bg-gradient-to-br p-3 ${
+            BIOME_GRADIENT[animal.biome]
+          }`}
+        >
+          <div className="flex h-16 w-16 shrink-0 items-center justify-center rounded-2xl bg-white/85 p-1.5 shadow-inner">
+            <AnimalAvatar animalId={animal.id} className="h-13 w-13" emojiClassName="text-4xl" />
+          </div>
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5">
+              <h3 className="truncate text-lg font-extrabold text-slate-900">{animal.name}</h3>
+              {isRiding && (
+                <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] font-bold text-white">
+                  骑行中
+                </span>
+              )}
+            </div>
+            <p className="truncate text-xs font-medium opacity-75">{animal.englishName}</p>
+            {ownerBadge && (
+              <span
+                className="mt-1 inline-block rounded-full px-2 py-0.5 text-[10px] font-bold text-white"
+                style={{ backgroundColor: ownerBadge.color }}
+              >
+                归属：{ownerBadge.name}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* 简介 */}
+        <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-slate-600">{animal.description}</p>
+
+        {/* 标签 */}
+        <div className="mt-2.5 flex flex-wrap gap-1">
+          {animal.tags.map((t) => (
+            <span
+              key={t}
+              className="rounded-md bg-amber-100/80 px-1.5 py-0.5 text-[10px] font-semibold text-amber-900"
+            >
+              {TAG_LABELS[t]}
+            </span>
+          ))}
+        </div>
+      </div>
+
+      {/* 攻防底部数值栏 */}
+      <div className="mt-3 grid grid-cols-2 gap-2 border-t border-slate-200/70 pt-3">
+        <div className="flex items-center justify-between rounded-xl bg-rose-50 px-2.5 py-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-700">
+            <Swords className="h-3.5 w-3.5" /> 攻 / 买价
+          </span>
+          <span className="text-sm font-extrabold text-rose-700">
+            {totalAttack}
+            {bonusAttack > 0 && <span className="ml-0.5 text-[10px] text-emerald-600">+{bonusAttack}</span>}
+          </span>
+        </div>
+
+        <div className="flex items-center justify-between rounded-xl bg-sky-50 px-2.5 py-1.5">
+          <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700">
+            <Shield className="h-3.5 w-3.5" /> 防 / 过路
+          </span>
+          <span className="text-sm font-extrabold text-sky-700">{animal.defense}</span>
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,598 @@
+import { describe, expect, it } from 'vitest';
+import {
+  ANIMALS,
+  CHANCE_CARDS,
+  JAIL_NODE_ID,
+  MAP_NODES,
+  MAP_NODE_MAP,
+  calcDefense,
+  findNearestAnimalTile,
+  getAnimalDef,
+  type LobbyPlayerSlot,
+} from '@animal-monopoly/shared';
+import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
+import { AIController } from '../AIController.js';
+
+function makeSlots(count: number): LobbyPlayerSlot[] {
+  return Array.from({ length: count }, (_, idx) => ({
+    id: `p${idx + 1}`,
+    name: `玩家${idx + 1}`,
+    avatarEmoji: '🦊',
+    color: '#E11D48',
+    isAI: true,
+    isLocalHuman: false,
+    socketId: null,
+    ready: true,
+    connected: true,
+  }));
+}
+
+function fixedRng(values: number[]): () => number {
+  let i = 0;
+  return () => {
+    const val = values[i % values.length];
+    i += 1;
+    return val;
+  };
+}
+
+describe('动物图鉴与大地图基础校验', () => {
+  it('应包含至少 110 种唯一动物且名称不重复、攻防满足 攻击-200 或减半规则', () => {
+    expect(ANIMALS.length).toBeGreaterThanOrEqual(110);
+    const ids = new Set(ANIMALS.map((a) => a.id));
+    const names = new Set(ANIMALS.map((a) => a.name));
+    expect(ids.size).toBe(ANIMALS.length);
+    expect(names.size).toBe(ANIMALS.length);
+    for (const a of ANIMALS) {
+      expect(a.attack).toBeGreaterThan(0);
+      expect(a.defense).toBeGreaterThanOrEqual(0);
+      expect(a.defense).toBe(calcDefense(a.attack));
+      expect(a.tags.length).toBeGreaterThan(0);
+    }
+
+    expect(calcDefense(600)).toBe(400);
+    expect(calcDefense(300)).toBe(100);
+    expect(calcDefense(200)).toBe(100);
+    expect(calcDefense(100)).toBe(50);
+    expect(calcDefense(50)).toBe(0);
+  });
+
+  it('大地图应全部连通且黄星蓝星全图仅各有1个', () => {
+    expect(MAP_NODES.length).toBeGreaterThanOrEqual(95);
+
+    const starCounts: Record<string, number> = { red: 0, green: 0, blue: 0, yellow: 0, black: 0 };
+    for (const n of MAP_NODES) {
+      expect(n.next.length).toBeGreaterThan(0);
+      expect(n.prev.length).toBeGreaterThan(0);
+      if (n.type === 'star' && n.starColor) {
+        starCounts[n.starColor] += 1;
+      }
+      for (const nxt of n.next) {
+        expect(MAP_NODE_MAP[nxt].prev).toContain(n.id);
+      }
+    }
+
+    expect(starCounts.blue).toBe(1);
+    expect(starCounts.yellow).toBe(1);
+    expect(starCounts.red).toBeGreaterThanOrEqual(1);
+    expect(starCounts.red).toBeLessThanOrEqual(3);
+    expect(starCounts.green).toBeGreaterThanOrEqual(1);
+    expect(starCounts.green).toBeLessThanOrEqual(3);
+    expect(starCounts.black).toBeGreaterThanOrEqual(1);
+    expect(starCounts.black).toBeLessThanOrEqual(3);
+  });
+});
+
+const FIXED_START_CFG = { ...DEFAULT_GAME_CONFIG, randomStartCorner: false };
+
+describe('GameEngine 核心规则引擎', () => {
+  it('开局四角掷骰选角：1-4点直接分配对应角，5-6点自由自选，全员落位后进入第1回合', () => {
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('CORNER_TEST', makeSlots(3));
+    expect(state.phase).toBe('START_CORNER_ROLL');
+    expect(state.round).toBe(0);
+
+    // p1 投 2 点 (0.2 -> floor(0.2*6)+1 = 2) -> 直接分配到西北角 seg_forest_14
+    const engine2 = new GameEngine(fixedRng([0.2]));
+    engine2.applyAction(state, 'p1', { type: 'ROLL_START_CORNER' });
+    expect(state.players[0].homeCornerId).toBe('seg_forest_14');
+    expect(state.players[0].position).toBe('seg_forest_14');
+    expect(state.lastStep?.startCornerDiceValue).toBe(2);
+    expect(state.currentPlayerIndex).toBe(1);
+    expect(state.phase).toBe('START_CORNER_ROLL');
+
+    // p2 投 6 点 (0.95 -> 6) -> 进入 START_CORNER_PICK 自选角，选东北角 seg_mount_6
+    const engine6 = new GameEngine(fixedRng([0.95]));
+    engine6.applyAction(state, 'p2', { type: 'ROLL_START_CORNER' });
+    expect(state.phase).toBe('START_CORNER_PICK');
+    engine6.applyAction(state, 'p2', { type: 'PICK_START_CORNER', cornerNodeId: 'seg_mount_6' });
+    expect(state.players[1].homeCornerId).toBe('seg_mount_6');
+    expect(state.players[1].position).toBe('seg_mount_6');
+    expect(state.currentPlayerIndex).toBe(2);
+
+    // p3 投 4 点 (0.55 -> 4) -> 直接分配东南角 branch_b2_7，全员选完进入第 1 回合
+    const engine4 = new GameEngine(fixedRng([0.55]));
+    engine4.applyAction(state, 'p3', { type: 'ROLL_START_CORNER' });
+    expect(state.players[2].homeCornerId).toBe('branch_b2_7');
+    expect(state.round).toBe(1);
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(state.phase).toBe('WAIT_ROLL');
+
+    // p1 经过自己的西北角起点时领补贴 +500；路过别人的起点不领
+    state.players[0].position = 'seg_forest_13';
+    const cashBefore = state.players[0].cash;
+    const engineStep2 = new GameEngine(fixedRng([0.2])); // 投 2 点走 seg_forest_14(自己起点) -> n_fork_a(剩0)
+    engineStep2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(cashBefore + DEFAULT_GAME_CONFIG.passStartBonus);
+  });
+
+  it('购买动物扣攻击力价格、首次购买自动骑行，他人踩到付防守价格', () => {
+    // 投出 1 点走到 seg_forest_1
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST1', makeSlots(2), FIXED_START_CFG);
+    const tileId = 'seg_forest_1';
+    const animal = getAnimalDef(state.board[tileId].animalId!);
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    expect(state.players[0].position).toBe(tileId);
+
+    engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+    expect(state.players[0].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.attack);
+    expect(state.players[0].animals).toHaveLength(1);
+    expect(state.players[0].ridingAnimalId).toBe(state.players[0].animals[0].instanceId);
+    expect(state.board[tileId].ownerId).toBe('p1');
+
+    // 轮到 p2 投出 1 点踩同一格，需付防守价
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.defense);
+    expect(state.players[0].cash).toBe(DEFAULT_GAME_CONFIG.startingCash - animal.attack + animal.defense);
+  });
+
+  it('红星战斗：胜者夺取败者骑行动物；败者失去骑行后置空不自动切换；平局直接无事发生', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST2', makeSlots(2), FIXED_START_CFG);
+
+    // 给 p1 安排 1 只高攻狮子；给 p2 安排 2 只动物，其中当前骑行是猫
+    state.board['seg_forest_1'].animalId = 'm_lion'; // 1350
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'a_p1',
+      animalId: 'm_lion',
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'a_p1';
+
+    state.board['seg_forest_2'].animalId = 'm_cat'; // 380
+    state.board['seg_forest_2'].ownerId = 'p2';
+    state.board['seg_forest_4'].animalId = 'm_tiger'; // 1420
+    state.board['seg_forest_4'].ownerId = 'p2';
+    state.players[1].animals.push(
+      {
+        instanceId: 'a_p2_cat',
+        animalId: 'm_cat',
+        tileId: 'seg_forest_2',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      },
+      {
+        instanceId: 'a_p2_tiger',
+        animalId: 'm_tiger',
+        tileId: 'seg_forest_4',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      }
+    );
+    state.players[1].ridingAnimalId = 'a_p2_cat';
+
+    // 让 p1 站在红星前 1 格并投 1 点踩红星
+    state.players[0].position = 'branch_a2_3';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_SELECT');
+
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+    expect(state.players[0].animals.map((a) => a.animalId)).toContain('m_cat');
+    // p2 还有老虎，但失去骑行的猫之后骑行状态必须为 null（不自动切换成老虎）
+    expect(state.players[1].animals).toHaveLength(1);
+    expect(state.players[1].ridingAnimalId).toBeNull();
+
+    // 再测平局：让 p2 骑老虎(1180)，给 p2 加绿星强化使其刚好与 p1 狮子(1250)打平
+    state.players[1].ridingAnimalId = 'a_p2_tiger';
+    state.players[1].animals[0].bonusAttack =
+      getAnimalDef('m_lion').attack - getAnimalDef('m_tiger').attack;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'branch_a2_3';
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_SELECT');
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+    // 平局直接无事发生，双方均不损失动物
+    expect(state.lastStep?.battleSummary?.winnerId).toBeNull();
+    expect(state.players[0].animals).toHaveLength(2);
+    expect(state.players[1].animals).toHaveLength(1);
+    expect(state.players[1].ridingAnimalId).toBe('a_p2_tiger');
+  });
+
+  it('蓝星与黄星：严格取前/后最近一格动物（含己方），若最近格已是自己动物则无事发生', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST3', makeSlots(2), FIXED_START_CFG);
+
+    // 找到蓝星（branch_b1_5）前方最近一格动物格
+    const blueNearest = findNearestAnimalTile(state.board, 'branch_b1_5', 'forward')!;
+    expect(blueNearest).toBe('branch_b1_6');
+
+    // 1) 蓝星最近格属于 p2：p1 免费夺取
+    state.board[blueNearest].ownerId = 'p2';
+    state.players[1].animals.push({
+      instanceId: 'a_b2',
+      animalId: state.board[blueNearest].animalId!,
+      tileId: blueNearest,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[1].ridingAnimalId = 'a_b2';
+
+    state.players[0].position = 'branch_b1_4';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走 1 步进 branch_b1_5 蓝星
+    expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+    expect(state.pendingAction?.type === 'STAR_BLUE_CONFIRM' && state.pendingAction.isOwnAnimal).toBe(false);
+
+    engine.applyAction(state, 'p1', { type: 'STAR_BLUE_CONFIRM' });
+    expect(state.board[blueNearest].ownerId).toBe('p1');
+    expect(state.players[1].ridingAnimalId).toBeNull();
+
+    // 2) 若再次踩蓝星且最近一格已属于自己（p1），则无事发生
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'branch_b1_4';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+    expect(state.pendingAction?.type === 'STAR_BLUE_CONFIRM' && state.pendingAction.isOwnAnimal).toBe(true);
+    engine.applyAction(state, 'p1', { type: 'STAR_BLUE_CONFIRM' });
+    expect(state.players[0].animals).toHaveLength(1);
+
+    // 3) 黄星（branch_c1_5）后方最近动物格（branch_c1_4），属于 p2，半价付款给 p2 强夺
+    const yellowNearest = findNearestAnimalTile(state.board, 'branch_c1_5', 'backward')!;
+    expect(yellowNearest).toBe('branch_c1_4');
+    const yAnimalDef = getAnimalDef(state.board[yellowNearest].animalId!);
+    const halfPrice = Math.floor(yAnimalDef.attack / 2);
+
+    state.board[yellowNearest].ownerId = 'p2';
+    state.players[1].animals.push({
+      instanceId: 'a_y2',
+      animalId: yAnimalDef.id,
+      tileId: yellowNearest,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+
+    const p1CashBefore = state.players[0].cash;
+    const p2CashBefore = state.players[1].cash;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'branch_c1_4';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_YELLOW_CONFIRM');
+    engine.applyAction(state, 'p1', { type: 'STAR_YELLOW_CONFIRM', accept: true });
+
+    expect(state.board[yellowNearest].ownerId).toBe('p1');
+    expect(state.players[0].cash).toBe(p1CashBefore - halfPrice);
+    expect(state.players[1].cash).toBe(p2CashBefore + halfPrice);
+  });
+
+  it('绿星使当前骑行动物攻击力 +200；未骑行时无效；黑星可换乘', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST4', makeSlots(2), FIXED_START_CFG);
+
+    // 未骑行踩绿星（seg_forest_6）
+    state.players[0].position = 'seg_forest_5';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('WAIT_ROLL'); // 已跳过直接换人
+
+    // 拥有两只动物并骑行第一只时踩绿星
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].animals.push(
+      { instanceId: 'x1', animalId: 'm_dog', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'x2', animalId: 'm_tiger', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 }
+    );
+    state.players[0].ridingAnimalId = 'x1';
+    state.players[0].position = 'seg_forest_5';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].animals[0].bonusAttack).toBe(200);
+
+    // 踩黑星（seg_mount_5）换乘 x2
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_mount_4';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_BLACK_SELECT');
+    engine.applyAction(state, 'p1', { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'x2' });
+    expect(state.players[0].ridingAnimalId).toBe('x2');
+  });
+
+  it('途中遇到骰子岔路应暂停并投岔路骰选择分支后走完剩余步数', () => {
+    // 先用默认随机初始化棋盘，再用精确固定骰子的 engine2 推进回合
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST5', makeSlots(2), FIXED_START_CFG);
+    state.players[0].position = 'seg_forest_13';
+
+    // 第一次投 3 点（0.4 -> floor(0.4*6)+1 = 3），从 seg_forest_13 走 1 步进 seg_forest_14，第2步进 n_fork_a 触发岔路，剩 1 步
+    // 第二次岔路骰投 5 点（0.7 -> 5），应走 branch_a2_1
+    const engine = new GameEngine(fixedRng([0.4, 0.7]));
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('FORK_CHOICE');
+    expect(state.pendingAction?.type === 'FORK_CHOICE' && state.pendingAction.remainingSteps).toBe(1);
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_FORK_DICE' });
+    expect(state.players[0].position).toBe('branch_a2_1');
+    expect(state.phase).toBe('BUY_PROMPT');
+  });
+
+  it('集齐 10 只动物立刻获胜并按现金+动物买入价总和排名', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST6', makeSlots(3), FIXED_START_CFG);
+
+    // 给 p1 预置 9 只动物，再买第 10 只
+    const animalTiles = MAP_NODES.filter((n) => n.type === 'animal').slice(1, 10);
+    animalTiles.forEach((n, idx) => {
+      state.board[n.id].ownerId = 'p1';
+      state.players[0].animals.push({
+        instanceId: `p1_a_${idx}`,
+        animalId: state.board[n.id].animalId!,
+        tileId: n.id,
+        bonusAttack: 0,
+        acquiredRound: 1,
+      });
+    });
+    state.players[0].ridingAnimalId = 'p1_a_0';
+    state.players[0].cash = 5000;
+
+    // 给 p2 一只高价值动物、p3 纯现金但略低于 p2 总资产
+    const whaleAttack = getAnimalDef('m_blue_whale').attack;
+    state.board['branch_a1_1'].animalId = 'm_blue_whale';
+    state.board['branch_a1_1'].ownerId = 'p2';
+    state.players[1].animals.push({
+      instanceId: 'p2_w',
+      animalId: 'm_blue_whale',
+      tileId: 'branch_a1_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[1].cash = 2100; // 总资产 2100 + 1500 = 3600
+    state.players[2].cash = 3500; // 总资产 3500
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走1步进 seg_forest_1
+    engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.winnerId).toBe('p1');
+    expect(state.rankings).toHaveLength(3);
+    expect(state.rankings?.[0].playerId).toBe('p1');
+    expect(state.rankings?.[1].playerId).toBe('p2');
+    expect(state.rankings?.[1].totalAssets).toBe(2100 + whaleAttack);
+    expect(state.rankings?.[2].playerId).toBe('p3');
+  });
+
+  it('8 人全 AI 完整模拟对局至终局不卡死', () => {
+    const engine = new GameEngine();
+    const ai = new AIController();
+    const state = engine.createInitialGameState('SIM8', makeSlots(8), {
+      ...DEFAULT_GAME_CONFIG,
+      startingCash: 4000,
+      winAnimalCount: 10,
+    });
+
+    let steps = 0;
+    while (state.phase !== 'GAME_OVER' && steps < 6000) {
+      const current = state.players[state.currentPlayerIndex];
+      const action = ai.decideAction(state);
+      expect(action).not.toBeNull();
+      engine.applyAction(state, current.id, action!);
+      steps += 1;
+    }
+
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.winnerId).not.toBeNull();
+    expect(state.rankings).toHaveLength(8);
+  });
+
+  it('现金不足支付过路费进入抵债流程，按 60% 变卖动物可还清，卖光仍不够则破产淘汰', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST_DEBT', makeSlots(3), FIXED_START_CFG);
+
+    // p1 拥有 seg_forest_1，设成蓝鲸(攻 1800 -> 防守 1600)
+    const whaleDef = getAnimalDef('m_blue_whale');
+    state.board['seg_forest_1'].animalId = 'm_blue_whale';
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'bw1',
+      animalId: 'm_blue_whale',
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+
+    // p2 只有 900 现金（不够付 1600），但有 1 只狮子(attack 1350 -> 60% 变卖 810)
+    state.players[1].cash = 900;
+    state.board['seg_forest_2'].animalId = 'm_lion';
+    state.board['seg_forest_2'].ownerId = 'p2';
+    state.players[1].animals.push({
+      instanceId: 'p2_lion',
+      animalId: 'm_lion',
+      tileId: 'seg_forest_2',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[1].ridingAnimalId = 'p2_lion';
+
+    // p2 投 1 点踩 seg_forest_1 (防 1600)
+    state.currentPlayerIndex = 1;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('DEBT_SETTLE');
+
+    // p2 卖出狮子获得 60% -> 足够还债 -> 自动还债且骑行置空
+    engine.applyAction(state, 'p2', { type: 'DEBT_SELL_ANIMAL', animalInstanceId: 'p2_lion' });
+    expect(state.players[1].cash).toBe(
+      900 + Math.floor(getAnimalDef('m_lion').attack * 0.6) - whaleDef.defense
+    );
+    expect(state.players[1].ridingAnimalId).toBeNull();
+    expect(state.board['seg_forest_2'].ownerId).toBeNull();
+    expect(state.phase).toBe('WAIT_ROLL');
+
+    // p3 现金 100 无动物，踩 seg_forest_1 后直接宣布破产
+    state.players[2].cash = 100;
+    state.currentPlayerIndex = 2;
+    engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('DEBT_SETTLE');
+    engine.applyAction(state, 'p3', { type: 'DEBT_DECLARE_BANKRUPT' });
+    expect(state.players[2].bankrupt).toBe(true);
+    expect(state.players[2].cash).toBe(0);
+  });
+
+  it('集字卡凑齐全部字牌后自动发奖 1000/1500 并清空该套字牌', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST_WORD', makeSlots(2), FIXED_START_CFG);
+    state.players[0].wordProgress['set_forest_king'] = ['森', '林', '之'];
+    const cashBefore = state.players[0].cash;
+
+    const colIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_col_11');
+    const engine2 = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length]));
+    state.players[0].position = 'seg_forest_2'; // 下一步是 seg_forest_3 (chance)
+    engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    expect(state.pendingAction?.type === 'CHANCE_DISPLAY' && state.pendingAction.completedSetName).toBe('森林之王');
+    expect(state.players[0].cash).toBe(cashBefore + 1000);
+    expect(state.players[0].wordProgress['set_forest_king']).toEqual([]);
+    expect(state.players[0].completedWordSets).toBe(1);
+  });
+
+  it('动物攻击力按战斗力排行分级：1000以上极少，600及以下占绝大多数', () => {
+    const above1000 = ANIMALS.filter((a) => a.attack > 1000);
+    const upTo600 = ANIMALS.filter((a) => a.attack <= 600);
+    expect(above1000.length).toBeLessThanOrEqual(12);
+    expect(upTo600.length).toBeGreaterThanOrEqual(Math.floor(ANIMALS.length * 0.7));
+  });
+
+  it('监狱系统：踩到入狱格停赛3回合，可花500金币购买其他玩家的出狱券立即出狱', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST_JAIL', makeSlots(2), FIXED_START_CFG);
+
+    const gotoJailNode = MAP_NODES.find((n) => n.type === 'goto_jail')!;
+    expect(gotoJailNode).toBeDefined();
+    // 找它前驱格让 p1 走 1 步踩上去
+    const prevNodeId = gotoJailNode.prev[0];
+    state.players[0].position = prevNodeId;
+    state.players[1].jailFreeCards = 1;
+    const p1CashBefore = state.players[0].cash;
+    const p2CashBefore = state.players[1].cash;
+
+    // p1 投 1 步踩入狱格 -> 传送到监狱并坐牢 3 回合，切到 p2
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe(JAIL_NODE_ID);
+    expect(state.players[0].jailTurnsLeft).toBe(3);
+    expect(state.currentPlayerIndex).toBe(1);
+
+    // p2 先选自己停在空地或推进回 p1
+    state.currentPlayerIndex = 1;
+    state.players[1].position = 'n_start';
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    if (state.phase === 'BUY_PROMPT') {
+      engine.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
+    }
+
+    // 轮回 p1，应进入 JAIL_TURN 并提示有卖家 p2
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(state.phase).toBe('JAIL_TURN');
+    expect(state.pendingAction?.type).toBe('JAIL_TURN');
+    if (state.pendingAction?.type === 'JAIL_TURN') {
+      expect(state.pendingAction.sellers.some((s) => s.playerId === 'p2')).toBe(true);
+      expect(state.pendingAction.cardPrice).toBe(500);
+    }
+
+    // p1 花 500 向 p2 买出狱券 -> 立刻进入 WAIT_ROLL 可正常投骰
+    engine.applyAction(state, 'p1', {
+      type: 'JAIL_DECISION',
+      choice: 'buy_from_player',
+      sellerId: 'p2',
+    });
+    expect(state.players[0].jailTurnsLeft).toBe(0);
+    expect(state.players[0].cash).toBe(p1CashBefore - 500);
+    expect(state.players[1].cash).toBe(p2CashBefore + 500);
+    expect(state.players[1].jailFreeCards).toBe(0);
+    expect(state.phase).toBe('WAIT_ROLL');
+  });
+
+  it('加速格与滑倒陷阱应连贯向前/向后位移，并写入 pathTaken', () => {
+    const engine = new GameEngine(fixedRng([0.01, 0.01]));
+    const state = engine.createInitialGameState('TEST_TRAP', makeSlots(2), FIXED_START_CFG);
+
+    const boostNode = MAP_NODES.find((n) => n.type === 'boost')!;
+    expect(boostNode).toBeDefined();
+    state.players[0].position = boostNode.prev[0];
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    const expectedAfterBoost = MAP_NODE_MAP[boostNode.id].next[0];
+    expect(state.lastStep?.pathTaken).toContain(boostNode.id);
+    expect(state.lastStep?.pathTaken).toContain(expectedAfterBoost);
+
+    // 测试后退陷阱
+    const slipNode = MAP_NODES.find((n) => n.type === 'slip')!;
+    expect(slipNode).toBeDefined();
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = slipNode.prev[0];
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.lastStep?.pathTaken).toContain(slipNode.id);
+    expect(state.lastStep?.pathTaken?.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('南境魔鬼转盘：路过出口不会出去且内部闭环绕行，踩-300陷阱扣款，恰好停在出口格才脱离回到主线', () => {
+    const exitNode = MAP_NODES.find((n) => n.type === 'loop_exit')!;
+    expect(exitNode).toBeDefined();
+    const exitPrev = exitNode.prev[0];
+    const exitNext = exitNode.next[0];
+    const loopNodes = MAP_NODES.filter((n) => n.id.startsWith('branch_c2_'));
+    const loopLast = loopNodes[loopNodes.length - 1];
+
+    // 1) 从出口前一格投 3 点（rng 0.4 -> 3），路过出口格不出去，留在转盘内
+    // 2) 从闭环最后一格投 2 点（rng 0.2 -> 2），绕过 branch_c2_1 闭环踩中 branch_c2_2(-300陷阱)
+    // 3) 从出口前一格投 1 点（rng 0.01 -> 1），恰好停在出口格，脱离转盘抵达 seg_return_1
+    const engine = new GameEngine(fixedRng([0.4, 0.2, 0.01]));
+    const state = engine.createInitialGameState('TEST_LOOP', makeSlots(2), FIXED_START_CFG);
+
+    // 验证 20 格闭环拓扑
+    expect(loopNodes).toHaveLength(20);
+    expect(loopLast.next).toEqual(['branch_c2_1']);
+    expect(exitNode.next).toEqual([exitNext]);
+    expect(exitNode.loopExitTargetId).toBe('seg_return_1');
+
+    // 1) 路过出口不停下 -> 继续留在转盘里
+    state.players[0].position = exitPrev;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.lastStep?.pathTaken).toContain(exitNode.id);
+    expect(state.players[0].position).not.toBe('seg_return_1');
+    if (state.phase === 'BUY_PROMPT') {
+      engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: false });
+    }
+
+    // 2) 从 branch_c2_20 投 2 点，跨过闭环踩中 branch_c2_2 尖刺陷阱(-300)
+    const cashBeforeTrap = state.players[0].cash;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = loopLast.id;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('branch_c2_2');
+    expect(state.players[0].cash).toBe(cashBeforeTrap - 300);
+
+    // 3) 从出口前一格投 1 点，恰好停在出口格 -> 自动脱困进入 seg_return_1
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = exitPrev;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('seg_return_1');
+    expect(state.lastStep?.pathTaken).toEqual([exitPrev, exitNode.id, 'seg_return_1']);
+  });
+});

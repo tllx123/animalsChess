@@ -1,0 +1,1104 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  BIOME_LABELS,
+  MAP_NODES,
+  MAP_NODE_MAP,
+  STAR_LABELS,
+  START_CORNER_MAP,
+  getAnimalDef,
+  type BiomeType,
+  type GameState,
+  type MapNode,
+  type PlayerState,
+  type StarColor,
+} from '@animal-monopoly/shared';
+import {
+  Box,
+  Crosshair,
+  Map as MapIcon,
+  Maximize2,
+  Navigation,
+  RotateCcw,
+  RotateCw,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import { AnimalAvatar } from './AnimalAvatar';
+
+const BOARD_W = 2980;
+const BOARD_H = 2660;
+
+const BIOME_TILE_BG: Record<BiomeType, string> = {
+  forest: '#ECFDF5',
+  savanna: '#FFFBEB',
+  ocean: '#ECFEFF',
+  polar: '#F0F9FF',
+  mountain: '#F5F5F4',
+  wetland: '#F0FDFA',
+};
+
+const BIOME_RING: Record<BiomeType, string> = {
+  forest: '#10B981',
+  savanna: '#F59E0B',
+  ocean: '#06B6D4',
+  polar: '#38BDF8',
+  mountain: '#78716C',
+  wetland: '#14B8A6',
+};
+
+const STAR_STYLE: Record<StarColor, { bg: string; border: string; text: string }> = {
+  red: { bg: '#FFF1F2', border: '#E11D48', text: '红星' },
+  green: { bg: '#ECFDF5', border: '#16A34A', text: '绿星' },
+  blue: { bg: '#EFF6FF', border: '#2563EB', text: '蓝星·唯一' },
+  yellow: { bg: '#FEFCE8', border: '#CA8A04', text: '黄星·唯一' },
+  black: { bg: '#1E293B', border: '#0F172A', text: '黑星' },
+};
+
+interface BoardCanvasProps {
+  game: GameState;
+  visualPositions?: Record<string, string>;
+  activeStepNodeId?: string | null;
+  onSelectTile?: (nodeId: string) => void;
+}
+
+export function BoardCanvas({ game, visualPositions, activeStepNodeId, onSelectTile }: BoardCanvasProps) {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
+  const [tiltDeg, setTiltDeg] = useState(44);
+  const [yawDeg, setYawDeg] = useState(-6);
+  const [scale, setScale] = useState(0.45);
+  const [offset, setOffset] = useState({ x: 80, y: 40 });
+  const [followCurrent, setFollowCurrent] = useState(true);
+  const [dragging, setDragging] = useState(false);
+  const dragStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
+  const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pinchStartRef = useRef<{ dist: number; scale: number; midX: number; midY: number; origX: number; origY: number } | null>(null);
+  const movedRef = useRef(false);
+  const isOverviewRef = useRef(false);
+
+  const currentPlayer = game.players[game.currentPlayerIndex];
+  const currentVisualPos = currentPlayer
+    ? (visualPositions?.[currentPlayer.id] ?? currentPlayer.position)
+    : undefined;
+
+  const centerOnNode = (nodeId: string, targetScale?: number) => {
+    isOverviewRef.current = false;
+    const container = containerRef.current;
+    const node = MAP_NODE_MAP[nodeId];
+    if (!container || !node) return;
+    const cw = container.clientWidth;
+    const ch = container.clientHeight;
+    const defaultMinScale = cw < 640 ? 0.36 : 0.44;
+    const s = targetScale ?? Math.max(scale, defaultMinScale);
+    if (s !== scale) {
+      setScale(s);
+    }
+    setOffset({
+      x: cw / 2 - node.x * s,
+      y: ch / 2 - node.y * s,
+    });
+  };
+
+  const fitAll = (modeOverride?: '2d' | '3d') => {
+    isOverviewRef.current = true;
+    const container = containerRef.current;
+    if (!container) return;
+    const cw = container.clientWidth;
+    const ch = container.clientHeight;
+    const active3D = (modeOverride ?? viewMode) === '3d';
+    const topPad = cw < 640 ? 52 : 76;
+    const sidePad = cw < 640 ? 12 : 36;
+    const availW = Math.max(160, cw - sidePad * 2);
+    const availH = Math.max(160, ch - topPad - 16);
+    const cosTilt = active3D ? Math.cos((tiltDeg * Math.PI) / 180) : 1;
+    // 3D 透视下近大远小且带偏航旋转，需预留约 0.78 透视余量确保窄屏全图完整入镜
+    const perspFactor = active3D ? 0.78 : 1;
+    const nextScale = Math.max(
+      0.07,
+      Math.min(
+        0.85,
+        Math.min(availW / BOARD_W, availH / (BOARD_H * Math.max(0.72, cosTilt))) * perspFactor
+      )
+    );
+    setScale(nextScale);
+    setOffset({
+      x: cw / 2 - (BOARD_W / 2) * nextScale,
+      y: (active3D ? ch / 2 : topPad + availH / 2) - (BOARD_H / 2) * nextScale,
+    });
+  };
+
+  // 合并初始居中与自动跟随，避免首次挂载时 fitAll 与 centerOnNode 竞争覆盖
+  useEffect(() => {
+    if (followCurrent && currentPlayer && currentVisualPos) {
+      const cw = containerRef.current?.clientWidth ?? 800;
+      const initScale = cw < 640 ? 0.36 : 0.48;
+      centerOnNode(currentVisualPos, Math.max(scale, initScale));
+    } else {
+      fitAll();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentPlayer?.id, currentVisualPos, followCurrent]);
+
+  // 容器尺寸变化（如手机端展开/收起底部面板）时保持全图或焦点居中
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(() => {
+      if (isOverviewRef.current) {
+        fitAll();
+      } else if (followCurrent && currentVisualPos) {
+        centerOnNode(currentVisualPos);
+      }
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followCurrent, currentVisualPos, scale, viewMode]);
+
+  // 切换 2D/3D 时保持在合适视野
+  const switchViewMode = (mode: '2d' | '3d') => {
+    setViewMode(mode);
+    if (mode === '3d') {
+      setTiltDeg(42);
+    }
+    if (followCurrent && currentVisualPos) {
+      centerOnNode(currentVisualPos, Math.max(scale, 0.44));
+    } else {
+      fitAll(mode);
+    }
+  };
+
+  const playersAtNode = useMemo(() => {
+    const map: Record<string, PlayerState[]> = {};
+    for (const p of game.players) {
+      if (p.bankrupt) continue;
+      const pos = visualPositions?.[p.id] ?? p.position;
+      if (!map[pos]) map[pos] = [];
+      map[pos].push(p);
+    }
+    return map;
+  }, [game.players, visualPositions]);
+
+  const ownerLookup = useMemo(() => {
+    const m: Record<string, PlayerState> = {};
+    for (const p of game.players) m[p.id] = p;
+    return m;
+  }, [game.players]);
+
+  const highlightPathSet = useMemo(() => {
+    return new Set(game.lastStep?.pathTaken ?? []);
+  }, [game.lastStep]);
+
+  const handleWheel = (e: React.WheelEvent) => {
+    e.preventDefault();
+    const container = containerRef.current;
+    if (!container) return;
+    const rect = container.getBoundingClientRect();
+    const mouseX = e.clientX - rect.left;
+    const mouseY = e.clientY - rect.top;
+
+    const factor = e.deltaY < 0 ? 1.12 : 0.89;
+    const nextScale = Math.max(0.07, Math.min(1.25, scale * factor));
+    const ratio = nextScale / scale;
+    setScale(nextScale);
+    setOffset({
+      x: mouseX - (mouseX - offset.x) * ratio,
+      y: mouseY - (mouseY - offset.y) * ratio,
+    });
+  };
+
+  const handlePointerDown = (e: React.PointerEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+
+    if (pointersRef.current.size === 2) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const rect = containerRef.current?.getBoundingClientRect();
+      const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
+      const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
+      pinchStartRef.current = {
+        dist,
+        scale,
+        midX,
+        midY,
+        origX: offset.x,
+        origY: offset.y,
+      };
+      setDragging(true);
+      movedRef.current = true;
+      return;
+    }
+
+    setDragging(true);
+    movedRef.current = false;
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      origX: offset.x,
+      origY: offset.y,
+    };
+  };
+
+  const handlePointerMove = (e: React.PointerEvent) => {
+    if (pointersRef.current.has(e.pointerId)) {
+      pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    }
+    if (!dragging) return;
+
+    // 双指捏合缩放
+    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+      const pts = Array.from(pointersRef.current.values());
+      const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
+      const pinch = pinchStartRef.current;
+      if (pinch.dist > 10) {
+        const nextScale = Math.max(0.07, Math.min(1.25, pinch.scale * (dist / pinch.dist)));
+        const ratio = nextScale / pinch.scale;
+        setScale(nextScale);
+        setOffset({
+          x: pinch.midX - (pinch.midX - pinch.origX) * ratio,
+          y: pinch.midY - (pinch.midY - pinch.origY) * ratio,
+        });
+      }
+      return;
+    }
+
+    const dx = e.clientX - dragStartRef.current.x;
+    const dy = e.clientY - dragStartRef.current.y;
+    if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
+      movedRef.current = true;
+    }
+    let adjX = dx;
+    let adjY = dy;
+    if (viewMode === '3d') {
+      const cosTilt = Math.max(0.4, Math.cos((tiltDeg * Math.PI) / 180));
+      const sy = dy / cosTilt;
+      const rad = (-yawDeg * Math.PI) / 180;
+      adjX = dx * Math.cos(rad) - sy * Math.sin(rad);
+      adjY = dx * Math.sin(rad) + sy * Math.cos(rad);
+    }
+    setOffset({
+      x: dragStartRef.current.origX + adjX,
+      y: dragStartRef.current.origY + adjY,
+    });
+  };
+
+  const handlePointerUp = (e: React.PointerEvent) => {
+    pointersRef.current.delete(e.pointerId);
+    if (pointersRef.current.size < 2) {
+      pinchStartRef.current = null;
+    }
+    if (pointersRef.current.size === 0) {
+      setDragging(false);
+    } else if (pointersRef.current.size === 1) {
+      const [remain] = Array.from(pointersRef.current.values());
+      dragStartRef.current = {
+        x: remain.x,
+        y: remain.y,
+        origX: offset.x,
+        origY: offset.y,
+      };
+    }
+  };
+
+  const edges = useMemo(() => {
+    const list: Array<{
+      from: MapNode;
+      to: MapNode;
+      isForkEdge: boolean;
+      isExitEdge?: boolean;
+      label?: string;
+    }> = [];
+    for (const node of MAP_NODES) {
+      for (const nxtId of node.next) {
+        // 转盘内部格子沿圆形轨道自然环绕，不画折线连线
+        if (node.id.startsWith('branch_c2_') && nxtId.startsWith('branch_c2_')) continue;
+        const to = MAP_NODE_MAP[nxtId];
+        if (!to) continue;
+        const forkMatch = node.forkBranches?.find((b) => b.targetNodeId === nxtId);
+        list.push({
+          from: node,
+          to,
+          isForkEdge: Boolean(forkMatch),
+          label: forkMatch ? `${forkMatch.diceValues.join('/')}` : undefined,
+        });
+      }
+      if (node.type === 'loop_exit' && node.loopExitTargetId) {
+        const exitTo = MAP_NODE_MAP[node.loopExitTargetId];
+        if (exitTo) {
+          list.push({
+            from: node,
+            to: exitTo,
+            isForkEdge: false,
+            isExitEdge: true,
+            label: '🚪出圈',
+          });
+        }
+      }
+    }
+    return list;
+  }, []);
+
+  const is3D = viewMode === '3d';
+
+  return (
+    <div
+      ref={containerRef}
+      onWheel={handleWheel}
+      onPointerDown={handlePointerDown}
+      onPointerMove={handlePointerMove}
+      onPointerUp={handlePointerUp}
+      onPointerCancel={handlePointerUp}
+      onPointerLeave={handlePointerUp}
+      className={`relative h-full w-full touch-none overflow-hidden rounded-2xl border-2 border-amber-200/90 select-none sm:rounded-3xl ${
+        dragging ? 'cursor-grabbing' : 'cursor-grab'
+      }`}
+      style={{
+        perspective: is3D ? '1500px' : 'none',
+        background: is3D
+          ? 'radial-gradient(ellipse at 50% 35%, #F5ECD8 0%, #DFD0B5 65%, #C6B292 100%)'
+          : 'radial-gradient(circle at 20% 25%, rgba(16,185,129,0.10), transparent 38%), radial-gradient(circle at 80% 70%, rgba(14,165,233,0.10), transparent 40%), #EDE4D3',
+      }}
+    >
+      {/* 顶部浮动操作提示 */}
+      {game.lastStep?.floatingNotice && (
+        <div
+          key={game.lastStep.floatingNotice.id}
+          className={`animate-float-up pointer-events-none absolute top-16 left-1/2 z-30 rounded-full px-5 py-2 text-sm font-extrabold shadow-xl ${
+            game.lastStep.floatingNotice.tone === 'gold'
+              ? 'bg-amber-500 text-white'
+              : game.lastStep.floatingNotice.tone === 'good'
+                ? 'bg-emerald-600 text-white'
+                : game.lastStep.floatingNotice.tone === 'bad'
+                  ? 'bg-rose-600 text-white'
+                  : 'bg-slate-800 text-white'
+          }`}
+        >
+          {game.lastStep.floatingNotice.text}
+        </div>
+      )}
+
+      {/* 顶部工具栏与图例（移动端紧凑不折行挤压画布） */}
+      <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-wrap items-start justify-between gap-2 sm:inset-x-3 sm:top-3">
+        <div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-0.5 rounded-xl border border-amber-200 bg-white/92 p-1 shadow-md backdrop-blur sm:gap-1 sm:rounded-2xl sm:p-1.5">
+          {/* 2D / 3D 模式切换 */}
+          <div className="mr-0.5 flex rounded-lg bg-amber-100/70 p-0.5 sm:mr-1 sm:rounded-xl">
+            <button
+              onClick={() => switchViewMode('3d')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition sm:rounded-lg sm:px-2.5 sm:text-xs ${
+                is3D ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-900 hover:bg-amber-200/60'
+              }`}
+            >
+              <Box className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> 3D
+            </button>
+            <button
+              onClick={() => switchViewMode('2d')}
+              className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-black transition sm:rounded-lg sm:px-2.5 sm:text-xs ${
+                !is3D ? 'bg-amber-500 text-white shadow-xs' : 'text-amber-900 hover:bg-amber-200/60'
+              }`}
+            >
+              <MapIcon className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> 2D
+            </button>
+          </div>
+
+          <button
+            onClick={() => setScale((s) => Math.min(1.25, s * 1.15))}
+            title="放大"
+            className="rounded-lg p-1 text-slate-700 hover:bg-amber-50 sm:rounded-xl sm:p-1.5"
+          >
+            <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          </button>
+          <button
+            onClick={() => setScale((s) => Math.max(0.07, s * 0.87))}
+            title="缩小"
+            className="rounded-lg p-1 text-slate-700 hover:bg-amber-50 sm:rounded-xl sm:p-1.5"
+          >
+            <ZoomOut className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+          </button>
+          <button
+            onClick={() => {
+              setFollowCurrent(false);
+              fitAll();
+            }}
+            title="全图总览"
+            className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-amber-50 sm:rounded-xl sm:px-2 sm:py-1.5 sm:text-xs"
+          >
+            <Maximize2 className="h-3.5 w-3.5" /> 全图
+          </button>
+          <button
+            onClick={() => {
+              setFollowCurrent(true);
+              if (currentVisualPos) centerOnNode(currentVisualPos, Math.max(scale, 0.45));
+            }}
+            title="定位当前行动玩家"
+            className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-50 sm:rounded-xl sm:px-2 sm:py-1.5 sm:text-xs"
+          >
+            <Crosshair className="h-3.5 w-3.5" /> 定位
+          </button>
+          <button
+            onClick={() => setFollowCurrent((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-bold transition sm:rounded-xl sm:px-2 sm:py-1.5 sm:text-xs ${
+              followCurrent ? 'bg-amber-500 text-white' : 'text-slate-600 hover:bg-amber-50'
+            }`}
+          >
+            <Navigation className="h-3.5 w-3.5" /> <span className="hidden sm:inline">跟随</span>
+          </button>
+
+          {is3D && (
+            <div className="ml-0.5 hidden items-center gap-0.5 border-l border-amber-200 pl-1 sm:ml-1 sm:flex sm:pl-1.5">
+              <button
+                onClick={() => setYawDeg((y) => Math.max(-36, y - 10))}
+                title="左旋 3D 视角"
+                className="rounded-lg p-1.5 text-slate-600 hover:bg-amber-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+              </button>
+              <button
+                onClick={() => {
+                  setYawDeg(-6);
+                  setTiltDeg(42);
+                }}
+                title="重置 3D 角度"
+                className="rounded-lg px-1.5 py-1 text-[10px] font-bold text-slate-500 hover:bg-amber-50"
+              >
+                正位
+              </button>
+              <button
+                onClick={() => setYawDeg((y) => Math.min(36, y + 10))}
+                title="右旋 3D 视角"
+                className="rounded-lg p-1.5 text-slate-600 hover:bg-amber-50"
+              >
+                <RotateCw className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 图例（在宽屏不碰撞工具栏时显示） */}
+        <div className="pointer-events-auto hidden items-center gap-2 rounded-2xl border border-amber-200 bg-white/92 px-3 py-1.5 text-[11px] font-semibold text-slate-700 shadow-sm backdrop-blur 2xl:flex">
+          <span className="inline-flex items-center gap-1">🔴 红星(决斗)</span>
+          <span className="inline-flex items-center gap-1">🟢 绿星(+200攻)</span>
+          <span className="inline-flex items-center gap-1">🔵 蓝星(免费前1)</span>
+          <span className="inline-flex items-center gap-1">🟡 黄星(半价后1)</span>
+          <span className="inline-flex items-center gap-1">⚫ 黑星(换乘)</span>
+          <span className="inline-flex items-center gap-1">⛓️ 监狱</span>
+          <span className="inline-flex items-center gap-1">🚀/🕳️ 机关</span>
+        </div>
+      </div>
+
+      {/* 外层 3D 相机倾角容器（绕屏幕正中心旋转，焦平面 Z=0 永远居于视口中央，绝不飞出屏幕） */}
+      <div
+        className="absolute inset-0"
+        style={{
+          transformStyle: is3D ? 'preserve-3d' : 'flat',
+          transformOrigin: '50% 50%',
+          transform: is3D ? `rotateX(${tiltDeg}deg) rotateZ(${yawDeg}deg)` : 'none',
+          transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
+        }}
+      >
+        {/* 内层 2D 棋盘画布（在平面内部执行纯粹的平移与缩放） */}
+        <div
+          className="absolute top-0 left-0 origin-top-left"
+          style={{
+            width: BOARD_W,
+            height: BOARD_H,
+            transformStyle: is3D ? 'preserve-3d' : 'flat',
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+            transition: dragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+          }}
+        >
+        {/* 桌游立体木框生态大底板 */}
+        <div
+          className="absolute inset-4 rounded-[56px] border-[10px] border-[#C9A875] bg-[#FAF4E8]"
+          style={{
+            boxShadow: is3D
+              ? '0 26px 0 #9D7A4B, 0 42px 70px rgba(30, 20, 10, 0.35), inset 0 0 80px rgba(180, 140, 80, 0.14)'
+              : '0 14px 36px rgba(30, 20, 10, 0.12), inset 0 0 60px rgba(180, 140, 80, 0.1)',
+            backgroundImage: `
+              radial-gradient(circle at 12% 45%, rgba(16, 185, 129, 0.14), transparent 28%),
+              radial-gradient(circle at 42% 14%, rgba(245, 158, 11, 0.13), transparent 28%),
+              radial-gradient(circle at 86% 24%, rgba(120, 113, 108, 0.12), transparent 24%),
+              radial-gradient(circle at 84% 72%, rgba(6, 182, 212, 0.15), transparent 28%),
+              radial-gradient(circle at 42% 76%, rgba(56, 189, 248, 0.14), transparent 28%)
+            `,
+          }}
+        >
+          {/* 生态地形矢量网格点缀 */}
+          <div
+            className="pointer-events-none absolute inset-6 rounded-[44px] border-2 border-dashed border-amber-900/10"
+            style={{
+              backgroundImage: 'radial-gradient(rgba(146, 64, 14, 0.06) 1.5px, transparent 1.5px)',
+              backgroundSize: '40px 40px',
+            }}
+          />
+        </div>
+
+        {/* 地貌装饰区标注 */}
+        <div className="pointer-events-none absolute top-[620px] left-[400px] text-6xl opacity-20">🌲🌳🌿</div>
+        <div className="pointer-events-none absolute top-[540px] left-[1920px] text-6xl opacity-20">⛰️🏔️🦅</div>
+        <div className="pointer-events-none absolute top-[1180px] left-[2200px] text-6xl opacity-20">🌊🐠🪸</div>
+        <div className="pointer-events-none absolute top-[1100px] left-[760px] text-6xl opacity-20">❄️🧊🐧</div>
+
+        {/* 中庭淡雅生态大陆水印（主看板已移入下方大转盘正圆内圈） */}
+        <div className="pointer-events-none absolute top-[820px] left-[1360px] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center opacity-25 select-none">
+          <div className="text-6xl tracking-[0.4em]">🌲⛰️🌊❄️</div>
+          <div className="mt-2 text-2xl font-black tracking-[0.5em] text-amber-900">
+            生态百兽大世界
+          </div>
+        </div>
+
+        {/* 三处岔路路标徽章 */}
+        <div className="pointer-events-none absolute top-[248px] left-[880px] rounded-full border border-emerald-300/70 bg-emerald-50/90 px-5 py-1.5 text-sm font-extrabold text-emerald-800 shadow-xs">
+          🌴 岔路 A：草原大道 (1-3) / 雨林秘径 (4-6)
+        </div>
+        <div className="pointer-events-none absolute top-[1180px] left-[1920px] rounded-full border border-cyan-300/70 bg-cyan-50/90 px-5 py-1.5 text-sm font-extrabold text-cyan-800 shadow-xs">
+          🌊 岔路 B：深海宝库 (1-2·唯一蓝星) / 黄金海岸 (3-6)
+        </div>
+        <div className="pointer-events-none absolute top-[1530px] left-[920px] rounded-full border border-sky-300/70 bg-sky-50/90 px-5 py-1.5 text-sm font-extrabold text-sky-900 shadow-xs">
+          ❄️ 岔路 C：极地冰原 (奇数·唯一黄星) / 南境魔鬼大转盘 (偶数)
+        </div>
+
+        {/* 南境魔鬼大转盘正圆内圈主看板（将“动物大富翁 · 百兽争霸”嵌入圆盘中央！） */}
+        <div
+          className="pointer-events-none absolute flex h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-[6px] border-amber-400/80 bg-gradient-to-br from-[#FFFDF7]/95 via-[#FFF6E5]/95 to-[#FDEBD0]/90 px-10 text-center shadow-2xl backdrop-blur-xs"
+          style={{
+            left: 1220,
+            top: 2120,
+            transform: is3D ? 'translateZ(8px)' : undefined,
+            boxShadow: is3D
+              ? '0 10px 0 rgba(217, 119, 6, 0.25), 0 22px 45px rgba(120, 53, 15, 0.2), inset 0 0 40px rgba(245, 158, 11, 0.14)'
+              : '0 14px 36px rgba(120, 53, 15, 0.16), inset 0 0 36px rgba(245, 158, 11, 0.12)',
+          }}
+        >
+          <div className="flex items-center gap-3 text-4xl">
+            <span>🦁</span>
+            <span>🐾</span>
+            <span>🐼</span>
+            <span>🐳</span>
+          </div>
+          <div className="mt-2.5 text-[34px] leading-tight font-black tracking-widest text-amber-950">
+            动物大富翁 · 百兽争霸
+          </div>
+          <div className="mt-2 rounded-full bg-amber-200/80 px-4 py-1 text-xs font-extrabold text-amber-950">
+            全图 {MAP_NODES.length} 格 · 3 处命运岔路 · 集齐 {game.config.winAnimalCount} 只获胜
+          </div>
+          <div className="mt-3 flex flex-wrap justify-center gap-2 text-[11px] font-bold text-slate-700">
+            <span className="rounded-xl bg-white/85 px-2.5 py-1 text-emerald-800 ring-1 ring-emerald-200">
+              买价 = 攻击力
+            </span>
+            <span className="rounded-xl bg-white/85 px-2.5 py-1 text-sky-800 ring-1 ring-sky-200">
+              过路费 = 攻-200 或一半
+            </span>
+            <span className="rounded-xl bg-white/85 px-2.5 py-1 text-rose-800 ring-1 ring-rose-200">
+              红星平局无事发生
+            </span>
+          </div>
+          <div className="mt-4 w-full max-w-[390px] rounded-2xl border border-rose-300/80 bg-rose-50/90 px-4 py-2 text-xs leading-relaxed font-bold text-rose-800">
+            🎡 <b>南境魔鬼转盘（顺时针 20 步）</b>
+            <div className="text-[11px] font-semibold text-rose-700">
+              进入后必须恰好停在【🚪转盘出口】方可脱离，否则持续在圈内绕行（内含 -300 金币陷阱）
+            </div>
+          </div>
+        </div>
+
+        {/* SVG 双层道路连接线 + 转盘精美同心圆环 */}
+        <svg className="pointer-events-none absolute inset-0" width={BOARD_W} height={BOARD_H}>
+          <defs>
+            <marker id="arrowHead" markerWidth="8" markerHeight="8" refX="7" refY="4" orient="auto">
+              <path d="M0,1 L7,4 L0,7 Z" fill="#64748B" />
+            </marker>
+            <marker id="arrowFork" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+              <path d="M0,1 L8,5 L0,9 Z" fill="#D97706" />
+            </marker>
+            <marker id="arrowExit" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
+              <path d="M0,1 L8,5 L0,9 Z" fill="#059669" />
+            </marker>
+          </defs>
+          {/* 转盘精美同心正圆底盘与扇区光环（不用折线连格子） */}
+          <g>
+            {/* 柔和圆形底盘 */}
+            <circle cx={1220} cy={2120} r={455} fill="rgba(254, 243, 199, 0.35)" stroke="#E5C896" strokeWidth={3} />
+            {/* 20 个格子所在的宽阔圆环跑道底座 */}
+            <circle
+              cx={1220}
+              cy={2120}
+              r={410}
+              fill="none"
+              stroke="#E6D5B8"
+              strokeWidth={36}
+            />
+            <circle
+              cx={1220}
+              cy={2120}
+              r={410}
+              fill="none"
+              stroke="#D97706"
+              strokeOpacity={0.45}
+              strokeWidth={3}
+              strokeDasharray="10 10"
+            />
+            {/* 内圈装饰金环 */}
+            <circle
+              cx={1220}
+              cy={2120}
+              r={330}
+              fill="none"
+              stroke="#F59E0B"
+              strokeOpacity={0.35}
+              strokeWidth={2}
+              strokeDasharray="6 8"
+            />
+            {/* 20 道扇区放射分割线（连接内圈与跑道外缘，营造轮盘质感） */}
+            {Array.from({ length: 20 }, (_, i) => {
+              const rad = (Math.PI * 2 * (i + 0.5)) / 20;
+              const x1 = 1220 + 286 * Math.cos(rad);
+              const y1 = 2120 + 286 * Math.sin(rad);
+              const x2 = 1220 + 445 * Math.cos(rad);
+              const y2 = 2120 + 445 * Math.sin(rad);
+              return (
+                <line
+                  key={`spoke_${i}`}
+                  x1={x1}
+                  y1={y1}
+                  x2={x2}
+                  y2={y2}
+                  stroke="#D97706"
+                  strokeOpacity={0.16}
+                  strokeWidth={2}
+                />
+              );
+            })}
+            {/* 4 个顺时针方向圆弧箭头标记 */}
+            {[2, 7, 13, 17].map((idx) => {
+              const rad = (Math.PI * 2 * (idx + 0.5)) / 20;
+              const ax = 1220 + 410 * Math.cos(rad);
+              const ay = 2120 + 410 * Math.sin(rad);
+              const deg = ((idx + 0.5) / 20) * 360 + 90;
+              return (
+                <g key={`cw_${idx}`} transform={`translate(${ax}, ${ay}) rotate(${deg})`}>
+                  <polygon points="-7,-6 9,0 -7,6 -3,0" fill="#B45309" opacity={0.75} />
+                </g>
+              );
+            })}
+          </g>
+          {edges.map((e, idx) => {
+            const mx = (e.from.x + e.to.x) / 2;
+            const my = (e.from.y + e.to.y) / 2;
+            return (
+              <g key={`${e.from.id}-${e.to.id}-${idx}`}>
+                {/* 道路底座 */}
+                <line
+                  x1={e.from.x}
+                  y1={e.from.y}
+                  x2={e.to.x}
+                  y2={e.to.y}
+                  stroke={e.isExitEdge ? '#A7F3D0' : e.isForkEdge ? '#FDE68A' : '#E2D6C1'}
+                  strokeWidth={16}
+                  strokeLinecap="round"
+                />
+                {/* 主轨迹线 */}
+                <line
+                  x1={e.from.x}
+                  y1={e.from.y}
+                  x2={e.to.x}
+                  y2={e.to.y}
+                  stroke={e.isExitEdge ? '#059669' : e.isForkEdge ? '#D97706' : '#94A3B8'}
+                  strokeWidth={e.isExitEdge || e.isForkEdge ? 4 : 3}
+                  strokeDasharray={e.isExitEdge ? '10 6' : e.isForkEdge ? '9 6' : undefined}
+                  markerEnd={
+                    e.isExitEdge
+                      ? 'url(#arrowExit)'
+                      : e.isForkEdge
+                        ? 'url(#arrowFork)'
+                        : 'url(#arrowHead)'
+                  }
+                />
+                {e.label && (
+                  <g transform={`translate(${mx}, ${my})`}>
+                    <rect
+                      x="-32"
+                      y="-14"
+                      width="64"
+                      height="28"
+                      rx="14"
+                      fill={e.isExitEdge ? '#059669' : '#EA580C'}
+                      stroke="#FFFFFF"
+                      strokeWidth="2.5"
+                    />
+                    <text x="0" y="5" textAnchor="middle" fontSize="13" fontWeight="bold" fill="#FFFFFF">
+                      {e.isExitEdge ? e.label : `🎲${e.label}`}
+                    </text>
+                  </g>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+
+        {/* 格子卡片层 */}
+        {MAP_NODES.map((node) => {
+          const tileState = game.board[node.id];
+          const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
+          const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
+          const isOnPath = highlightPathSet.has(node.id);
+          const occupants = playersAtNode[node.id] ?? [];
+
+          const isSpecialLarge =
+            node.type === 'start' ||
+            node.type === 'fork' ||
+            node.type === 'star' ||
+            node.type === 'jail' ||
+            node.type === 'goto_jail' ||
+            node.type === 'loop_exit';
+          const w = isSpecialLarge ? 90 : 82;
+          const h = isSpecialLarge ? 84 : 76;
+
+          let bg = BIOME_TILE_BG[node.biome];
+          let borderColor = owner ? owner.color : BIOME_RING[node.biome];
+          if (node.type === 'star' && node.starColor) {
+            bg = STAR_STYLE[node.starColor].bg;
+            borderColor = STAR_STYLE[node.starColor].border;
+          } else if (node.type === 'fork') {
+            bg = '#FEF3C7';
+            borderColor = '#D97706';
+          } else if (node.type === 'start') {
+            bg = '#DCFCE7';
+            borderColor = '#16A34A';
+          } else if (node.type === 'chance') {
+            bg = '#F5F3FF';
+            borderColor = '#7C3AED';
+          } else if (node.type === 'jail') {
+            bg = '#E2E8F0';
+            borderColor = '#475569';
+          } else if (node.type === 'goto_jail') {
+            bg = '#FFE4E6';
+            borderColor = '#E11D48';
+          } else if (node.type === 'boost') {
+            bg = '#CCFBF1';
+            borderColor = '#0D9488';
+          } else if (node.type === 'slip') {
+            bg = '#FFEDD5';
+            borderColor = '#EA580C';
+          } else if (node.type === 'tax') {
+            const isGain = (node.cashDelta ?? 0) >= 0;
+            bg = isGain ? '#FEF9C3' : '#FEE2E2';
+            borderColor = isGain ? '#CA8A04' : '#DC2626';
+          } else if (node.type === 'loop_exit') {
+            bg = '#D1FAE5';
+            borderColor = '#059669';
+          }
+
+          return (
+            <div
+              key={node.id}
+              onClick={() => {
+                if (!movedRef.current) onSelectTile?.(node.id);
+              }}
+              style={{
+                left: node.x - w / 2,
+                top: node.y - h / 2,
+                width: w,
+                height: h,
+                backgroundColor: bg,
+                borderColor,
+                transformStyle: is3D ? 'preserve-3d' : 'flat',
+                transform: is3D
+                  ? `translateZ(${isSpecialLarge ? 10 : 6}px)`
+                  : undefined,
+                boxShadow: is3D
+                  ? `0 6px 0 ${borderColor}, 0 10px 16px rgba(15, 23, 42, 0.18)`
+                  : '0 2px 6px rgba(15, 23, 42, 0.08)',
+              }}
+              title={
+                animal
+                  ? `${animal.name}（攻 ${animal.attack} / 防 ${animal.defense}）${owner ? ` - 归属：${owner.name}` : ' - 无主'}`
+                  : node.type === 'star' && node.starColor
+                    ? `${STAR_LABELS[node.starColor].name}：${STAR_LABELS[node.starColor].desc}`
+                    : `${node.name}（${BIOME_LABELS[node.biome]}）`
+              }
+              className={`absolute flex cursor-pointer flex-col items-center justify-between rounded-2xl border-[2.5px] p-1.5 transition hover:z-20 hover:brightness-105 ${
+                isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
+              } ${
+                activeStepNodeId === node.id ? 'z-20 scale-110' : ''
+              } ${
+                node.type === 'star' && (node.starColor === 'blue' || node.starColor === 'yellow')
+                  ? 'animate-pulse-ring'
+                  : ''
+              }`}
+            >
+              {/* 顶部归属旗帜 */}
+              {owner && (
+                <div
+                  className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full px-2 py-0.5 text-[9px] font-black whitespace-nowrap text-white shadow"
+                  style={{ backgroundColor: owner.color }}
+                >
+                  {owner.avatarEmoji} {owner.name.slice(0, 4)}
+                </div>
+              )}
+
+              {node.type === 'animal' && animal && (
+                <>
+                  <div className="flex w-full items-center justify-between px-0.5 text-[10px] font-black">
+                    <span className="text-rose-600">⚔{animal.attack}</span>
+                    <span className="text-sky-600">🛡{animal.defense}</span>
+                  </div>
+                  <div className="flex h-8 w-8 items-center justify-center">
+                    <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />
+                  </div>
+                  <div className="w-full truncate text-center text-[11px] font-extrabold text-slate-900">
+                    {animal.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'start' && (() => {
+                const corner = START_CORNER_MAP[node.id];
+                return (
+                  <>
+                    <div
+                      className="rounded-full px-1.5 py-0.5 text-[9px] font-black text-white"
+                      style={{ backgroundColor: corner?.color ?? '#16A34A' }}
+                    >
+                      {corner ? `${corner.cornerIndex}点·${corner.shortName}` : '起点'}
+                    </div>
+                    <div className="text-2xl leading-none">{corner?.emoji ?? '🚩'}</div>
+                    <div className="w-full truncate text-center text-[10px] font-black text-emerald-950">
+                      {corner?.name.split('·')[1]?.trim() ?? '出发起点'}
+                    </div>
+                  </>
+                );
+              })()}
+
+              {node.type === 'fork' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-amber-800">命运岔路</div>
+                  <div className="text-2xl leading-none">🔱</div>
+                  <div className="text-[10px] font-black text-amber-950">投骰分路</div>
+                </>
+              )}
+
+              {node.type === 'chance' && (
+                <>
+                  <div className="text-[10px] font-bold text-violet-700">奇遇</div>
+                  <div className="text-2xl leading-none">🎴</div>
+                  <div className="w-full truncate text-center text-[10px] font-bold text-violet-900">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'jail' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-slate-700">停3回合</div>
+                  <div className="text-2xl leading-none">⛓️</div>
+                  <div className="w-full truncate text-center text-[10px] font-black text-slate-900">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'goto_jail' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-rose-700">直接坐牢</div>
+                  <div className="text-2xl leading-none">🚨</div>
+                  <div className="w-full truncate text-center text-[10px] font-black text-rose-900">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'boost' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-teal-700">
+                    +{node.stepDelta ?? 2}步
+                  </div>
+                  <div className="text-2xl leading-none">🚀</div>
+                  <div className="w-full truncate text-center text-[10px] font-bold text-teal-950">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'slip' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-orange-700">
+                    {node.stepDelta ?? -2}步
+                  </div>
+                  <div className="text-2xl leading-none">🕳️</div>
+                  <div className="w-full truncate text-center text-[10px] font-bold text-orange-950">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'loop_exit' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-emerald-700">停步出圈</div>
+                  <div className="text-2xl leading-none">🚪</div>
+                  <div className="w-full truncate text-center text-[10px] font-black text-emerald-950">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'tax' && (() => {
+                const delta = node.cashDelta ?? 0;
+                const isGain = delta >= 0;
+                return (
+                  <>
+                    <div
+                      className={`text-[10px] font-extrabold ${
+                        isGain ? 'text-amber-800' : 'text-rose-700'
+                      }`}
+                    >
+                      {isGain ? `+${delta}` : delta}
+                    </div>
+                    <div className="text-2xl leading-none">{isGain ? '💰' : '💸'}</div>
+                    <div className="w-full truncate text-center text-[10px] font-bold text-slate-900">
+                      {node.name}
+                    </div>
+                  </>
+                );
+              })()}
+
+              {node.type === 'star' && node.starColor && (
+                <>
+                  <div
+                    className={`text-[9px] font-extrabold ${
+                      node.starColor === 'black' ? 'text-amber-300' : 'text-slate-700'
+                    }`}
+                  >
+                    {STAR_STYLE[node.starColor].text}
+                  </div>
+                  <div className="text-2xl leading-none">
+                    {node.starColor === 'red'
+                      ? '🔴'
+                      : node.starColor === 'green'
+                        ? '🟢'
+                        : node.starColor === 'blue'
+                          ? '🔵'
+                          : node.starColor === 'yellow'
+                            ? '🟡'
+                            : '⚫'}
+                  </div>
+                  <div
+                    className={`w-full truncate text-center text-[10px] font-bold ${
+                      node.starColor === 'black' ? 'text-white' : 'text-slate-900'
+                    }`}
+                  >
+                    {node.starColor === 'red'
+                      ? '动物擂台'
+                      : node.starColor === 'green'
+                        ? '攻击+200'
+                        : node.starColor === 'blue'
+                          ? '免费前1'
+                          : node.starColor === 'yellow'
+                            ? '半价后1'
+                            : '换乘坐骑'}
+                  </div>
+                </>
+              )}
+
+              {/* 棋子立牌（3D模式下自动竖立在格子上方！） */}
+              {occupants.length > 0 && (
+                <div
+                  className="pointer-events-none absolute -bottom-2 left-1/2 z-30 flex items-end -space-x-2"
+                  style={{
+                    transformStyle: is3D ? 'preserve-3d' : 'flat',
+                    transform: is3D
+                      ? `translate(-50%, 0) translateZ(18px) rotateZ(${-yawDeg}deg) rotateX(${-tiltDeg}deg)`
+                      : 'translate(-50%, 10px)',
+                    transformOrigin: 'bottom center',
+                  }}
+                >
+                  {occupants.map((p) => {
+                    const isTurn = currentPlayer?.id === p.id;
+                    return (
+                      <div key={p.id} className="relative flex flex-col items-center">
+                        <div
+                          style={{ borderColor: p.color }}
+                          className={`relative flex h-9 w-9 items-center justify-center rounded-full border-[3px] bg-white text-lg shadow-lg ${
+                            isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''
+                          }`}
+                        >
+                          {p.avatarEmoji}
+                          {p.jailTurnsLeft > 0 && (
+                            <span
+                              title={`坐牢余 ${p.jailTurnsLeft} 回合`}
+                              className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white shadow"
+                            >
+                              ⛓️
+                            </span>
+                          )}
+                        </div>
+                        {is3D && (
+                          <div
+                            className="-mt-1 h-2 w-6 rounded-full opacity-75 blur-[1px]"
+                            style={{ backgroundColor: p.color }}
+                          />
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          );
+        })}
+        </div>
+      </div>
+
+      {/* 右下角缩略小地图 */}
+      <div className="absolute right-3 bottom-3 z-20 hidden h-28 w-44 overflow-hidden rounded-2xl border-2 border-amber-300/80 bg-white/92 p-1.5 shadow-lg backdrop-blur sm:block">
+        <svg viewBox={`0 0 ${BOARD_W} ${BOARD_H}`} className="h-full w-full">
+          <circle cx={1220} cy={2120} r={410} fill="none" stroke="#FCD34D" strokeWidth={22} />
+          {edges.map((e, i) => (
+            <line
+              key={i}
+              x1={e.from.x}
+              y1={e.from.y}
+              x2={e.to.x}
+              y2={e.to.y}
+              stroke="#CBD5E1"
+              strokeWidth="14"
+            />
+          ))}
+          {MAP_NODES.map((n) => (
+            <circle
+              key={n.id}
+              cx={n.x}
+              cy={n.y}
+              r={n.type === 'star' ? 32 : 16}
+              fill={
+                n.type === 'start'
+                  ? '#16A34A'
+                  : n.type === 'fork'
+                    ? '#D97706'
+                    : n.type === 'star'
+                      ? STAR_STYLE[n.starColor!].border
+                      : '#94A3B8'
+              }
+            />
+          ))}
+          {game.players
+            .filter((p) => !p.bankrupt)
+            .map((p) => {
+              const n = MAP_NODE_MAP[p.position];
+              if (!n) return null;
+              return (
+                <circle
+                  key={p.id}
+                  cx={n.x}
+                  cy={n.y}
+                  r="52"
+                  fill={p.color}
+                  stroke="#FFFFFF"
+                  strokeWidth="16"
+                />
+              );
+            })}
+        </svg>
+      </div>
+    </div>
+  );
+}

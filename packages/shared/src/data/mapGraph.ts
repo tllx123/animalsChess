@@ -1,0 +1,550 @@
+import type { BiomeType, BoardTileState, ForkBranch, MapNode, StarColor, TileType } from '../types.js';
+
+export const JAIL_NODE_ID = 'n_hub_ab';
+
+interface SpecTile {
+  id: string;
+  type: TileType;
+  biome: BiomeType;
+  name: string;
+  x: number;
+  y: number;
+  starColor?: StarColor;
+  forkBranches?: ForkBranch[];
+  stepDelta?: number;
+  cashDelta?: number;
+  loopExitTargetId?: string;
+}
+
+/**
+ * 沿椭圆轨道顺时针生成转盘闭合节点（0° 位于最右侧入口处）
+ */
+function buildLoopPoints(
+  prefix: string,
+  cx: number,
+  cy: number,
+  rx: number,
+  ry: number,
+  configs: Array<{
+    type: TileType;
+    biome: BiomeType;
+    name?: string;
+    starColor?: StarColor;
+    stepDelta?: number;
+    cashDelta?: number;
+    loopExitTargetId?: string;
+  }>
+): SpecTile[] {
+  const count = configs.length;
+  return configs.map((cfg, i) => {
+    const rad = (Math.PI * 2 * i) / count;
+    const x = Math.round(cx + rx * Math.cos(rad));
+    const y = Math.round(cy + ry * Math.sin(rad));
+    const defaultName =
+      cfg.type === 'animal'
+        ? '动物栖息地'
+        : cfg.type === 'chance'
+          ? '转盘奇遇'
+          : cfg.type === 'loop_exit'
+            ? '转盘出口'
+            : cfg.type === 'tax'
+              ? '转盘陷阱'
+              : '转盘格';
+    return {
+      id: `${prefix}_${i + 1}`,
+      type: cfg.type,
+      biome: cfg.biome,
+      name: cfg.name ?? defaultName,
+      x,
+      y,
+      starColor: cfg.starColor,
+      stepDelta: cfg.stepDelta,
+      cashDelta: cfg.cashDelta,
+      loopExitTargetId: cfg.loopExitTargetId,
+    };
+  });
+}
+
+function lerpPoints(
+  prefix: string,
+  count: number,
+  start: [number, number],
+  end: [number, number],
+  configs: Array<{
+    type: TileType;
+    biome: BiomeType;
+    name?: string;
+    starColor?: StarColor;
+    stepDelta?: number;
+    cashDelta?: number;
+  }>
+): SpecTile[] {
+  const result: SpecTile[] = [];
+  for (let i = 0; i < count; i++) {
+    const t = count === 1 ? 0.5 : i / (count - 1);
+    const x = Math.round(start[0] + (end[0] - start[0]) * t);
+    const y = Math.round(start[1] + (end[1] - start[1]) * t);
+    const cfg = configs[i];
+    const id = `${prefix}_${i + 1}`;
+    const defaultName =
+      cfg.type === 'animal'
+        ? '动物栖息地'
+        : cfg.type === 'chance'
+          ? '奇遇卡'
+          : cfg.type === 'star'
+            ? `${cfg.starColor === 'red' ? '红' : cfg.starColor === 'green' ? '绿' : cfg.starColor === 'blue' ? '蓝' : cfg.starColor === 'yellow' ? '黄' : '黑'}星之格`
+            : cfg.type === 'jail'
+              ? '动物收容监狱'
+              : cfg.type === 'goto_jail'
+                ? '禁区抓捕'
+                : cfg.type === 'boost'
+                  ? '顺风冲刺'
+                  : cfg.type === 'slip'
+                    ? '泥沼滑坡'
+                    : cfg.type === 'tax'
+                      ? '生态宝箱'
+                      : '岔路口';
+    result.push({
+      id,
+      type: cfg.type,
+      biome: cfg.biome,
+      name: cfg.name ?? defaultName,
+      x,
+      y,
+      starColor: cfg.starColor,
+      stepDelta: cfg.stepDelta,
+      cashDelta: cfg.cashDelta,
+    });
+  }
+  return result;
+}
+
+export interface StartCornerInfo {
+  nodeId: string;
+  cornerIndex: number; // 1..4
+  shortName: string;
+  name: string;
+  diceValues: number[];
+  emoji: string;
+  color: string;
+  description: string;
+}
+
+export const START_CORNERS: StartCornerInfo[] = [
+  {
+    nodeId: 'n_start',
+    cornerIndex: 1,
+    shortName: '西南角',
+    name: '西南 · 翠绿森林起点',
+    diceValues: [1],
+    emoji: '🌲',
+    color: '#16A34A',
+    description: '投出 1 点从此角出发，沿西侧森林主路北上！',
+  },
+  {
+    nodeId: 'seg_forest_14',
+    cornerIndex: 2,
+    shortName: '西北角',
+    name: '西北 · 草原出发起点',
+    diceValues: [2],
+    emoji: '🌾',
+    color: '#D97706',
+    description: '投出 2 点从此角出发，直面第一处命运草原岔路！',
+  },
+  {
+    nodeId: 'seg_mount_6',
+    cornerIndex: 3,
+    shortName: '东北角',
+    name: '东北 · 云巅山海起点',
+    diceValues: [3],
+    emoji: '⛰️',
+    color: '#7C3AED',
+    description: '投出 3 点从此角出发，顺东海岸直奔深海宝库岔路！',
+  },
+  {
+    nodeId: 'branch_b2_7',
+    cornerIndex: 4,
+    shortName: '东南角',
+    name: '东南 · 黄金海岸起点',
+    diceValues: [4],
+    emoji: '🌊',
+    color: '#0891B2',
+    description: '投出 4 点从此角出发，沿南境海湾直入极地/峡谷岔路！',
+  },
+];
+
+export const START_CORNER_MAP: Record<string, StartCornerInfo> = Object.fromEntries(
+  START_CORNERS.map((c) => [c.nodeId, c])
+);
+
+function buildMapNodes(): MapNode[] {
+  const specs: SpecTile[] = [];
+  const edges: Array<[string, string]> = [];
+
+  // 1. 西南出发角 (左下角)
+  specs.push({
+    id: 'n_start',
+    type: 'start',
+    biome: 'forest',
+    name: '西南·森林起点',
+    x: 150,
+    y: 1680,
+  });
+
+  // 2. 翠绿森林主路：左侧竖直向上 (14格，第14格为西北出发角)
+  const segForest = lerpPoints('seg_forest', 14, [150, 1555], [150, 185], [
+    { type: 'animal', biome: 'forest' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'forest', name: '森林奇遇' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'star', biome: 'forest', starColor: 'green', name: '绿星·林荫祝福' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'boost', biome: 'forest', name: '顺风滑索(+2步)', stepDelta: 2 },
+    { type: 'chance', biome: 'forest', name: '树冠秘宝' },
+    { type: 'chance', biome: 'forest', name: '精灵盲盒' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'forest', name: '林间风信' },
+    { type: 'start', biome: 'savanna', name: '西北·草原起点' },
+  ]);
+  specs.push(...segForest);
+
+  // 3. 岔路口 A：森林尽头转角
+  specs.push({
+    id: 'n_fork_a',
+    type: 'fork',
+    biome: 'savanna',
+    name: '命运岔路 · 草原或雨林',
+    x: 310,
+    y: 140,
+    forkBranches: [
+      {
+        label: '辽阔草原大道',
+        diceValues: [1, 2, 3],
+        targetNodeId: 'branch_a1_1',
+        description: '投出 1-3 点：走北侧外环草原大道，稳健发育并经过绿星强化',
+      },
+      {
+        label: '热带雨林秘径',
+        diceValues: [4, 5, 6],
+        targetNodeId: 'branch_a2_1',
+        description: '投出 4-6 点：进入内环雨林近道，富含红星擂台与高频奇遇',
+      },
+    ],
+  });
+
+  // 岔路 A 分支 1（外环草原大道，14 格）
+  const branchA1 = lerpPoints('branch_a1', 14, [450, 120], [1880, 120], [
+    { type: 'animal', biome: 'savanna' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'chance', biome: 'savanna', name: '草原风向' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'chance', biome: 'savanna', name: '草原生机抽卡' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'star', biome: 'savanna', starColor: 'green', name: '绿星·奔腾之力' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'chance', biome: 'savanna', name: '猎豹驿站' },
+    { type: 'goto_jail', biome: 'savanna', name: '非法狩猎警戒(坐牢)' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
+    { type: 'animal', biome: 'savanna' },
+  ]);
+  specs.push(...branchA1);
+
+  // 岔路 A 分支 2（内环雨林秘径，10 格）
+  const branchA2 = lerpPoints('branch_a2', 10, [480, 410], [1760, 410], [
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'wetland', name: '雨林神龛' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'star', biome: 'forest', starColor: 'red', name: '红星·雨林擂台' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'slip', biome: 'wetland', name: '雨林泥沼(-2步)', stepDelta: -2 },
+    { type: 'chance', biome: 'forest', name: '秘境宝藏' },
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'wetland', name: '藤蔓奇遇' },
+    { type: 'animal', biome: 'forest' },
+  ]);
+  specs.push(...branchA2);
+
+  // 汇合点 A-B：全图核心「动物收容监狱」（路过探监安全，被抓关押在此停 3 回合）
+  specs.push({
+    id: JAIL_NODE_ID,
+    type: 'jail',
+    biome: 'mountain',
+    name: '动物收容监狱',
+    x: 2010,
+    y: 220,
+  });
+
+  // 4. 险峻山地与湿地走廊 (12 格，第6格为东北出发角)
+  const segMountTop = lerpPoints('seg_mount', 6, [2150, 150], [2750, 150], [
+    { type: 'tax', biome: 'mountain', name: '雪山遗落宝箱', cashDelta: 300 },
+    { type: 'chance', biome: 'mountain', name: '雪峰补给' },
+    { type: 'chance', biome: 'mountain', name: '山巅奇遇' },
+    { type: 'animal', biome: 'mountain' },
+    { type: 'star', biome: 'mountain', starColor: 'black', name: '黑星·山巅换乘' },
+    { type: 'start', biome: 'mountain', name: '东北·山海起点' },
+  ]);
+  const segWetRight = lerpPoints('seg_wet', 6, [2830, 270], [2830, 820], [
+    { type: 'chance', biome: 'wetland', name: '芦苇盲盒' },
+    { type: 'chance', biome: 'wetland', name: '湿地潮汐' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
+  ]);
+  specs.push(...segMountTop, ...segWetRight);
+
+  // 5. 岔路口 B：深海或海岸
+  specs.push({
+    id: 'n_fork_b',
+    type: 'fork',
+    biome: 'ocean',
+    name: '命运岔路 · 深海宝库或海岸线',
+    x: 2830,
+    y: 940,
+    forkBranches: [
+      {
+        label: '深海宝库捷径',
+        diceValues: [1, 2],
+        targetNodeId: 'branch_b1_1',
+        description: '投出 1-2 点：潜入深海捷径，蕴含全图唯一稀有【蓝星】！',
+      },
+      {
+        label: '黄金海岸大道',
+        diceValues: [3, 4, 5, 6],
+        targetNodeId: 'branch_b2_1',
+        description: '投出 3-6 点：沿海岸外环行进，包含大量高价值海洋生物与红星格',
+      },
+    ],
+  });
+
+  // 岔路 B 分支 1（深海宝库支线，9 格，内含唯一蓝星）
+  const branchB1 = lerpPoints('branch_b1', 9, [2660, 950], [2080, 1570], [
+    { type: 'animal', biome: 'ocean' },
+    { type: 'tax', biome: 'ocean', name: '深海保护税', cashDelta: -200 },
+    { type: 'chance', biome: 'ocean', name: '沉船宝藏' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'star', biome: 'ocean', starColor: 'blue', name: '蓝星·深海疾风(唯一)' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'chance', biome: 'ocean', name: '珊瑚神谕' },
+    { type: 'animal', biome: 'ocean' },
+  ]);
+  specs.push(...branchB1);
+
+  // 岔路 B 分支 2（黄金海岸外环，14 格：第7格为东南出发角）
+  const branchB2a = lerpPoints('branch_b2', 7, [2830, 1065], [2830, 1710], [
+    { type: 'animal', biome: 'ocean' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'chance', biome: 'ocean', name: '海浪奇遇' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'star', biome: 'ocean', starColor: 'red', name: '红星·海岸决斗' },
+    { type: 'boost', biome: 'ocean', name: '洋流推进(+3步)', stepDelta: 3 },
+    { type: 'start', biome: 'ocean', name: '东南·海岸起点' },
+  ]);
+  const branchB2b = lerpPoints('branch_b2_b', 7, [2700, 1730], [2070, 1730], [
+    { type: 'animal', biome: 'wetland' },
+    { type: 'chance', biome: 'wetland', name: '潮间带盲盒' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'chance', biome: 'ocean', name: '贝壳占卜' },
+    { type: 'animal', biome: 'ocean' },
+    { type: 'chance', biome: 'wetland', name: '灯塔馈赠' },
+    { type: 'animal', biome: 'ocean' },
+  ]);
+  const branchB2 = [...branchB2a, ...branchB2b].map((item, idx) => ({
+    ...item,
+    id: `branch_b2_${idx + 1}`,
+  }));
+  specs.push(...branchB2);
+
+  // 汇合点 B-C
+  specs.push({
+    id: 'n_hub_bc',
+    type: 'animal',
+    biome: 'polar',
+    name: '极光港湾栖息地',
+    x: 1940,
+    y: 1680,
+  });
+
+  // 6. 岔路口 C：极地冰原或南境大峡谷
+  specs.push({
+    id: 'n_fork_c',
+    type: 'fork',
+    biome: 'polar',
+    name: '命运岔路 · 极地冰原或南境峡谷',
+    x: 1810,
+    y: 1680,
+    forkBranches: [
+      {
+        label: '极地冰原秘道',
+        diceValues: [1, 3, 5],
+        targetNodeId: 'branch_c1_1',
+        description: '投出奇数 (1/3/5)：踏入极地冰原，蕴含全图唯一稀有【黄星】与黑星！',
+      },
+      {
+        label: '南境魔鬼转盘',
+        diceValues: [2, 4, 6],
+        targetNodeId: 'branch_c2_1',
+        description: '投出偶数 (2/4/6)：进入南境封闭大转盘！必须刚好停在【转盘出口】才能出圈，否则一直在里面兜转受罚！',
+      },
+    ],
+  });
+
+  // 岔路 C 分支 1（极地冰原内环，11 格，含唯一黄星 + 黑星）
+  const branchC1 = lerpPoints('branch_c1', 11, [1690, 1410], [640, 1410], [
+    { type: 'animal', biome: 'polar' },
+    { type: 'animal', biome: 'polar' },
+    { type: 'chance', biome: 'polar', name: '极光许愿' },
+    { type: 'animal', biome: 'polar' },
+    { type: 'star', biome: 'polar', starColor: 'yellow', name: '黄星·冰原契约(唯一)' },
+    { type: 'chance', biome: 'polar', name: '冰晶百宝箱' },
+    { type: 'boost', biome: 'polar', name: '极地雪橇(+2步)', stepDelta: 2 },
+    { type: 'star', biome: 'polar', starColor: 'black', name: '黑星·雪原换乘' },
+    { type: 'animal', biome: 'polar' },
+    { type: 'chance', biome: 'polar', name: '冰川补给站' },
+    { type: 'animal', biome: 'polar' },
+  ]);
+  specs.push(...branchC1);
+
+  // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，必须刚好停在第 12 格 loop_exit 才能脱离出圈！）
+  const branchC2 = buildLoopPoints('branch_c2', 1220, 2120, 410, 410, [
+    { type: 'animal', biome: 'savanna' },
+    { type: 'tax', biome: 'mountain', name: '尖刺陷阱(-300)', cashDelta: -300 },
+    { type: 'chance', biome: 'mountain', name: '转盘奇遇' },
+    { type: 'animal', biome: 'mountain' },
+    { type: 'slip', biome: 'savanna', name: '流沙倒滑(-2步)', stepDelta: -2 },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'tax', biome: 'mountain', name: '噬金漩涡(-300)', cashDelta: -300 },
+    { type: 'boost', biome: 'savanna', name: '转盘顺风(+2步)', stepDelta: 2 },
+    { type: 'animal', biome: 'forest' },
+    { type: 'star', biome: 'mountain', starColor: 'red', name: '红星·转盘决斗' },
+    { type: 'tax', biome: 'mountain', name: '黑岩陷阱(-200)', cashDelta: -200 },
+    { type: 'loop_exit', biome: 'forest', name: '转盘出口(出圈)', loopExitTargetId: 'seg_return_1' },
+    { type: 'chance', biome: 'forest', name: '转盘盲盒' },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'tax', biome: 'savanna', name: '转盘暗雷(-300)', cashDelta: -300 },
+    { type: 'star', biome: 'mountain', starColor: 'green', name: '绿星·困兽觉醒' },
+    { type: 'slip', biome: 'wetland', name: '泥潭打滑(-3步)', stepDelta: -3 },
+    { type: 'animal', biome: 'savanna' },
+    { type: 'boost', biome: 'savanna', name: '转盘加速(+3步)', stepDelta: 3 },
+    { type: 'chance', biome: 'savanna', name: '转盘抽奖' },
+  ]);
+  specs.push(...branchC2);
+
+  // 7. 汇合后归途大道 (5 格) -> 回到 n_start (150, 1680)
+  const segReturn = lerpPoints('seg_return', 5, [660, 1680], [255, 1680], [
+    { type: 'animal', biome: 'forest' },
+    { type: 'chance', biome: 'forest', name: '终点前哨卡' },
+    { type: 'slip', biome: 'wetland', name: '迷雾沼泽(-2步)', stepDelta: -2 },
+    { type: 'animal', biome: 'wetland' },
+    { type: 'animal', biome: 'forest' },
+  ]);
+  specs.push(...segReturn);
+
+  // 构建连边关系
+  const chain = (ids: string[]) => {
+    for (let i = 0; i < ids.length - 1; i++) {
+      edges.push([ids[i], ids[i + 1]]);
+    }
+  };
+
+  chain(['n_start', ...segForest.map((n) => n.id), 'n_fork_a']);
+  edges.push(['n_fork_a', 'branch_a1_1']);
+  edges.push(['n_fork_a', 'branch_a2_1']);
+  chain([...branchA1.map((n) => n.id), 'n_hub_ab']);
+  chain([...branchA2.map((n) => n.id), 'n_hub_ab']);
+  chain(['n_hub_ab', ...segMountTop.map((n) => n.id), ...segWetRight.map((n) => n.id), 'n_fork_b']);
+  edges.push(['n_fork_b', 'branch_b1_1']);
+  edges.push(['n_fork_b', 'branch_b2_1']);
+  chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
+  chain([...branchB2.map((n) => n.id), 'n_hub_bc']);
+  chain(['n_hub_bc', 'n_fork_c']);
+  edges.push(['n_fork_c', 'branch_c1_1']);
+  // 先闭合转盘环路，再接入岔路入口，确保 branch_c2_1.prev[0] 落在转盘内部
+  chain([...branchC2.map((n) => n.id), 'branch_c2_1']);
+  edges.push(['n_fork_c', 'branch_c2_1']);
+  chain([...branchC1.map((n) => n.id), segReturn[0].id]);
+  chain([...segReturn.map((n) => n.id), 'n_start']);
+
+  const nodeMap: Record<string, MapNode> = {};
+  const nodes: MapNode[] = specs.map((s, index) => {
+    const node: MapNode = {
+      ...s,
+      index,
+      next: [],
+      prev: [],
+    };
+    nodeMap[node.id] = node;
+    return node;
+  });
+
+  for (const [from, to] of edges) {
+    const u = nodeMap[from];
+    const v = nodeMap[to];
+    if (!u || !v) {
+      throw new Error(`Invalid map edge: ${from} -> ${to}`);
+    }
+    if (!u.next.includes(to)) u.next.push(to);
+    if (!v.prev.includes(from)) v.prev.push(from);
+  }
+
+  return nodes;
+}
+
+export const MAP_NODES: MapNode[] = buildMapNodes();
+
+export const MAP_NODE_MAP: Record<string, MapNode> = Object.fromEntries(
+  MAP_NODES.map((n) => [n.id, n])
+);
+
+export function getMapNode(nodeId: string): MapNode {
+  const node = MAP_NODE_MAP[nodeId];
+  if (!node) {
+    throw new Error(`Unknown map node: ${nodeId}`);
+  }
+  return node;
+}
+
+/**
+ * 沿地图方向进行 BFS，严格查找距离当前格最近的动物格（不论归属权，包括自己已拥有的）。
+ * 若同一距离在岔路上有多个动物格，按图节点定义顺序确定性返回第一个。
+ */
+export function findNearestAnimalTile(
+  board: Record<string, BoardTileState>,
+  startNodeId: string,
+  direction: 'forward' | 'backward'
+): string | null {
+  const visited = new Set<string>([startNodeId]);
+  const queue: string[] = [];
+
+  const startNode = getMapNode(startNodeId);
+  const firstNeighbors = direction === 'forward' ? startNode.next : startNode.prev;
+  for (const nextId of firstNeighbors) {
+    if (!visited.has(nextId)) {
+      visited.add(nextId);
+      queue.push(nextId);
+    }
+  }
+
+  while (queue.length > 0) {
+    const currentId = queue.shift()!;
+    const tileState = board[currentId];
+    const node = getMapNode(currentId);
+    if (node.type === 'animal' && tileState?.animalId) {
+      return currentId;
+    }
+    const neighbors = direction === 'forward' ? node.next : node.prev;
+    for (const nextId of neighbors) {
+      if (!visited.has(nextId)) {
+        visited.add(nextId);
+        queue.push(nextId);
+      }
+    }
+  }
+
+  return null;
+}
