@@ -1111,31 +1111,39 @@ describe('GameEngine 核心规则引擎', () => {
     expect(sA.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
     expect(sB.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
 
-    // 0) 动态每局将前两处分岔路(A/B)随机合并为必经单路，仅保留 n_fork_c 唯一分岔
-    for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
-      const forks = nodes.filter((n) => n.type === 'fork');
-      expect(forks.map((f) => f.id)).toEqual(['n_fork_c']);
+    // 0) 动态每局在 A / B 中随机挑选 1 处改为全必经单行道，另 1 处保持二选一分岔（加 C 处共 2 处分岔）
+    const forksA = sA.mapNodes!.filter((n) => n.type === 'fork').map((n) => n.id);
+    const forksB = sB.mapNodes!.filter((n) => n.type === 'fork').map((n) => n.id);
+    expect(forksA).toEqual(['n_fork_b', 'n_fork_c']); // engineA 首随机数 0.13 -> A 单路，B 分岔
+    expect(forksB).toEqual(['n_fork_a', 'n_fork_c']); // engineB 首随机数 0.91 -> B 单路，A 分岔
 
-      // 从 n_fork_a 单路一直走到 n_fork_c 必须走满全部 A1+A2+B1+B2(含右下延伸格) 与中间必经节点
-      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
-      const visited: string[] = [];
-      let cur = 'n_fork_a';
-      while (cur !== 'n_fork_c' && visited.length < 220) {
-        visited.push(cur);
-        expect(byId[cur].next.length).toBe(1);
-        cur = byId[cur].next[0];
-      }
-      expect(cur).toBe('n_fork_c');
-      expect(visited).toContain('branch_a1_1');
-      expect(visited).toContain('branch_a1_19');
-      expect(visited).toContain('branch_a2_1');
-      expect(visited).toContain('branch_a2_19');
-      expect(visited).toContain('branch_b1_1');
-      expect(visited).toContain('branch_b1_15');
-      expect(visited).toContain('ext_b2a_3');
-      expect(visited).toContain('branch_b2_7');
-      expect(visited).toContain('branch_b2_22');
+    // 验证 sA 的 A 区从 n_fork_a 到 n_hub_ab 为完整 38 格单链必经
+    const byIdA = Object.fromEntries(sA.mapNodes!.map((n) => [n.id, n]));
+    const visitedA: string[] = [];
+    let curA = 'n_fork_a';
+    while (curA !== JAIL_NODE_ID && visitedA.length < 80) {
+      visitedA.push(curA);
+      expect(byIdA[curA].next.length).toBe(1);
+      curA = byIdA[curA].next[0];
     }
+    expect(curA).toBe(JAIL_NODE_ID);
+    expect(visitedA).toContain('branch_a1_19');
+    expect(visitedA).toContain('branch_a2_19');
+
+    // 验证 sB 的 B 区从 n_fork_b 到 n_hub_bc 为完整 40 格单链必经
+    const byIdB = Object.fromEntries(sB.mapNodes!.map((n) => [n.id, n]));
+    const visitedB: string[] = [];
+    let curB = 'n_fork_b';
+    while (curB !== 'n_hub_bc' && visitedB.length < 80) {
+      visitedB.push(curB);
+      expect(byIdB[curB].next.length).toBe(1);
+      curB = byIdB[curB].next[0];
+    }
+    expect(curB).toBe('n_hub_bc');
+    expect(visitedB).toContain('branch_b1_15');
+    expect(visitedB).toContain('ext_b2a_3');
+    expect(visitedB).toContain('branch_b2_7');
+    expect(visitedB).toContain('branch_b2_22');
 
     // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间及与默认静态图必须 100% 固定不变
     const loopBase = MAP_NODES.filter((n) => n.id.startsWith('branch_c2_'));
@@ -1159,9 +1167,11 @@ describe('GameEngine 核心规则引擎', () => {
     });
     expect(changedCoords.length).toBeGreaterThan(40);
 
-    // 2.5) 校验两局动态地图的任意两节点安全间距均 >= 80px，且非转盘格远离转盘核心圆
+    // 2.5) 校验两局动态地图的任意两节点安全间距 >= 80px，且普通相连步距均匀美观（<= 165px）
     for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
       let minDist = Infinity;
+      let maxEdgeDist = 0;
       for (let i = 0; i < nodes.length; i++) {
         for (let j = i + 1; j < nodes.length; j++) {
           const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y);
@@ -1169,9 +1179,18 @@ describe('GameEngine 核心规则引擎', () => {
         }
         if (!nodes[i].id.startsWith('branch_c2_')) {
           expect(Math.hypot(nodes[i].x - 1220, nodes[i].y - 2120)).toBeGreaterThanOrEqual(520);
+          for (const nxtId of nodes[i].next) {
+            if (nxtId.startsWith('branch_c2_')) continue;
+            const nxt = byId[nxtId];
+            if (nxt) {
+              const ed = Math.hypot(nodes[i].x - nxt.x, nodes[i].y - nxt.y);
+              if (ed > maxEdgeDist) maxEdgeDist = ed;
+            }
+          }
         }
       }
       expect(minDist).toBeGreaterThanOrEqual(80);
+      expect(maxEdgeDist).toBeLessThanOrEqual(165);
     }
 
     // 3) 每局各有 1 个随机飞跃陷阱直连 1 个死坐骑格，且位置随局变化

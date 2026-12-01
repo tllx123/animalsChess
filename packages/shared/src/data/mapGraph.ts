@@ -181,7 +181,7 @@ export const START_CORNER_MAP: Record<string, StartCornerInfo> = Object.fromEntr
 const WHEEL_CENTER_X = 1220;
 const WHEEL_CENTER_Y = 2120;
 const WHEEL_SAFE_RADIUS = 535;
-const MIN_NODE_SPACING = 84;
+const MIN_NODE_SPACING = 90;
 
 /**
  * 沿参数曲线按弧长均匀重采样 count 个点，保证相邻格子在任意曲线弯度下都分布匀称。
@@ -303,14 +303,14 @@ function buildMapNodes(): MapNode[] {
   };
   specs.push(...segForestFirst10, ...extForest, ...segForest11To13, segForest14);
 
-  // 3. 岔路口 A（静态图保持分岔；动态每局将 A1 与 A2 随机串联成全必经单行道）
+  // 3. 岔路口 A（静态图保持分岔；动态随机切换为单行或分岔）
   specs.push({
     id: 'n_fork_a',
     type: 'fork',
     biome: 'savanna',
     name: '命运岔路 · 草原或雨林',
-    x: 310,
-    y: 140,
+    x: 280,
+    y: 145,
     forkBranches: [
       {
         label: '辽阔草原大道',
@@ -834,7 +834,49 @@ function samplePolylineWithTurns(waypoints: Array<[number, number]>, count: numb
 }
 
 /**
- * 重新串接 A、B 两条合并单行链并精确重建相关节点的 next / prev 指针
+ * 基于 Catmull-Rom 三次样条的平滑均匀采样曲线，兼顾圆润美观走势与完全等距格子分布
+ */
+function sampleCatmullRomUniform(waypoints: Array<[number, number]>, count: number): Array<[number, number]> {
+  if (waypoints.length <= 2) return samplePolylineWithTurns(waypoints, count);
+  const first: [number, number] = [2 * waypoints[0][0] - waypoints[1][0], 2 * waypoints[0][1] - waypoints[1][1]];
+  const lastIdx = waypoints.length - 1;
+  const last: [number, number] = [
+    2 * waypoints[lastIdx][0] - waypoints[lastIdx - 1][0],
+    2 * waypoints[lastIdx][1] - waypoints[lastIdx - 1][1],
+  ];
+  const ext = [first, ...waypoints, last];
+  const segCount = waypoints.length - 1;
+
+  return sampleCurveUniform((t) => {
+    const raw = t * segCount;
+    const i = Math.min(segCount - 1, Math.floor(raw));
+    const u = raw - i;
+    const u2 = u * u;
+    const u3 = u2 * u;
+
+    const p0 = ext[i];
+    const p1 = ext[i + 1];
+    const p2 = ext[i + 2];
+    const p3 = ext[i + 3];
+
+    const x =
+      0.5 *
+      (2 * p1[0] +
+        (-p0[0] + p2[0]) * u +
+        (2 * p0[0] - 5 * p1[0] + 4 * p2[0] - p3[0]) * u2 +
+        (-p0[0] + 3 * p1[0] - 3 * p2[0] + p3[0]) * u3);
+    const y =
+      0.5 *
+      (2 * p1[1] +
+        (-p0[1] + p2[1]) * u +
+        (2 * p0[1] - 5 * p1[1] + 4 * p2[1] - p3[1]) * u2 +
+        (-p0[1] + 3 * p1[1] - 3 * p2[1] + p3[1]) * u3);
+    return [x, y];
+  }, count, 280);
+}
+
+/**
+ * 重新串接单行合并链并精确重建相关节点的 next / prev 指针
  */
 function relinkChainSegment(nodes: MapNode[], orderedIds: string[]): void {
   const byId: Record<string, MapNode> = Object.fromEntries(nodes.map((n) => [n.id, n]));
@@ -866,33 +908,41 @@ function relinkChainSegment(nodes: MapNode[], orderedIds: string[]): void {
   }
 }
 
+interface DynamicTopologyPlan {
+  singleSide: 'A' | 'B';
+  singleAIds?: string[];
+  bMode: 0 | 1;
+}
+
 /**
- * 将前两处分岔路（A、B）随机串联改为唯一必经单行道，只保留第 3 处分岔（极地 vs 魔鬼转盘），
- * 让所有玩家必须走满前面两条区域的所有格子。
+ * 每局在原岔路 A（n_fork_a -> n_hub_ab）与原岔路 B（n_fork_b -> n_hub_bc）中，
+ * 随机挑选其中 1 处串联改为全必经单行道，另 1 处保留二选一分岔机制；并保留第 3 处岔路 C。
  */
-function mergeFrontTwoForksToSinglePaths(
-  nodes: MapNode[],
-  rng: () => number
-): { singleAIds: string[]; bMode: 0 | 1 } {
+function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): DynamicTopologyPlan {
   const byId: Record<string, MapNode> = Object.fromEntries(nodes.map((n) => [n.id, n]));
+  const singleSide: 'A' | 'B' = rng() < 0.5 ? 'A' : 'B';
 
-  const a1Ids = Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`);
-  const a2Ids = Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`);
-  const aOrderPick = Math.floor(rng() * 4);
-  let singleAIds: string[];
-  if (aOrderPick === 0) singleAIds = [...a1Ids, ...a2Ids];
-  else if (aOrderPick === 1) singleAIds = [...a2Ids, ...a1Ids];
-  else if (aOrderPick === 2) singleAIds = [...[...a2Ids].reverse(), ...a1Ids];
-  else singleAIds = [...a1Ids, ...[...a2Ids].reverse()];
+  if (singleSide === 'A') {
+    const a1Ids = Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`);
+    const a2Ids = Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`);
+    const aOrderPick = Math.floor(rng() * 4);
+    let singleAIds: string[];
+    if (aOrderPick === 0) singleAIds = [...a1Ids, ...a2Ids];
+    else if (aOrderPick === 1) singleAIds = [...a2Ids, ...a1Ids];
+    else if (aOrderPick === 2) singleAIds = [...[...a2Ids].reverse(), ...a1Ids];
+    else singleAIds = [...a1Ids, ...[...a2Ids].reverse()];
 
-  const forkA = byId['n_fork_a'];
-  if (forkA) {
-    forkA.type = 'chance';
-    forkA.name = '北境全览总入口';
-    forkA.forkBranches = undefined;
+    const forkA = byId['n_fork_a'];
+    if (forkA) {
+      forkA.type = 'chance';
+      forkA.name = '北境全览总入口';
+      forkA.forkBranches = undefined;
+    }
+    relinkChainSegment(nodes, ['n_fork_a', ...singleAIds, JAIL_NODE_ID]);
+    return { singleSide: 'A', singleAIds, bMode: 0 };
   }
-  relinkChainSegment(nodes, ['n_fork_a', ...singleAIds, JAIL_NODE_ID]);
 
+  // singleSide === 'B'：A 维持二选一分岔，B 随机顺序合并成全必经单行道
   const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
   const b2Ids = [
     ...Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
@@ -913,7 +963,7 @@ function mergeFrontTwoForksToSinglePaths(
   }
   relinkChainSegment(nodes, ['n_fork_b', ...singleBIds, 'n_hub_bc']);
 
-  return { singleAIds, bMode };
+  return { singleSide: 'B', bMode };
 }
 
 function clampAndProtectWheel(node: MapNode): void {
@@ -935,13 +985,12 @@ function clampAndProtectWheel(node: MapNode): void {
 }
 
 /**
- * 为除【南境魔鬼转盘 (branch_c2_*)】外的其余赛道生成每局随机变化的几何路线，
- * 并结合 A/B 区单路串联走向渲染清晰不交叉的大 S 型蛇形、深谷、拱门等轮廓。
+ * 为除【南境魔鬼转盘 (branch_c2_*)】外的其余赛道生成每局随机变化的平滑均距几何路线：
+ * 全面采用 Catmull-Rom 光滑三次样条与按弧长等距重采样，确保全图步长匀称（约 100-125px/格）且造型优雅美观。
  */
 function deformNonWheelGeometry(
   nodes: MapNode[],
-  singleAIds: string[],
-  bMode: 0 | 1,
+  plan: DynamicTopologyPlan,
   rng: () => number
 ): void {
   const nodeById: Record<string, MapNode> = {};
@@ -957,20 +1006,17 @@ function deformNonWheelGeometry(
     }
   };
 
-  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (x 控制在 <= 355，与北境大 S 道留足清晰河谷间距)
-  const forestStyle = Math.floor(rng() * 5);
-  const forestAmp = 95 + rng() * 95;
-  const forestPts = sampleCurveUniform((t) => {
-    const y = 1575 + (270 - 1575) * t;
-    const bell = Math.sin(Math.PI * t);
-    let dx = 0;
-    if (forestStyle === 0) dx = forestAmp * Math.pow(bell, 0.85);
-    else if (forestStyle === 1) dx = 85 * bell + 75 * Math.sin(2 * Math.PI * t) * bell;
-    else if (forestStyle === 2) dx = forestAmp * (0.45 + 0.55 * Math.sin(3 * Math.PI * t)) * bell;
-    else if (forestStyle === 3) dx = forestAmp * Math.min(1, Math.sin(Math.PI * t) * 1.35);
-    else dx = 55 + forestAmp * 0.7 * Math.sin(Math.PI * t * 1.5) * bell;
-    return [Math.min(350, 145 + Math.max(-18, dx)), y];
-  }, 17);
+  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (17 格，柔和弯曲控制弧，保持均匀步距)
+  const forestStyle = Math.floor(rng() * 4);
+  const fBulge = 85 + Math.round(rng() * 115);
+  const forestWaypoints: Array<[number, number]> =
+    forestStyle === 0
+      ? [[155, 1570], [155 + fBulge, 1140], [155 + fBulge * 0.9, 690], [160, 275]]
+      : forestStyle === 1
+        ? [[155, 1570], [275, 1260], [155, 910], [285, 570], [160, 275]]
+        : forestStyle === 2
+          ? [[155, 1570], [165 + fBulge, 920], [160, 275]]
+          : [[155, 1570], [150, 1180], [280, 740], [160, 275]];
   setPath(
     [
       ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
@@ -979,88 +1025,108 @@ function deformNonWheelGeometry(
       'seg_forest_12',
       'seg_forest_13',
     ],
-    forestPts
+    sampleCatmullRomUniform(forestWaypoints, 17)
   );
 
-  // 2. 北境与中庭上半区 38 格全必经单行道（x >= 475，不与左侧森林纵道交叉）
-  const mirrorA = rng() < 0.5;
-  const yMidOffset = (rng() - 0.5) * 45;
-  const yDeepOffset = (rng() - 0.5) * 55;
-  const xTurnRight = 1790 + Math.round((rng() - 0.5) * 90);
-  const xTurnLeft = 560 + Math.round((rng() - 0.5) * 55);
-  const waypointsA: Array<[number, number]> = mirrorA
-    ? [
-        [435, 210],
-        [495, 735 + yDeepOffset],
-        [1080, 775 + yDeepOffset],
-        [xTurnRight, 735 + yDeepOffset],
-        [xTurnRight + 75, 585 + yMidOffset],
-        [xTurnRight - 10, 445 + yMidOffset],
-        [1140, 465 + yMidOffset],
-        [xTurnLeft + 40, 445 + yMidOffset],
-        [xTurnLeft - 60, 290],
-        [xTurnLeft + 30, 125],
-        [1240, 115 + Math.round(yMidOffset * 0.4)],
-        [1880, 155],
-      ]
-    : [
-        [435, 130],
-        [1140, 115 + Math.round(yMidOffset * 0.4)],
-        [xTurnRight, 135],
-        [xTurnRight + 75, 290],
-        [xTurnRight - 20, 445 + yMidOffset],
-        [1120, 465 + yMidOffset],
-        [xTurnLeft, 455 + yMidOffset],
-        [xTurnLeft - 60, 615 + yDeepOffset * 0.5],
-        [xTurnLeft + 45, 765 + yDeepOffset],
-        [1210, 790 + yDeepOffset],
-        [1845, 735 + yDeepOffset],
-        [1940, 345],
-      ];
-  const singleAPts = samplePolylineWithTurns(waypointsA, singleAIds.length);
-  setPath(singleAIds, singleAPts);
+  // 2. 北境与上中庭 A 区（单行 38 格全必经大 S 样条，或二选一分岔双平滑弧线）
+  const yMidOffset = Math.round((rng() - 0.5) * 40);
+  const yDeepOffset = Math.round((rng() - 0.5) * 50);
+  const xTurnRight = 1785 + Math.round((rng() - 0.5) * 75);
+  const xTurnLeft = 565 + Math.round((rng() - 0.5) * 55);
 
-  // 3. 东北山地横向走廊 seg_mount_1..5 + ext_mount_1..2 (7 格，seg_mount_6 保持东北起点)
+  if (plan.singleSide === 'A' && plan.singleAIds) {
+    const mirrorA = rng() < 0.5;
+    const waypointsA: Array<[number, number]> = mirrorA
+      ? [
+          [405, 225],
+          [495, 735 + yDeepOffset],
+          [1150, 775 + yDeepOffset],
+          [xTurnRight, 720 + yDeepOffset],
+          [xTurnRight + 65, 585 + yMidOffset],
+          [xTurnRight - 30, 455 + yMidOffset],
+          [1140, 465 + yMidOffset],
+          [xTurnLeft + 25, 455 + yMidOffset],
+          [xTurnLeft - 50, 290],
+          [xTurnLeft + 35, 130],
+          [1240, 115 + Math.round(yMidOffset * 0.4)],
+          [1875, 155],
+        ]
+      : [
+          [415, 135],
+          [1140, 115 + Math.round(yMidOffset * 0.4)],
+          [xTurnRight, 140],
+          [xTurnRight + 65, 295],
+          [xTurnRight - 30, 455 + yMidOffset],
+          [1120, 465 + yMidOffset],
+          [xTurnLeft, 455 + yMidOffset],
+          [xTurnLeft - 50, 615 + yDeepOffset * 0.5],
+          [xTurnLeft + 45, 755 + yDeepOffset],
+          [1210, 785 + yDeepOffset],
+          [1835, 720 + yDeepOffset],
+          [1935, 345],
+        ];
+    setPath(plan.singleAIds, sampleCatmullRomUniform(waypointsA, plan.singleAIds.length));
+  } else {
+    // A 为分岔路时：A1(19格) 走北外环光滑柔波，A2(19格) 走上中庭优雅大弧或温和双波
+    const a1Style = Math.floor(rng() * 3);
+    const a1Waypoints: Array<[number, number]> =
+      a1Style === 0
+        ? [[415, 130], [910, 185], [1420, 110], [1890, 140]]
+        : a1Style === 1
+          ? [[415, 135], [1165, 205], [1890, 135]]
+          : [[415, 155], [920, 105], [1430, 195], [1890, 135]];
+    setPath(
+      Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`),
+      sampleCatmullRomUniform(a1Waypoints, 19)
+    );
+
+    const a2Style = Math.floor(rng() * 3);
+    const a2Waypoints: Array<[number, number]> =
+      a2Style === 0
+        ? [[370, 255], [640, 650], [1220, 745], [1690, 650], [1930, 340]]
+        : a2Style === 1
+          ? [[370, 255], [690, 665], [1180, 455], [1565, 735], [1930, 340]]
+          : [[375, 250], [1085, 755], [1930, 340]];
+    setPath(
+      Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`),
+      sampleCatmullRomUniform(a2Waypoints, 19)
+    );
+  }
+
+  // 3. 东北山地横向走廊 seg_mount_1..5 + ext_mount_1..2 (7 格，柔和样条)
   const mountStyle = Math.floor(rng() * 3);
-  const mountAmp = 52 + rng() * 40;
-  const mountPts = sampleCurveUniform((t) => {
-    const x = 2095 + (2665 - 2095) * t;
-    const env = Math.sin(Math.PI * t);
-    let y = 160;
-    if (mountStyle === 0) y = 140 + mountAmp * env;
-    else if (mountStyle === 1) y = 195 - mountAmp * env;
-    else y = 165 + mountAmp * Math.sin(2 * Math.PI * t) * (0.4 + 0.6 * env);
-    return [x, Math.max(100, Math.min(265, y))];
-  }, 7);
+  const mY = 42 + Math.round(rng() * 35);
+  const mountWaypoints: Array<[number, number]> =
+    mountStyle === 0
+      ? [[2095, 165], [2380, 155 + mY], [2665, 160]]
+      : mountStyle === 1
+        ? [[2095, 170], [2380, 165 - mY], [2665, 160]]
+        : [[2095, 160], [2290, 120], [2480, 210], [2665, 160]];
   setPath(
     [
       ...Array.from({ length: 5 }, (_, i) => `seg_mount_${i + 1}`),
       'ext_mount_1',
       'ext_mount_2',
     ],
-    mountPts
+    sampleCatmullRomUniform(mountWaypoints, 7)
   );
 
-  // 4. 东侧湿地/海湾走廊 seg_wet_1..12 + n_trap_arrow (13 格，大幅盘旋至中庭东腹地)
-  const wetStyle = Math.floor(rng() * 4);
-  const wetSwing = 360 + rng() * 240;
-  const wetPts = sampleCurveUniform((t) => {
-    const y = 265 + (860 - 265) * t;
-    const bell = Math.sin(Math.PI * t);
-    let x = 2820;
-    if (wetStyle === 0) x = 2825 - wetSwing * Math.pow(bell, 0.85);
-    else if (wetStyle === 1) x = 2540 + 285 * Math.cos(1.9 * Math.PI * t);
-    else if (wetStyle === 2) x = 2820 - wetSwing * (0.5 + 0.5 * Math.sin(3 * Math.PI * t)) * bell;
-    else x = 2710 - wetSwing * 0.65 * bell + 145 * Math.sin(3 * Math.PI * t) * bell;
-    return [Math.max(2125, Math.min(2860, x)), y];
-  }, 13);
+  // 4. 东侧湿地走廊 seg_wet_1..12 + n_trap_arrow (13 格，平滑深海湾/温和 S 弯，尾端收在 (2725, 855) 紧接 n_fork_b)
+  const wetStyle = Math.floor(rng() * 3);
+  const wShift = Math.round(rng() * 110);
+  const wetWaypoints: Array<[number, number]> =
+    wetStyle === 0
+      ? [[2820, 275], [2360 - wShift, 445], [2350 - wShift * 0.6, 695], [2725, 855]]
+      : wetStyle === 1
+        ? [[2820, 275], [2765, 440], [2340 - wShift, 595], [2720, 855]]
+        : [[2820, 275], [2330 - wShift * 0.8, 385], [2745, 625], [2490, 795], [2725, 855]];
   setPath(
     [...Array.from({ length: 12 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
-    wetPts
+    sampleCatmullRomUniform(wetWaypoints, 13)
   );
 
-  // 5. 东南与中庭右侧合并大环道 B 区（15 格深海 B1 + 25 格东南大海岸 B2，彻底铺满中庭偏右及右下角大片区）
-  const bWave = (rng() - 0.5) * 90;
+  // 5. 东南与右中庭 B 区（步距全段均匀收在 115-150px/格，彻底消灭 179px+ 大拉线）
+  const bWave = Math.round((rng() - 0.5) * 55);
   const bInnerStyle = Math.floor(rng() * 3);
   const bSeStyle = Math.floor(rng() * 3);
   const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
@@ -1072,170 +1138,102 @@ function deformNonWheelGeometry(
   ];
   const b2SouthIds = Array.from({ length: 15 }, (_, i) => `branch_b2_${i + 8}`);
 
-  if (bMode === 0) {
-    // 方式 0：先深入中庭偏右腹地 B1 (15格) -> 再沿东岸下东南底角 (2820, 2460) -> 蛇形横扫右下角大片领土 -> 回极光港
-    const b1Pts = samplePolylineWithTurns(
+  if (plan.singleSide === 'A') {
+    const b1Pts = sampleCatmullRomUniform(
       bInnerStyle === 0
-        ? [
-            [2700, 965],
-            [2120, 945 + bWave * 0.4],
-            [1640, 1085],
-            [1640, 1390],
-            [2180, 1485 + bWave * 0.3],
-            [2720, 1185],
-          ]
+        ? [[2710, 970], [2255, 965 + bWave], [1815, 1135], [1745, 1410], [1935, 1580]]
         : bInnerStyle === 1
-          ? [
-              [2700, 975],
-              [2360, 1290],
-              [1720, 955],
-              [1640, 1275],
-              [2160, 1515],
-              [2710, 1190],
-            ]
-          : [
-              [2700, 965],
-              [1740, 960],
-              [1645, 1340],
-              [2070, 1500],
-              [2320, 1210],
-              [2715, 1185],
-            ],
+          ? [[2710, 975], [2380, 1210], [1925, 1085], [1775, 1355], [1935, 1580]]
+          : [[2710, 970], [2060, 1015], [1765, 1320], [2180, 1490], [1945, 1580]],
       15
     );
     setPath(b1Ids, b1Pts);
 
-    const b2PtsEast = sampleCurveUniform((t) => {
-      const y = 1315 + (2320 - 1315) * t;
-      const x = 2820 - (60 + Math.abs(bWave * 0.55)) * Math.sin(Math.PI * t);
-      return [x, y];
-    }, 9);
+    const b2PtsEast = sampleCatmullRomUniform(
+      [[2820, 1085], [2795 - Math.abs(bWave * 0.35), 1700], [2820, 2315]],
+      9
+    );
     setPath(b2EastIds, b2PtsEast);
 
-    const b2PtsSouth = samplePolylineWithTurns(
+    const b2PtsSouth = sampleCatmullRomUniform(
       bSeStyle === 0
-        ? [
-            [2695, 2475],
-            [1845, 2475],
-            [1845, 2195],
-            [2550, 2185],
-            [2555, 1895],
-            [2050, 1790],
-          ]
+        ? [[2705, 2465], [2210, 2460], [1920, 2245], [2340, 2125], [2445, 1870], [2015, 1775]]
         : bSeStyle === 1
-          ? [
-              [2695, 2470],
-              [2240, 2475],
-              [2240, 2135],
-              [1845, 2145],
-              [1850, 2445],
-              [2065, 1840],
-            ]
-          : [
-              [2700, 2465],
-              [2635, 1980],
-              [2330, 1985],
-              [2315, 2465],
-              [1845, 2465],
-              [1880, 1840],
-            ],
+          ? [[2705, 2465], [2280, 2445], [2210, 2145], [1915, 2155], [1935, 2380], [2020, 1785]]
+          : [[2705, 2460], [2570, 2020], [2285, 2035], [2245, 2420], [1900, 2345], [1965, 1795]],
+      15
+    );
+    setPath(b2SouthIds, b2PtsSouth);
+  } else if (plan.bMode === 0) {
+    const b1Pts = sampleCatmullRomUniform(
+      bInnerStyle === 0
+        ? [[2705, 970], [2195, 960 + bWave * 0.4], [1815, 1140], [1890, 1390], [2280, 1415], [2745, 1185]]
+        : [[2705, 975], [2370, 1230], [1905, 1045], [1810, 1295], [2240, 1425], [2745, 1190]],
+      15
+    );
+    setPath(b1Ids, b1Pts);
+
+    const b2PtsEast = sampleCatmullRomUniform(
+      [[2820, 1300], [2785 - Math.abs(bWave * 0.3), 1810], [2820, 2320]],
+      9
+    );
+    setPath(b2EastIds, b2PtsEast);
+
+    const b2PtsSouth = sampleCatmullRomUniform(
+      bSeStyle === 0
+        ? [[2705, 2465], [2210, 2460], [1920, 2245], [2340, 2125], [2445, 1870], [2015, 1775]]
+        : [[2705, 2465], [2570, 2020], [2285, 2035], [2245, 2420], [1900, 2345], [1965, 1795]],
       15
     );
     setPath(b2SouthIds, b2PtsSouth);
   } else {
-    // 方式 1：先东岸直下东南底角 -> 蛇形横扫右下角后从右腹上升 -> B1 (15格) 深探中庭红箭头腹地 -> 回极光港
-    const b2PtsEast = sampleCurveUniform((t) => {
-      const y = 1045 + (2325 - 1045) * t;
-      const x = 2820 + bWave * 0.6 * Math.sin(Math.PI * t);
-      return [Math.max(2660, Math.min(2865, x)), y];
-    }, 9);
+    const b2PtsEast = sampleCatmullRomUniform(
+      [[2820, 1085], [2795 + bWave * 0.35, 1700], [2820, 2315]],
+      9
+    );
     setPath(b2EastIds, b2PtsEast);
 
-    const b2PtsSouth = samplePolylineWithTurns(
+    const b2PtsSouth = sampleCatmullRomUniform(
       bSeStyle === 0
-        ? [
-            [2700, 2475],
-            [1845, 2475],
-            [1845, 2150],
-            [2490, 2145],
-            [2500, 1850],
-            [2250, 1795],
-            [2475, 1595],
-          ]
-        : [
-            [2700, 2470],
-            [2180, 2475],
-            [1850, 2295],
-            [2235, 1965],
-            [1870, 1870],
-            [2505, 1815],
-            [2490, 1585],
-          ],
+        ? [[2705, 2465], [2210, 2460], [1915, 2225], [2345, 2110], [2460, 1845], [2475, 1590]]
+        : [[2705, 2465], [2240, 2450], [1935, 2265], [2225, 1995], [1950, 1865], [2480, 1595]],
       15
     );
     setPath(b2SouthIds, b2PtsSouth);
 
-    const b1Pts = samplePolylineWithTurns(
+    const b1Pts = sampleCatmullRomUniform(
       bInnerStyle === 0
-        ? [
-            [2525, 1455],
-            [2580, 1085 + bWave * 0.3],
-            [2050, 940],
-            [1635, 1110],
-            [1685, 1445],
-            [1935, 1565],
-          ]
-        : [
-            [2495, 1455],
-            [2140, 1345],
-            [2525, 1030],
-            [1910, 945],
-            [1640, 1265],
-            [1930, 1560],
-          ],
+        ? [[2500, 1465], [2515, 1110 + bWave * 0.3], [2110, 965], [1780, 1150], [1805, 1425], [1935, 1575]]
+        : [[2490, 1460], [2220, 1315], [2460, 1045], [1985, 985], [1765, 1275], [1930, 1575]],
       15
     );
     setPath(b1Ids, b1Pts);
   }
 
-  // 6. 中下极地/山谷通道 branch_c1_1..20 + n_kill_mount (21 格) —— 在左中庭 ([415..1545, 955..1560]) 自由盘旋，与右中庭 B1 留出宽裕通道
-  const c1Style = Math.floor(rng() * 5);
-  const c1Peak = 370 + rng() * 145;
-  const c1Pts = sampleCurveUniform((t) => {
-    const xBase = 1660 + (775 - 1660) * t;
-    const x = xBase - 315 * Math.sin(Math.PI * t);
-    const bell = Math.sin(Math.PI * t);
-    let y = 1495;
-    if (c1Style === 0) y = 1510 + 50 * t - c1Peak * Math.pow(bell, 0.8);
-    else if (c1Style === 1) y = 1320 - 275 * bell + 210 * Math.sin(2.5 * Math.PI * t) * (0.35 + 0.65 * bell);
-    else if (c1Style === 2) y = 1510 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
-    else if (c1Style === 3) y = 1530 - c1Peak * 0.95 * Math.sin(Math.PI * Math.pow(t, 1.45));
-    else y = 1445 - c1Peak * 0.68 * bell - 155 * Math.cos(3 * Math.PI * t) * bell;
-    return [Math.max(415, Math.min(1560, x)), Math.max(955, Math.min(1560, y))];
-  }, 21);
+  // 6. 左中庭极地通道 branch_c1_1..20 + n_kill_mount (21 格) —— 起于 (1715, 1585) 紧接 n_fork_c，圆润大弧步距约 110px
+  const c1Style = Math.floor(rng() * 3);
+  const c1Offset = Math.round((rng() - 0.5) * 60);
+  const c1Waypoints: Array<[number, number]> =
+    c1Style === 0
+      ? [[1715, 1585], [1485, 1085 + c1Offset * 0.4], [1045, 995 + c1Offset * 0.4], [565, 1135], [535, 1465], [820, 1575]]
+      : c1Style === 1
+        ? [[1715, 1585], [1435, 1045], [1165, 1345 + c1Offset * 0.3], [840, 1015], [510, 1335], [815, 1575]]
+        : [[1715, 1585], [1510, 1125], [1145, 1035], [775, 1295 + c1Offset * 0.3], [500, 1145], [520, 1495], [820, 1575]];
   setPath(
     [...Array.from({ length: 20 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
-    c1Pts
+    sampleCatmullRomUniform(c1Waypoints, 21)
   );
 
   // 7. 归途大道 seg_return_1..6
-  const retStyle = Math.floor(rng() * 3);
-  const retAmp = 45 + rng() * 45;
-  const retSign = rng() > 0.5 ? 1 : -1;
-  const retPts = sampleCurveUniform((t) => {
-    const x = 695 + (255 - 695) * t;
-    const bell = Math.sin(Math.PI * t);
-    const y =
-      retStyle === 0
-        ? 1665 - retAmp * bell
-        : retStyle === 1
-          ? 1660 + retSign * 40 * Math.sin(2 * Math.PI * t) * bell
-          : 1645 - retAmp * 0.7 * Math.pow(bell, 0.7);
-    return [x, Math.max(1585, Math.min(1705, y))];
-  }, 6);
+  const retAmp = Math.round(35 + rng() * 35);
+  const retWaypoints: Array<[number, number]> = [
+    [695, 1665],
+    [475, 1665 - retAmp],
+    [255, 1665],
+  ];
   setPath(
     Array.from({ length: 6 }, (_, i) => `seg_return_${i + 1}`),
-    retPts
+    sampleCatmullRomUniform(retWaypoints, 6)
   );
 
   // 8. 防重叠松弛与边界/转盘保护（确保任意节点两两距离 >= MIN_NODE_SPACING）
@@ -1305,8 +1303,8 @@ function deformNonWheelGeometry(
 /**
  * 为新开的一局生成动态地形：
  * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】与 4 个出发角坐标不变；
- * - 每次随机将前两处分岔路（A/B）串联改为必经单行道，只保留第 3 处（极地 vs 魔鬼转盘）分岔；
- * - 对除转盘外的全部走廊应用每局随机变化的蛇形/S弯/拱弧轮廓；
+ * - 每局在原岔路 A、B 中随机将 1 处串联改为全必经单行道，另 1 处维持二选一分岔选择，并保留第 3 处（极地 vs 魔鬼转盘）分岔；
+ * - 全图使用 Catmull-Rom 平滑样条与弧长等距采样，确保格子步距匀称、美观无拥挤/疏稀；
  * - 随机轮转 6 大生态主题，打乱非锚点格并重置「飞跃陷阱 -> 死骑行动物」连线。
  */
 export function generateDynamicMapNodes(rng: () => number = Math.random): MapNode[] {
@@ -1317,9 +1315,9 @@ export function generateDynamicMapNodes(rng: () => number = Math.random): MapNod
     forkBranches: n.forkBranches ? n.forkBranches.map((b) => ({ ...b, diceValues: [...b.diceValues] })) : undefined,
   }));
 
-  // 0. 将前 2 处分岔路随机串联成唯一必经单行道，并据此生成非转盘几何走势
-  const { singleAIds, bMode } = mergeFrontTwoForksToSinglePaths(nodes, rng);
-  deformNonWheelGeometry(nodes, singleAIds, bMode, rng);
+  // 0. 每局随机将 A/B 之一串联为单行、另一维持二选一分岔，并应用全图 Catmull-Rom 匀距曲线
+  const plan = configureRandomSingleAndFork(nodes, rng);
+  deformNonWheelGeometry(nodes, plan, rng);
 
   // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
   const allBiomes: BiomeType[] = shuffleWithRng(
