@@ -135,6 +135,248 @@
   animation: chanceSparkleBurst 0.85s ease-out forwards;
 }
 
+/* ==================== 3D 兽王擂台与神力加攻动画 ==================== */
+@keyframes arenaStageEnter3D {
+  0% {
+    opacity: 0;
+    transform: perspective(1200px) translateY(-18px) rotateX(-16deg) scale(0.84);
+  }
+  55% {
+    opacity: 1;
+    transform: perspective(1200px) translateY(2px) rotateX(4deg) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1200px) translateY(0) rotateX(0deg) scale(1);
+  }
+}
+
+@keyframes arenaBaseSpin3D {
+  0% {
+    transform: rotateX(66deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(66deg) rotateZ(360deg);
+  }
+}
+
+@keyframes battleLungeLeft3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(-55px, 12px, -40px) rotateY(24deg) scale(0.86);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(0px, 0px, 10px) rotateY(12deg) scale(1);
+  }
+  42% {
+    transform: translate3d(-10px, 2px, 0px) rotateY(18deg) rotateZ(-4deg) scale(0.98);
+  }
+  58% {
+    transform: translate3d(34px, -6px, 55px) rotateY(-12deg) rotateZ(8deg) scale(1.08);
+  }
+  74% {
+    transform: translate3d(-6px, 2px, 18px) rotateY(8deg) scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 22px) rotateY(8deg) scale(1);
+  }
+}
+
+@keyframes battleLungeRight3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(55px, 12px, -40px) rotateY(-24deg) scale(0.86);
+  }
+  22% {
+    opacity: 1;
+    transform: translate3d(0px, 0px, 10px) rotateY(-12deg) scale(1);
+  }
+  42% {
+    transform: translate3d(10px, 2px, 0px) rotateY(-18deg) rotateZ(4deg) scale(0.98);
+  }
+  58% {
+    transform: translate3d(-34px, -6px, 55px) rotateY(12deg) rotateZ(-8deg) scale(1.08);
+  }
+  74% {
+    transform: translate3d(6px, 2px, 18px) rotateY(-8deg) scale(1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 22px) rotateY(-8deg) scale(1);
+  }
+}
+
+@keyframes battleWinnerFloat3D {
+  0%, 100% {
+    transform: translate3d(0, -4px, 38px) scale(1.05);
+  }
+  50% {
+    transform: translate3d(0, -10px, 52px) scale(1.08);
+  }
+}
+
+@keyframes battleLoserKnock3D {
+  0% {
+    transform: translate3d(0, 0, 12px) scale(1);
+    filter: saturate(1);
+  }
+  100% {
+    transform: translate3d(0, 8px, -28px) rotateX(-12deg) scale(0.92);
+    filter: saturate(0.55) brightness(0.9);
+  }
+}
+
+@keyframes battleClashBurst3D {
+  0%, 48% {
+    opacity: 0;
+    transform: scale(0.35) rotate(-20deg) translateZ(60px);
+  }
+  58% {
+    opacity: 1;
+    transform: scale(1.42) rotate(12deg) translateZ(90px);
+  }
+  78% {
+    opacity: 0.92;
+    transform: scale(1.05) rotate(0deg) translateZ(70px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg) translateZ(55px);
+  }
+}
+
+@keyframes battleShockwave3D {
+  0%, 50% {
+    opacity: 0;
+    transform: rotateX(68deg) scale(0.2);
+  }
+  58% {
+    opacity: 0.95;
+    transform: rotateX(68deg) scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: rotateX(68deg) scale(2.4);
+  }
+}
+
+@keyframes powerAltarSpin3D {
+  0% {
+    transform: rotateX(68deg) rotateZ(0deg) scale(0.96);
+  }
+  50% {
+    transform: rotateX(68deg) rotateZ(180deg) scale(1.04);
+  }
+  100% {
+    transform: rotateX(68deg) rotateZ(360deg) scale(0.96);
+  }
+}
+
+@keyframes powerCardAscend3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 26px, -35px) rotateY(-28deg) scale(0.82);
+  }
+  40% {
+    opacity: 1;
+    transform: translate3d(0, -10px, 42px) rotateY(14deg) scale(1.08);
+  }
+  70% {
+    transform: translate3d(0, -5px, 28px) rotateY(-8deg) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -6px, 34px) rotateY(0deg) scale(1.04);
+  }
+}
+
+@keyframes powerDeltaPop3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 14px, 30px) scale(0.5);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(0, -6px, 60px) scale(1.22);
+  }
+  75% {
+    transform: translate3d(0, -2px, 50px) scale(0.98);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 54px) scale(1.04);
+  }
+}
+
+@keyframes powerSparkRise3D {
+  0% {
+    opacity: 0;
+    transform: translateY(28px) scale(0.5);
+  }
+  30% {
+    opacity: 1;
+    transform: translateY(4px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-48px) scale(0.4);
+  }
+}
+
+.preserve-3d {
+  transform-style: preserve-3d;
+}
+
+.animate-arena-enter-3d {
+  animation: arenaStageEnter3D 0.48s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-arena-spin-3d {
+  animation: arenaBaseSpin3D 9s linear infinite;
+}
+
+.animate-battle-left-3d {
+  animation: battleLungeLeft3D 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-battle-right-3d {
+  animation: battleLungeRight3D 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-battle-winner-3d {
+  animation: battleWinnerFloat3D 1.8s ease-in-out 1.18s infinite;
+}
+
+.animate-battle-loser-3d {
+  animation: battleLoserKnock3D 0.45s ease-out 0.95s forwards;
+}
+
+.animate-battle-clash-3d {
+  animation: battleClashBurst3D 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-battle-shockwave-3d {
+  animation: battleShockwave3D 1.35s ease-out forwards;
+}
+
+.animate-power-altar-3d {
+  animation: powerAltarSpin3D 7s linear infinite;
+}
+
+.animate-power-card-3d {
+  animation: powerCardAscend3D 1.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-power-delta-3d {
+  animation: powerDeltaPop3D 0.85s cubic-bezier(0.22, 1, 0.36, 1) 0.18s both;
+}
+
+.animate-power-spark-3d {
+  animation: powerSparkRise3D 1.6s ease-out infinite;
+}
+
 /* 自定义细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

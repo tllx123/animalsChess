@@ -73,7 +73,11 @@ export class GameEngine {
     title: string,
     detail: string,
     tone: PublicBroadcast['tone'],
-    extra?: { animalId?: string; battleSummary?: LastStepResult['battleSummary'] }
+    extra?: {
+      animalId?: string;
+      battleSummary?: LastStepResult['battleSummary'];
+      powerUpSummary?: PublicBroadcast['powerUpSummary'];
+    }
   ): void {
     this.turnBroadcast = {
       actorId: player.id,
@@ -85,6 +89,7 @@ export class GameEngine {
       tone,
       animalId: extra?.animalId,
       battleSummary: extra?.battleSummary,
+      powerUpSummary: extra?.powerUpSummary,
     };
   }
 
@@ -860,19 +865,31 @@ export class GameEngine {
           player.ridingAnimalId = null;
           return this.endTurn(state);
         }
-        riding.bonusAttack += 200;
         const def = getAnimalDef(riding.animalId);
+        const prevPower = this.getAnimalPower(riding);
+        riding.bonusAttack += 200;
+        const newPower = this.getAnimalPower(riding);
         this.addLog(
           state,
           'star',
-          `${player.avatarEmoji} ${player.name} 触发绿星祝福！骑行的【${def.name}】攻击力 +200（当前 ${def.attack + riding.bonusAttack}）！`
+          `${player.avatarEmoji} ${player.name} 触发绿星祝福！骑行的【${def.name}】攻击力 +200（当前 ${newPower}）！`
         );
         this.setBroadcast(
           player,
           '🟢 绿星力量强化！',
-          `骑行的【${def.name}】攻击力永久 +200（当前 ${def.attack + riding.bonusAttack}）`,
+          `骑行的【${def.name}】攻击力永久 +200（当前 ${newPower}）`,
           'good',
-          { animalId: riding.animalId }
+          {
+            animalId: riding.animalId,
+            powerUpSummary: {
+              animalId: riding.animalId,
+              animalName: def.name,
+              delta: 200,
+              prevPower,
+              newPower,
+              sourceLabel: '绿星祝福',
+            },
+          }
         );
         this.setFloatingNotice(state, `${def.name} 攻击 +200！`, 'gold');
         return this.endTurn(state);
@@ -1287,6 +1304,7 @@ export class GameEngine {
     let pendingFlyToTileId: string | undefined;
     let pendingExtraTurn: boolean | undefined;
     let overrideMoveDelta: number | undefined;
+    let pendingPowerUp: PublicBroadcast['powerUpSummary'];
 
     const eff = card.effect;
 
@@ -1350,8 +1368,18 @@ export class GameEngine {
         const rDef = riding ? getAnimalDef(riding.animalId) : null;
         const tagOk = !eff.requiredTag || (rDef ? rDef.tags.includes(eff.requiredTag) : false);
         if (riding && rDef && tagOk) {
+          const prevPower = this.getAnimalPower(riding);
           riding.bonusAttack += eff.amount;
-          outcomeText = `【${rDef.name}】获得神力灌注！攻击力永久 +${eff.amount}（当前战力 ${this.getAnimalPower(riding)}）！`;
+          const newPower = this.getAnimalPower(riding);
+          pendingPowerUp = {
+            animalId: riding.animalId,
+            animalName: rDef.name,
+            delta: eff.amount,
+            prevPower,
+            newPower,
+            sourceLabel: card.title,
+          };
+          outcomeText = `【${rDef.name}】获得神力灌注！攻击力永久 +${eff.amount}（当前战力 ${newPower}）！`;
         } else {
           const fallback = 200;
           this.changeCash(player, fallback, `奇遇卡【${card.title}】补助`);
@@ -1833,10 +1861,14 @@ export class GameEngine {
       pendingStarColor,
       pendingFlyToTileId,
       pendingExtraTurn,
+      powerUpSummary: pendingPowerUp,
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
-    this.setBroadcast(player, `🃏 抽中奇遇卡【${card.title}】`, outcomeText, 'chance');
+    this.setBroadcast(player, `🃏 抽中奇遇卡【${card.title}】`, outcomeText, 'chance', {
+      animalId: pendingPowerUp?.animalId,
+      powerUpSummary: pendingPowerUp,
+    });
     return state;
   }
 
@@ -1900,6 +1932,21 @@ export class GameEngine {
       this.addLog(state, 'chance', `🎲 ${player.avatarEmoji} ${player.name} 发动额外回合卡，继续掷骰行动！`);
       this.setFloatingNotice(state, '额外回合！再掷一次！', 'gold');
       return state;
+    }
+
+    // 若抽中直接强化坐骑攻击力的奇遇卡，确认关闭弹窗时补发高能觉醒播报，确保操作玩家本视角也能完整欣赏 3D 加攻舞台
+    if (pending.powerUpSummary) {
+      const pu = pending.powerUpSummary;
+      this.setBroadcast(
+        player,
+        `⚡ ${pu.sourceLabel}`,
+        `【${pu.animalName}】神力觉醒！攻击力永久 +${pu.delta}（当前 ${pu.newPower}）`,
+        'good',
+        {
+          animalId: pu.animalId,
+          powerUpSummary: pu,
+        }
+      );
     }
 
     return this.endTurn(state);

@@ -187,12 +187,13 @@ export function GameView({
   const showPublicBroadcast = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     setActiveBroadcast(b);
-    if (b.battleSummary) {
+    const has3DStage = Boolean(b.battleSummary || b.powerUpSummary);
+    if (has3DStage) {
       soundService.playStar();
     }
     broadcastTimerRef.current = setTimeout(() => {
       setActiveBroadcast(null);
-    }, b.battleSummary ? 5200 : 4500);
+    }, has3DStage ? 5200 : 4500);
   };
 
   // 组件卸载时统一清理定时器与队列
@@ -747,7 +748,9 @@ export function GameView({
               broadcast={
                 activeBroadcast &&
                 !(canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) &&
-                (activeBroadcast.battleSummary || (!activeTollEvent && lossOverlayItems.length === 0))
+                (activeBroadcast.battleSummary ||
+                  activeBroadcast.powerUpSummary ||
+                  (!activeTollEvent && lossOverlayItems.length === 0))
                   ? activeBroadcast
                   : null
               }

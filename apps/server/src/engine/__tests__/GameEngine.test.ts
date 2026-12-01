@@ -76,8 +76,7 @@ describe('动物图鉴与大地图基础校验', () => {
 
     expect(starCounts.blue).toBe(1);
     expect(starCounts.yellow).toBe(1);
-    expect(starCounts.red).toBeGreaterThanOrEqual(1);
-    expect(starCounts.red).toBeLessThanOrEqual(3);
+    expect(starCounts.red).toBe(5);
     expect(starCounts.green).toBeGreaterThanOrEqual(1);
     expect(starCounts.green).toBeLessThanOrEqual(3);
     expect(starCounts.black).toBeGreaterThanOrEqual(1);
@@ -1106,7 +1105,8 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(sA.mapNodes).toBeDefined();
     expect(sB.mapNodes).toBeDefined();
-    expect(MAP_NODES).toHaveLength(172);
+    expect(MAP_NODES).toHaveLength(174);
+    expect(MAP_NODES.filter((n) => n.starColor === 'red')).toHaveLength(5);
     expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(85);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
@@ -1274,5 +1274,77 @@ describe('GameEngine 核心规则引擎', () => {
       expect(state.players[0].cash).toBe(before + 1000);
       eCard.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
     }
+  });
+
+  it('全图包含 5 个红星格，绿星与神力加攻奇遇卡正确输出 3D 加攻播报 powerUpSummary', () => {
+    const redStars = MAP_NODES.filter((n) => n.type === 'star' && n.starColor === 'red');
+    expect(redStars.map((n) => n.id)).toEqual(
+      expect.arrayContaining(['n_red_star_west', 'n_red_star_east'])
+    );
+    expect(redStars).toHaveLength(5);
+
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEST_POWERUP', makeSlots(2), FIXED_START_CFG);
+    // 给 p1 装备一只骑行动物
+    const mountId = 'm_tiger';
+    state.players[0].animals.push({
+      instanceId: 'm_1',
+      animalId: mountId,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'm_1';
+    state.board['seg_forest_1'].ownerId = 'p1';
+
+    // 1) 踩中绿星 (+200)
+    const greenNode = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'green')!;
+    const baseAtk = getAnimalDef(mountId).attack;
+    state.players[0].position = greenNode.prev[0];
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.publicBroadcast?.powerUpSummary).toEqual(
+      expect.objectContaining({
+        animalId: mountId,
+        delta: 200,
+        prevPower: baseAtk,
+        newPower: baseAtk + 200,
+        sourceLabel: '绿星祝福',
+      })
+    );
+
+    // 2) 抽中不限标签的 buff_riding_attack 奇遇卡
+    const buffCardIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'buff_riding_attack' && !c.effect.requiredTag
+    );
+    expect(buffCardIdx).toBeGreaterThanOrEqual(0);
+    const buffCard = CHANCE_CARDS[buffCardIdx];
+    const buffDelta = buffCard.effect.kind === 'buff_riding_attack' ? buffCard.effect.amount : 0;
+
+    const eCard = new GameEngine(fixedRng([0.01, (buffCardIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    eCard.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    eCard.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (state.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(state.pendingAction.powerUpSummary).toEqual(
+        expect.objectContaining({
+          animalId: mountId,
+          delta: buffDelta,
+          prevPower: baseAtk + 200,
+          newPower: baseAtk + 200 + buffDelta,
+        })
+      );
+    }
+    eCard.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.publicBroadcast?.powerUpSummary).toEqual(
+      expect.objectContaining({
+        animalId: mountId,
+        delta: buffDelta,
+        prevPower: baseAtk + 200,
+        newPower: baseAtk + 200 + buffDelta,
+      })
+    );
   });
 });

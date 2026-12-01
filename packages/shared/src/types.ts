@@ -278,6 +278,8 @@ export interface PendingChance {
   pendingStarColor?: StarColor;
   pendingFlyToTileId?: string;
   pendingExtraTurn?: boolean;
+  /** 本次抽卡直接触发了坐骑加攻（用于确认关闭卡面后展示 3D 加攻舞台） */
+  powerUpSummary?: PowerUpSummary;
 }
 
 export interface PendingDebt {
@@ -421,6 +423,15 @@ export interface RecentCashChanges {
   items: CashChangeItem[];
 }
 
+export interface PowerUpSummary {
+  animalId: string;
+  animalName: string;
+  delta: number;
+  prevPower: number;
+  newPower: number;
+  sourceLabel: string;
+}
+
 export interface PublicBroadcast {
   seq: number;
   linkedActionSeq?: number;
@@ -433,6 +444,7 @@ export interface PublicBroadcast {
   tone: 'battle' | 'good' | 'bad' | 'chance' | 'neutral';
   animalId?: string;
   battleSummary?: LastStepResult['battleSummary'];
+  powerUpSummary?: PowerUpSummary;
 }
 
 export interface GameState {

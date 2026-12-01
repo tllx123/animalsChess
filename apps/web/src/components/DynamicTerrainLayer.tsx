@@ -73,6 +73,7 @@ function getZoneIndexByNode(nodeId: string): number {
   if (
     nodeId === 'n_start' ||
     nodeId === 'n_diamond_west' ||
+    nodeId === 'n_red_star_west' ||
     nodeId.startsWith('seg_forest_') ||
     nodeId.startsWith('ext_forest_')
   ) {
@@ -82,6 +83,7 @@ function getZoneIndexByNode(nodeId: string): number {
   if (nodeId.startsWith('branch_a2_')) return 2;
   if (
     nodeId === 'n_hub_ab' ||
+    nodeId === 'n_red_star_east' ||
     nodeId.startsWith('seg_mount_') ||
     nodeId.startsWith('ext_mount_') ||
     nodeId.startsWith('seg_wet_') ||

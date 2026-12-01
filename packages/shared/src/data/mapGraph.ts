@@ -259,7 +259,7 @@ function buildMapNodes(): MapNode[] {
     y: 2740,
   });
 
-  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> n_diamond_west -> ext_forest_1..4 -> seg_forest_11..14)
+  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> n_diamond_west -> ext_forest_1..2 -> n_red_star_west -> ext_forest_3..4 -> seg_forest_11..14)
   const forestArcPts = sampleCatmullRomUniform(
     [
       [185, 2600],
@@ -268,7 +268,7 @@ function buildMapNodes(): MapNode[] {
       [355, 580],
       [195, 325],
     ],
-    18
+    19
   );
   const segForestFirst10 = assignCoords(
     [
@@ -295,16 +295,32 @@ function buildMapNodes(): MapNode[] {
     x: forestArcPts[10][0],
     y: forestArcPts[10][1],
   };
-  const extForest = assignCoords(
+  const extForestFirst2 = assignCoords(
     [
-      { type: 'animal', biome: 'forest' },
-      { type: 'animal', biome: 'forest' },
       { type: 'animal', biome: 'forest' },
       { type: 'animal', biome: 'forest' },
     ],
     'ext_forest',
-    forestArcPts.slice(11, 15)
+    forestArcPts.slice(11, 13)
   );
+  const redStarWest: SpecTile = {
+    id: 'n_red_star_west',
+    type: 'star',
+    biome: 'forest',
+    starColor: 'red',
+    name: '红星·西林擂台',
+    x: forestArcPts[13][0],
+    y: forestArcPts[13][1],
+  };
+  const extForestLast2 = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+    ],
+    'ext_forest_b',
+    forestArcPts.slice(14, 16)
+  ).map((item, idx) => ({ ...item, id: `ext_forest_${idx + 3}` }));
+  const extForest = [...extForestFirst2, ...extForestLast2];
   const segForest11To13 = assignCoords(
     [
       { type: 'animal', biome: 'forest' },
@@ -312,7 +328,7 @@ function buildMapNodes(): MapNode[] {
       { type: 'chance', biome: 'forest', name: '林间风信' },
     ],
     'seg_forest_tail',
-    forestArcPts.slice(15, 18)
+    forestArcPts.slice(16, 19)
   ).map((item, idx) => ({ ...item, id: `seg_forest_${11 + idx}` }));
   const segForest14: SpecTile = {
     id: 'seg_forest_14',
@@ -322,7 +338,7 @@ function buildMapNodes(): MapNode[] {
     x: 185,
     y: 195,
   };
-  specs.push(...segForestFirst10, diamondWest, ...extForest, ...segForest11To13, segForest14);
+  specs.push(...segForestFirst10, diamondWest, ...extForestFirst2, redStarWest, ...extForestLast2, ...segForest11To13, segForest14);
 
   // 3. 岔路口 A（静态图保持分岔；动态随机切换为单行或分岔）
   specs.push({
@@ -459,7 +475,16 @@ function buildMapNodes(): MapNode[] {
     x: 3120,
     y: 175,
   };
-  const segWetRight = assignCoords(
+  const wetArcPts = sampleCatmullRomUniform(
+    [
+      [3175, 305],
+      [2680, 485],
+      [2665, 795],
+      [2960, 945],
+    ],
+    13
+  );
+  const segWetFirst6 = assignCoords(
     [
       { type: 'chance', biome: 'wetland', name: '芦苇盲盒' },
       { type: 'chance', biome: 'wetland', name: '湿地潮汐' },
@@ -467,6 +492,21 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'wetland' },
       { type: 'animal', biome: 'ocean' },
       { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
+    ],
+    'seg_wet',
+    wetArcPts.slice(0, 6)
+  );
+  const redStarEast: SpecTile = {
+    id: 'n_red_star_east',
+    type: 'star',
+    biome: 'ocean',
+    starColor: 'red',
+    name: '红星·东海决斗',
+    x: wetArcPts[6][0],
+    y: wetArcPts[6][1],
+  };
+  const segWetLast6 = assignCoords(
+    [
       { type: 'chance', biome: 'wetland', name: '海湾奇遇抽卡' },
       { type: 'animal', biome: 'wetland' },
       { type: 'chance', biome: 'ocean', name: '珊瑚星运占卜' },
@@ -474,18 +514,10 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'wetland' },
       { type: 'animal', biome: 'ocean' },
     ],
-    'seg_wet',
-    sampleCatmullRomUniform(
-      [
-        [3175, 305],
-        [2680, 485],
-        [2665, 795],
-        [2960, 945],
-      ],
-      12
-    )
-  );
-  specs.push(...segMountFirst5, ...extMount, segMount6, ...segWetRight);
+    'seg_wet_tail',
+    wetArcPts.slice(7, 13)
+  ).map((item, idx) => ({ ...item, id: `seg_wet_${idx + 7}` }));
+  specs.push(...segMountFirst5, ...extMount, segMount6, ...segWetFirst6, redStarEast, ...segWetLast6);
 
   // 飞跃断魂陷阱格
   specs.push({
@@ -777,7 +809,9 @@ function buildMapNodes(): MapNode[] {
     'n_start',
     ...segForestFirst10.map((n) => n.id),
     diamondWest.id,
-    ...extForest.map((n) => n.id),
+    ...extForestFirst2.map((n) => n.id),
+    redStarWest.id,
+    ...extForestLast2.map((n) => n.id),
     ...segForest11To13.map((n) => n.id),
     segForest14.id,
     'n_fork_a',
@@ -786,7 +820,17 @@ function buildMapNodes(): MapNode[] {
   edges.push(['n_fork_a', 'branch_a2_1']);
   chain([...branchA1.map((n) => n.id), 'n_hub_ab']);
   chain([...branchA2.map((n) => n.id), 'n_hub_ab']);
-  chain(['n_hub_ab', ...segMountFirst5.map((n) => n.id), ...extMount.map((n) => n.id), segMount6.id, ...segWetRight.map((n) => n.id), 'n_trap_arrow', 'n_fork_b']);
+  chain([
+    'n_hub_ab',
+    ...segMountFirst5.map((n) => n.id),
+    ...extMount.map((n) => n.id),
+    segMount6.id,
+    ...segWetFirst6.map((n) => n.id),
+    redStarEast.id,
+    ...segWetLast6.map((n) => n.id),
+    'n_trap_arrow',
+    'n_fork_b',
+  ]);
   edges.push(['n_fork_b', 'branch_b1_1']);
   edges.push(['n_fork_b', 'branch_b2_1']);
   chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
@@ -869,6 +913,7 @@ function getZoneIndex(nodeId: string): number {
   if (
     nodeId === 'n_start' ||
     nodeId === 'n_diamond_west' ||
+    nodeId === 'n_red_star_west' ||
     nodeId.startsWith('seg_forest_') ||
     nodeId.startsWith('ext_forest_')
   ) {
@@ -878,6 +923,7 @@ function getZoneIndex(nodeId: string): number {
   if (nodeId.startsWith('branch_a2_')) return 2;
   if (
     nodeId === JAIL_NODE_ID ||
+    nodeId === 'n_red_star_east' ||
     nodeId.startsWith('seg_mount_') ||
     nodeId.startsWith('ext_mount_') ||
     nodeId.startsWith('seg_wet_') ||
@@ -1101,12 +1147,16 @@ function deformNonWheelGeometry(
     [
       ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
       'n_diamond_west',
-      ...Array.from({ length: 4 }, (_, i) => `ext_forest_${i + 1}`),
+      'ext_forest_1',
+      'ext_forest_2',
+      'n_red_star_west',
+      'ext_forest_3',
+      'ext_forest_4',
       'seg_forest_11',
       'seg_forest_12',
       'seg_forest_13',
     ],
-    sampleCatmullRomUniform(forestWaypoints, 18)
+    sampleCatmullRomUniform(forestWaypoints, 19)
   );
 
   // 2. 北境与上中庭 A 区（x: 455..2175, y: 125..915）
@@ -1191,7 +1241,7 @@ function deformNonWheelGeometry(
     sampleCatmullRomUniform(mountWaypoints, 7)
   );
 
-  // 4. 东侧湿地走廊 seg_wet_1..12 + n_trap_arrow (13 格)
+  // 4. 东侧湿地走廊 seg_wet_1..6 -> n_red_star_east -> seg_wet_7..12 + n_trap_arrow (14 格)
   const wetStyle = Math.floor(rng() * 3);
   const wShift = Math.round(rng() * 140);
   const wetWaypoints: Array<[number, number]> =
@@ -1201,8 +1251,13 @@ function deformNonWheelGeometry(
         ? [[3175, 305], [3115, 510], [2620 - wShift, 685], [3065, 1015]]
         : [[3175, 305], [2615 - wShift * 0.8, 435], [3095, 710], [2795, 920], [3065, 1015]];
   setPath(
-    [...Array.from({ length: 12 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
-    sampleCatmullRomUniform(wetWaypoints, 13)
+    [
+      ...Array.from({ length: 6 }, (_, i) => `seg_wet_${i + 1}`),
+      'n_red_star_east',
+      ...Array.from({ length: 6 }, (_, i) => `seg_wet_${i + 7}`),
+      'n_trap_arrow',
+    ],
+    sampleCatmullRomUniform(wetWaypoints, 14)
   );
 
   // 5. 东南与右中庭 B 区 (B1 15格铺在右中庭 x:1980..3050, y:1050..1690；B2 25格绕东岸与右下大片区)
