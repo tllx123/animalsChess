@@ -122,10 +122,19 @@ io.on('connection', (socket) => {
     }
   };
 
+  const leaveAllSocketRooms = () => {
+    for (const r of socket.rooms) {
+      if (r !== socket.id) {
+        socket.leave(r);
+      }
+    }
+  };
+
   socket.on(
     'room:create',
     (payload: { playerName: string; avatarEmoji?: string }, cb) => {
       safeAck(cb, () => {
+        leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
         profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
         const { room, mySlotId } = roomManager.createRoom(socket.id, payload.playerName, payload.avatarEmoji);
@@ -140,6 +149,7 @@ io.on('connection', (socket) => {
     'room:join',
     (payload: { roomId: string; playerName: string; avatarEmoji?: string }, cb) => {
       safeAck(cb, () => {
+        leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
         profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
         const { room, mySlotId } = roomManager.joinRoom(
@@ -179,6 +189,7 @@ io.on('connection', (socket) => {
 
   socket.on('room:leave', (_payload, cb) => {
     safeAck(cb, () => {
+      leaveAllSocketRooms();
       roomManager.leaveCurrentRoom(socket.id);
       return true;
     });

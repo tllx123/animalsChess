@@ -47,12 +47,16 @@ export class RoomManager {
     playerCount: number;
     status: RoomState['status'];
     hostName: string;
+    disconnectedNames: string[];
   }> {
     return Array.from(this.rooms.values()).map((r) => ({
       roomId: r.roomId,
       playerCount: r.slots.length,
       status: r.status,
       hostName: r.slots.find((s) => s.id === r.hostSlotId)?.name ?? '房主',
+      disconnectedNames: r.slots
+        .filter((s) => !s.isAI && !s.isLocalHuman && !s.connected)
+        .map((s) => s.name),
     }));
   }
 
@@ -120,6 +124,17 @@ export class RoomManager {
         if (gp) {
           gp.ownerSocketId = socketId;
           gp.connected = true;
+        }
+      }
+      // 若房主重连恢复身份，同步刷新本地同屏玩家的归属 socketId
+      if (disconnectedMatch.id === room.hostSlotId) {
+        for (const s of room.slots) {
+          if (s.isLocalHuman) s.socketId = socketId;
+        }
+        if (room.game) {
+          for (const gp of room.game.players) {
+            if (gp.isLocalHuman) gp.ownerSocketId = socketId;
+          }
         }
       }
       this.socketToRoom.set(socketId, { roomId, slotId: disconnectedMatch.id });
@@ -318,9 +333,9 @@ export class RoomManager {
       }
     }
 
-    // 若房间内没有任何在线真人，则大厅阶段可清理房间
+    // 大厅阶段仅当无人在线且没有配置任何 AI/本地同伴时自动销毁空房；若已加 AI 或有人则保留以便断线/重连回到原房
     const hasOnlineHuman = room.slots.some((s) => !s.isAI && !s.isLocalHuman && s.connected);
-    if (!hasOnlineHuman && room.status === 'lobby') {
+    if (!hasOnlineHuman && room.status === 'lobby' && room.slots.length <= 1) {
       this.clearAITimer(room.roomId);
       this.rooms.delete(room.roomId);
       return;
@@ -337,25 +352,42 @@ export class RoomManager {
     if (!room) return;
 
     if (room.status === 'lobby') {
-      room.slots = room.slots.filter((s) => s.id !== ref.slotId && !(s.isLocalHuman && s.socketId === socketId));
-      if (room.slots.filter((s) => !s.isAI).length === 0) {
+      const otherHumans = room.slots.filter(
+        (s) => !s.isAI && !s.isLocalHuman && s.id !== ref.slotId
+      );
+      if (otherHumans.length > 0) {
+        // 还有其他真人在线/在房：正常退位并顺延房主
+        room.slots = room.slots.filter(
+          (s) => s.id !== ref.slotId && !(s.isLocalHuman && s.socketId === socketId)
+        );
+        if (room.hostSlotId === ref.slotId) {
+          const nextHost = otherHumans.find((h) => h.connected) ?? otherHumans[0];
+          room.hostSlotId = nextHost.id;
+        }
+        this.onRoomUpdated(room);
+      } else if (room.slots.length <= 1) {
+        // 仅房主一人空房（无 AI 也无同屏玩家）退出时直接清理
         this.clearAITimer(room.roomId);
         this.rooms.delete(room.roomId);
-        return;
+      } else {
+        // 仅剩最后一位房主但房间已配置了 AI 或本地同屏玩家：保留房主离线席位以便回到大厅后一键重返（彻底清理请使用「解散房间」）
+        const slot = room.slots.find((s) => s.id === ref.slotId);
+        if (slot) slot.connected = false;
+        this.onRoomUpdated(room);
       }
-      if (room.hostSlotId === ref.slotId) {
-        const nextHuman = room.slots.find((s) => !s.isAI && !s.isLocalHuman);
-        if (nextHuman) {
-          room.hostSlotId = nextHuman.id;
-        }
-      }
-      this.onRoomUpdated(room);
     } else {
       const slot = room.slots.find((s) => s.id === ref.slotId);
       if (slot) slot.connected = false;
       if (room.game) {
         const gp = room.game.players.find((p) => p.id === ref.slotId);
         if (gp) gp.connected = false;
+      }
+      // 若对局已终局且所有在线真人都主动退出，清理已结束房间
+      const hasOnlineHuman = room.slots.some((s) => !s.isAI && !s.isLocalHuman && s.connected);
+      if (!hasOnlineHuman && room.status === 'finished') {
+        this.clearAITimer(room.roomId);
+        this.rooms.delete(room.roomId);
+        return;
       }
       this.onRoomUpdated(room);
     }

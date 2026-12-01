@@ -313,4 +313,47 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.cleanup();
     }
   });
+
+  it('大厅已加AI或对局中退出房间应保留原房并暴露可重连名单，空单人房退出则自动清理', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+
+      // 1) 空单人房在大厅退出 -> 自动清理不留空房
+      manager.createRoom('sock_solo', '独行侠');
+      expect(manager.listPublicRooms()).toHaveLength(1);
+      manager.leaveCurrentRoom('sock_solo');
+      expect(manager.listPublicRooms()).toHaveLength(0);
+
+      // 2) 加了 AI 后在大厅退出 -> 保留房间并暴露 disconnectedNames，再次加入直接归位原房主
+      const { room, mySlotId: hostId } = manager.createRoom('sock_h', '探险队长');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI陪练');
+      manager.addBotOrLocalPlayer('sock_h', 'local', '本地好友');
+      manager.leaveCurrentRoom('sock_h');
+
+      const pubAfterLobbyLeave = manager.listPublicRooms();
+      expect(pubAfterLobbyLeave).toHaveLength(1);
+      expect(pubAfterLobbyLeave[0].roomId).toBe(room.roomId);
+      expect(pubAfterLobbyLeave[0].disconnectedNames).toContain('探险队长');
+
+      const rejoinedLobby = manager.joinRoom('sock_h_new', room.roomId, '探险队长');
+      expect(rejoinedLobby.mySlotId).toBe(hostId);
+      expect(rejoinedLobby.room.hostSlotId).toBe(hostId);
+      expect(rejoinedLobby.room.slots.find((s) => s.isLocalHuman)?.socketId).toBe('sock_h_new');
+
+      // 3) 开局后退出对局 -> 保留房间及进度，listPublicRooms 可重连回到原对局
+      manager.startGame('sock_h_new');
+      manager.leaveCurrentRoom('sock_h_new');
+      const pubDuringGame = manager.listPublicRooms();
+      expect(pubDuringGame).toHaveLength(1);
+      expect(pubDuringGame[0].status).toBe('playing');
+      expect(pubDuringGame[0].disconnectedNames).toContain('探险队长');
+
+      const rejoinedGame = manager.joinRoom('sock_h_back', room.roomId, '探险队长');
+      expect(rejoinedGame.mySlotId).toBe(hostId);
+      expect(rejoinedGame.room.game?.players.find((p) => p.id === hostId)?.connected).toBe(true);
+    } finally {
+      tmp.cleanup();
+    }
+  });
 });

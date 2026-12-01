@@ -14,10 +14,13 @@ export function App() {
   const [dexOpen, setDexOpen] = useState(false);
   const [muted, setMuted] = useState(soundService.muted);
   const lastLogIdRef = useRef<string | null>(null);
+  const activeRoomIdRef = useRef<string | null>(null);
 
   useEffect(() => {
     const offConn = socketService.onConnectChange(setConnected);
     const offRoom = socketService.onRoomState((nextRoom) => {
+      // 忽略已主动退房/解散后的残留房间广播，防止在大厅被拉回旧房
+      if (activeRoomIdRef.current !== nextRoom.roomId) return;
       setRoom(nextRoom);
       const topLog = nextRoom.game?.logs[0];
       if (topLog && topLog.id !== lastLogIdRef.current) {
@@ -30,6 +33,8 @@ export function App() {
       }
     });
     const offDisband = socketService.onRoomDisbanded((payload) => {
+      if (activeRoomIdRef.current !== payload.roomId) return;
+      activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
       setErrorMsg(payload.reason || '房主已解散房间');
@@ -60,6 +65,7 @@ export function App() {
   const handleCreateRoom = async (name: string, avatar: string) => {
     const res = await runSafe(() => socketService.createRoom(name, avatar));
     if (res) {
+      activeRoomIdRef.current = res.room.roomId;
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
@@ -68,6 +74,7 @@ export function App() {
   const handleJoinRoom = async (roomId: string, name: string, avatar: string) => {
     const res = await runSafe(() => socketService.joinRoom(roomId, name, avatar));
     if (res) {
+      activeRoomIdRef.current = res.room.roomId;
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
@@ -99,6 +106,7 @@ export function App() {
   };
 
   const handleLeaveRoom = async () => {
+    activeRoomIdRef.current = null;
     await runSafe(() => socketService.leaveRoom());
     setRoom(null);
     setMySlotId(null);
@@ -107,6 +115,7 @@ export function App() {
   const handleDisbandRoom = async () => {
     const res = await runSafe(() => socketService.disbandRoom());
     if (res) {
+      activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
     }

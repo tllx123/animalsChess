@@ -32,6 +32,7 @@ interface PublicRoomSummary {
   playerCount: number;
   status: RoomState['status'];
   hostName: string;
+  disconnectedNames?: string[];
 }
 
 interface LobbyViewProps {
@@ -161,6 +162,10 @@ export function LobbyView({
       void fetchRooms();
       void fetchIpProfile();
       void fetchLeaderboard();
+      const timer = window.setInterval(() => {
+        void fetchRooms();
+      }, 4000);
+      return () => window.clearInterval(timer);
     }
   }, [room]);
 
@@ -351,27 +356,60 @@ export function LobbyView({
                   </div>
                 ) : (
                   <div className="mt-2 space-y-2">
-                    {publicRooms.map((r) => (
-                      <div
-                        key={r.roomId}
-                        className="flex items-center justify-between rounded-xl border border-slate-200 bg-slate-50/70 px-3.5 py-2"
-                      >
-                        <div className="text-xs">
-                          <span className="font-black text-slate-900">#{r.roomId}</span>
-                          <span className="mx-2 text-slate-400">·</span>
-                          <span className="text-slate-600">房主 {r.hostName}</span>
-                          <span className="mx-2 text-slate-400">·</span>
-                          <span className="font-semibold text-amber-700">{r.playerCount}/8 人</span>
-                        </div>
-                        <button
-                          disabled={r.status !== 'lobby'}
-                          onClick={() => onJoinRoom(r.roomId, playerName, avatar)}
-                          className="rounded-lg bg-amber-500 px-3 py-1 text-xs font-bold text-white hover:bg-amber-600 disabled:bg-slate-300"
-                        >
-                          {r.status === 'lobby' ? '加入' : '对局中'}
-                        </button>
-                      </div>
-                    ))}
+                    {[...publicRooms]
+                      .sort((a, b) => {
+                        const aMine = a.disconnectedNames?.includes(playerName.trim()) ? 1 : 0;
+                        const bMine = b.disconnectedNames?.includes(playerName.trim()) ? 1 : 0;
+                        return bMine - aMine;
+                      })
+                      .map((r) => {
+                        const canReconnect = Boolean(
+                          r.disconnectedNames?.includes(playerName.trim())
+                        );
+                        const canEnter = r.status === 'lobby' || canReconnect;
+                        return (
+                          <div
+                            key={r.roomId}
+                            className={`flex items-center justify-between rounded-xl border px-3.5 py-2 ${
+                              canReconnect
+                                ? 'border-emerald-300 bg-emerald-50/70'
+                                : 'border-slate-200 bg-slate-50/70'
+                            }`}
+                          >
+                            <div className="text-xs">
+                              <span className="font-black text-slate-900">#{r.roomId}</span>
+                              <span className="mx-2 text-slate-400">·</span>
+                              <span className="text-slate-600">房主 {r.hostName}</span>
+                              <span className="mx-2 text-slate-400">·</span>
+                              <span className="font-semibold text-amber-700">{r.playerCount}/8 人</span>
+                              {canReconnect && (
+                                <span className="ml-2 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
+                                  可重回
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              disabled={!canEnter}
+                              onClick={() => onJoinRoom(r.roomId, playerName, avatar)}
+                              className={`rounded-lg px-3 py-1 text-xs font-bold text-white transition ${
+                                canReconnect
+                                  ? 'bg-emerald-600 hover:bg-emerald-700'
+                                  : r.status === 'lobby'
+                                    ? 'bg-amber-500 hover:bg-amber-600'
+                                    : 'bg-slate-300'
+                              }`}
+                            >
+                              {canReconnect
+                                ? r.status === 'lobby'
+                                  ? '回到房间'
+                                  : '重连对局'
+                                : r.status === 'lobby'
+                                  ? '加入'
+                                  : '对局中'}
+                            </button>
+                          </div>
+                        );
+                      })}
                   </div>
                 )}
               </div>
