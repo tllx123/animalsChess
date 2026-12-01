@@ -392,6 +392,55 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '普天同庆！场上所有未破产玩家每人获得 200 金币！',
     effect: { kind: 'all_players_bonus', amount: 200 },
   },
+  {
+    id: 'c_int_swap_2',
+    title: '时空传送门 · 互换站位',
+    category: 'interact',
+    description: '时空虫洞开启！随机挑选另一名未破产玩家，立刻与他互换棋盘位置！',
+    effect: { kind: 'swap_position_random' },
+  },
+  {
+    id: 'c_int_swap_3',
+    title: '大风吹 · 乾坤大挪移',
+    category: 'interact',
+    description: '一阵旋风吹过！你与随机一名场上对手交换彼此所在格子！',
+    effect: { kind: 'swap_position_random' },
+  },
+  {
+    id: 'c_int_give_me_1',
+    title: '王牌饲养员打赏',
+    category: 'interact',
+    description: '全场其余每位未破产玩家各自给你打赏 200 金币！',
+    effect: { kind: 'each_player_gives_you', amount: 200 },
+  },
+  {
+    id: 'c_int_give_me_2',
+    title: '百兽嘉年华礼金',
+    category: 'interact',
+    description: '嘉宾云集！全场其他每位未破产玩家各自给你送上 250 金币红包！',
+    effect: { kind: 'each_player_gives_you', amount: 250 },
+  },
+  {
+    id: 'c_int_give_all_1',
+    title: '豪华全席请你买单',
+    category: 'interact',
+    description: '宴会散场猜拳输掉！你请其他每位未破产玩家吃大餐，各支付 150 金币！',
+    effect: { kind: 'you_give_each_player', amount: 150 },
+  },
+  {
+    id: 'c_int_give_all_2',
+    title: '动物园基金发红包',
+    category: 'interact',
+    description: '你化身大慈善家，向其他每位未破产玩家各派发 200 金币红包！',
+    effect: { kind: 'you_give_each_player', amount: 200 },
+  },
+  {
+    id: 'c_int_steal_2',
+    title: '怪盗降临 · 劫富济贫',
+    category: 'interact',
+    description: '向全场现金最多的对手征收 400 金币收入自己囊中（若你为首富则无事）！',
+    effect: { kind: 'steal_from_richest', amount: 400 },
+  },
 
   // ================= 监狱、出狱券与位移事件卡（8 张） =================
   {

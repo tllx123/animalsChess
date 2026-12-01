@@ -729,6 +729,10 @@ describe('GameEngine 核心规则引擎', () => {
     const collectCards = CHANCE_CARDS.filter((c) => c.category === 'collect');
     expect(collectCards.length).toBeLessThanOrEqual(4);
     expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(80);
+    // 互换位置、送钱、收钱等强互动卡占比充裕
+    expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'swap_position_random').length).toBeGreaterThanOrEqual(3);
+    expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'each_player_gives_you').length).toBeGreaterThanOrEqual(5);
+    expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'you_give_each_player').length).toBeGreaterThanOrEqual(5);
 
     // 扩展地图总格数与机会格密度验证
     expect(MAP_NODES.length).toBeGreaterThanOrEqual(130);
