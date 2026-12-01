@@ -298,6 +298,12 @@ export interface PendingChance {
   pendingTargetAmount?: number;
   /** 本次抽卡直接触发了坐骑加攻（用于确认关闭卡面后展示 3D 加攻舞台） */
   powerUpSummary?: PowerUpSummary;
+  /** 条件奖励/缺失惩罚/按兽计费卡涉及到的具体动物明细，供抽卡面板直观列出 */
+  matchedAnimalsInfo?: {
+    label: string;
+    animalIds: string[];
+    tone: 'good' | 'bad' | 'neutral';
+  };
 }
 
 export interface PendingChanceTargetSelect {

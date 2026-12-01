@@ -1557,4 +1557,110 @@ describe('GameEngine 核心规则引擎', () => {
     expect(stateOn.players[0].animals[0].bonusAttack).toBe(25);
     expect(stateOn.players[0].ridingAnimalId).toBe('owned_test_2');
   });
+
+  it('奇遇抽奖条件奖励与缺失惩罚卡应生成 matchedAnimalsInfo 展示关联动物', () => {
+    const flyAnimal = ANIMALS.find((a) => a.tags.includes('fly'))!;
+    const swimAnimal = ANIMALS.find((a) => a.tags.includes('swim'))!;
+    const plainAnimal = ANIMALS.find((a) => !a.tags.includes('fly') && !a.tags.includes('swim'))!;
+    expect(flyAnimal).toBeDefined();
+    expect(swimAnimal).toBeDefined();
+    expect(plainAnimal).toBeDefined();
+
+    const flyBonusIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'bonus_if_has_tag' && c.effect.tag === 'fly',
+    );
+    const swimPenaltyIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'penalty_if_missing_tag' && c.effect.tag === 'swim',
+    );
+    expect(flyBonusIdx).toBeGreaterThanOrEqual(0);
+    expect(swimPenaltyIdx).toBeGreaterThanOrEqual(0);
+
+    const baseCfg = {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      chanceCardMode: 'classic' as const,
+    };
+
+    // 1) 条件发奖命中：拥有带 fly 标签的动物
+    const e1 = new GameEngine(fixedRng([0.01, (flyBonusIdx + 0.5) / CHANCE_CARDS.length]));
+    const s1 = e1.createInitialGameState('CHANCE_MATCH_1', makeSlots(2), baseCfg);
+    s1.players[0].position = 'seg_forest_2'; // +1 步进入 seg_forest_3 (chance)
+    s1.players[0].animals.push({
+      instanceId: 'a_fly_1',
+      animalId: flyAnimal.id,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    e1.applyAction(s1, 'p1', { type: 'ROLL_DICE' });
+    e1.applyAction(s1, 'p1', { type: 'CHANCE_DRAW' });
+    expect(s1.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (s1.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(s1.pendingAction.cashDelta).toBeGreaterThan(0);
+      expect(s1.pendingAction.matchedAnimalsInfo?.tone).toBe('good');
+      expect(s1.pendingAction.matchedAnimalsInfo?.animalIds).toEqual([flyAnimal.id]);
+      expect(s1.pendingAction.outcomeText).toContain(flyAnimal.name);
+    }
+
+    // 2) 条件发奖未命中：仅有非 fly 动物
+    const e2 = new GameEngine(fixedRng([0.01, (flyBonusIdx + 0.5) / CHANCE_CARDS.length]));
+    const s2 = e2.createInitialGameState('CHANCE_MATCH_2', makeSlots(2), baseCfg);
+    s2.players[0].position = 'seg_forest_2';
+    s2.players[0].animals.push({
+      instanceId: 'a_plain_1',
+      animalId: plainAnimal.id,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    e2.applyAction(s2, 'p1', { type: 'ROLL_DICE' });
+    e2.applyAction(s2, 'p1', { type: 'CHANCE_DRAW' });
+    expect(s2.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (s2.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(s2.pendingAction.cashDelta).toBe(0);
+      expect(s2.pendingAction.matchedAnimalsInfo?.tone).toBe('bad');
+      expect(s2.pendingAction.matchedAnimalsInfo?.animalIds).toEqual([]);
+    }
+
+    // 3) 缺少标签惩罚免罚：拥有 swim 动物
+    const e3 = new GameEngine(fixedRng([0.01, (swimPenaltyIdx + 0.5) / CHANCE_CARDS.length]));
+    const s3 = e3.createInitialGameState('CHANCE_MATCH_3', makeSlots(2), baseCfg);
+    s3.players[0].position = 'seg_forest_2';
+    s3.players[0].animals.push({
+      instanceId: 'a_swim_1',
+      animalId: swimAnimal.id,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    e3.applyAction(s3, 'p1', { type: 'ROLL_DICE' });
+    e3.applyAction(s3, 'p1', { type: 'CHANCE_DRAW' });
+    expect(s3.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (s3.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(s3.pendingAction.cashDelta).toBe(0);
+      expect(s3.pendingAction.matchedAnimalsInfo?.tone).toBe('good');
+      expect(s3.pendingAction.matchedAnimalsInfo?.animalIds).toEqual([swimAnimal.id]);
+      expect(s3.pendingAction.outcomeText).toContain(swimAnimal.name);
+    }
+
+    // 4) 缺少标签受罚但名下有其他动物：应列出名下现有动物以便核对
+    const e4 = new GameEngine(fixedRng([0.01, (swimPenaltyIdx + 0.5) / CHANCE_CARDS.length]));
+    const s4 = e4.createInitialGameState('CHANCE_MATCH_4', makeSlots(2), baseCfg);
+    s4.players[0].position = 'seg_forest_2';
+    s4.players[0].animals.push({
+      instanceId: 'a_plain_2',
+      animalId: plainAnimal.id,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    e4.applyAction(s4, 'p1', { type: 'ROLL_DICE' });
+    e4.applyAction(s4, 'p1', { type: 'CHANCE_DRAW' });
+    expect(s4.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (s4.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(s4.pendingAction.cashDelta).toBeLessThan(0);
+      expect(s4.pendingAction.matchedAnimalsInfo?.tone).toBe('bad');
+      expect(s4.pendingAction.matchedAnimalsInfo?.animalIds).toEqual([plainAnimal.id]);
+    }
+  });
 });

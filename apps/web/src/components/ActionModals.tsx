@@ -918,6 +918,52 @@ export function ActionModals({
               </div>
             )}
 
+            {/* 若为条件奖惩/按兽计费卡，展示命中的具体动物头像与名称 */}
+            {pending.matchedAnimalsInfo && (
+              <div
+                className={`mt-3 rounded-2xl p-3 text-left ring-1 ${
+                  pending.matchedAnimalsInfo.tone === 'good'
+                    ? 'bg-emerald-50/90 text-emerald-900 ring-emerald-200'
+                    : pending.matchedAnimalsInfo.tone === 'bad'
+                      ? 'bg-rose-50/90 text-rose-900 ring-rose-200'
+                      : 'bg-amber-50/90 text-amber-900 ring-amber-200'
+                }`}
+              >
+                <div className="text-xs font-extrabold">{pending.matchedAnimalsInfo.label}</div>
+                {pending.matchedAnimalsInfo.animalIds.length > 0 ? (
+                  <div className="mt-2 flex max-h-32 flex-wrap gap-1.5 overflow-y-auto pr-1">
+                    {pending.matchedAnimalsInfo.animalIds.map((animalId, idx) => {
+                      const def = getAnimalDef(animalId);
+                      const ridingAnimalId = currentPlayer.animals.find(
+                        (a) => a.instanceId === currentPlayer.ridingAnimalId,
+                      )?.animalId;
+                      const isRiding = ridingAnimalId === animalId;
+                      return (
+                        <span
+                          key={`${animalId}-${idx}`}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-white/95 py-0.5 pl-1 pr-2.5 text-xs font-bold text-slate-800 shadow-xs ring-1 ring-black/5"
+                        >
+                          <AnimalAvatar
+                            animalId={animalId}
+                            className="h-5 w-5 shrink-0 rounded-full bg-slate-100"
+                            emojiClassName="text-xs"
+                          />
+                          <span>{def?.name ?? animalId}</span>
+                          {isRiding && (
+                            <span className="rounded bg-amber-100 px-1 py-0.2 text-[10px] font-extrabold text-amber-700">
+                              🐎 骑行
+                            </span>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <div className="mt-1 text-xs font-medium opacity-75">当前名下暂无符合条件的动物</div>
+                )}
+              </div>
+            )}
+
             <div
               className={`mt-4 rounded-2xl p-3 text-sm font-extrabold ${
                 pending.cashDelta > 0

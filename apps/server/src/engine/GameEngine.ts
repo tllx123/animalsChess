@@ -1,5 +1,6 @@
 import {
   ANIMALS,
+  CATEGORY_LABELS,
   CHANCE_CARDS,
   JAIL_NODE_ID,
   MAP_NODES,
@@ -26,6 +27,7 @@ import {
   type LobbyPlayerSlot,
   type MapNode,
   type OwnedAnimal,
+  type PendingChance,
   type PlayerState,
   type PublicBroadcast,
   type RankingEntry,
@@ -1442,34 +1444,74 @@ export class GameEngine {
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
     let pendingTargetKind: ChanceTargetKind | undefined;
     let pendingTargetAmount: number | undefined;
+    let matchedAnimalsInfo: PendingChance['matchedAnimalsInfo'];
+
+    const formatNamesPreview = (ids: string[]) => {
+      const names = ids.slice(0, 4).map((id) => getAnimalDef(id).name);
+      return ids.length > 4 ? `${names.join('、')} 等 ${ids.length} 只` : names.join('、');
+    };
 
     const eff = card.effect;
 
     switch (eff.kind) {
       case 'bonus_if_has_tag': {
-        const has = player.animals.some((a) => getAnimalDef(a.animalId).tags.includes(eff.tag));
-        if (has) {
+        const matchedIds = player.animals
+          .filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag))
+          .map((a) => a.animalId);
+        const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
+        if (matchedIds.length > 0) {
           this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
-          outcomeText = `条件达成！获得 +${eff.amount} 金币！`;
+          matchedAnimalsInfo = {
+            label: `✅ 符合【${tagLabel}】条件的动物（共 ${matchedIds.length} 只）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `条件达成！拥有【${tagLabel}】动物（${formatNamesPreview(matchedIds)}），获得 +${eff.amount} 金币！`;
         } else {
-          outcomeText = '暂未拥有符合条件标签的动物，未能领奖。';
+          matchedAnimalsInfo = {
+            label: `❌ 你当前名下暂无【${tagLabel}】标签动物`,
+            animalIds: [],
+            tone: 'bad',
+          };
+          outcomeText = `暂未拥有【${tagLabel}】标签的动物，未能领奖。`;
         }
         break;
       }
 
       case 'bonus_if_tag_count': {
-        const count = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag)).length;
+        const matchedIds = player.animals
+          .filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag))
+          .map((a) => a.animalId);
+        const count = matchedIds.length;
         const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
         if (count >= eff.minCount) {
           this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
-          outcomeText = `已拥有 ${count} 只【${tagLabel}】动物（达标 ≥${eff.minCount}），狂揽 +${eff.amount} 金币！`;
+          matchedAnimalsInfo = {
+            label: `✅ 已集齐【${tagLabel}】动物（${count}/${eff.minCount}）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `已拥有 ${count} 只【${tagLabel}】动物（${formatNamesPreview(matchedIds)}），狂揽 +${eff.amount} 金币！`;
         } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
           this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】安慰奖`);
           cashDelta = eff.fallbackAmount;
+          matchedAnimalsInfo = {
+            label:
+              count > 0
+                ? `📋 当前仅持有 ${count}/${eff.minCount} 只【${tagLabel}】动物`
+                : `❌ 名下暂无【${tagLabel}】动物（需 ${eff.minCount} 只）`,
+            animalIds: matchedIds,
+            tone: count > 0 ? 'neutral' : 'bad',
+          };
           outcomeText = `当前仅 ${count}/${eff.minCount} 只【${tagLabel}】动物，发放安慰奖 +${eff.fallbackAmount} 金币！`;
         } else {
+          matchedAnimalsInfo = {
+            label: `📋 当前仅持有 ${count}/${eff.minCount} 只【${tagLabel}】动物`,
+            animalIds: matchedIds,
+            tone: count > 0 ? 'neutral' : 'bad',
+          };
           outcomeText = `当前仅 ${count}/${eff.minCount} 只【${tagLabel}】动物，未达标。`;
         }
         break;
@@ -1485,14 +1527,41 @@ export class GameEngine {
           const rDef = getAnimalDef(riding.animalId);
           this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
+          matchedAnimalsInfo = {
+            label: `🐎 当前骑行符合【${tagLabel}】条件`,
+            animalIds: [riding.animalId],
+            tone: 'good',
+          };
           outcomeText = `正在骑行【${tagLabel}】成员「${rDef.name}」，荣获 +${eff.amount} 金币赏金！`;
         } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
           this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`);
           cashDelta = eff.fallbackAmount;
+          matchedAnimalsInfo = riding
+            ? {
+                label: `🐎 当前骑行坐骑（不含【${tagLabel}】标签）`,
+                animalIds: [riding.animalId],
+                tone: 'neutral',
+              }
+            : {
+                label: `❌ 当前未骑行任何动物（需骑行【${tagLabel}】）`,
+                animalIds: [],
+                tone: 'bad',
+              };
           outcomeText = riding
             ? `当前坐骑不属于【${tagLabel}】，改发探险补贴 +${eff.fallbackAmount} 金币！`
             : `暂未骑行【${tagLabel}】动物，发放鼓励补贴 +${eff.fallbackAmount} 金币！`;
         } else {
+          matchedAnimalsInfo = riding
+            ? {
+                label: `🐎 当前骑行坐骑（不含【${tagLabel}】标签）`,
+                animalIds: [riding.animalId],
+                tone: 'bad',
+              }
+            : {
+                label: `❌ 当前未骑行【${tagLabel}】动物`,
+                animalIds: [],
+                tone: 'bad',
+              };
           outcomeText = `当前未骑行【${tagLabel}】动物，未能领奖。`;
         }
         break;
@@ -1516,12 +1585,28 @@ export class GameEngine {
             newPower,
             sourceLabel: card.title,
           };
+          matchedAnimalsInfo = {
+            label: `⚔️ 本次强化的当前坐骑`,
+            animalIds: [riding.animalId],
+            tone: 'good',
+          };
           outcomeText = `【${rDef.name}】获得神力灌注！攻击力永久 +${eff.amount}（当前战力 ${newPower}）！`;
         } else {
           const fallback = 200;
           this.changeCash(player, fallback, `奇遇卡【${card.title}】补助`);
           cashDelta = fallback;
           const reqName = eff.requiredTag ? `【${TAG_LABELS[eff.requiredTag] ?? eff.requiredTag}】` : '';
+          matchedAnimalsInfo = riding
+            ? {
+                label: `🐎 当前坐骑未满足${reqName}条件`,
+                animalIds: [riding.animalId],
+                tone: 'neutral',
+              }
+            : {
+                label: `❌ 当前未骑行任何坐骑`,
+                animalIds: [],
+                tone: 'neutral',
+              };
           outcomeText = riding
             ? `当前坐骑不符合${reqName}强化条件，改发 +${fallback} 金币补助！`
             : `当前未骑行动物，改发 +${fallback} 金币强化基金！`;
@@ -1530,15 +1615,29 @@ export class GameEngine {
       }
 
       case 'bonus_per_tag': {
-        const count = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag)).length;
+        const matchedIds = player.animals
+          .filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag))
+          .map((a) => a.animalId);
+        const count = matchedIds.length;
+        const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
         const raw = count * eff.amountPerAnimal;
         const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
         if (total > 0) {
           this.changeCash(player, total, `奇遇卡【${card.title}】`);
           cashDelta = total;
-          outcomeText = `共拥有 ${count} 只符合条件动物，获得 +${total} 金币！`;
+          matchedAnimalsInfo = {
+            label: `💰 符合【${tagLabel}】的发奖动物（共 ${count} 只）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `共拥有 ${count} 只【${tagLabel}】动物（${formatNamesPreview(matchedIds)}），获得 +${total} 金币！`;
         } else {
-          outcomeText = '名下暂无符合条件的动物，奖励为 0。';
+          matchedAnimalsInfo = {
+            label: `❌ 你当前名下暂无【${tagLabel}】动物`,
+            animalIds: [],
+            tone: 'bad',
+          };
+          outcomeText = `名下暂无【${tagLabel}】标签动物，奖励为 0。`;
         }
         break;
       }
@@ -1550,21 +1649,44 @@ export class GameEngine {
         if (total > 0) {
           this.changeCash(player, total, `奇遇卡【${card.title}】`);
           cashDelta = total;
+          matchedAnimalsInfo = {
+            label: `🎁 旗下参与分红的动物（共 ${count} 只）`,
+            animalIds: player.animals.map((a) => a.animalId),
+            tone: 'good',
+          };
           outcomeText = `名下共 ${count} 只动物，发放分红 +${total} 金币！`;
         } else {
+          matchedAnimalsInfo = {
+            label: '📋 当前名下暂无动物',
+            animalIds: [],
+            tone: 'neutral',
+          };
           outcomeText = '当前名下暂无动物，未领到分红。';
         }
         break;
       }
 
       case 'bonus_if_has_category': {
-        const has = player.animals.some((a) => getAnimalDef(a.animalId).category === eff.category);
-        if (has) {
+        const matchedIds = player.animals
+          .filter((a) => getAnimalDef(a.animalId).category === eff.category)
+          .map((a) => a.animalId);
+        const catLabel = CATEGORY_LABELS[eff.category] ?? eff.category;
+        if (matchedIds.length > 0) {
           this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
           cashDelta = eff.amount;
-          outcomeText = `图鉴达标！获得 +${eff.amount} 金币！`;
+          matchedAnimalsInfo = {
+            label: `✅ 符合【${catLabel}】分类的动物（共 ${matchedIds.length} 只）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `图鉴达标！拥有【${catLabel}】（${formatNamesPreview(matchedIds)}），获得 +${eff.amount} 金币！`;
         } else {
-          outcomeText = '名下暂无该分类动物，无事发生。';
+          matchedAnimalsInfo = {
+            label: `❌ 你当前名下暂无【${catLabel}】动物`,
+            animalIds: [],
+            tone: 'bad',
+          };
+          outcomeText = `名下暂无【${catLabel}】动物，无事发生。`;
         }
         break;
       }
@@ -1577,12 +1699,28 @@ export class GameEngine {
       }
 
       case 'penalty_if_missing_tag': {
-        const has = player.animals.some((a) => getAnimalDef(a.animalId).tags.includes(eff.tag));
-        if (has) {
-          outcomeText = '凭借对应动物的帮助成功化解危机，免于罚款！';
+        const matchedIds = player.animals
+          .filter((a) => getAnimalDef(a.animalId).tags.includes(eff.tag))
+          .map((a) => a.animalId);
+        const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
+        if (matchedIds.length > 0) {
+          matchedAnimalsInfo = {
+            label: `🛡️ 助你成功化解危机的【${tagLabel}】动物（${matchedIds.length} 只）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `凭借【${tagLabel}】动物（${formatNamesPreview(matchedIds)}）的帮助成功化解危机，免于罚款！`;
         } else {
           cashDelta = -eff.amount;
-          outcomeText = `缺少对应能力动物，需扣除 ${eff.amount} 金币！`;
+          matchedAnimalsInfo = {
+            label:
+              player.animals.length > 0
+                ? `❌ 名下 ${player.animals.length} 只动物均不含【${tagLabel}】，无法抵御`
+                : `❌ 你尚未收服任何【${tagLabel}】动物`,
+            animalIds: player.animals.map((a) => a.animalId),
+            tone: 'bad',
+          };
+          outcomeText = `缺少【${tagLabel}】能力动物，需扣除 ${eff.amount} 金币！`;
         }
         break;
       }
@@ -1591,8 +1729,18 @@ export class GameEngine {
         const cost = player.animals.length * eff.amountPerAnimal;
         if (cost > 0) {
           cashDelta = -cost;
+          matchedAnimalsInfo = {
+            label: `💸 需按只缴费的旗下动物（共 ${player.animals.length} 只）`,
+            animalIds: player.animals.map((a) => a.animalId),
+            tone: 'bad',
+          };
           outcomeText = `共饲养 ${player.animals.length} 只动物，需缴纳 ${cost} 金币费用！`;
         } else {
+          matchedAnimalsInfo = {
+            label: '🛡️ 名下暂无动物，免缴任何费用',
+            animalIds: [],
+            tone: 'good',
+          };
           outcomeText = '你还没有动物，免缴任何费用！';
         }
         break;
@@ -1622,12 +1770,22 @@ export class GameEngine {
           const actualDrop = Math.max(0, Math.min(eff.amount, prevPow - 100));
           riding.bonusAttack -= actualDrop;
           const nextPow = this.getAnimalPower(riding);
+          matchedAnimalsInfo = {
+            label: '🐎 受影响的当前骑行动物',
+            animalIds: [riding.animalId],
+            tone: 'bad',
+          };
           outcomeText =
             actualDrop > 0
               ? `糟糕！【${rDef.name}】受到暗伤，攻击力永久 -${actualDrop}（当前战力 ${nextPow}）！`
               : `【${rDef.name}】战力已处于保底线 ${nextPow}，险险保住最后力量！`;
         } else {
           cashDelta = -200;
+          matchedAnimalsInfo = {
+            label: '📋 当前未骑行任何动物',
+            animalIds: [],
+            tone: 'bad',
+          };
           outcomeText = '当前未骑行动物，改缴 200 金币应急医疗费！';
         }
         break;
@@ -2076,6 +2234,7 @@ export class GameEngine {
       pendingTargetKind,
       pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
+      matchedAnimalsInfo,
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
