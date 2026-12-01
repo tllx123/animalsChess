@@ -1104,8 +1104,37 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(sA.mapNodes).toBeDefined();
     expect(sB.mapNodes).toBeDefined();
+    expect(MAP_NODES).toHaveLength(155);
+    expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(75);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
+    expect(sA.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(75);
+    expect(sB.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(75);
+
+    // 0) 动态每局将前两处分岔路(A/B)随机合并为必经单路，仅保留 n_fork_c 唯一分岔
+    for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
+      const forks = nodes.filter((n) => n.type === 'fork');
+      expect(forks.map((f) => f.id)).toEqual(['n_fork_c']);
+
+      // 从 n_fork_a 单路一直走到 n_hub_bc 必须走满全部 A1+A2+B1+B2 与中间必经节点
+      const byId = Object.fromEntries(nodes.map((n) => [n.id, n]));
+      const visited: string[] = [];
+      let cur = 'n_fork_a';
+      while (cur !== 'n_fork_c' && visited.length < 200) {
+        visited.push(cur);
+        expect(byId[cur].next.length).toBe(1);
+        cur = byId[cur].next[0];
+      }
+      expect(cur).toBe('n_fork_c');
+      expect(visited).toContain('branch_a1_1');
+      expect(visited).toContain('branch_a1_19');
+      expect(visited).toContain('branch_a2_1');
+      expect(visited).toContain('branch_a2_19');
+      expect(visited).toContain('branch_b1_1');
+      expect(visited).toContain('branch_b1_11');
+      expect(visited).toContain('branch_b2_7');
+      expect(visited).toContain('branch_b2_16');
+    }
 
     // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间及与默认静态图必须 100% 固定不变
     const loopBase = MAP_NODES.filter((n) => n.id.startsWith('branch_c2_'));

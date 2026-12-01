@@ -64,10 +64,18 @@ function createSeededRng(seedNum: number): () => number {
 }
 
 function getZoneIndexByNode(nodeId: string): number {
-  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_')) return 0;
+  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_') || nodeId.startsWith('ext_forest_')) return 0;
   if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
   if (nodeId.startsWith('branch_a2_')) return 2;
-  if (nodeId === 'n_hub_ab' || nodeId.startsWith('seg_mount_') || nodeId.startsWith('seg_wet_') || nodeId === 'n_trap_arrow') return 3;
+  if (
+    nodeId === 'n_hub_ab' ||
+    nodeId.startsWith('seg_mount_') ||
+    nodeId.startsWith('ext_mount_') ||
+    nodeId.startsWith('seg_wet_') ||
+    nodeId === 'n_trap_arrow'
+  ) {
+    return 3;
+  }
   if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_')) return 4;
   return 5;
 }

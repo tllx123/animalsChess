@@ -178,6 +178,70 @@ export const START_CORNER_MAP: Record<string, StartCornerInfo> = Object.fromEntr
   START_CORNERS.map((c) => [c.nodeId, c])
 );
 
+const WHEEL_CENTER_X = 1220;
+const WHEEL_CENTER_Y = 2120;
+const WHEEL_SAFE_RADIUS = 535;
+const MIN_NODE_SPACING = 84;
+
+/**
+ * 沿参数曲线按弧长均匀重采样 count 个点，保证相邻格子在任意曲线弯度下都分布匀称。
+ */
+function sampleCurveUniform(
+  evalFn: (t: number) => [number, number],
+  count: number,
+  fineSteps = 160
+): Array<[number, number]> {
+  if (count <= 0) return [];
+  if (count === 1) {
+    const [x, y] = evalFn(0.5);
+    return [[Math.round(x), Math.round(y)]];
+  }
+  const samples: Array<[number, number]> = [];
+  const cumLen: number[] = [0];
+  let prev = evalFn(0);
+  samples.push(prev);
+  for (let i = 1; i <= fineSteps; i++) {
+    const cur = evalFn(i / fineSteps);
+    samples.push(cur);
+    cumLen.push(cumLen[i - 1] + Math.hypot(cur[0] - prev[0], cur[1] - prev[1]));
+    prev = cur;
+  }
+  const totalLen = cumLen[cumLen.length - 1] || 1;
+  const result: Array<[number, number]> = [];
+  for (let k = 0; k < count; k++) {
+    const target = (k / (count - 1)) * totalLen;
+    let idx = 0;
+    while (idx < cumLen.length - 2 && cumLen[idx + 1] < target) {
+      idx++;
+    }
+    const segLen = cumLen[idx + 1] - cumLen[idx] || 1;
+    const ratio = Math.max(0, Math.min(1, (target - cumLen[idx]) / segLen));
+    const x = samples[idx][0] + (samples[idx + 1][0] - samples[idx][0]) * ratio;
+    const y = samples[idx][1] + (samples[idx + 1][1] - samples[idx][1]) * ratio;
+    result.push([Math.round(x), Math.round(y)]);
+  }
+  return result;
+}
+
+function assignCoords(
+  configs: Array<{
+    type: TileType;
+    biome: BiomeType;
+    name?: string;
+    starColor?: StarColor;
+    stepDelta?: number;
+    cashDelta?: number;
+  }>,
+  prefix: string,
+  pts: Array<[number, number]>
+): SpecTile[] {
+  return lerpPoints(prefix, configs.length, [0, 0], [0, 0], configs).map((tile, idx) => ({
+    ...tile,
+    x: pts[idx]?.[0] ?? tile.x,
+    y: pts[idx]?.[1] ?? tile.y,
+  }));
+}
+
 function buildMapNodes(): MapNode[] {
   const specs: SpecTile[] = [];
   const edges: Array<[string, string]> = [];
@@ -192,26 +256,54 @@ function buildMapNodes(): MapNode[] {
     y: 1680,
   });
 
-  // 2. 翠绿森林主路：左侧竖直向上 (14格，第14格为西北出发角)
-  const segForest = lerpPoints('seg_forest', 14, [150, 1555], [150, 185], [
-    { type: 'animal', biome: 'forest' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'forest', name: '森林奇遇' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'star', biome: 'forest', starColor: 'green', name: '绿星·林荫祝福' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'boost', biome: 'forest', name: '顺风滑索(+2步)', stepDelta: 2 },
-    { type: 'chance', biome: 'forest', name: '树冠秘宝' },
-    { type: 'chance', biome: 'forest', name: '精灵盲盒' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'forest', name: '林间风信' },
-    { type: 'start', biome: 'savanna', name: '西北·草原起点' },
-  ]);
-  specs.push(...segForest);
+  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..14，保持 n_start->seg_forest_1 与 seg_forest_13->seg_forest_14 衔接)
+  const forestArcPts = sampleCurveUniform((t) => [150 + 215 * Math.sin(Math.PI * t), 1565 + (270 - 1565) * t], 17);
+  const segForestFirst10 = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'forest', name: '森林奇遇' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'star', biome: 'forest', starColor: 'green', name: '绿星·林荫祝福' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'boost', biome: 'forest', name: '顺风滑索(+2步)', stepDelta: 2 },
+      { type: 'chance', biome: 'forest', name: '树冠秘宝' },
+      { type: 'chance', biome: 'forest', name: '精灵盲盒' },
+    ],
+    'seg_forest',
+    forestArcPts.slice(0, 10)
+  );
+  const extForest = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+    ],
+    'ext_forest',
+    forestArcPts.slice(10, 14)
+  );
+  const segForest11To13 = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'forest', name: '林间风信' },
+    ],
+    'seg_forest_tail',
+    forestArcPts.slice(14, 17)
+  ).map((item, idx) => ({ ...item, id: `seg_forest_${11 + idx}` }));
+  const segForest14: SpecTile = {
+    id: 'seg_forest_14',
+    type: 'start',
+    biome: 'savanna',
+    name: '西北·草原起点',
+    x: 150,
+    y: 185,
+  };
+  specs.push(...segForestFirst10, ...extForest, ...segForest11To13, segForest14);
 
-  // 3. 岔路口 A：森林尽头转角
+  // 3. 岔路口 A（静态图保持分岔；动态每局将 A1 与 A2 随机串联成全必经单行道）
   specs.push({
     id: 'n_fork_a',
     type: 'fork',
@@ -235,54 +327,63 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 A 分支 1（外环草原大道，16 格）
-  const branchA1 = lerpPoints('branch_a1', 16, [450, 120], [1890, 120], [
-    { type: 'animal', biome: 'savanna' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '草原风向' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '草原生机抽卡' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'star', biome: 'savanna', starColor: 'green', name: '绿星·奔腾之力' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '猎豹驿站' },
-    { type: 'goto_jail', biome: 'savanna', name: '非法狩猎警戒(坐牢)' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
-    { type: 'animal', biome: 'savanna' },
-    { type: 'chance', biome: 'savanna', name: '草原幸运抽奖' },
-    { type: 'chance', biome: 'savanna', name: '草原万兽抽卡' },
-  ]);
+  // 岔路 A 分支 1（外环草原大道，19 格，+3 动物格）
+  const branchA1 = assignCoords(
+    [
+      { type: 'animal', biome: 'savanna' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'chance', biome: 'savanna', name: '草原风向' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'chance', biome: 'savanna', name: '草原生机抽卡' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'star', biome: 'savanna', starColor: 'green', name: '绿星·奔腾之力' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'chance', biome: 'savanna', name: '猎豹驿站' },
+      { type: 'goto_jail', biome: 'savanna', name: '非法狩猎警戒(坐牢)' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'chance', biome: 'savanna', name: '草原幸运抽奖' },
+      { type: 'chance', biome: 'savanna', name: '草原万兽抽卡' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'animal', biome: 'savanna' },
+      { type: 'animal', biome: 'savanna' },
+    ],
+    'branch_a1',
+    sampleCurveUniform((t) => [445 + (1895 - 445) * t, 145 - 35 * Math.sin(Math.PI * t) + 45 * Math.sin(2 * Math.PI * t)], 19)
+  );
   specs.push(...branchA1);
 
-  // 岔路 A 分支 2（内环雨林秘径，16 格：前 10 格直行，后 6 格折入雨林中庭）
-  const branchA2a = lerpPoints('branch_a2', 10, [480, 410], [1470, 410], [
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'wetland', name: '雨林神龛' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'star', biome: 'forest', starColor: 'red', name: '红星·雨林擂台' },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'slip', biome: 'wetland', name: '雨林泥沼(-2步)', stepDelta: -2 },
-    { type: 'chance', biome: 'forest', name: '秘境宝藏' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'wetland', name: '藤蔓奇遇' },
-    { type: 'animal', biome: 'forest' },
-  ]);
-  const branchA2b = lerpPoints('branch_a2_b', 3, [1550, 515], [1760, 555], [
-    { type: 'chance', biome: 'wetland', name: '雨林生肖祈愿' },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'chance', biome: 'forest', name: '古树图腾盲盒' },
-  ]);
-  const branchA2c = lerpPoints('branch_a2_c', 3, [1855, 495], [1955, 315], [
-    { type: 'chance', biome: 'forest', name: '森林斗兽演武' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'wetland', name: '雨林宝库抽卡' },
-  ]);
-  const branchA2 = [...branchA2a, ...branchA2b, ...branchA2c].map((item, idx) => ({
-    ...item,
-    id: `branch_a2_${idx + 1}`,
-  }));
+  // 岔路 A 分支 2（内环雨林秘径，19 格，+3 动物格）
+  const branchA2 = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'wetland', name: '雨林神龛' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'star', biome: 'forest', starColor: 'red', name: '红星·雨林擂台' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'slip', biome: 'wetland', name: '雨林泥沼(-2步)', stepDelta: -2 },
+      { type: 'chance', biome: 'forest', name: '秘境宝藏' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'wetland', name: '藤蔓奇遇' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'wetland', name: '雨林生肖祈愿' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'chance', biome: 'forest', name: '古树图腾盲盒' },
+      { type: 'chance', biome: 'forest', name: '森林斗兽演武' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'wetland', name: '雨林宝库抽卡' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'forest' },
+    ],
+    'branch_a2',
+    sampleCurveUniform(
+      (t) => [480 + (1925 - 480) * t, 405 + 245 * Math.sin(Math.PI * t) - 70 * t],
+      19
+    )
+  );
   specs.push(...branchA2);
 
   // 汇合点 A-B：全图核心「动物收容监狱」（路过探监安全，被抓关押在此停 3 回合）
@@ -291,40 +392,60 @@ function buildMapNodes(): MapNode[] {
     type: 'jail',
     biome: 'mountain',
     name: '动物收容监狱',
-    x: 2010,
-    y: 220,
+    x: 1985,
+    y: 225,
   });
 
-  // 4. 险峻山地与湿地走廊 (12 格，第6格为东北出发角)
-  const segMountTop = lerpPoints('seg_mount', 6, [2150, 150], [2750, 150], [
-    { type: 'tax', biome: 'mountain', name: '雪山遗落宝箱', cashDelta: 300 },
-    { type: 'chance', biome: 'mountain', name: '雪峰补给' },
-    { type: 'chance', biome: 'mountain', name: '山巅奇遇' },
-    { type: 'animal', biome: 'mountain' },
-    { type: 'star', biome: 'mountain', starColor: 'black', name: '黑星·山巅换乘' },
-    { type: 'start', biome: 'mountain', name: '东北·山海起点' },
-  ]);
-  const segWetA = lerpPoints('seg_wet', 6, [2830, 270], [2830, 770], [
-    { type: 'chance', biome: 'wetland', name: '芦苇盲盒' },
-    { type: 'chance', biome: 'wetland', name: '湿地潮汐' },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
-  ]);
-  const segWetB = lerpPoints('seg_wet_b', 2, [2715, 705], [2580, 635], [
-    { type: 'chance', biome: 'wetland', name: '海湾奇遇抽卡' },
-    { type: 'animal', biome: 'wetland' },
-  ]);
-  const segWetC = lerpPoints('seg_wet_c', 2, [2465, 735], [2565, 840], [
-    { type: 'chance', biome: 'ocean', name: '珊瑚星运占卜' },
-    { type: 'chance', biome: 'ocean', name: '潮汐宝库抽卡' },
-  ]);
-  const segWetRight = [...segWetA, ...segWetB, ...segWetC].map((item, idx) => ({
-    ...item,
-    id: `seg_wet_${idx + 1}`,
-  }));
-  specs.push(...segMountTop, ...segWetRight);
+  // 4. 险峻山地与湿地走廊 (seg_mount_1..5 + ext_mount_1..2 + 东北角 seg_mount_6 + seg_wet_1..12，+4 动物格)
+  const segMountFirst5 = assignCoords(
+    [
+      { type: 'tax', biome: 'mountain', name: '雪山遗落宝箱', cashDelta: 300 },
+      { type: 'chance', biome: 'mountain', name: '雪峰补给' },
+      { type: 'chance', biome: 'mountain', name: '山巅奇遇' },
+      { type: 'animal', biome: 'mountain' },
+      { type: 'star', biome: 'mountain', starColor: 'black', name: '黑星·山巅换乘' },
+    ],
+    'seg_mount',
+    sampleCurveUniform((t) => [2100 + (2480 - 2100) * t, 155 + 45 * Math.sin(Math.PI * t)], 5)
+  );
+  const extMount = assignCoords(
+    [
+      { type: 'animal', biome: 'mountain' },
+      { type: 'animal', biome: 'mountain' },
+    ],
+    'ext_mount',
+    sampleCurveUniform((t) => [2565 + (2665 - 2565) * t, 180 - 20 * t], 2)
+  );
+  const segMount6: SpecTile = {
+    id: 'seg_mount_6',
+    type: 'start',
+    biome: 'mountain',
+    name: '东北·山海起点',
+    x: 2765,
+    y: 155,
+  };
+  const segWetRight = assignCoords(
+    [
+      { type: 'chance', biome: 'wetland', name: '芦苇盲盒' },
+      { type: 'chance', biome: 'wetland', name: '湿地潮汐' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
+      { type: 'chance', biome: 'wetland', name: '海湾奇遇抽卡' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'chance', biome: 'ocean', name: '珊瑚星运占卜' },
+      { type: 'chance', biome: 'ocean', name: '潮汐宝库抽卡' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'ocean' },
+    ],
+    'seg_wet',
+    sampleCurveUniform(
+      (t) => [2825 - 520 * Math.sin(Math.PI * t) - 35 * t, 275 + (755 - 275) * t],
+      12
+    )
+  );
+  specs.push(...segMountFirst5, ...extMount, segMount6, ...segWetRight);
 
   // 飞跃断魂陷阱格：踩中沿大箭头横跨地图直飞至「断魂兽崖(死骑行动物)」
   specs.push({
@@ -361,21 +482,33 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 B 分支 1（深海宝库支线，9 格，内含唯一蓝星）
-  const branchB1 = lerpPoints('branch_b1', 9, [2660, 950], [2080, 1570], [
-    { type: 'animal', biome: 'ocean' },
-    { type: 'tax', biome: 'ocean', name: '深海保护税', cashDelta: -200 },
-    { type: 'chance', biome: 'ocean', name: '沉船宝藏' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'star', biome: 'ocean', starColor: 'blue', name: '蓝星·深海疾风(唯一)' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'chance', biome: 'ocean', name: '珊瑚神谕' },
-    { type: 'animal', biome: 'ocean' },
-  ]);
+  // 岔路 B 分支 1（深海宝库支线，11 格，内含唯一蓝星，+2 动物格）
+  const branchB1 = assignCoords(
+    [
+      { type: 'animal', biome: 'ocean' },
+      { type: 'tax', biome: 'ocean', name: '深海保护税', cashDelta: -200 },
+      { type: 'chance', biome: 'ocean', name: '沉船宝藏' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'star', biome: 'ocean', starColor: 'blue', name: '蓝星·深海疾风(唯一)' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'ocean', name: '珊瑚神谕' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+    ],
+    'branch_b1',
+    sampleCurveUniform(
+      (t) => [
+        2665 + (2075 - 2665) * t - 210 * Math.sin(Math.PI * t),
+        960 + (1575 - 960) * t - 210 * Math.sin(Math.PI * t),
+      ],
+      11
+    )
+  );
   specs.push(...branchB1);
 
-  // 岔路 B 分支 2（黄金海岸外环，14 格：第7格为东南出发角）
+  // 岔路 B 分支 2（黄金海岸外环，16 格：第7格为东南出发角，+2 动物格）
   const branchB2a = lerpPoints('branch_b2', 7, [2830, 1065], [2830, 1710], [
     { type: 'animal', biome: 'ocean' },
     { type: 'animal', biome: 'ocean' },
@@ -385,15 +518,24 @@ function buildMapNodes(): MapNode[] {
     { type: 'boost', biome: 'ocean', name: '洋流推进(+3步)', stepDelta: 3 },
     { type: 'start', biome: 'ocean', name: '东南·海岸起点' },
   ]);
-  const branchB2b = lerpPoints('branch_b2_b', 7, [2700, 1730], [2070, 1730], [
-    { type: 'animal', biome: 'wetland' },
-    { type: 'chance', biome: 'wetland', name: '潮间带盲盒' },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'chance', biome: 'ocean', name: '贝壳占卜' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'chance', biome: 'wetland', name: '灯塔馈赠' },
-    { type: 'animal', biome: 'ocean' },
-  ]);
+  const branchB2b = assignCoords(
+    [
+      { type: 'animal', biome: 'wetland' },
+      { type: 'chance', biome: 'wetland', name: '潮间带盲盒' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'chance', biome: 'ocean', name: '贝壳占卜' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'wetland', name: '灯塔馈赠' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'ocean' },
+    ],
+    'branch_b2_b',
+    sampleCurveUniform(
+      (t) => [2735 + (2065 - 2735) * t, 1735 + 115 * Math.sin(Math.PI * t)],
+      9
+    )
+  );
   const branchB2 = [...branchB2a, ...branchB2b].map((item, idx) => ({
     ...item,
     id: `branch_b2_${idx + 1}`,
@@ -410,7 +552,7 @@ function buildMapNodes(): MapNode[] {
     y: 1680,
   });
 
-  // 6. 岔路口 C：极地冰原或南境大峡谷
+  // 6. 岔路口 C：极地冰原或南境大峡谷（全图永久保留的核心命运分岔）
   specs.push({
     id: 'n_fork_c',
     type: 'fork',
@@ -434,33 +576,37 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 C 分支 1（极地冰原内环，16 格，含唯一黄星 + 黑星 + 冰川奇遇回廊）
-  const branchC1a = lerpPoints('branch_c1', 11, [1690, 1410], [590, 1410], [
-    { type: 'animal', biome: 'polar' },
-    { type: 'animal', biome: 'polar' },
-    { type: 'chance', biome: 'polar', name: '极光许愿' },
-    { type: 'animal', biome: 'polar' },
-    { type: 'star', biome: 'polar', starColor: 'yellow', name: '黄星·冰原契约(唯一)' },
-    { type: 'chance', biome: 'polar', name: '冰晶百宝箱' },
-    { type: 'boost', biome: 'polar', name: '极地雪橇(+2步)', stepDelta: 2 },
-    { type: 'star', biome: 'polar', starColor: 'black', name: '黑星·雪原换乘' },
-    { type: 'animal', biome: 'polar' },
-    { type: 'chance', biome: 'polar', name: '冰川补给站' },
-    { type: 'animal', biome: 'polar' },
-  ]);
-  const branchC1b = lerpPoints('branch_c1_b', 2, [465, 1410], [390, 1510], [
-    { type: 'chance', biome: 'polar', name: '极地生肖抽卡' },
-    { type: 'animal', biome: 'polar' },
-  ]);
-  const branchC1c = lerpPoints('branch_c1_c', 3, [485, 1585], [705, 1555], [
-    { type: 'chance', biome: 'polar', name: '冰川斗兽祝福' },
-    { type: 'chance', biome: 'polar', name: '极夜寻宝抽卡' },
-    { type: 'chance', biome: 'polar', name: '极光祈福抽卡' },
-  ]);
-  const branchC1 = [...branchC1a, ...branchC1b, ...branchC1c].map((item, idx) => ({
-    ...item,
-    id: `branch_c1_${idx + 1}`,
-  }));
+  // 岔路 C 分支 1（极地冰原内环，18 格，含唯一黄星 + 黑星 + 冰川奇遇回廊，+2 动物格）
+  const branchC1 = assignCoords(
+    [
+      { type: 'animal', biome: 'polar' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'chance', biome: 'polar', name: '极光许愿' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'star', biome: 'polar', starColor: 'yellow', name: '黄星·冰原契约(唯一)' },
+      { type: 'chance', biome: 'polar', name: '冰晶百宝箱' },
+      { type: 'boost', biome: 'polar', name: '极地雪橇(+2步)', stepDelta: 2 },
+      { type: 'star', biome: 'polar', starColor: 'black', name: '黑星·雪原换乘' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'chance', biome: 'polar', name: '冰川补给站' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'chance', biome: 'polar', name: '极地生肖抽卡' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'chance', biome: 'polar', name: '冰川斗兽祝福' },
+      { type: 'chance', biome: 'polar', name: '极夜寻宝抽卡' },
+      { type: 'chance', biome: 'polar', name: '极光祈福抽卡' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'animal', biome: 'polar' },
+    ],
+    'branch_c1',
+    sampleCurveUniform(
+      (t) => [
+        1695 + (705 - 1695) * t - 340 * Math.sin(Math.PI * t),
+        1485 - 415 * Math.sin(Math.PI * t) + 75 * t,
+      ],
+      18
+    )
+  );
   specs.push(...branchC1);
 
   // 死骑行动物格（断魂兽崖）：刚好踩中或被东侧陷阱箭头飞来此处时，当前骑行动物阵亡
@@ -516,12 +662,19 @@ function buildMapNodes(): MapNode[] {
     }
   };
 
-  chain(['n_start', ...segForest.map((n) => n.id), 'n_fork_a']);
+  chain([
+    'n_start',
+    ...segForestFirst10.map((n) => n.id),
+    ...extForest.map((n) => n.id),
+    ...segForest11To13.map((n) => n.id),
+    segForest14.id,
+    'n_fork_a',
+  ]);
   edges.push(['n_fork_a', 'branch_a1_1']);
   edges.push(['n_fork_a', 'branch_a2_1']);
   chain([...branchA1.map((n) => n.id), 'n_hub_ab']);
   chain([...branchA2.map((n) => n.id), 'n_hub_ab']);
-  chain(['n_hub_ab', ...segMountTop.map((n) => n.id), ...segWetRight.map((n) => n.id), 'n_trap_arrow', 'n_fork_b']);
+  chain(['n_hub_ab', ...segMountFirst5.map((n) => n.id), ...extMount.map((n) => n.id), segMount6.id, ...segWetRight.map((n) => n.id), 'n_trap_arrow', 'n_fork_b']);
   edges.push(['n_fork_b', 'branch_b1_1']);
   edges.push(['n_fork_b', 'branch_b2_1']);
   chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
@@ -594,57 +747,111 @@ const CHANCE_NAMES_BY_BIOME: Record<BiomeType, string[]> = {
 };
 
 function getZoneIndex(nodeId: string): number {
-  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_')) return 0;
+  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_') || nodeId.startsWith('ext_forest_')) return 0;
   if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
   if (nodeId.startsWith('branch_a2_')) return 2;
-  if (nodeId === JAIL_NODE_ID || nodeId.startsWith('seg_mount_') || nodeId.startsWith('seg_wet_') || nodeId === 'n_trap_arrow') return 3;
+  if (
+    nodeId === JAIL_NODE_ID ||
+    nodeId.startsWith('seg_mount_') ||
+    nodeId.startsWith('ext_mount_') ||
+    nodeId.startsWith('seg_wet_') ||
+    nodeId === 'n_trap_arrow'
+  ) {
+    return 3;
+  }
   if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_')) return 4;
   return 5; // n_hub_bc, n_fork_c, branch_c1_*, n_kill_mount, seg_return_*
 }
 
-const WHEEL_CENTER_X = 1220;
-const WHEEL_CENTER_Y = 2120;
-const WHEEL_SAFE_RADIUS = 535;
-const MIN_NODE_SPACING = 90;
+/**
+ * 在分段控制点折线上按位置均匀插值（带平滑圆角转弯）采样
+ */
+function samplePolylineWithTurns(waypoints: Array<[number, number]>, count: number): Array<[number, number]> {
+  return sampleCurveUniform((t) => {
+    const segCount = waypoints.length - 1;
+    const raw = t * segCount;
+    const idx = Math.min(segCount - 1, Math.floor(raw));
+    const localT = raw - idx;
+    const [x0, y0] = waypoints[idx];
+    const [x1, y1] = waypoints[idx + 1];
+    return [x0 + (x1 - x0) * localT, y0 + (y1 - y0) * localT];
+  }, count, 240);
+}
 
 /**
- * 沿参数曲线按弧长均匀重采样 count 个点，保证相邻格子在任意曲线弯度下都分布匀称。
+ * 重新串接 A、B 两条合并单行链并精确重建相关节点的 next / prev 指针
  */
-function sampleCurveUniform(
-  evalFn: (t: number) => [number, number],
-  count: number,
-  fineSteps = 140
-): Array<[number, number]> {
-  if (count <= 0) return [];
-  if (count === 1) {
-    const [x, y] = evalFn(0.5);
-    return [[Math.round(x), Math.round(y)]];
-  }
-  const samples: Array<[number, number]> = [];
-  const cumLen: number[] = [0];
-  let prev = evalFn(0);
-  samples.push(prev);
-  for (let i = 1; i <= fineSteps; i++) {
-    const cur = evalFn(i / fineSteps);
-    samples.push(cur);
-    cumLen.push(cumLen[i - 1] + Math.hypot(cur[0] - prev[0], cur[1] - prev[1]));
-    prev = cur;
-  }
-  const totalLen = cumLen[cumLen.length - 1] || 1;
-  const result: Array<[number, number]> = [];
-  for (let k = 0; k < count; k++) {
-    const target = (k / (count - 1)) * totalLen;
-    let idx = 0;
-    while (idx < cumLen.length - 2 && cumLen[idx + 1] < target) {
-      idx++;
+function relinkChainSegment(nodes: MapNode[], orderedIds: string[]): void {
+  const byId: Record<string, MapNode> = Object.fromEntries(nodes.map((n) => [n.id, n]));
+  const inSet = new Set(orderedIds);
+
+  // 清除中间段节点（不含两端锚点自身的外部出/入边）的串联关系后重建
+  for (let i = 1; i < orderedIds.length - 1; i++) {
+    const n = byId[orderedIds[i]];
+    if (n) {
+      n.next = [];
+      n.prev = [];
     }
-    const segLen = cumLen[idx + 1] - cumLen[idx] || 1;
-    const ratio = Math.max(0, Math.min(1, (target - cumLen[idx]) / segLen));
-    const x = samples[idx][0] + (samples[idx + 1][0] - samples[idx][0]) * ratio;
-    const y = samples[idx][1] + (samples[idx + 1][1] - samples[idx][1]) * ratio;
-    result.push([Math.round(x), Math.round(y)]);
   }
-  return result;
+  const head = byId[orderedIds[0]];
+  const tail = byId[orderedIds[orderedIds.length - 1]];
+  if (head) {
+    head.next = [orderedIds[1]];
+  }
+  if (tail) {
+    tail.prev = tail.prev.filter((id) => !inSet.has(id));
+    tail.prev.unshift(orderedIds[orderedIds.length - 2]);
+  }
+  for (let i = 0; i < orderedIds.length - 1; i++) {
+    const u = byId[orderedIds[i]];
+    const v = byId[orderedIds[i + 1]];
+    if (!u || !v) continue;
+    if (!u.next.includes(v.id)) u.next.push(v.id);
+    if (!v.prev.includes(u.id)) v.prev.push(u.id);
+  }
+}
+
+/**
+ * 将前两处分岔路（A、B）随机串联改为唯一必经单行道，只保留第 3 处分岔（极地 vs 魔鬼转盘），
+ * 让所有玩家必须走满前面两条区域的所有格子。
+ */
+function mergeFrontTwoForksToSinglePaths(
+  nodes: MapNode[],
+  rng: () => number
+): { singleAIds: string[]; bMode: 0 | 1 } {
+  const byId: Record<string, MapNode> = Object.fromEntries(nodes.map((n) => [n.id, n]));
+
+  const a1Ids = Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`);
+  const a2Ids = Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`);
+  const aOrderPick = Math.floor(rng() * 4);
+  let singleAIds: string[];
+  if (aOrderPick === 0) singleAIds = [...a1Ids, ...a2Ids];
+  else if (aOrderPick === 1) singleAIds = [...a2Ids, ...a1Ids];
+  else if (aOrderPick === 2) singleAIds = [...[...a2Ids].reverse(), ...a1Ids];
+  else singleAIds = [...a1Ids, ...[...a2Ids].reverse()];
+
+  const forkA = byId['n_fork_a'];
+  if (forkA) {
+    forkA.type = 'chance';
+    forkA.name = '北境全览总入口';
+    forkA.forkBranches = undefined;
+  }
+  relinkChainSegment(nodes, ['n_fork_a', ...singleAIds, JAIL_NODE_ID]);
+
+  const b1Ids = Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`);
+  const b2Ids = Array.from({ length: 16 }, (_, i) => `branch_b2_${i + 1}`);
+  const bMode: 0 | 1 = rng() < 0.5 ? 0 : 1;
+  const singleBIds = bMode === 0 ? [...b1Ids, ...b2Ids] : [...b2Ids, ...b1Ids];
+
+  const forkB = byId['n_fork_b'];
+  if (forkB) {
+    forkB.type = 'chance';
+    forkB.name = '东海盘龙汇流口';
+    forkB.forkBranches = undefined;
+  }
+  relinkChainSegment(nodes, ['n_fork_b', ...singleBIds, 'n_hub_bc']);
+
+  return { singleAIds, bMode };
 }
 
 function clampAndProtectWheel(node: MapNode): void {
@@ -667,9 +874,14 @@ function clampAndProtectWheel(node: MapNode): void {
 
 /**
  * 为除【南境魔鬼转盘 (branch_c2_*)】外的其余赛道生成每局随机变化的几何路线，
- * 利用中庭大片空地形成每局差异鲜明的蛇形、深谷、拱门、阶梯等路线形态，并通过松弛确保任意两格不重叠。
+ * 并结合 A/B 区单路串联走向渲染清晰不交叉的大 S 型蛇形、深谷、拱门等轮廓。
  */
-function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
+function deformNonWheelGeometry(
+  nodes: MapNode[],
+  singleAIds: string[],
+  bMode: 0 | 1,
+  rng: () => number
+): void {
   const nodeById: Record<string, MapNode> = {};
   for (const n of nodes) nodeById[n.id] = n;
 
@@ -683,207 +895,193 @@ function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
     }
   };
 
-  // 1. 左侧纵道 seg_forest_1..13 (seg_forest_14 保持西北出发角位置)
+  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (x 控制在 <= 355，与北境大 S 道留足清晰河谷间距)
   const forestStyle = Math.floor(rng() * 5);
-  const forestAmp = 180 + rng() * 155;
+  const forestAmp = 95 + rng() * 95;
   const forestPts = sampleCurveUniform((t) => {
-    const y = 1560 + (295 - 1560) * t;
+    const y = 1575 + (270 - 1575) * t;
     const bell = Math.sin(Math.PI * t);
     let dx = 0;
     if (forestStyle === 0) dx = forestAmp * Math.pow(bell, 0.85);
-    else if (forestStyle === 1) dx = 135 * bell + 125 * Math.sin(2 * Math.PI * t) * bell;
+    else if (forestStyle === 1) dx = 85 * bell + 75 * Math.sin(2 * Math.PI * t) * bell;
     else if (forestStyle === 2) dx = forestAmp * (0.45 + 0.55 * Math.sin(3 * Math.PI * t)) * bell;
-    else if (forestStyle === 3) dx = forestAmp * Math.min(1, Math.sin(Math.PI * t) * 1.45);
-    else dx = 90 + forestAmp * 0.7 * Math.sin(Math.PI * t * 1.5) * bell;
-    return [150 + Math.max(-25, dx), y];
-  }, 13);
+    else if (forestStyle === 3) dx = forestAmp * Math.min(1, Math.sin(Math.PI * t) * 1.35);
+    else dx = 55 + forestAmp * 0.7 * Math.sin(Math.PI * t * 1.5) * bell;
+    return [Math.min(350, 145 + Math.max(-18, dx)), y];
+  }, 17);
   setPath(
-    Array.from({ length: 13 }, (_, i) => `seg_forest_${i + 1}`),
+    [
+      ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
+      ...Array.from({ length: 4 }, (_, i) => `ext_forest_${i + 1}`),
+      'seg_forest_11',
+      'seg_forest_12',
+      'seg_forest_13',
+    ],
     forestPts
   );
 
-  // 2. 北侧外环 branch_a1_1..16 (y 在 [98, 255] 安全走廊内起伏)
-  const a1Style = Math.floor(rng() * 5);
-  const a1Amp = 48 + rng() * 34;
-  const a1Phase = rng() * Math.PI * 2;
-  const a1Pts = sampleCurveUniform((t) => {
-    const x = 445 + (1895 - 445) * t;
-    const env = Math.sin(Math.PI * t);
-    let y = 152;
-    if (a1Style === 0) y = 115 + 118 * Math.sin(Math.PI * t);
-    else if (a1Style === 1) y = 165 - 66 * Math.sin(Math.PI * t) + 40 * Math.sin(3 * Math.PI * t) * env;
-    else if (a1Style === 2) y = 158 + a1Amp * Math.sin(2 * Math.PI * t + a1Phase * 0.3) * (0.35 + 0.65 * env);
-    else if (a1Style === 3) y = 118 + 110 * Math.abs(Math.sin(2 * Math.PI * t)) * env;
-    else y = 175 + a1Amp * Math.cos(3 * Math.PI * t) * env;
-    return [x, Math.max(98, Math.min(252, y))];
-  }, 16);
-  setPath(
-    Array.from({ length: 16 }, (_, i) => `branch_a1_${i + 1}`),
-    a1Pts
-  );
+  // 2. 北境与中庭上半区 38 格全必经单行道（x >= 475，不与左侧森林纵道交叉）
+  const mirrorA = rng() < 0.5;
+  const yMidOffset = (rng() - 0.5) * 45;
+  const yDeepOffset = (rng() - 0.5) * 55;
+  const xTurnRight = 1790 + Math.round((rng() - 0.5) * 90);
+  const xTurnLeft = 560 + Math.round((rng() - 0.5) * 55);
+  const waypointsA: Array<[number, number]> = mirrorA
+    ? [
+        [435, 210],
+        [495, 735 + yDeepOffset],
+        [1080, 775 + yDeepOffset],
+        [xTurnRight, 735 + yDeepOffset],
+        [xTurnRight + 75, 585 + yMidOffset],
+        [xTurnRight - 10, 445 + yMidOffset],
+        [1140, 465 + yMidOffset],
+        [xTurnLeft + 40, 445 + yMidOffset],
+        [xTurnLeft - 60, 290],
+        [xTurnLeft + 30, 125],
+        [1240, 115 + Math.round(yMidOffset * 0.4)],
+        [1880, 155],
+      ]
+    : [
+        [435, 130],
+        [1140, 115 + Math.round(yMidOffset * 0.4)],
+        [xTurnRight, 135],
+        [xTurnRight + 75, 290],
+        [xTurnRight - 20, 445 + yMidOffset],
+        [1120, 465 + yMidOffset],
+        [xTurnLeft, 455 + yMidOffset],
+        [xTurnLeft - 60, 615 + yDeepOffset * 0.5],
+        [xTurnLeft + 45, 765 + yDeepOffset],
+        [1210, 790 + yDeepOffset],
+        [1845, 735 + yDeepOffset],
+        [1940, 345],
+      ];
+  const singleAPts = samplePolylineWithTurns(waypointsA, singleAIds.length);
+  setPath(singleAIds, singleAPts);
 
-  // 3. 北侧内环 branch_a2_1..16 —— 深入中庭上半片空地 ([470..1950, 335..835])
-  const a2Style = Math.floor(rng() * 5);
-  const a2Depth = 295 + rng() * 140; // 最深下探到 ~820
-  const a2Shift = (rng() - 0.5) * 160;
-  const a2Pts = sampleCurveUniform((t) => {
-    const xBase = 475 + (1955 - 475) * t;
-    const x = xBase + a2Shift * Math.sin(Math.PI * t) * Math.sin(2 * Math.PI * t);
-    const bell = Math.sin(Math.PI * t);
-    let y = 395;
-    if (a2Style === 0) {
-      // 深U峡谷深入中庭
-      y = 385 - 40 * t + a2Depth * Math.pow(bell, 0.85);
-    } else if (a2Style === 1) {
-      // 巨龙双峰大波浪
-      y = 420 + (a2Depth * 0.68) * bell + 145 * Math.sin(3 * Math.PI * t) * bell;
-    } else if (a2Style === 2) {
-      // 梯田深谷：快降后中庭平走再陡升
-      y = 385 + a2Depth * Math.min(1, Math.sin(Math.PI * t) * 1.45) - 35 * Math.sin(2 * Math.PI * t) * bell;
-    } else if (a2Style === 3) {
-      // 驼峰 S 型曲线
-      y = 530 + 245 * Math.sin(2 * Math.PI * t) * (0.3 + 0.7 * bell) - 110 * (1 - bell);
-    } else {
-      // 非对称深湾斜谷
-      y = 390 + (a2Depth * 0.92) * Math.sin(Math.PI * Math.pow(t, 0.72));
-    }
-    return [x, Math.max(330, Math.min(835, y))];
-  }, 16);
-  setPath(
-    Array.from({ length: 16 }, (_, i) => `branch_a2_${i + 1}`),
-    a2Pts
-  );
-
-  // 4. 东北山地横向走廊 seg_mount_1..5 (seg_mount_6 保持东北起点)
-  const mountStyle = Math.floor(rng() * 4);
-  const mountAmp = 45 + rng() * 42;
+  // 3. 东北山地横向走廊 seg_mount_1..5 + ext_mount_1..2 (7 格，seg_mount_6 保持东北起点)
+  const mountStyle = Math.floor(rng() * 3);
+  const mountAmp = 52 + rng() * 40;
   const mountPts = sampleCurveUniform((t) => {
-    const x = 2145 + (2645 - 2145) * t;
+    const x = 2095 + (2665 - 2095) * t;
     const env = Math.sin(Math.PI * t);
-    let y = 155;
-    if (mountStyle === 0) y = 145 + mountAmp * Math.sin(Math.PI * t);
-    else if (mountStyle === 1) y = 175 - mountAmp * Math.sin(Math.PI * t);
-    else if (mountStyle === 2) y = 165 + mountAmp * Math.sin(2 * Math.PI * t) * (0.4 + 0.6 * env);
-    else y = 155 + mountAmp * Math.cos(2.5 * Math.PI * t) * env;
+    let y = 160;
+    if (mountStyle === 0) y = 140 + mountAmp * env;
+    else if (mountStyle === 1) y = 195 - mountAmp * env;
+    else y = 165 + mountAmp * Math.sin(2 * Math.PI * t) * (0.4 + 0.6 * env);
     return [x, Math.max(100, Math.min(265, y))];
-  }, 5);
+  }, 7);
   setPath(
-    Array.from({ length: 5 }, (_, i) => `seg_mount_${i + 1}`),
+    [
+      ...Array.from({ length: 5 }, (_, i) => `seg_mount_${i + 1}`),
+      'ext_mount_1',
+      'ext_mount_2',
+    ],
     mountPts
   );
 
-  // 5. 东侧湿地/海湾走廊 seg_wet_1..10 + n_trap_arrow (11 格，在中庭东腹地 [2150..2855, 275..890] 变换)
-  const wetStyle = Math.floor(rng() * 5);
-  const wetSwing = 330 + rng() * 260;
+  // 4. 东侧湿地/海湾走廊 seg_wet_1..12 + n_trap_arrow (13 格，大幅盘旋至中庭东腹地)
+  const wetStyle = Math.floor(rng() * 4);
+  const wetSwing = 360 + rng() * 240;
   const wetPts = sampleCurveUniform((t) => {
-    const y = 275 + (855 - 275) * t;
+    const y = 265 + (860 - 265) * t;
     const bell = Math.sin(Math.PI * t);
     let x = 2820;
-    if (wetStyle === 0) {
-      // 向中庭大腹地大幅左凸弯弧
-      x = 2825 - wetSwing * Math.pow(bell, 0.85);
-    } else if (wetStyle === 1) {
-      // 大 S 形海岸河曲
-      x = 2560 + 275 * Math.cos(1.85 * Math.PI * t);
-    } else if (wetStyle === 2) {
-      // 双海湾凹谷
-      x = 2820 - wetSwing * (0.5 + 0.5 * Math.sin(3 * Math.PI * t)) * bell;
-    } else if (wetStyle === 3) {
-      // 斜切中庭内角折弯
-      x = 2825 - wetSwing * Math.sin(Math.PI * Math.pow(t, 1.35));
-    } else {
-      // 梯田曲流
-      x = 2720 - (wetSwing * 0.65) * Math.sin(Math.PI * t) + 125 * Math.sin(3 * Math.PI * t) * bell;
-    }
-    return [Math.max(2135, Math.min(2860, x)), y];
-  }, 11);
+    if (wetStyle === 0) x = 2825 - wetSwing * Math.pow(bell, 0.85);
+    else if (wetStyle === 1) x = 2540 + 285 * Math.cos(1.9 * Math.PI * t);
+    else if (wetStyle === 2) x = 2820 - wetSwing * (0.5 + 0.5 * Math.sin(3 * Math.PI * t)) * bell;
+    else x = 2710 - wetSwing * 0.65 * bell + 145 * Math.sin(3 * Math.PI * t) * bell;
+    return [Math.max(2125, Math.min(2860, x)), y];
+  }, 13);
   setPath(
-    [...Array.from({ length: 10 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
+    [...Array.from({ length: 12 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
     wetPts
   );
 
-  // 6. 东南深海宝库支线 branch_b1_1..9 ([2660, 955] -> [2075, 1565])
-  const b1Style = Math.floor(rng() * 4);
-  const b1Offset = (b1Style % 2 === 0 ? -1 : 1) * (150 + rng() * 115);
-  const b1Pts = sampleCurveUniform((t) => {
-    const xBase = 2660 + (2075 - 2660) * t;
-    const yBase = 955 + (1565 - 955) * t;
-    const bell = Math.sin(Math.PI * t);
-    // 法向向量约为 (-0.71, -0.71)
-    let normalShift = 0;
-    if (b1Style < 2) {
-      normalShift = b1Offset * bell;
-    } else if (b1Style === 2) {
-      normalShift = 185 * Math.sin(2 * Math.PI * t) * (0.35 + 0.65 * bell);
-    } else {
-      normalShift = -220 * Math.pow(bell, 0.75);
-    }
-    const nx = xBase + normalShift * 0.7;
-    const ny = yBase + normalShift * 0.7;
-    return [Math.max(1980, Math.min(2690, nx)), Math.max(915, Math.min(1620, ny))];
-  }, 9);
-  setPath(
-    Array.from({ length: 9 }, (_, i) => `branch_b1_${i + 1}`),
-    b1Pts
-  );
+  // 5. 东南单行合并大环道 B 区（11 格深海 B1 + 16 格海岸 B2，branch_b2_7 始终保持东南角）
+  const bWave = (rng() - 0.5) * 90;
+  if (bMode === 0) {
+    // 方式 0：先深入海湾 B1 (11格) -> 再沿东岸下东南角 B2_1..6 -> 南岸抵极光港 B2_8..16
+    const b1Pts = samplePolylineWithTurns(
+      [
+        [2720, 985],
+        [2315, 995 + bWave * 0.4],
+        [2035, 1175],
+        [2165, 1395],
+        [2745, 1175],
+      ],
+      11
+    );
+    setPath(Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`), b1Pts);
 
-  // 7. 东南海岸大道 branch_b2_1..6 & 8..14 (branch_b2_7 保持东南角起点)
-  const b2Amp1 = (rng() > 0.5 ? -1 : 1) * (40 + rng() * 65);
-  const b2PtsA = sampleCurveUniform((t) => {
-    const y = 1060 + (1600 - 1060) * t;
-    const x = 2825 + b2Amp1 * Math.sin(Math.PI * t) - 55 * Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t);
-    return [Math.max(2640, Math.min(2865, x)), y];
-  }, 6);
-  setPath(
-    Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
-    b2PtsA
-  );
+    const b2PtsA = sampleCurveUniform((t) => {
+      const y = 1255 + (1605 - 1255) * t;
+      const x = 2825 - (55 + Math.abs(bWave * 0.5)) * Math.sin(Math.PI * t);
+      return [x, y];
+    }, 6);
+    setPath(Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`), b2PtsA);
 
-  const b2Amp2 = 45 + rng() * 55;
-  const b2Dir2 = rng() > 0.45 ? 1 : -1;
-  const b2PtsB = sampleCurveUniform((t) => {
-    const x = 2705 + (2070 - 2705) * t;
-    const y = 1735 + b2Dir2 * b2Amp2 * Math.sin(Math.PI * t) + 35 * Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t);
-    return [x, Math.max(1635, Math.min(1830, y))];
-  }, 7);
-  setPath(
-    Array.from({ length: 7 }, (_, i) => `branch_b2_${i + 8}`),
-    b2PtsB
-  );
+    const b2PtsB = sampleCurveUniform((t) => {
+      const x = 2725 + (2055 - 2725) * t;
+      const y = 1740 + 75 * Math.sin(Math.PI * t) + 35 * Math.sin(2 * Math.PI * t);
+      return [x, Math.max(1640, Math.min(1830, y))];
+    }, 9);
+    setPath(Array.from({ length: 9 }, (_, i) => `branch_b2_${i + 8}`), b2PtsB);
+  } else {
+    // 方式 1：先东岸下东南角 B2_1..6 -> 南岸进内湾 B2_8..16 -> 大拱弧深海 B1 (11格) -> 极光港
+    const b2PtsA = sampleCurveUniform((t) => {
+      const y = 1045 + (1605 - 1045) * t;
+      const x = 2825 + bWave * 0.65 * Math.sin(Math.PI * t);
+      return [Math.max(2660, Math.min(2865, x)), y];
+    }, 6);
+    setPath(Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`), b2PtsA);
 
-  // 8. 中下极地/山谷通道 branch_c1_1..16 + n_kill_mount (17 格) —— 利用中庭中下半区 ([430..1720, 955..1560])
+    const b2PtsB = samplePolylineWithTurns(
+      [
+        [2725, 1745],
+        [2435, 1810],
+        [2180, 1735],
+        [2425, 1510],
+      ],
+      9
+    );
+    setPath(Array.from({ length: 9 }, (_, i) => `branch_b2_${i + 8}`), b2PtsB);
+
+    const b1Pts = samplePolylineWithTurns(
+      [
+        [2485, 1410],
+        [2620, 1145 + bWave * 0.3],
+        [2260, 975],
+        [1995, 1275],
+        [1955, 1575],
+      ],
+      11
+    );
+    setPath(Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`), b1Pts);
+  }
+
+  // 6. 中下极地/山谷通道 branch_c1_1..18 + n_kill_mount (19 格) —— 利用中庭下半区 ([415..1735, 955..1560])
   const c1Style = Math.floor(rng() * 5);
-  const c1Peak = 370 + rng() * 145; // 向上冲起高度，最高 y ≈ 960（与 branch_a2 的 <=835 留足 >125px 空隙）
+  const c1Peak = 375 + rng() * 145;
   const c1Pts = sampleCurveUniform((t) => {
-    const x = 1695 + (785 - 1695) * t - 260 * Math.sin(Math.PI * t) * Math.sin(Math.PI * t * 0.7);
+    const x = 1695 + (785 - 1695) * t - 265 * Math.sin(Math.PI * t) * Math.sin(Math.PI * t * 0.7);
     const bell = Math.sin(Math.PI * t);
     let y = 1480;
-    if (c1Style === 0) {
-      // 高耸雪山大拱门：一路高冲入中庭中心再滑向西侧
-      y = 1495 + 65 * t - c1Peak * Math.pow(bell, 0.8);
-    } else if (c1Style === 1) {
-      // 双峰大河曲 S 弯
-      y = 1320 - 280 * bell + 210 * Math.sin(2.5 * Math.PI * t) * (0.35 + 0.65 * bell);
-    } else if (c1Style === 2) {
-      // 深盆地平走走廊
-      y = 1505 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
-    } else if (c1Style === 3) {
-      // 左高右低大瀑布斜折线
-      y = 1525 - (c1Peak * 0.95) * Math.sin(Math.PI * Math.pow(t, 1.45));
-    } else {
-      // 极地冰峰三折线
-      y = 1445 - c1Peak * 0.68 * bell - 155 * Math.cos(3 * Math.PI * t) * bell;
-    }
+    if (c1Style === 0) y = 1495 + 65 * t - c1Peak * Math.pow(bell, 0.8);
+    else if (c1Style === 1) y = 1320 - 275 * bell + 210 * Math.sin(2.5 * Math.PI * t) * (0.35 + 0.65 * bell);
+    else if (c1Style === 2) y = 1505 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
+    else if (c1Style === 3) y = 1525 - c1Peak * 0.95 * Math.sin(Math.PI * Math.pow(t, 1.45));
+    else y = 1445 - c1Peak * 0.68 * bell - 155 * Math.cos(3 * Math.PI * t) * bell;
     return [Math.max(415, Math.min(1735, x)), Math.max(955, Math.min(1560, y))];
-  }, 17);
+  }, 19);
   setPath(
-    [...Array.from({ length: 16 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
+    [...Array.from({ length: 18 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
     c1Pts
   );
 
-  // 9. 归途大道 seg_return_1..6 ([700..255], 远离转盘保持安全曲线)
+  // 7. 归途大道 seg_return_1..6
   const retStyle = Math.floor(rng() * 3);
   const retAmp = 45 + rng() * 45;
+  const retSign = rng() > 0.5 ? 1 : -1;
   const retPts = sampleCurveUniform((t) => {
     const x = 695 + (255 - 695) * t;
     const bell = Math.sin(Math.PI * t);
@@ -891,7 +1089,7 @@ function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
       retStyle === 0
         ? 1665 - retAmp * bell
         : retStyle === 1
-          ? 1660 + (rng() > 0.5 ? 1 : -1) * 40 * Math.sin(2 * Math.PI * t) * bell
+          ? 1660 + retSign * 40 * Math.sin(2 * Math.PI * t) * bell
           : 1645 - retAmp * 0.7 * Math.pow(bell, 0.7);
     return [x, Math.max(1585, Math.min(1705, y))];
   }, 6);
@@ -900,7 +1098,7 @@ function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
     retPts
   );
 
-  // 10. 防重叠松弛与边界/转盘保护（确保任意节点两两距离 >= MIN_NODE_SPACING）
+  // 8. 防重叠松弛与边界/转盘保护（确保任意节点两两距离 >= MIN_NODE_SPACING）
   const fixedIds = new Set<string>([
     'n_start',
     'seg_forest_14',
@@ -920,7 +1118,7 @@ function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
     }
   }
 
-  for (let iter = 0; iter < 18; iter++) {
+  for (let iter = 0; iter < 24; iter++) {
     let moved = false;
     for (let i = 0; i < nodes.length; i++) {
       const a = nodes[i];
@@ -966,10 +1164,10 @@ function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
 
 /**
  * 为新开的一局生成动态地形：
- * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】、4个出发角坐标不变；
- * - 对除转盘外的 7 条主要道路应用程序化几何曲线变形，使每局地图走廊轮廓、弯道形状截然不同；
- * - 对其余 6 大生态分区的地形主题(biome)进行每局随机轮转；
- * - 将非锚点格子（动物格/抽奖格/加减速/宝箱/入狱）及「飞跃陷阱 -> 死骑行动物」随机打乱重排与连线飞跃方向。
+ * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】与 4 个出发角坐标不变；
+ * - 每次随机将前两处分岔路（A/B）串联改为必经单行道，只保留第 3 处（极地 vs 魔鬼转盘）分岔；
+ * - 对除转盘外的全部走廊应用每局随机变化的蛇形/S弯/拱弧轮廓；
+ * - 随机轮转 6 大生态主题，打乱非锚点格并重置「飞跃陷阱 -> 死骑行动物」连线。
  */
 export function generateDynamicMapNodes(rng: () => number = Math.random): MapNode[] {
   const nodes: MapNode[] = MAP_NODES.map((n) => ({
@@ -979,8 +1177,9 @@ export function generateDynamicMapNodes(rng: () => number = Math.random): MapNod
     forkBranches: n.forkBranches ? n.forkBranches.map((b) => ({ ...b, diceValues: [...b.diceValues] })) : undefined,
   }));
 
-  // 0. 每局随机变换非转盘赛道的几何走势，打破直板方框重复感
-  deformNonWheelGeometry(nodes, rng);
+  // 0. 将前 2 处分岔路随机串联成唯一必经单行道，并据此生成非转盘几何走势
+  const { singleAIds, bMode } = mergeFrontTwoForksToSinglePaths(nodes, rng);
+  deformNonWheelGeometry(nodes, singleAIds, bMode, rng);
 
   // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
   const allBiomes: BiomeType[] = shuffleWithRng(

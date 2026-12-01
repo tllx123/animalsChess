@@ -583,6 +583,9 @@ export function BoardCanvas({
           const forkC = activeNodeMap['n_fork_c'];
           const c1 = activeNodeMap['branch_c1_4'];
 
+          const isForkA = Boolean(forkA?.forkBranches && forkA.forkBranches.length > 1);
+          const isForkB = Boolean(forkB?.forkBranches && forkB.forkBranches.length > 1);
+
           const forkAX = forkA ? Math.min(1200, forkA.x + 280) : 880;
           const forkAY = forkA ? Math.max(210, forkA.y + 115) : 248;
           const forkBX = forkB ? Math.max(1680, forkB.x - 740) : 1920;
@@ -602,13 +605,19 @@ export function BoardCanvas({
                 className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-emerald-300/70 bg-emerald-50/92 px-5 py-1.5 text-sm font-extrabold text-emerald-800 shadow-xs"
                 style={{ left: forkAX, top: forkAY }}
               >
-                🧭 岔路 A：{a1Label}外环 (1-3) / {a2Label}秘径 (4-6)
+                {isForkA
+                  ? `🧭 岔路 A：${a1Label}外环 (1-3) / ${a2Label}秘径 (4-6)`
+                  : a1Label === a2Label
+                    ? `🌀 北境全景单行道：${a1Label} 38格全必经（含绿星&红星）`
+                    : `🌀 北境全景单行道：串游 ${a1Label} & ${a2Label}（38格全必经）`}
               </div>
               <div
                 className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-cyan-300/70 bg-cyan-50/92 px-5 py-1.5 text-sm font-extrabold text-cyan-800 shadow-xs"
                 style={{ left: forkBX, top: forkBY }}
               >
-                🌊 岔路 B：{b1Label}宝库 (1-2·唯一蓝星) / {b2Label}大道 (3-6)
+                {isForkB
+                  ? `🌊 岔路 B：${b1Label}宝库 (1-2·唯一蓝星) / ${b2Label}大道 (3-6)`
+                  : `🌀 东海盘龙单行道：${b1Label} 27格全必经（必经唯一蓝星）`}
               </div>
               <div
                 className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-sky-300/70 bg-sky-50/92 px-5 py-1.5 text-sm font-extrabold text-sky-900 shadow-xs"
@@ -642,7 +651,7 @@ export function BoardCanvas({
             动物大富翁 · 百兽争霸
           </div>
           <div className="mt-2 rounded-full bg-amber-200/80 px-4 py-1 text-xs font-extrabold text-amber-950">
-            全图 {activeMapNodes.length} 格 · 3 处命运岔路 · 集齐 {game.config.winAnimalCount} 只获胜
+            全图 {activeMapNodes.length} 格 · {activeMapNodes.filter((n) => n.type === 'fork').length} 处命运岔路 · 集齐 {game.config.winAnimalCount} 只获胜
           </div>
           <div className="mt-3 flex flex-wrap justify-center gap-2 text-[11px] font-bold text-slate-700">
             <span className="rounded-xl bg-white/85 px-2.5 py-1 text-emerald-800 ring-1 ring-emerald-200">
