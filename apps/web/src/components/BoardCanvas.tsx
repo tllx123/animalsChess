@@ -1,10 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BIOME_LABELS,
+  BOARD_HEIGHT,
+  BOARD_WIDTH,
   MAP_NODES,
   MAP_NODE_MAP,
   STAR_LABELS,
   START_CORNER_MAP,
+  WHEEL_CENTER_X,
+  WHEEL_CENTER_Y,
+  WHEEL_RADIUS,
   getAnimalDef,
   type BiomeType,
   type GameState,
@@ -26,8 +31,8 @@ import {
 import { AnimalAvatar } from './AnimalAvatar';
 import { DynamicTerrainLayer } from './DynamicTerrainLayer';
 
-const BOARD_W = 2980;
-const BOARD_H = 2660;
+const BOARD_W = BOARD_WIDTH;
+const BOARD_H = BOARD_HEIGHT;
 
 const BIOME_TILE_BG: Record<BiomeType, string> = {
   forest: '#ECFDF5',
@@ -586,12 +591,12 @@ export function BoardCanvas({
           const isForkA = Boolean(forkA?.forkBranches && forkA.forkBranches.length > 1);
           const isForkB = Boolean(forkB?.forkBranches && forkB.forkBranches.length > 1);
 
-          const forkAX = forkA ? Math.min(1200, forkA.x + 280) : 880;
-          const forkAY = forkA ? Math.max(210, forkA.y + 115) : 248;
-          const forkBX = forkB ? Math.max(1680, forkB.x - 740) : 1920;
-          const forkBY = forkB ? Math.min(1380, forkB.y + 185) : 1180;
-          const forkCX = forkC ? Math.max(780, forkC.x - 840) : 920;
-          const forkCY = forkC ? Math.min(1610, forkC.y - 125) : 1530;
+          const forkAX = forkA ? Math.min(1380, forkA.x + 280) : 920;
+          const forkAY = forkA ? Math.max(225, forkA.y + 125) : 280;
+          const forkBX = forkB ? Math.max(1980, forkB.x - 760) : 2380;
+          const forkBY = forkB ? Math.min(1480, forkB.y + 185) : 1320;
+          const forkCX = forkC ? Math.max(920, forkC.x - 840) : 1180;
+          const forkCY = forkC ? Math.min(1730, forkC.y - 125) : 1660;
 
           const a1Label = a1 ? BIOME_LABELS[a1.biome] : '草原';
           const a2Label = a2 ? BIOME_LABELS[a2.biome] : '雨林';
@@ -633,8 +638,8 @@ export function BoardCanvas({
         <div
           className="pointer-events-none absolute flex h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-[6px] border-amber-400/80 bg-gradient-to-br from-[#FFFDF7]/95 via-[#FFF6E5]/95 to-[#FDEBD0]/90 px-10 text-center shadow-2xl backdrop-blur-xs"
           style={{
-            left: 1220,
-            top: 2120,
+            left: WHEEL_CENTER_X,
+            top: WHEEL_CENTER_Y,
             transform: is3D ? 'translateZ(8px)' : undefined,
             boxShadow: is3D
               ? '0 10px 0 rgba(217, 119, 6, 0.25), 0 22px 45px rgba(120, 53, 15, 0.2), inset 0 0 40px rgba(245, 158, 11, 0.14)'
@@ -691,20 +696,20 @@ export function BoardCanvas({
           {/* 转盘精美同心正圆底盘与扇区光环（不用折线连格子） */}
           <g>
             {/* 柔和圆形底盘 */}
-            <circle cx={1220} cy={2120} r={455} fill="rgba(254, 243, 199, 0.35)" stroke="#E5C896" strokeWidth={3} />
+            <circle cx={WHEEL_CENTER_X} cy={WHEEL_CENTER_Y} r={455} fill="rgba(254, 243, 199, 0.35)" stroke="#E5C896" strokeWidth={3} />
             {/* 20 个格子所在的宽阔圆环跑道底座 */}
             <circle
-              cx={1220}
-              cy={2120}
-              r={410}
+              cx={WHEEL_CENTER_X}
+              cy={WHEEL_CENTER_Y}
+              r={WHEEL_RADIUS}
               fill="none"
               stroke="#E6D5B8"
               strokeWidth={36}
             />
             <circle
-              cx={1220}
-              cy={2120}
-              r={410}
+              cx={WHEEL_CENTER_X}
+              cy={WHEEL_CENTER_Y}
+              r={WHEEL_RADIUS}
               fill="none"
               stroke="#D97706"
               strokeOpacity={0.45}
@@ -713,8 +718,8 @@ export function BoardCanvas({
             />
             {/* 内圈装饰金环 */}
             <circle
-              cx={1220}
-              cy={2120}
+              cx={WHEEL_CENTER_X}
+              cy={WHEEL_CENTER_Y}
               r={330}
               fill="none"
               stroke="#F59E0B"
@@ -725,10 +730,10 @@ export function BoardCanvas({
             {/* 20 道扇区放射分割线（连接内圈与跑道外缘，营造轮盘质感） */}
             {Array.from({ length: 20 }, (_, i) => {
               const rad = (Math.PI * 2 * (i + 0.5)) / 20;
-              const x1 = 1220 + 286 * Math.cos(rad);
-              const y1 = 2120 + 286 * Math.sin(rad);
-              const x2 = 1220 + 445 * Math.cos(rad);
-              const y2 = 2120 + 445 * Math.sin(rad);
+              const x1 = WHEEL_CENTER_X + 286 * Math.cos(rad);
+              const y1 = WHEEL_CENTER_Y + 286 * Math.sin(rad);
+              const x2 = WHEEL_CENTER_X + 445 * Math.cos(rad);
+              const y2 = WHEEL_CENTER_Y + 445 * Math.sin(rad);
               return (
                 <line
                   key={`spoke_${i}`}
@@ -745,8 +750,8 @@ export function BoardCanvas({
             {/* 4 个顺时针方向圆弧箭头标记 */}
             {[2, 7, 13, 17].map((idx) => {
               const rad = (Math.PI * 2 * (idx + 0.5)) / 20;
-              const ax = 1220 + 410 * Math.cos(rad);
-              const ay = 2120 + 410 * Math.sin(rad);
+              const ax = WHEEL_CENTER_X + WHEEL_RADIUS * Math.cos(rad);
+              const ay = WHEEL_CENTER_Y + WHEEL_RADIUS * Math.sin(rad);
               const deg = ((idx + 0.5) / 20) * 360 + 90;
               return (
                 <g key={`cw_${idx}`} transform={`translate(${ax}, ${ay}) rotate(${deg})`}>
@@ -1259,7 +1264,7 @@ export function BoardCanvas({
       {/* 右下角缩略小地图 */}
       <div className="absolute right-3 bottom-3 z-20 hidden h-28 w-44 overflow-hidden rounded-2xl border-2 border-amber-300/80 bg-white/92 p-1.5 shadow-lg backdrop-blur sm:block">
         <svg viewBox={`0 0 ${BOARD_W} ${BOARD_H}`} className="h-full w-full">
-          <circle cx={1220} cy={2120} r={410} fill="none" stroke="#FCD34D" strokeWidth={22} />
+          <circle cx={WHEEL_CENTER_X} cy={WHEEL_CENTER_Y} r={WHEEL_RADIUS} fill="none" stroke="#FCD34D" strokeWidth={22} />
           {edges.map((e, i) => (
             <line
               key={i}

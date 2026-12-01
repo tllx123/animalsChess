@@ -5,6 +5,8 @@ import {
   JAIL_NODE_ID,
   MAP_NODES,
   MAP_NODE_MAP,
+  WHEEL_CENTER_X,
+  WHEEL_CENTER_Y,
   calcDefense,
   findNearestAnimalTile,
   getAnimalDef,
@@ -1178,7 +1180,7 @@ describe('GameEngine 核心规则引擎', () => {
           if (d < minDist) minDist = d;
         }
         if (!nodes[i].id.startsWith('branch_c2_')) {
-          expect(Math.hypot(nodes[i].x - 1220, nodes[i].y - 2120)).toBeGreaterThanOrEqual(520);
+          expect(Math.hypot(nodes[i].x - WHEEL_CENTER_X, nodes[i].y - WHEEL_CENTER_Y)).toBeGreaterThanOrEqual(530);
           for (const nxtId of nodes[i].next) {
             if (nxtId.startsWith('branch_c2_')) continue;
             const nxt = byId[nxtId];
@@ -1189,8 +1191,8 @@ describe('GameEngine 核心规则引擎', () => {
           }
         }
       }
-      expect(minDist).toBeGreaterThanOrEqual(80);
-      expect(maxEdgeDist).toBeLessThanOrEqual(165);
+      expect(minDist).toBeGreaterThanOrEqual(92);
+      expect(maxEdgeDist).toBeLessThanOrEqual(182);
     }
 
     // 3) 每局各有 1 个随机飞跃陷阱直连 1 个死坐骑格，且位置随局变化

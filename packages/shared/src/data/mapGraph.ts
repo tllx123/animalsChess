@@ -178,10 +178,13 @@ export const START_CORNER_MAP: Record<string, StartCornerInfo> = Object.fromEntr
   START_CORNERS.map((c) => [c.nodeId, c])
 );
 
-const WHEEL_CENTER_X = 1220;
-const WHEEL_CENTER_Y = 2120;
-const WHEEL_SAFE_RADIUS = 535;
-const MIN_NODE_SPACING = 90;
+export const BOARD_WIDTH = 3360;
+export const BOARD_HEIGHT = 2960;
+export const WHEEL_CENTER_X = 1480;
+export const WHEEL_CENTER_Y = 2360;
+export const WHEEL_RADIUS = 410;
+export const WHEEL_SAFE_RADIUS = 545;
+export const MIN_NODE_SPACING = 100;
 
 /**
  * 沿参数曲线按弧长均匀重采样 count 个点，保证相邻格子在任意曲线弯度下都分布匀称。
@@ -246,18 +249,27 @@ function buildMapNodes(): MapNode[] {
   const specs: SpecTile[] = [];
   const edges: Array<[string, string]> = [];
 
-  // 1. 西南出发角 (左下角)
+  // 1. 西南出发角 (大棋盘底部左下角)
   specs.push({
     id: 'n_start',
     type: 'start',
     biome: 'forest',
     name: '西南·森林起点',
-    x: 150,
-    y: 1680,
+    x: 185,
+    y: 2740,
   });
 
-  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..14，保持 n_start->seg_forest_1 与 seg_forest_13->seg_forest_14 衔接)
-  const forestArcPts = sampleCurveUniform((t) => [150 + 215 * Math.sin(Math.PI * t), 1565 + (270 - 1565) * t], 17);
+  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..14)
+  const forestArcPts = sampleCatmullRomUniform(
+    [
+      [185, 2600],
+      [345, 1940],
+      [255, 1180],
+      [355, 580],
+      [195, 325],
+    ],
+    17
+  );
   const segForestFirst10 = assignCoords(
     [
       { type: 'animal', biome: 'forest' },
@@ -298,8 +310,8 @@ function buildMapNodes(): MapNode[] {
     type: 'start',
     biome: 'savanna',
     name: '西北·草原起点',
-    x: 150,
-    y: 185,
+    x: 185,
+    y: 195,
   };
   specs.push(...segForestFirst10, ...extForest, ...segForest11To13, segForest14);
 
@@ -309,8 +321,8 @@ function buildMapNodes(): MapNode[] {
     type: 'fork',
     biome: 'savanna',
     name: '命运岔路 · 草原或雨林',
-    x: 280,
-    y: 145,
+    x: 325,
+    y: 155,
     forkBranches: [
       {
         label: '辽阔草原大道',
@@ -351,7 +363,15 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'savanna' },
     ],
     'branch_a1',
-    sampleCurveUniform((t) => [445 + (1895 - 445) * t, 145 - 35 * Math.sin(Math.PI * t) + 45 * Math.sin(2 * Math.PI * t)], 19)
+    sampleCatmullRomUniform(
+      [
+        [455, 135],
+        [980, 195],
+        [1560, 115],
+        [2110, 145],
+      ],
+      19
+    )
   );
   specs.push(...branchA1);
 
@@ -379,8 +399,14 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'forest' },
     ],
     'branch_a2',
-    sampleCurveUniform(
-      (t) => [480 + (1925 - 480) * t, 405 + 245 * Math.sin(Math.PI * t) - 70 * t],
+    sampleCatmullRomUniform(
+      [
+        [425, 285],
+        [780, 745],
+        [1340, 825],
+        [1820, 725],
+        [2170, 355],
+      ],
       19
     )
   );
@@ -392,11 +418,11 @@ function buildMapNodes(): MapNode[] {
     type: 'jail',
     biome: 'mountain',
     name: '动物收容监狱',
-    x: 1985,
-    y: 225,
+    x: 2235,
+    y: 235,
   });
 
-  // 4. 险峻山地与湿地走廊 (seg_mount_1..5 + ext_mount_1..2 + 东北角 seg_mount_6 + seg_wet_1..12，+4 动物格)
+  // 4. 险峻山地与湿地走廊
   const segMountFirst5 = assignCoords(
     [
       { type: 'tax', biome: 'mountain', name: '雪山遗落宝箱', cashDelta: 300 },
@@ -406,7 +432,7 @@ function buildMapNodes(): MapNode[] {
       { type: 'star', biome: 'mountain', starColor: 'black', name: '黑星·山巅换乘' },
     ],
     'seg_mount',
-    sampleCurveUniform((t) => [2100 + (2480 - 2100) * t, 155 + 45 * Math.sin(Math.PI * t)], 5)
+    sampleCatmullRomUniform([[2355, 175], [2595, 215], [2795, 195]], 5)
   );
   const extMount = assignCoords(
     [
@@ -414,15 +440,15 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'mountain' },
     ],
     'ext_mount',
-    sampleCurveUniform((t) => [2565 + (2665 - 2565) * t, 180 - 20 * t], 2)
+    sampleCatmullRomUniform([[2905, 175], [3010, 170]], 2)
   );
   const segMount6: SpecTile = {
     id: 'seg_mount_6',
     type: 'start',
     biome: 'mountain',
     name: '东北·山海起点',
-    x: 2765,
-    y: 155,
+    x: 3120,
+    y: 175,
   };
   const segWetRight = assignCoords(
     [
@@ -440,21 +466,26 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'ocean' },
     ],
     'seg_wet',
-    sampleCurveUniform(
-      (t) => [2825 - 520 * Math.sin(Math.PI * t) - 35 * t, 275 + (755 - 275) * t],
+    sampleCatmullRomUniform(
+      [
+        [3175, 305],
+        [2680, 485],
+        [2665, 795],
+        [2960, 945],
+      ],
       12
     )
   );
   specs.push(...segMountFirst5, ...extMount, segMount6, ...segWetRight);
 
-  // 飞跃断魂陷阱格：踩中沿大箭头横跨地图直飞至「断魂兽崖(死骑行动物)」
+  // 飞跃断魂陷阱格
   specs.push({
     id: 'n_trap_arrow',
     type: 'trap_fly',
     biome: 'ocean',
     name: '断魂飞跃陷阱',
-    x: 2695,
-    y: 840,
+    x: 3065,
+    y: 1015,
     flyTargetNodeId: 'n_kill_mount',
   });
 
@@ -464,8 +495,8 @@ function buildMapNodes(): MapNode[] {
     type: 'fork',
     biome: 'ocean',
     name: '命运岔路 · 深海宝库或海岸线',
-    x: 2830,
-    y: 940,
+    x: 3175,
+    y: 1135,
     forkBranches: [
       {
         label: '深海宝库捷径',
@@ -502,13 +533,13 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'ocean' },
     ],
     'branch_b1',
-    samplePolylineWithTurns(
+    sampleCatmullRomUniform(
       [
-        [2700, 965],
-        [1860, 965],
-        [1630, 1220],
-        [2060, 1480],
-        [1980, 1590],
+        [3040, 1145],
+        [2490, 1110],
+        [2040, 1280],
+        [2110, 1590],
+        [2185, 1685],
       ],
       15
     )
@@ -516,8 +547,8 @@ function buildMapNodes(): MapNode[] {
   specs.push(...branchB1);
 
   // 岔路 B 分支 2（东南底角与右下广袤海岸大环，25 格：branch_b2_1..6 -> ext_b2a_1..3 -> 东南角 branch_b2_7 -> branch_b2_8..22）
-  const eastDownPts = sampleCurveUniform(
-    (t) => [2820 - 65 * Math.sin(Math.PI * t), 1045 + (2320 - 1045) * t],
+  const eastDownPts = sampleCatmullRomUniform(
+    [[3175, 1270], [3125, 1900], [3175, 2530]],
     9
   );
   const branchB2a = assignCoords(
@@ -546,17 +577,17 @@ function buildMapNodes(): MapNode[] {
     type: 'start',
     biome: 'ocean',
     name: '东南·海岸起点',
-    x: 2820,
-    y: 2460,
+    x: 3175,
+    y: 2675,
   };
-  const seBottomPts = samplePolylineWithTurns(
+  const seBottomPts = sampleCatmullRomUniform(
     [
-      [2700, 2475],
-      [1845, 2475],
-      [1845, 2210],
-      [2560, 2200],
-      [2560, 1900],
-      [2050, 1795],
+      [3045, 2720],
+      [2525, 2710],
+      [2145, 2490],
+      [2565, 2320],
+      [2685, 2005],
+      [2235, 1905],
     ],
     15
   );
@@ -592,8 +623,8 @@ function buildMapNodes(): MapNode[] {
     type: 'animal',
     biome: 'polar',
     name: '极光港湾栖息地',
-    x: 1940,
-    y: 1680,
+    x: 2170,
+    y: 1785,
   });
 
   // 6. 岔路口 C：极地冰原或南境大峡谷（全图永久保留的核心命运分岔）
@@ -602,8 +633,8 @@ function buildMapNodes(): MapNode[] {
     type: 'fork',
     biome: 'polar',
     name: '命运岔路 · 极地冰原或南境峡谷',
-    x: 1810,
-    y: 1680,
+    x: 2025,
+    y: 1785,
     forkBranches: [
       {
         label: '极地冰原秘道',
@@ -620,7 +651,7 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 C 分支 1（极地冰原内环，20 格，含唯一黄星 + 黑星 + 冰川奇遇回廊）
+  // 岔路 C 分支 1（极地冰原内环，20 格，延伸穿过左中庭并充分利用左下大红框区）
   const branchC1 = assignCoords(
     [
       { type: 'animal', biome: 'polar' },
@@ -645,31 +676,33 @@ function buildMapNodes(): MapNode[] {
       { type: 'tax', biome: 'polar', name: '冰窟古宝(+400)', cashDelta: 400 },
     ],
     'branch_c1',
-    samplePolylineWithTurns(
+    sampleCatmullRomUniform(
       [
-        [1650, 1520],
-        [1350, 1025],
-        [790, 1025],
-        [490, 1345],
-        [700, 1560],
+        [1915, 1685],
+        [1635, 1210],
+        [1080, 1135],
+        [585, 1380],
+        [530, 1935],
+        [660, 2385],
+        [855, 2495],
       ],
       20
     )
   );
   specs.push(...branchC1);
 
-  // 死骑行动物格（断魂兽崖）：刚好踩中或被东侧陷阱箭头飞来此处时，当前骑行动物阵亡
+  // 死骑行动物格（断魂兽崖）：位于左下角南端
   specs.push({
     id: 'n_kill_mount',
     type: 'kill_mount',
     biome: 'polar',
     name: '断魂兽崖(死坐骑)',
-    x: 820,
-    y: 1575,
+    x: 855,
+    y: 2625,
   });
 
-  // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，停在出口格或踩中第 15 格逆流退回(-3步)方可出圈）
-  const branchC2 = buildLoopPoints('branch_c2', 1220, 2120, 410, 410, [
+  // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道）
+  const branchC2 = buildLoopPoints('branch_c2', WHEEL_CENTER_X, WHEEL_CENTER_Y, WHEEL_RADIUS, WHEEL_RADIUS, [
     { type: 'animal', biome: 'savanna' },
     { type: 'tax', biome: 'mountain', name: '尖刺陷阱(-300)', cashDelta: -300 },
     { type: 'chance', biome: 'mountain', name: '转盘奇遇' },
@@ -693,15 +726,26 @@ function buildMapNodes(): MapNode[] {
   ]);
   specs.push(...branchC2);
 
-  // 7. 汇合后归途大道 (6 格) -> 回到 n_start (150, 1680)
-  const segReturn = lerpPoints('seg_return', 6, [725, 1680], [255, 1680], [
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'forest', name: '终点前哨卡' },
-    { type: 'slip', biome: 'wetland', name: '迷雾沼泽(-2步)', stepDelta: -2 },
-    { type: 'animal', biome: 'wetland' },
-    { type: 'animal', biome: 'forest' },
-    { type: 'chance', biome: 'forest', name: '凯旋迎新抽卡' },
-  ]);
+  // 7. 汇合后归途大道 (6 格) -> 沿左下角返回西南起点 n_start (185, 2740)
+  const segReturn = assignCoords(
+    [
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'forest', name: '终点前哨卡' },
+      { type: 'slip', biome: 'wetland', name: '迷雾沼泽(-2步)', stepDelta: -2 },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'animal', biome: 'forest' },
+      { type: 'chance', biome: 'forest', name: '凯旋迎新抽卡' },
+    ],
+    'seg_return',
+    sampleCatmullRomUniform(
+      [
+        [820, 2740],
+        [565, 2635],
+        [315, 2740],
+      ],
+      6
+    )
+  );
   specs.push(...segReturn);
 
   // 构建连边关系
@@ -967,9 +1011,9 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
 }
 
 function clampAndProtectWheel(node: MapNode): void {
-  const maxY = node.x >= 1795 ? 2515 : 1715;
-  node.x = Math.max(105, Math.min(2870, node.x));
-  node.y = Math.max(98, Math.min(maxY, node.y));
+  const maxY = node.x >= 920 && node.x <= 2040 ? 1850 : 2785;
+  node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
+  node.y = Math.max(110, Math.min(maxY, node.y));
 
   // 绝不允许任何非转盘节点侵入下方【南境魔鬼转盘】安全圆环
   const dx = node.x - WHEEL_CENTER_X;
@@ -979,14 +1023,14 @@ function clampAndProtectWheel(node: MapNode): void {
     const scale = dist > 0.001 ? WHEEL_SAFE_RADIUS / dist : 1;
     node.x = Math.round(WHEEL_CENTER_X + (dist > 0.001 ? dx * scale : 0));
     node.y = Math.round(WHEEL_CENTER_Y + (dist > 0.001 ? dy * scale : -WHEEL_SAFE_RADIUS));
-    node.x = Math.max(105, Math.min(2870, node.x));
-    node.y = Math.max(98, Math.min(maxY, node.y));
+    node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
+    node.y = Math.max(110, Math.min(maxY, node.y));
   }
 }
 
 /**
  * 为除【南境魔鬼转盘 (branch_c2_*)】外的其余赛道生成每局随机变化的平滑均距几何路线：
- * 全面采用 Catmull-Rom 光滑三次样条与按弧长等距重采样，确保全图步长匀称（约 100-125px/格）且造型优雅美观。
+ * 适配 3360x2960 大棋盘并充分利用左下大区与右下角落，所有区间间距宽松匀称（约 115-158px/格）。
  */
 function deformNonWheelGeometry(
   nodes: MapNode[],
@@ -1006,17 +1050,17 @@ function deformNonWheelGeometry(
     }
   };
 
-  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (17 格，柔和弯曲控制弧，保持均匀步距)
+  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (从底部西南角 y=2600 到西北 y=325，共 17 格宽敞铺开)
   const forestStyle = Math.floor(rng() * 4);
-  const fBulge = 85 + Math.round(rng() * 115);
+  const fBulge = 90 + Math.round(rng() * 110);
   const forestWaypoints: Array<[number, number]> =
     forestStyle === 0
-      ? [[155, 1570], [155 + fBulge, 1140], [155 + fBulge * 0.9, 690], [160, 275]]
+      ? [[185, 2600], [185 + fBulge, 1960], [185 + fBulge * 0.9, 1080], [190, 325]]
       : forestStyle === 1
-        ? [[155, 1570], [275, 1260], [155, 910], [285, 570], [160, 275]]
+        ? [[185, 2600], [315, 2060], [185, 1460], [320, 860], [190, 325]]
         : forestStyle === 2
-          ? [[155, 1570], [165 + fBulge, 920], [160, 275]]
-          : [[155, 1570], [150, 1180], [280, 740], [160, 275]];
+          ? [[185, 2600], [210 + fBulge, 1480], [190, 325]]
+          : [[185, 2600], [175, 1980], [325, 1140], [190, 325]];
   setPath(
     [
       ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
@@ -1028,53 +1072,52 @@ function deformNonWheelGeometry(
     sampleCatmullRomUniform(forestWaypoints, 17)
   );
 
-  // 2. 北境与上中庭 A 区（单行 38 格全必经大 S 样条，或二选一分岔双平滑弧线）
-  const yMidOffset = Math.round((rng() - 0.5) * 40);
-  const yDeepOffset = Math.round((rng() - 0.5) * 50);
-  const xTurnRight = 1785 + Math.round((rng() - 0.5) * 75);
-  const xTurnLeft = 565 + Math.round((rng() - 0.5) * 55);
+  // 2. 北境与上中庭 A 区（x: 455..2175, y: 125..915）
+  const yMidOffset = Math.round((rng() - 0.5) * 45);
+  const yDeepOffset = Math.round((rng() - 0.5) * 55);
+  const xTurnRight = 2015 + Math.round((rng() - 0.5) * 80);
+  const xTurnLeft = 610 + Math.round((rng() - 0.5) * 60);
 
   if (plan.singleSide === 'A' && plan.singleAIds) {
     const mirrorA = rng() < 0.5;
     const waypointsA: Array<[number, number]> = mirrorA
       ? [
-          [405, 225],
-          [495, 735 + yDeepOffset],
-          [1150, 775 + yDeepOffset],
-          [xTurnRight, 720 + yDeepOffset],
-          [xTurnRight + 65, 585 + yMidOffset],
-          [xTurnRight - 30, 455 + yMidOffset],
-          [1140, 465 + yMidOffset],
-          [xTurnLeft + 25, 455 + yMidOffset],
-          [xTurnLeft - 50, 290],
-          [xTurnLeft + 35, 130],
-          [1240, 115 + Math.round(yMidOffset * 0.4)],
-          [1875, 155],
+          [445, 240],
+          [535, 835 + yDeepOffset],
+          [1280, 885 + yDeepOffset],
+          [xTurnRight, 825 + yDeepOffset],
+          [xTurnRight + 75, 665 + yMidOffset],
+          [xTurnRight - 35, 515 + yMidOffset],
+          [1290, 525 + yMidOffset],
+          [xTurnLeft + 25, 515 + yMidOffset],
+          [xTurnLeft - 55, 325],
+          [xTurnLeft + 40, 140],
+          [1390, 125 + Math.round(yMidOffset * 0.4)],
+          [2115, 165],
         ]
       : [
-          [415, 135],
-          [1140, 115 + Math.round(yMidOffset * 0.4)],
-          [xTurnRight, 140],
-          [xTurnRight + 65, 295],
-          [xTurnRight - 30, 455 + yMidOffset],
-          [1120, 465 + yMidOffset],
-          [xTurnLeft, 455 + yMidOffset],
-          [xTurnLeft - 50, 615 + yDeepOffset * 0.5],
-          [xTurnLeft + 45, 755 + yDeepOffset],
-          [1210, 785 + yDeepOffset],
-          [1835, 720 + yDeepOffset],
-          [1935, 345],
+          [455, 140],
+          [1280, 125 + Math.round(yMidOffset * 0.4)],
+          [xTurnRight, 150],
+          [xTurnRight + 75, 330],
+          [xTurnRight - 35, 515 + yMidOffset],
+          [1270, 525 + yMidOffset],
+          [xTurnLeft, 515 + yMidOffset],
+          [xTurnLeft - 55, 695 + yDeepOffset * 0.5],
+          [xTurnLeft + 45, 855 + yDeepOffset],
+          [1360, 895 + yDeepOffset],
+          [2065, 820 + yDeepOffset],
+          [2175, 365],
         ];
     setPath(plan.singleAIds, sampleCatmullRomUniform(waypointsA, plan.singleAIds.length));
   } else {
-    // A 为分岔路时：A1(19格) 走北外环光滑柔波，A2(19格) 走上中庭优雅大弧或温和双波
     const a1Style = Math.floor(rng() * 3);
     const a1Waypoints: Array<[number, number]> =
       a1Style === 0
-        ? [[415, 130], [910, 185], [1420, 110], [1890, 140]]
+        ? [[455, 140], [1020, 200], [1590, 120], [2115, 150]]
         : a1Style === 1
-          ? [[415, 135], [1165, 205], [1890, 135]]
-          : [[415, 155], [920, 105], [1430, 195], [1890, 135]];
+          ? [[455, 145], [1295, 225], [2115, 145]]
+          : [[455, 165], [1030, 115], [1600, 210], [2115, 145]];
     setPath(
       Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`),
       sampleCatmullRomUniform(a1Waypoints, 19)
@@ -1083,25 +1126,25 @@ function deformNonWheelGeometry(
     const a2Style = Math.floor(rng() * 3);
     const a2Waypoints: Array<[number, number]> =
       a2Style === 0
-        ? [[370, 255], [640, 650], [1220, 745], [1690, 650], [1930, 340]]
+        ? [[425, 285], [750, 745], [1360, 845], [1890, 745], [2170, 355]]
         : a2Style === 1
-          ? [[370, 255], [690, 665], [1180, 455], [1565, 735], [1930, 340]]
-          : [[375, 250], [1085, 755], [1930, 340]];
+          ? [[425, 285], [785, 765], [1310, 515], [1765, 825], [2170, 355]]
+          : [[425, 280], [1220, 855], [2170, 355]];
     setPath(
       Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`),
       sampleCatmullRomUniform(a2Waypoints, 19)
     );
   }
 
-  // 3. 东北山地横向走廊 seg_mount_1..5 + ext_mount_1..2 (7 格，柔和样条)
+  // 3. 东北山地横向走廊 seg_mount_1..5 + ext_mount_1..2 (7 格)
   const mountStyle = Math.floor(rng() * 3);
-  const mY = 42 + Math.round(rng() * 35);
+  const mY = 45 + Math.round(rng() * 40);
   const mountWaypoints: Array<[number, number]> =
     mountStyle === 0
-      ? [[2095, 165], [2380, 155 + mY], [2665, 160]]
+      ? [[2355, 175], [2680, 165 + mY], [3010, 170]]
       : mountStyle === 1
-        ? [[2095, 170], [2380, 165 - mY], [2665, 160]]
-        : [[2095, 160], [2290, 120], [2480, 210], [2665, 160]];
+        ? [[2355, 180], [2680, 175 - mY], [3010, 170]]
+        : [[2355, 170], [2575, 125], [2795, 225], [3010, 170]];
   setPath(
     [
       ...Array.from({ length: 5 }, (_, i) => `seg_mount_${i + 1}`),
@@ -1111,22 +1154,22 @@ function deformNonWheelGeometry(
     sampleCatmullRomUniform(mountWaypoints, 7)
   );
 
-  // 4. 东侧湿地走廊 seg_wet_1..12 + n_trap_arrow (13 格，平滑深海湾/温和 S 弯，尾端收在 (2725, 855) 紧接 n_fork_b)
+  // 4. 东侧湿地走廊 seg_wet_1..12 + n_trap_arrow (13 格)
   const wetStyle = Math.floor(rng() * 3);
-  const wShift = Math.round(rng() * 110);
+  const wShift = Math.round(rng() * 140);
   const wetWaypoints: Array<[number, number]> =
     wetStyle === 0
-      ? [[2820, 275], [2360 - wShift, 445], [2350 - wShift * 0.6, 695], [2725, 855]]
+      ? [[3175, 305], [2660 - wShift, 515], [2645 - wShift * 0.6, 815], [3065, 1015]]
       : wetStyle === 1
-        ? [[2820, 275], [2765, 440], [2340 - wShift, 595], [2720, 855]]
-        : [[2820, 275], [2330 - wShift * 0.8, 385], [2745, 625], [2490, 795], [2725, 855]];
+        ? [[3175, 305], [3115, 510], [2620 - wShift, 685], [3065, 1015]]
+        : [[3175, 305], [2615 - wShift * 0.8, 435], [3095, 710], [2795, 920], [3065, 1015]];
   setPath(
     [...Array.from({ length: 12 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
     sampleCatmullRomUniform(wetWaypoints, 13)
   );
 
-  // 5. 东南与右中庭 B 区（步距全段均匀收在 115-150px/格，彻底消灭 179px+ 大拉线）
-  const bWave = Math.round((rng() - 0.5) * 55);
+  // 5. 东南与右中庭 B 区 (B1 15格铺在右中庭 x:1980..3050, y:1050..1690；B2 25格绕东岸与右下大片区)
+  const bWave = Math.round((rng() - 0.5) * 65);
   const bInnerStyle = Math.floor(rng() * 3);
   const bSeStyle = Math.floor(rng() * 3);
   const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
@@ -1141,95 +1184,97 @@ function deformNonWheelGeometry(
   if (plan.singleSide === 'A') {
     const b1Pts = sampleCatmullRomUniform(
       bInnerStyle === 0
-        ? [[2710, 970], [2255, 965 + bWave], [1815, 1135], [1745, 1410], [1935, 1580]]
+        ? [[3040, 1145], [2490, 1110 + bWave], [2040, 1280], [2020, 1555], [2185, 1685]]
         : bInnerStyle === 1
-          ? [[2710, 975], [2380, 1210], [1925, 1085], [1775, 1355], [1935, 1580]]
-          : [[2710, 970], [2060, 1015], [1765, 1320], [2180, 1490], [1945, 1580]],
+          ? [[3040, 1145], [2680, 1380], [2185, 1215], [2035, 1485], [2185, 1685]]
+          : [[3040, 1145], [2340, 1155], [2015, 1455], [2425, 1615], [2190, 1685]],
       15
     );
     setPath(b1Ids, b1Pts);
 
     const b2PtsEast = sampleCatmullRomUniform(
-      [[2820, 1085], [2795 - Math.abs(bWave * 0.35), 1700], [2820, 2315]],
+      [[3175, 1275], [3125 - Math.abs(bWave * 0.4), 1900], [3175, 2530]],
       9
     );
     setPath(b2EastIds, b2PtsEast);
 
     const b2PtsSouth = sampleCatmullRomUniform(
       bSeStyle === 0
-        ? [[2705, 2465], [2210, 2460], [1920, 2245], [2340, 2125], [2445, 1870], [2015, 1775]]
+        ? [[3045, 2710], [2525, 2705], [2145, 2480], [2565, 2315], [2685, 2005], [2235, 1905]]
         : bSeStyle === 1
-          ? [[2705, 2465], [2280, 2445], [2210, 2145], [1915, 2155], [1935, 2380], [2020, 1785]]
-          : [[2705, 2460], [2570, 2020], [2285, 2035], [2245, 2420], [1900, 2345], [1965, 1795]],
+          ? [[3045, 2710], [2595, 2685], [2485, 2375], [2145, 2410], [2185, 2115], [2225, 1905]]
+          : [[3045, 2705], [2865, 2245], [2555, 2255], [2515, 2610], [2150, 2485], [2185, 1905]],
       15
     );
     setPath(b2SouthIds, b2PtsSouth);
   } else if (plan.bMode === 0) {
     const b1Pts = sampleCatmullRomUniform(
       bInnerStyle === 0
-        ? [[2705, 970], [2195, 960 + bWave * 0.4], [1815, 1140], [1890, 1390], [2280, 1415], [2745, 1185]]
-        : [[2705, 975], [2370, 1230], [1905, 1045], [1810, 1295], [2240, 1425], [2745, 1190]],
+        ? [[3040, 1145], [2460, 1110 + bWave * 0.4], [2050, 1295], [2145, 1550], [2585, 1575], [3085, 1365]]
+        : [[3040, 1145], [2670, 1385], [2165, 1175], [2060, 1445], [2540, 1585], [3085, 1365]],
       15
     );
     setPath(b1Ids, b1Pts);
 
     const b2PtsEast = sampleCatmullRomUniform(
-      [[2820, 1300], [2785 - Math.abs(bWave * 0.3), 1810], [2820, 2320]],
+      [[3175, 1480], [3120 - Math.abs(bWave * 0.35), 2010], [3175, 2535]],
       9
     );
     setPath(b2EastIds, b2PtsEast);
 
     const b2PtsSouth = sampleCatmullRomUniform(
       bSeStyle === 0
-        ? [[2705, 2465], [2210, 2460], [1920, 2245], [2340, 2125], [2445, 1870], [2015, 1775]]
-        : [[2705, 2465], [2570, 2020], [2285, 2035], [2245, 2420], [1900, 2345], [1965, 1795]],
+        ? [[3045, 2710], [2525, 2705], [2145, 2480], [2565, 2315], [2685, 2005], [2235, 1905]]
+        : [[3045, 2705], [2865, 2245], [2555, 2255], [2515, 2610], [2150, 2485], [2185, 1905]],
       15
     );
     setPath(b2SouthIds, b2PtsSouth);
   } else {
     const b2PtsEast = sampleCatmullRomUniform(
-      [[2820, 1085], [2795 + bWave * 0.35, 1700], [2820, 2315]],
+      [[3175, 1275], [3125 + bWave * 0.4, 1900], [3175, 2530]],
       9
     );
     setPath(b2EastIds, b2PtsEast);
 
     const b2PtsSouth = sampleCatmullRomUniform(
       bSeStyle === 0
-        ? [[2705, 2465], [2210, 2460], [1915, 2225], [2345, 2110], [2460, 1845], [2475, 1590]]
-        : [[2705, 2465], [2240, 2450], [1935, 2265], [2225, 1995], [1950, 1865], [2480, 1595]],
+        ? [[3045, 2710], [2525, 2705], [2145, 2465], [2575, 2305], [2705, 1995], [2715, 1735]]
+        : [[3045, 2710], [2555, 2690], [2165, 2495], [2485, 2175], [2185, 2015], [2720, 1740]],
       15
     );
     setPath(b2SouthIds, b2PtsSouth);
 
     const b1Pts = sampleCatmullRomUniform(
       bInnerStyle === 0
-        ? [[2500, 1465], [2515, 1110 + bWave * 0.3], [2110, 965], [1780, 1150], [1805, 1425], [1935, 1575]]
-        : [[2490, 1460], [2220, 1315], [2460, 1045], [1985, 985], [1765, 1275], [1930, 1575]],
+        ? [[2750, 1595], [2795, 1230 + bWave * 0.3], [2340, 1105], [2025, 1295], [2045, 1575], [2180, 1685]]
+        : [[2745, 1595], [2465, 1455], [2735, 1175], [2225, 1120], [2015, 1415], [2180, 1685]],
       15
     );
     setPath(b1Ids, b1Pts);
   }
 
-  // 6. 左中庭极地通道 branch_c1_1..20 + n_kill_mount (21 格) —— 起于 (1715, 1585) 紧接 n_fork_c，圆润大弧步距约 110px
+  // 6. 左中庭 + 左下大红框极地通道 branch_c1_1..20 (20 格) + n_kill_mount + 归途 seg_return_1..6
+  // 将总长近 2900px 的平滑路径摊进左中庭与整个左下角区域，步距足足达 ~145px/格，极其宽松舒朗
   const c1Style = Math.floor(rng() * 3);
-  const c1Offset = Math.round((rng() - 0.5) * 60);
+  const c1Offset = Math.round((rng() - 0.5) * 65);
   const c1Waypoints: Array<[number, number]> =
     c1Style === 0
-      ? [[1715, 1585], [1485, 1085 + c1Offset * 0.4], [1045, 995 + c1Offset * 0.4], [565, 1135], [535, 1465], [820, 1575]]
+      ? [[1915, 1685], [1635, 1200 + c1Offset * 0.4], [1080, 1135 + c1Offset * 0.4], [585, 1380], [525, 1935], [660, 2385], [855, 2495]]
       : c1Style === 1
-        ? [[1715, 1585], [1435, 1045], [1165, 1345 + c1Offset * 0.3], [840, 1015], [510, 1335], [815, 1575]]
-        : [[1715, 1585], [1510, 1125], [1145, 1035], [775, 1295 + c1Offset * 0.3], [500, 1145], [520, 1495], [820, 1575]];
+        ? [[1915, 1685], [1585, 1155], [1260, 1495 + c1Offset * 0.3], [860, 1140], [520, 1560], [540, 2145], [845, 2495]]
+        : [[1915, 1685], [1685, 1265], [1240, 1145], [815, 1455], [530, 1320], [525, 2020], [845, 2495]];
   setPath(
-    [...Array.from({ length: 20 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
-    sampleCatmullRomUniform(c1Waypoints, 21)
+    Array.from({ length: 20 }, (_, i) => `branch_c1_${i + 1}`),
+    sampleCatmullRomUniform(c1Waypoints, 20)
   );
+  setPath(['n_kill_mount'], [[855, 2625]]);
 
-  // 7. 归途大道 seg_return_1..6
-  const retAmp = Math.round(35 + rng() * 35);
+  // 7. 归途大道 seg_return_1..6（在左下红框底部经柔和弧线回到左下大角 n_start (185, 2740)）
+  const retLift = Math.round(70 + rng() * 65);
   const retWaypoints: Array<[number, number]> = [
-    [695, 1665],
-    [475, 1665 - retAmp],
-    [255, 1665],
+    [820, 2740],
+    [565, 2720 - retLift],
+    [315, 2740],
   ];
   setPath(
     Array.from({ length: 6 }, (_, i) => `seg_return_${i + 1}`),

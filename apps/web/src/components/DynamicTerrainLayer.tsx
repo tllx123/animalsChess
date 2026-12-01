@@ -1,5 +1,11 @@
 import { useMemo } from 'react';
-import { BIOME_LABELS, type BiomeType, type MapNode } from '@animal-monopoly/shared';
+import {
+  BIOME_LABELS,
+  WHEEL_CENTER_X,
+  WHEEL_CENTER_Y,
+  type BiomeType,
+  type MapNode,
+} from '@animal-monopoly/shared';
 
 interface DynamicTerrainLayerProps {
   nodes: MapNode[];
@@ -286,7 +292,7 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
       };
     });
 
-    // 为东南右下大片扩展领土补一块专属大陆生态光斑，让右下角视觉同样丰满协调
+    // 为东南与西南双底翼补齐柔和生态光斑，让整幅 3360x2960 大地图从左上到右下角地貌饱满统一
     const seNodes = nodes.filter((n) => n.id.startsWith('branch_b2_') || n.id.startsWith('ext_b2a_'));
     if (seNodes.length > 0) {
       const seCx = Math.round(seNodes.reduce((s, item) => s + item.x, 0) / seNodes.length);
@@ -297,25 +303,33 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
         biome: seBiome,
         cx: seCx,
         cy: seCy,
-        path: buildOrganicBlobPath(seCx, seCy, 440 + rng() * 110, 350 + rng() * 90, 10, rng),
-        innerPath: buildOrganicBlobPath(seCx, seCy, 270 + rng() * 70, 220 + rng() * 60, 8, rng),
+        path: buildOrganicBlobPath(seCx, seCy, 480 + rng() * 110, 390 + rng() * 90, 10, rng),
+        innerPath: buildOrganicBlobPath(seCx, seCy, 290 + rng() * 70, 240 + rng() * 60, 8, rng),
       });
     }
+    blobs.push({
+      id: 'zone_blob_sw',
+      biome: zoneBiomes[5] ?? 'polar',
+      cx: 620,
+      cy: 2220,
+      path: buildOrganicBlobPath(620, 2220, 390 + rng() * 80, 410 + rng() * 80, 10, rng),
+      innerPath: buildOrganicBlobPath(620, 2220, 240 + rng() * 50, 255 + rng() * 50, 8, rng),
+    });
 
-    // 为中庭大腹地增加 1 条每局随机走向的手绘河川/山脊带，视觉丰富度大幅提升
-    const riverStartY = 580 + rng() * 280;
-    const riverMidY1 = 760 + rng() * 340;
-    const riverMidY2 = 720 + rng() * 340;
-    const riverEndY = 620 + rng() * 320;
-    const riverPath = `M 380 ${Math.round(riverStartY)} C 920 ${Math.round(riverMidY1)}, 1720 ${Math.round(riverMidY2)}, 2560 ${Math.round(riverEndY)}`;
+    // 为大棋盘中庭增加 1 条随机走向的手绘河川/山脊带，视觉丰富度大幅提升
+    const riverStartY = 640 + rng() * 320;
+    const riverMidY1 = 840 + rng() * 360;
+    const riverMidY2 = 790 + rng() * 360;
+    const riverEndY = 690 + rng() * 320;
+    const riverPath = `M 420 ${Math.round(riverStartY)} C 1080 ${Math.round(riverMidY1)}, 1980 ${Math.round(riverMidY2)}, ${boardW - 420} ${Math.round(riverEndY)}`;
     const riverBiome: BiomeType = zoneBiomes[Math.floor(rng() * zoneBiomes.length)] ?? 'wetland';
 
-    // 寻找中庭里离所有路线节点最远的开阔中心点，用来放置中央绘本标题徽章，避免被新路线遮挡
-    let bestHub = { x: 1380, y: 880, minDist: 0 };
-    for (let gx = 740; gx <= 2180; gx += 110) {
-      for (let gy = 540; gy <= 1280; gy += 95) {
-        const wheelDist = Math.hypot(gx - 1220, gy - 2120);
-        if (wheelDist < 620) continue;
+    // 寻找中庭里离所有路线节点最远的开阔中心点，用来放置中央绘本标题徽章
+    let bestHub = { x: Math.round(boardW * 0.48), y: Math.round(boardH * 0.36), minDist: 0 };
+    for (let gx = 820; gx <= boardW - 820; gx += 120) {
+      for (let gy = 580; gy <= 1450; gy += 105) {
+        const wheelDist = Math.hypot(gx - WHEEL_CENTER_X, gy - WHEEL_CENTER_Y);
+        if (wheelDist < 660) continue;
         let nearest = Infinity;
         for (const n of nodes) {
           const d = Math.hypot(gx - n.x, gy - n.y);
@@ -327,23 +341,22 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
       }
     }
 
-    // 扫描棋盘全区域可放置矢量地形小插画的空地（含右下角新领土，避开左侧下角转盘外缘）
+    // 扫描大棋盘全区域（含左下角与右下角全部新拓展领土）放置矢量地形小插画，仅避开转盘圆环本身与各轨道格
     const landmarks: LandmarkItem[] = [];
-    const candidateCols = 11;
-    const candidateRows = 12;
-    const minX = 240;
-    const maxX = boardW - 240;
-    const minY = 230;
+    const candidateCols = 12;
+    const candidateRows = 13;
+    const minX = 250;
+    const maxX = boardW - 250;
+    const minY = 240;
     const maxY = boardH - 220;
     for (let r = 0; r < candidateRows; r++) {
       for (let c = 0; c < candidateCols; c++) {
         const baseX = minX + ((maxX - minX) * (c + 0.5)) / candidateCols;
         const baseY = minY + ((maxY - minY) * (r + 0.5)) / candidateRows;
-        const px = Math.round(baseX + (rng() - 0.5) * 120);
-        const py = Math.round(baseY + (rng() - 0.5) * 100);
+        const px = Math.round(baseX + (rng() - 0.5) * 125);
+        const py = Math.round(baseY + (rng() - 0.5) * 105);
 
-        if (px < 1760 && py > 1680) continue;
-        if (Math.hypot(px - 1220, py - 2120) < 525) continue;
+        if (Math.hypot(px - WHEEL_CENTER_X, py - WHEEL_CENTER_Y) < 540) continue;
         if (Math.hypot(px - bestHub.x, py - bestHub.y) < 195) continue;
 
         let nearestNode: MapNode | null = null;
