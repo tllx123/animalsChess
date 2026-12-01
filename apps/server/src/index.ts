@@ -7,10 +7,12 @@ import fs from 'node:fs';
 import { Server } from 'socket.io';
 import type { GameActionPayload, GameConfig } from '@animal-monopoly/shared';
 import { RoomManager } from './rooms/RoomManager.js';
+import { ProfileStore, normalizeClientIp } from './storage/ProfileStore.js';
 
 const PORT = Number(process.env.PORT ?? 3011);
 
 const app = express();
+app.set('trust proxy', true);
 app.use(cors());
 app.use(express.json());
 
@@ -22,9 +24,20 @@ const io = new Server(httpServer, {
   },
 });
 
+const profileStore = new ProfileStore();
 const roomManager = new RoomManager((room) => {
   io.to(room.roomId).emit('room:state', room);
-});
+}, profileStore);
+
+function extractReqIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  return normalizeClientIp(fwd ?? req.ip ?? req.socket.remoteAddress);
+}
+
+function extractSocketIp(socket: { handshake: { headers: Record<string, unknown>; address: string } }): string {
+  const fwd = socket.handshake.headers['x-forwarded-for'] as string | string[] | undefined;
+  return normalizeClientIp(fwd ?? socket.handshake.address);
+}
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true, rooms: roomManager.listPublicRooms().length });
@@ -32,6 +45,29 @@ app.get('/api/health', (_req, res) => {
 
 app.get('/api/rooms', (_req, res) => {
   res.json({ rooms: roomManager.listPublicRooms() });
+});
+
+// 获取当前客户端 IP 记住的昵称与历史积分战绩
+app.get('/api/profile', (req, res) => {
+  const ip = extractReqIp(req);
+  res.json({ profile: profileStore.getProfileByIp(ip) });
+});
+
+// 更新并持久化当前客户端 IP 的玩家昵称与头像
+app.post('/api/profile', (req, res) => {
+  const ip = extractReqIp(req);
+  const body = (req.body ?? {}) as { nickname?: unknown; avatarEmoji?: unknown };
+  const nickname = typeof body.nickname === 'string' ? body.nickname : '';
+  const avatarEmoji = typeof body.avatarEmoji === 'string' ? body.avatarEmoji : undefined;
+  const profile = profileStore.saveNicknameForIp(ip, nickname, avatarEmoji);
+  res.json({ profile });
+});
+
+// 查询按名字累计的历史积分排行榜
+app.get('/api/leaderboard', (req, res) => {
+  const limitRaw = Number(req.query.limit ?? 50);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
+  res.json({ leaderboard: profileStore.getLeaderboard(limit) });
 });
 
 // 生产环境若前端已打包，自动托管静态文件
@@ -58,6 +94,8 @@ io.on('connection', (socket) => {
     'room:create',
     (payload: { playerName: string; avatarEmoji?: string }, cb) => {
       safeAck(cb, () => {
+        const clientIp = extractSocketIp(socket);
+        profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
         const { room, mySlotId } = roomManager.createRoom(socket.id, payload.playerName, payload.avatarEmoji);
         socket.join(room.roomId);
         io.to(room.roomId).emit('room:state', room);
@@ -70,6 +108,8 @@ io.on('connection', (socket) => {
     'room:join',
     (payload: { roomId: string; playerName: string; avatarEmoji?: string }, cb) => {
       safeAck(cb, () => {
+        const clientIp = extractSocketIp(socket);
+        profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
         const { room, mySlotId } = roomManager.joinRoom(
           socket.id,
           payload.roomId,

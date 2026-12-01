@@ -2145,6 +2145,7 @@ export class GameEngine {
         totalAssets: p.cash + animalValue,
         isWinner: p.id === winnerId,
         bankrupt: p.bankrupt,
+        isAI: p.isAI,
         bankruptOrder: p.bankruptOrder ?? 0,
       };
     });
@@ -2157,19 +2158,25 @@ export class GameEngine {
       return b.animalCount - a.animalCount;
     });
 
-    return entries.map((e, idx) => ({
-      rank: idx + 1,
-      playerId: e.playerId,
-      playerName: e.playerName,
-      avatarEmoji: e.avatarEmoji,
-      color: e.color,
-      animalCount: e.animalCount,
-      cash: e.cash,
-      animalValue: e.animalValue,
-      totalAssets: e.totalAssets,
-      isWinner: e.isWinner,
-      bankrupt: e.bankrupt,
-    }));
+    return entries.map((e, idx) => {
+      const rank = idx + 1;
+      const rewardMap: Record<number, number> = { 1: 10, 2: 5, 3: 2, 4: 1 };
+      return {
+        rank,
+        playerId: e.playerId,
+        playerName: e.playerName,
+        avatarEmoji: e.avatarEmoji,
+        color: e.color,
+        animalCount: e.animalCount,
+        cash: e.cash,
+        animalValue: e.animalValue,
+        totalAssets: e.totalAssets,
+        isWinner: e.isWinner,
+        bankrupt: e.bankrupt,
+        isAI: e.isAI,
+        scoreEarned: e.isAI ? 0 : (rewardMap[rank] ?? 0),
+      };
+    });
   }
 
   private endTurn(state: GameState): GameState {

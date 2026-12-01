@@ -1,12 +1,24 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { RoomManager } from '../RoomManager.js';
+import { ProfileStore, normalizeClientIp } from '../../storage/ProfileStore.js';
+import type { GameState } from '@animal-monopoly/shared';
+
+function createTempStore() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'animal-monopoly-profile-'));
+  const filePath = path.join(dir, 'profiles.json');
+  return { filePath, store: new ProfileStore(filePath), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+}
 
 describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
   it('支持创建房间、房间码加入、添加AI/本地玩家、开局与权限隔离', () => {
+    const tmp = createTempStore();
     const updates: number[] = [];
     const manager = new RoomManager(() => {
       updates.push(Date.now());
-    });
+    }, tmp.store);
 
     // 1. 房主创建房间
     const { room, mySlotId: hostId } = manager.createRoom('sock_host', '房主小狐');
@@ -53,11 +65,13 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     const rejoined = manager.joinRoom('sock_guest_new', room.roomId, '好友熊猫');
     expect(rejoined.mySlotId).toBe(guestId);
     expect(room.slots.find((s) => s.id === guestId)?.connected).toBe(true);
+    tmp.cleanup();
   });
 
   it('AI 回合应自动定时执行直至切回人类玩家', () => {
+    const tmp = createTempStore();
     vi.useFakeTimers();
-    const manager = new RoomManager(() => {});
+    const manager = new RoomManager(() => {}, tmp.store);
     const { room, mySlotId: hostId } = manager.createRoom('sock_h', '人类玩家');
     manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI对手');
     manager.startGame('sock_h');
@@ -90,5 +104,88 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     }
 
     vi.useRealTimers();
+    tmp.cleanup();
+  });
+
+  it('ProfileStore 按 IP 持久化记住改名后的昵称，且终局按名次(10/5/2/1/0)累计人类积分榜', () => {
+    const tmp = createTempStore();
+    try {
+      expect(normalizeClientIp('::ffff:192.168.1.88')).toBe('192.168.1.88');
+      expect(normalizeClientIp('::1')).toBe('127.0.0.1');
+
+      // 同一 IP 首次改名 -> 再改名 -> 重启加载仍记住最后一次改的名字
+      tmp.store.saveNicknameForIp('::ffff:192.168.1.88', '初代探险家', '🦊');
+      tmp.store.saveNicknameForIp('192.168.1.88', '霸气虎王', '🐯');
+
+      const reloaded = new ProfileStore(tmp.filePath);
+      const profile = reloaded.getProfileByIp('192.168.1.88');
+      expect(profile.nickname).toBe('霸气虎王');
+      expect(profile.avatarEmoji).toBe('🐯');
+
+      // 模拟 6 人对局（第1/2/3/4/5真人 + 1名AI）：第1名+10, 第2名(AI不计历史榜), 第3名+2, 第4名+1, 第5名0
+      const mockGame = {
+        roomId: 'RANK1',
+        round: 5,
+        currentPlayerIndex: 0,
+        phase: 'GAME_OVER',
+        config: {} as GameState['config'],
+        players: [
+          { id: 'p1', name: '霸气虎王', isAI: false },
+          { id: 'p2', name: '机灵狐狸AI', isAI: true },
+          { id: 'p3', name: '雪域狼王', isAI: false },
+          { id: 'p4', name: '闪电兔', isAI: false },
+          { id: 'p5', name: '迟到龟', isAI: false },
+        ] as GameState['players'],
+        board: {},
+        pendingAction: null,
+        lastStep: null,
+        logs: [],
+        winnerId: 'p1',
+        rankings: [
+          { rank: 1, playerId: 'p1', playerName: '霸气虎王', avatarEmoji: '🐯', color: '#E11D48', animalCount: 10, cash: 500, animalValue: 3000, totalAssets: 3500, isWinner: true, bankrupt: false },
+          { rank: 2, playerId: 'p2', playerName: '机灵狐狸AI', avatarEmoji: '🦊', color: '#2563EB', animalCount: 6, cash: 1200, animalValue: 2000, totalAssets: 3200, isWinner: false, bankrupt: false },
+          { rank: 3, playerId: 'p3', playerName: '雪域狼王', avatarEmoji: '🐺', color: '#16A34A', animalCount: 5, cash: 800, animalValue: 1800, totalAssets: 2600, isWinner: false, bankrupt: false },
+          { rank: 4, playerId: 'p4', playerName: '闪电兔', avatarEmoji: '🐰', color: '#D97706', animalCount: 3, cash: 400, animalValue: 900, totalAssets: 1300, isWinner: false, bankrupt: false },
+          { rank: 5, playerId: 'p5', playerName: '迟到龟', avatarEmoji: '🐢', color: '#EA580C', animalCount: 1, cash: 100, animalValue: 300, totalAssets: 400, isWinner: false, bankrupt: false },
+        ],
+      } as GameState;
+
+      reloaded.recordGameResult(mockGame);
+      expect(mockGame.rankings![0].scoreEarned).toBe(10);
+      expect(mockGame.rankings![0].totalScore).toBe(10);
+      expect(mockGame.rankings![1].isAI).toBe(true);
+      expect(mockGame.rankings![1].scoreEarned).toBe(0);
+      expect(mockGame.rankings![2].scoreEarned).toBe(2);
+      expect(mockGame.rankings![3].scoreEarned).toBe(1);
+      expect(mockGame.rankings![4].scoreEarned).toBe(0);
+
+      // 霸气虎王再赢一局第 2 名 (+5)，总分累计为 15
+      const mockGame2 = {
+        ...mockGame,
+        roomId: 'RANK2',
+        players: [{ id: 'p1', name: '霸气虎王', isAI: false }] as GameState['players'],
+        rankings: [
+          { rank: 2, playerId: 'p1', playerName: '霸气虎王', avatarEmoji: '🐯', color: '#E11D48', animalCount: 5, cash: 900, animalValue: 1500, totalAssets: 2400, isWinner: false, bankrupt: false },
+        ],
+      } as GameState;
+      reloaded.recordGameResult(mockGame2);
+
+      const lb = new ProfileStore(tmp.filePath).getLeaderboard();
+      expect(lb.map((x) => x.name)).not.toContain('机灵狐狸AI');
+      expect(lb[0]).toEqual(
+        expect.objectContaining({
+          name: '霸气虎王',
+          totalScore: 15,
+          gamesPlayed: 2,
+          firstCount: 1,
+          secondCount: 1,
+        })
+      );
+      expect(lb.find((x) => x.name === '雪域狼王')?.totalScore).toBe(2);
+      expect(lb.find((x) => x.name === '闪电兔')?.totalScore).toBe(1);
+      expect(lb.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
+    } finally {
+      tmp.cleanup();
+    }
   });
 });

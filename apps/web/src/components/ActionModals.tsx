@@ -11,7 +11,6 @@ import {
 import {
   Coins,
   Compass,
-  Crown,
   Dices,
   GitFork,
   Skull,
@@ -21,6 +20,7 @@ import {
 } from 'lucide-react';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
+import { RankCrownBadge } from './RankCrownBadge';
 import { soundService } from '../services/sound';
 
 // 12 个外圈抽奖转盘格子（顺时针排列，覆盖现金/换位/送收礼/生肖/斗兽棋/星辰/罚金坐牢/劫富/加攻/出狱/集字）
@@ -242,14 +242,17 @@ export function ActionModals({
           </div>
 
           <div className="max-h-[55vh] overflow-y-auto p-6">
-            <div className="mb-3 text-xs font-semibold text-slate-500">
-              其余玩家按「现金 + 持有动物买入原价(攻击力)折算」总资产排名
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-500">
+              <span>其余玩家按「现金 + 持有动物买入原价(攻击力)折算」总资产排名</span>
+              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                名次积分：第1名 +10 · 第2名 +5 · 第3名 +2 · 第4名 +1
+              </span>
             </div>
             <div className="space-y-2.5">
               {game.rankings.map((r) => (
                 <div
                   key={r.playerId}
-                  className={`flex items-center justify-between rounded-2xl border-2 p-3.5 ${
+                  className={`flex items-center justify-between gap-2 rounded-2xl border-2 p-3.5 ${
                     r.isWinner
                       ? 'border-amber-400 bg-amber-50'
                       : r.bankrupt
@@ -257,42 +260,44 @@ export function ActionModals({
                         : 'border-amber-200/70 bg-white'
                   }`}
                 >
-                  <div className="flex items-center gap-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <RankCrownBadge rank={r.rank} />
                     <div
-                      className={`flex h-9 w-9 items-center justify-center rounded-xl text-sm font-black ${
-                        r.rank === 1
-                          ? 'bg-amber-500 text-white'
-                          : r.rank === 2
-                            ? 'bg-slate-400 text-white'
-                            : r.rank === 3
-                              ? 'bg-orange-400 text-white'
-                              : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      #{r.rank}
-                    </div>
-                    <div
-                      className="flex h-10 w-10 items-center justify-center rounded-full border-2 bg-white text-xl"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-xl"
                       style={{ borderColor: r.color }}
                     >
                       {r.avatarEmoji}
                     </div>
-                    <div>
-                      <div className="flex items-center gap-1.5 font-extrabold text-slate-900">
-                        {r.playerName}
-                        {r.isWinner && <Crown className="h-4 w-4 text-amber-500" />}
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-slate-900">
+                        <span className="truncate">{r.playerName}</span>
+                        {r.isAI && (
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                            AI
+                          </span>
+                        )}
                         {r.bankrupt && (
                           <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">
                             破产
                           </span>
                         )}
+                        {!r.isAI && (r.scoreEarned ?? 0) > 0 && (
+                          <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 text-[10px] font-black text-white shadow-2xs">
+                            +{r.scoreEarned} 积分
+                          </span>
+                        )}
                       </div>
                       <div className="text-xs text-slate-500">
                         持有动物 {r.animalCount} 只（折算 {r.animalValue}） · 现金 {r.cash}
+                        {!r.isAI && r.totalScore !== undefined && (
+                          <span className="ml-2 font-bold text-amber-700">
+                            · 历史总分 {r.totalScore}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </div>
-                  <div className="text-right">
+                  <div className="shrink-0 text-right">
                     <div className="text-xs font-semibold text-slate-400">总资产</div>
                     <div className="text-lg font-black text-amber-700">{r.totalAssets}</div>
                   </div>

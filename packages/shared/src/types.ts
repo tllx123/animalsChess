@@ -351,6 +351,44 @@ export interface RankingEntry {
   totalAssets: number;
   isWinner: boolean;
   bankrupt: boolean;
+  isAI?: boolean;
+  /** 本局按名次获得的成长积分（第1名10分，第2名5分，第3名2分，第4名1分，其余不计分） */
+  scoreEarned?: number;
+  /** 计入成长榜后的最新历史总积分（仅人类玩家记录） */
+  totalScore?: number;
+}
+
+/** 玩家按名字统计的成长历史战绩 */
+export interface PlayerHistoryRecord {
+  name: string;
+  totalScore: number;
+  gamesPlayed: number;
+  firstCount: number;
+  secondCount: number;
+  thirdCount: number;
+  fourthCount: number;
+  lastScoreGain: number;
+  updatedAt: number;
+}
+
+/** 根据客户端 IP 记住的玩家个人资料 */
+export interface PlayerProfileInfo {
+  ip: string;
+  nickname: string | null;
+  avatarEmoji: string | null;
+  history: PlayerHistoryRecord | null;
+}
+
+/** 终局名次积分奖励规则：1->10, 2->5, 3->2, 4->1, 其余不计分 */
+export const RANK_SCORE_REWARDS: Record<number, number> = {
+  1: 10,
+  2: 5,
+  3: 2,
+  4: 1,
+};
+
+export function getRankRewardScore(rank: number): number {
+  return RANK_SCORE_REWARDS[rank] ?? 0;
 }
 
 export interface GameConfig {

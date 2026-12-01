@@ -9,6 +9,7 @@ import {
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
+import { ProfileStore } from '../storage/ProfileStore.js';
 
 const AI_NAMES = ['机灵狐狸AI', '森林熊猫AI', '狂野雄狮AI', '深海鲸灵AI', '极地雪鸮AI', '草原猎豹AI', '闪电螳螂AI'];
 
@@ -26,12 +27,15 @@ export class RoomManager {
   private socketToRoom = new Map<string, { roomId: string; slotId: string }>();
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private lastPlayedSeqByRoom = new Map<string, number>();
+  private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
   private aiController = new AIController();
+  private profileStore: ProfileStore;
   private onRoomUpdated: (room: RoomState) => void;
 
-  constructor(onRoomUpdated: (room: RoomState) => void) {
+  constructor(onRoomUpdated: (room: RoomState) => void, profileStore?: ProfileStore) {
     this.onRoomUpdated = onRoomUpdated;
+    this.profileStore = profileStore ?? new ProfileStore();
   }
 
   public getRoom(roomId: string): RoomState | undefined {
@@ -239,6 +243,7 @@ export class RoomManager {
 
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
+    this.recordedFinishedRooms.delete(room.roomId);
     this.onRoomUpdated(room);
     this.scheduleAIIfNeeded(room);
     return room;
@@ -251,6 +256,7 @@ export class RoomManager {
     }
     this.clearAITimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
     this.onRoomUpdated(room);
@@ -286,7 +292,7 @@ export class RoomManager {
 
     this.engine.applyAction(room.game, actorPlayerId, action);
     if (room.game.phase === 'GAME_OVER') {
-      room.status = 'finished';
+      this.finalizeGameIfNeeded(room);
       this.clearAITimer(room.roomId);
     }
 
@@ -420,13 +426,22 @@ export class RoomManager {
       const activePlayer = room.game.players[room.game.currentPlayerIndex];
       const updated = this.engine.applyAction(room.game, activePlayer.id, action);
       if (updated.phase === 'GAME_OVER') {
-        room.status = 'finished';
+        this.finalizeGameIfNeeded(room);
       }
       this.onRoomUpdated(room);
       this.scheduleAIIfNeeded(room);
     }, delayMs);
 
     this.aiTimers.set(room.roomId, timer);
+  }
+
+  /** 结算终局并按名次写入历史积分榜（每局仅结算一次，防重入） */
+  private finalizeGameIfNeeded(room: RoomState): void {
+    if (!room.game || room.game.phase !== 'GAME_OVER') return;
+    room.status = 'finished';
+    if (this.recordedFinishedRooms.has(room.roomId)) return;
+    this.recordedFinishedRooms.add(room.roomId);
+    this.profileStore.recordGameResult(room.game);
   }
 
   private clearAITimer(roomId: string): void {

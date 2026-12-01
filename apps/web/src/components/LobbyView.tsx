@@ -1,5 +1,13 @@
-import { useEffect, useState } from 'react';
-import { ANIMALS, MAP_NODES, PLAYER_AVATARS, type GameConfig, type RoomState } from '@animal-monopoly/shared';
+import { useEffect, useRef, useState } from 'react';
+import {
+  ANIMALS,
+  MAP_NODES,
+  PLAYER_AVATARS,
+  type GameConfig,
+  type PlayerHistoryRecord,
+  type PlayerProfileInfo,
+  type RoomState,
+} from '@animal-monopoly/shared';
 import {
   BookOpen,
   Bot,
@@ -9,10 +17,13 @@ import {
   Plus,
   RefreshCw,
   Trash2,
+  Trophy,
+  UserCheck,
   UserPlus,
   Users,
   Wifi,
 } from 'lucide-react';
+import { RankCrownBadge } from './RankCrownBadge';
 
 interface PublicRoomSummary {
   roomId: string;
@@ -55,6 +66,11 @@ export function LobbyView({
   const [joinCode, setJoinCode] = useState('');
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [copied, setCopied] = useState(false);
+  const [recognizedIp, setRecognizedIp] = useState<string | null>(null);
+  const [leaderboard, setLeaderboard] = useState<PlayerHistoryRecord[]>([]);
+  const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
+  const profileLoadedRef = useRef(false);
+  const saveTimerRef = useRef<number | null>(null);
 
   const fetchRooms = async () => {
     try {
@@ -68,11 +84,84 @@ export function LobbyView({
     }
   };
 
+  const fetchLeaderboard = async () => {
+    try {
+      const res = await fetch('/api/leaderboard');
+      if (res.ok) {
+        const data = (await res.json()) as { leaderboard: PlayerHistoryRecord[] };
+        setLeaderboard(data.leaderboard ?? []);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
+  const fetchIpProfile = async () => {
+    try {
+      const res = await fetch('/api/profile');
+      if (!res.ok) return;
+      const data = (await res.json()) as { profile?: PlayerProfileInfo };
+      if (data.profile) {
+        setRecognizedIp(data.profile.ip);
+        if (data.profile.nickname && !profileLoadedRef.current) {
+          setPlayerName(data.profile.nickname);
+        }
+        if (data.profile.avatarEmoji && !profileLoadedRef.current) {
+          setAvatar(data.profile.avatarEmoji);
+        }
+      }
+    } catch {
+      // ignore
+    } finally {
+      profileLoadedRef.current = true;
+    }
+  };
+
+  const persistProfileNow = (nextName: string, nextAvatar: string) => {
+    if (!nextName.trim()) return;
+    void fetch('/api/profile', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ nickname: nextName.trim(), avatarEmoji: nextAvatar }),
+    })
+      .then(async (res) => {
+        if (!res.ok) return;
+        const data = (await res.json()) as { profile?: PlayerProfileInfo };
+        if (data.profile?.ip) setRecognizedIp(data.profile.ip);
+      })
+      .catch(() => {
+        // ignore
+      });
+  };
+
+  const handleNameChange = (val: string) => {
+    setPlayerName(val);
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(() => {
+      persistProfileNow(val, avatar);
+    }, 380);
+  };
+
+  const handleAvatarChange = (em: string) => {
+    setAvatar(em);
+    persistProfileNow(playerName, em);
+  };
+
   useEffect(() => {
     if (!room) {
       void fetchRooms();
+      void fetchIpProfile();
+      void fetchLeaderboard();
     }
   }, [room]);
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    };
+  }, []);
+
+  const currentHistory = leaderboard.find((h) => h.name === playerName.trim()) ?? null;
 
   const isHost = Boolean(room && mySlotId === room.hostSlotId);
 
@@ -135,14 +224,29 @@ export function LobbyView({
               <h2 className="text-lg font-black text-slate-900">1. 选择你的形象与昵称</h2>
               <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                 <div>
-                  <label className="text-xs font-bold text-slate-500">玩家昵称</label>
+                  <label className="text-xs font-bold text-slate-500">玩家昵称（同 IP 自动记忆）</label>
                   <input
                     value={playerName}
-                    onChange={(e) => setPlayerName(e.target.value)}
+                    onChange={(e) => handleNameChange(e.target.value)}
+                    onBlur={() => persistProfileNow(playerName, avatar)}
                     maxLength={14}
                     placeholder="输入昵称"
                     className="mt-1 w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5 text-sm font-bold outline-none focus:border-amber-500"
                   />
+                  <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px]">
+                    <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 font-semibold text-emerald-700">
+                      <UserCheck className="h-3 w-3" />
+                      {recognizedIp ? `IP ${recognizedIp} 已记忆` : '自动识别记忆'}
+                    </span>
+                    {currentHistory ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                        <Trophy className="h-3 w-3" />
+                        累计 {currentHistory.totalScore} 分 · {currentHistory.gamesPlayed} 场 · {currentHistory.firstCount} 冠
+                      </span>
+                    ) : (
+                      <span className="text-slate-400">暂无该昵称积分，完赛即上榜</span>
+                    )}
+                  </div>
                 </div>
                 <div>
                   <label className="text-xs font-bold text-slate-500">棋子头像</label>
@@ -150,7 +254,7 @@ export function LobbyView({
                     {PLAYER_AVATARS.map((em) => (
                       <button
                         key={em}
-                        onClick={() => setAvatar(em)}
+                        onClick={() => handleAvatarChange(em)}
                         className={`flex h-10 w-10 items-center justify-center rounded-xl border-2 text-xl transition ${
                           avatar === em
                             ? 'border-amber-500 bg-amber-100 scale-105'
@@ -245,33 +349,127 @@ export function LobbyView({
               </div>
             </div>
 
-            {/* 右侧玩法速览 */}
-            <div className="rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-5">
-              <h2 className="text-lg font-black text-slate-900">核心玩法规则速览</h2>
-              <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-600">
-                <li className="rounded-2xl bg-emerald-50/80 p-3">
-                  <strong className="text-emerald-900">🐾 攻防双属性动物卡：</strong>
-                  买下动物花「攻击力」金币；他人踩到你的动物付「防守」过路费。首只购买或未骑行时获赠自动设为骑行动物。
-                </li>
-                <li className="rounded-2xl bg-amber-50/80 p-3">
-                  <strong className="text-amber-900">⭐ 五色星星格：</strong>
-                  <div className="mt-1 space-y-0.5">
-                    <div>🔴 <b>红星</b>：选对手比拼骑行攻击力，胜者夺其骑行动物（平局无事）</div>
-                    <div>🟢 <b>绿星</b>：当前骑行动物攻击力 +200</div>
-                    <div>🔵 <b>蓝星(全图唯一)</b>：先找你前方的玩家，再从其位置向前一格格找最近动物免费夺取</div>
-                    <div>🟡 <b>黄星(全图唯一)</b>：先找你后方的玩家，再从其位置向后一格格找最近动物半价收服</div>
-                    <div>⚫ <b>黑星</b>：更换当前骑行动物</div>
+            {/* 右侧：历史积分榜 / 核心玩法规则速览 */}
+            <div className="flex flex-col rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-5">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                <div className="flex rounded-xl bg-amber-50 p-1">
+                  <button
+                    onClick={() => setRightTab('leaderboard')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                      rightTab === 'leaderboard'
+                        ? 'bg-white text-amber-800 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <Trophy className="h-3.5 w-3.5 text-amber-500" /> 历史积分榜
+                  </button>
+                  <button
+                    onClick={() => setRightTab('rules')}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-black transition ${
+                      rightTab === 'rules'
+                        ? 'bg-white text-amber-800 shadow-xs'
+                        : 'text-slate-500 hover:text-slate-800'
+                    }`}
+                  >
+                    <BookOpen className="h-3.5 w-3.5 text-amber-600" /> 玩法速览
+                  </button>
+                </div>
+
+                {rightTab === 'leaderboard' && (
+                  <button
+                    onClick={fetchLeaderboard}
+                    className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:underline"
+                  >
+                    <RefreshCw className="h-3 w-3" /> 刷新
+                  </button>
+                )}
+              </div>
+
+              {rightTab === 'leaderboard' ? (
+                <div className="mt-4 flex flex-1 flex-col justify-between">
+                  <div>
+                    <div className="mb-3 rounded-xl bg-amber-50/80 px-3 py-2 text-[11px] font-bold text-amber-900">
+                      🏅 积分规则：第1名 <span className="text-amber-700">+10分</span> · 第2名{' '}
+                      <span className="text-amber-700">+5分</span> · 第3名{' '}
+                      <span className="text-amber-700">+2分</span> · 第4名{' '}
+                      <span className="text-amber-700">+1分</span>（其余不计分）
+                    </div>
+
+                    {leaderboard.length === 0 ? (
+                      <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/30 px-4 py-10 text-center">
+                        <div className="text-3xl">🏆</div>
+                        <div className="mt-2 text-sm font-black text-slate-700">暂无历史积分记录</div>
+                        <div className="mt-1 text-xs text-slate-400">
+                          完成一局游戏后，系统将自动按你的昵称记录历次积分与冠亚季成绩！
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="max-h-[380px] space-y-2 overflow-y-auto pr-1">
+                        {leaderboard.map((item, index) => {
+                          const rank = index + 1;
+                          const isMe = item.name === playerName.trim();
+                          return (
+                            <div
+                              key={item.name}
+                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 transition ${
+                                isMe
+                                  ? 'border-amber-400 bg-amber-50/90 shadow-2xs'
+                                  : 'border-slate-100 bg-slate-50/60 hover:bg-slate-50'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-2.5">
+                                <RankCrownBadge rank={rank} size="sm" />
+                                <div className="min-w-0">
+                                  <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                                    <span className="truncate">{item.name}</span>
+                                    {isMe && (
+                                      <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                                        我
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] font-medium text-slate-500">
+                                    {item.gamesPlayed} 场 · {item.firstCount}冠 {item.secondCount}亚 {item.thirdCount}季
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right">
+                                <div className="text-base font-black text-amber-700">{item.totalScore}</div>
+                                <div className="text-[10px] font-bold text-slate-400">总积分</div>
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
-                </li>
-                <li className="rounded-2xl bg-violet-50/80 p-3">
-                  <strong className="text-violet-900">🎴 点击抽奖与生肖/斗兽棋：</strong>
-                  踩中紫色抽奖格可亲手点击转盘抽奖！包含十二生肖、斗兽棋赏金、坐骑永强、五色星辰与极稀有集字奖励；注意路过监狱安全，但刚好踩停在监狱格将直接坐牢 3 回合！
-                </li>
-                <li className="rounded-2xl bg-sky-50/80 p-3">
-                  <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>
-                  开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>10 只动物</b> 立即获胜，其余按「现金 + 动物买入价」排序！
-                </li>
-              </ul>
+                </div>
+              ) : (
+                <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-600">
+                  <li className="rounded-2xl bg-emerald-50/80 p-3">
+                    <strong className="text-emerald-900">🐾 攻防双属性动物卡：</strong>
+                    买下动物花「攻击力」金币；他人踩到你的动物付「防守」过路费。首只购买或未骑行时获赠自动设为骑行动物。
+                  </li>
+                  <li className="rounded-2xl bg-amber-50/80 p-3">
+                    <strong className="text-amber-900">⭐ 五色星星格：</strong>
+                    <div className="mt-1 space-y-0.5">
+                      <div>🔴 <b>红星</b>：选对手比拼骑行攻击力，胜者夺其骑行动物（平局无事）</div>
+                      <div>🟢 <b>绿星</b>：当前骑行动物攻击力 +200</div>
+                      <div>🔵 <b>蓝星(全图唯一)</b>：先找你前方的玩家，再从其位置向前一格格找最近动物免费夺取</div>
+                      <div>🟡 <b>黄星(全图唯一)</b>：先找你后方的玩家，再从其位置向后一格格找最近动物半价收服</div>
+                      <div>⚫ <b>黑星</b>：更换当前骑行动物</div>
+                    </div>
+                  </li>
+                  <li className="rounded-2xl bg-violet-50/80 p-3">
+                    <strong className="text-violet-900">🎴 点击抽奖与生肖/斗兽棋：</strong>
+                    踩中紫色抽奖格可亲手点击转盘抽奖！包含十二生肖、斗兽棋赏金、坐骑永强、五色星辰与极稀有集字奖励；注意路过监狱安全，但刚好踩停在监狱格将直接坐牢 3 回合！
+                  </li>
+                  <li className="rounded-2xl bg-sky-50/80 p-3">
+                    <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>
+                    开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>10 只动物</b> 立即获胜，其余按「现金 + 动物买入价」排序！
+                  </li>
+                </ul>
+              )}
             </div>
           </div>
         ) : (
