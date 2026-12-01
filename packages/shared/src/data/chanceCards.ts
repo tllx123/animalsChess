@@ -220,7 +220,7 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'penalty_flat', amount: 260 },
   },
 
-  // ================= 精选智能集字盲盒（2 张单抽 + 底部 2 张双字连抽，绝不空抽） =================
+  // ================= 精选智能集字盲盒（两套各 3 张单抽 + 底部各 1 张双字连抽 = 8 张，优先抽未集齐字绝不空抽） =================
   {
     id: 'c_col_6',
     title: '大富翁幸运字盲盒',
@@ -229,10 +229,38 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'collect_word', setId: 'set_monopoly' },
   },
   {
+    id: 'c_col_monopoly_2',
+    title: '大富翁奇迹字牌袋',
+    category: 'collect',
+    description: '打开锦囊！随机抽取「动·物·大·富·翁」中你最需要的那 1 个字！',
+    effect: { kind: 'collect_word', setId: 'set_monopoly' },
+  },
+  {
+    id: 'c_col_monopoly_3',
+    title: '百兽典籍 · 大富翁拓印',
+    category: 'collect',
+    description: '智能拓印「动·物·大·富·翁」尚未拥有的 1 个字（集齐 5 字即领 1500 金币）！',
+    effect: { kind: 'collect_word', setId: 'set_monopoly' },
+  },
+  {
     id: 'c_col_12',
     title: '森林之王锦囊',
     category: 'collect',
     description: '随机抽取「森·林·之·王」中的 1 个字（优先抽取你尚未集齐的字）！',
+    effect: { kind: 'collect_word', setId: 'set_forest_king' },
+  },
+  {
+    id: 'c_col_forest_2',
+    title: '林海秘藏 · 王者字卡',
+    category: 'collect',
+    description: '智能补全「森·林·之·王」中你还没抽到的 1 个字！',
+    effect: { kind: 'collect_word', setId: 'set_forest_king' },
+  },
+  {
+    id: 'c_col_forest_3',
+    title: '绿野神树 · 森林字签',
+    category: 'collect',
+    description: '优先抽取「森·林·之·王」未集齐字牌 1 张（集齐 4 字爆奖 1000 金币）！',
     effect: { kind: 'collect_word', setId: 'set_forest_king' },
   },
   // ================= 幸运大抽奖狂欢卡（由多余集字卡转化，12 张） =================

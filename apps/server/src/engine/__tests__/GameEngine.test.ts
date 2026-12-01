@@ -725,10 +725,10 @@ describe('GameEngine 核心规则引擎', () => {
       expect(zodiacIds.has(expectedId)).toBe(true);
     }
 
-    // 集字已大幅精简并转化为抽奖奖励卡：仅保留少数精选智能集字，绝大部分为直接抽奖玩法
+    // 精选智能集字卡（两套各3单抽+1双抽共8张），绝大部分仍为直接抽奖/互动玩法
     const collectCards = CHANCE_CARDS.filter((c) => c.category === 'collect');
-    expect(collectCards.length).toBeLessThanOrEqual(4);
-    expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(80);
+    expect(collectCards).toHaveLength(8);
+    expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(90);
     // 互换位置、送钱、收钱等强互动卡占比充裕
     expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'swap_position_random').length).toBeGreaterThanOrEqual(3);
     expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'each_player_gives_you').length).toBeGreaterThanOrEqual(5);
