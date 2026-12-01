@@ -101,6 +101,7 @@ describe('GameEngine 核心规则引擎', () => {
     const state = setupEngine.createInitialGameState('CORNER_TEST', makeSlots(3), {
       ...DEFAULT_GAME_CONFIG,
       randomTurnOrder: false,
+      dynamicMap: false,
     });
     expect(state.phase).toBe('START_CORNER_ROLL');
     expect(state.round).toBe(0);
