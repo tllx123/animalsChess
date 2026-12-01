@@ -21,11 +21,37 @@ const PIP_LAYOUT: Record<number, number[]> = {
   6: [0, 2, 3, 5, 6, 8],
 };
 
-function DiceFace({ value, rolling }: { value: number; rolling: boolean }) {
+export function DiceFace({
+  value,
+  rolling,
+  size = 'lg',
+}: {
+  value: number;
+  rolling: boolean;
+  size?: 'sm' | 'md' | 'lg';
+}) {
   const pips = PIP_LAYOUT[value] ?? PIP_LAYOUT[1];
+  const boxCls =
+    size === 'sm'
+      ? 'h-12 w-12 gap-1 rounded-xl border-2 p-1.5'
+      : size === 'md'
+        ? 'h-16 w-16 gap-1 rounded-2xl border-[3px] p-2.5'
+        : 'h-20 w-20 gap-1.5 rounded-2xl border-4 p-3 sm:h-24 sm:w-24 sm:p-3.5';
+  const bigPipCls =
+    size === 'sm'
+      ? 'h-3 w-3'
+      : size === 'md'
+        ? 'h-4 w-4'
+        : 'h-5 w-5 sm:h-6 sm:w-6';
+  const normalPipCls =
+    size === 'sm'
+      ? 'h-2 w-2'
+      : size === 'md'
+        ? 'h-2.5 w-2.5'
+        : 'h-3.5 w-3.5 sm:h-4 sm:w-4';
   return (
     <div
-      className={`grid h-20 w-20 grid-cols-3 grid-rows-3 gap-1.5 rounded-2xl border-4 border-amber-300 bg-gradient-to-br from-white via-amber-50 to-amber-100 p-3 shadow-2xl transition-transform sm:h-24 sm:w-24 sm:p-3.5 ${
+      className={`grid grid-cols-3 grid-rows-3 border-amber-300 bg-gradient-to-br from-white via-amber-50 to-amber-100 shadow-2xl transition-transform ${boxCls} ${
         rolling ? 'animate-spin scale-95' : 'scale-110'
       }`}
       style={{
@@ -44,10 +70,10 @@ function DiceFace({ value, rolling }: { value: number; rolling: boolean }) {
               <span
                 className={`rounded-full shadow-inner ${
                   isBigRed
-                    ? 'h-5 w-5 bg-rose-600 sm:h-6 sm:w-6'
+                    ? `${bigPipCls} bg-rose-600`
                     : value === 4
-                      ? 'h-3.5 w-3.5 bg-rose-600 sm:h-4 sm:w-4'
-                      : 'h-3.5 w-3.5 bg-slate-800 sm:h-4 sm:w-4'
+                      ? `${normalPipCls} bg-rose-600`
+                      : `${normalPipCls} bg-slate-800`
                 }`}
               />
             )}

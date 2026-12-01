@@ -582,6 +582,7 @@ export class RoomManager {
 
     const hasTollEvent = Boolean(room.game.lastStep?.tollEvent);
     const hasBattle = Boolean(room.game.lastStep?.battleSummary);
+    const hasDuelOutro = Boolean(room.game.lastStep?.battleSummary?.defenderDice !== undefined);
     const hasCashLoss = Boolean(
       room.game.recentCashChanges?.items.some((i) => i.delta < 0)
     );
@@ -593,7 +594,7 @@ export class RoomManager {
           950)
       : 0;
     const effectExtraMs =
-      (hasBattle ? 2600 : hasTollEvent || hasCashLoss ? 2000 : 0) + starScanMs;
+      (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) + starScanMs;
 
     let delayMs: number;
     if (isNewStep) {
@@ -616,9 +617,9 @@ export class RoomManager {
             : room.game.phase === 'JAIL_PASS_OFFER'
               ? 360
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
-                ? 680
+                ? 1500
                 : 1150) +
-        (hasBattle ? 2200 : hasCashLoss ? 900 : 0);
+        (hasBattle ? (hasDuelOutro ? 3400 : 2200) : hasCashLoss ? 900 : 0);
     }
 
     // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手
@@ -627,13 +628,14 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
+    const duelFloor = room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0;
     const scaledDelayMs =
       speed === 3
-        ? Math.max(260, Math.round(totalDelayMs * 0.34))
+        ? Math.max(duelFloor || 260, Math.round(totalDelayMs * 0.34))
         : speed === 2
-          ? Math.max(420, Math.round(totalDelayMs * 0.58))
+          ? Math.max(duelFloor || 420, Math.round(totalDelayMs * 0.58))
           : speed === 1.5
-            ? Math.max(540, Math.round(totalDelayMs * 0.72))
+            ? Math.max(duelFloor || 540, Math.round(totalDelayMs * 0.72))
             : totalDelayMs;
 
     const timer = setTimeout(() => {

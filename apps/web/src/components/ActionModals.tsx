@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
+import { DiceFace } from './DiceOverlay';
 import { RankCrownBadge } from './RankCrownBadge';
 import { soundService } from '../services/sound';
 
@@ -93,10 +94,29 @@ function resolveWheelSlotByCard(card: ChanceCardDef): number {
   }
 }
 
+export interface DuelOutroState {
+  seq: number;
+  attackerId: string;
+  attackerName: string;
+  attackerEmoji: string;
+  attackerColor: string;
+  attackerAnimalId: string;
+  attackerBasePower: number;
+  attackerDice: number;
+  defenderId: string;
+  defenderName: string;
+  defenderEmoji: string;
+  defenderColor: string;
+  defenderAnimalId: string;
+  defenderBasePower: number;
+  defenderDice: number;
+}
+
 interface ActionModalsProps {
   game: GameState;
   canControlCurrent: boolean;
   suppressModal?: boolean;
+  duelOutro?: DuelOutroState | null;
   onAction: (actorId: string, action: GameActionPayload) => void;
   onRestartToLobby?: () => void;
   isHost: boolean;
@@ -106,6 +126,7 @@ export function ActionModals({
   game,
   canControlCurrent,
   suppressModal = false,
+  duelOutro = null,
   onAction,
   onRestartToLobby,
   isHost,
@@ -122,6 +143,24 @@ export function ActionModals({
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
 
+  // 红星决斗轮流拼点：内嵌立体骰子翻滚 -> 定格出点数动画状态
+  const [duelRollAnim, setDuelRollAnim] = useState<{
+    role: 'attacker' | 'defender';
+    stage: 'rolling' | 'result';
+    finalDice: number;
+  } | null>(null);
+  const [duelRollingFace, setDuelRollingFace] = useState(1);
+  const duelTimersRef = useRef<number[]>([]);
+  const lastPlayedAtkDuelKeyRef = useRef<string | null>(null);
+  const lastPlayedDefDuelSeqRef = useRef<number | null>(null);
+
+  const clearDuelTimers = () => {
+    for (const id of duelTimersRef.current) {
+      window.clearTimeout(id);
+    }
+    duelTimersRef.current = [];
+  };
+
   const clearSpinTimers = () => {
     for (const id of spinTimersRef.current) {
       window.clearTimeout(id);
@@ -130,8 +169,88 @@ export function ActionModals({
   };
 
   useEffect(() => {
-    return () => clearSpinTimers();
+    return () => {
+      clearSpinTimers();
+      clearDuelTimers();
+    };
   }, []);
+
+  useEffect(() => {
+    if (duelRollAnim?.stage !== 'rolling') return;
+    const timer = window.setInterval(() => {
+      setDuelRollingFace((prev) => ((prev + Math.floor(Math.random() * 5)) % 6) + 1);
+    }, 70);
+    return () => window.clearInterval(timer);
+  }, [duelRollAnim?.stage, duelRollAnim?.role]);
+
+  const duelPendingAtkDice =
+    pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerDice : undefined;
+  const duelPendingAtkId =
+    pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerId : undefined;
+  const duelPendingDefId =
+    pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.defenderId : undefined;
+
+  useEffect(() => {
+    if (duelOutro) {
+      if (lastPlayedDefDuelSeqRef.current !== duelOutro.seq) {
+        lastPlayedDefDuelSeqRef.current = duelOutro.seq;
+        clearDuelTimers();
+        setDuelRollAnim({
+          role: 'defender',
+          stage: 'rolling',
+          finalDice: duelOutro.defenderDice,
+        });
+        soundService.playDice();
+        const t1 = window.setTimeout(() => {
+          setDuelRollAnim({
+            role: 'defender',
+            stage: 'result',
+            finalDice: duelOutro.defenderDice,
+          });
+          soundService.playCoin();
+        }, 620);
+        duelTimersRef.current.push(t1);
+      }
+      return;
+    }
+
+    if (pending?.type === 'STAR_RED_DUEL_ROLL') {
+      if (duelPendingAtkDice !== undefined && duelPendingAtkId && duelPendingDefId) {
+        const key = `${game.round}_${duelPendingAtkId}_${duelPendingDefId}_${duelPendingAtkDice}`;
+        if (lastPlayedAtkDuelKeyRef.current !== key) {
+          lastPlayedAtkDuelKeyRef.current = key;
+          clearDuelTimers();
+          setDuelRollAnim({
+            role: 'attacker',
+            stage: 'rolling',
+            finalDice: duelPendingAtkDice,
+          });
+          soundService.playDice();
+          const t1 = window.setTimeout(() => {
+            setDuelRollAnim({
+              role: 'attacker',
+              stage: 'result',
+              finalDice: duelPendingAtkDice,
+            });
+            soundService.playCoin();
+          }, 580);
+          const t2 = window.setTimeout(() => {
+            setDuelRollAnim(null);
+          }, 1220);
+          duelTimersRef.current.push(t1, t2);
+        }
+      } else {
+        lastPlayedAtkDuelKeyRef.current = null;
+        clearDuelTimers();
+        setDuelRollAnim(null);
+      }
+      return;
+    }
+
+    lastPlayedAtkDuelKeyRef.current = null;
+    clearDuelTimers();
+    setDuelRollAnim(null);
+  }, [duelOutro?.seq, pending?.type, duelPendingAtkDice, duelPendingAtkId, duelPendingDefId, game.round]);
 
   // 记录服务端返回卡面所属槽位，供转盘精确停格；离开抽奖阶段则复位状态
   useEffect(() => {
@@ -330,23 +449,274 @@ export function ActionModals({
     );
   }
 
-  if (suppressModal || !pending || !currentPlayer) return null;
+  const hasActiveDuelModal =
+    Boolean(duelOutro) || (!suppressModal && pending?.type === 'STAR_RED_DUEL_ROLL');
+
+  if (!hasActiveDuelModal && (suppressModal || !pending || !currentPlayer)) return null;
 
   // 开局掷骰选角直接通过底部主按钮操作，不遮挡棋盘
-  if (pending.type === 'START_CORNER_ROLL') return null;
+  if (!hasActiveDuelModal && pending?.type === 'START_CORNER_ROLL') return null;
 
   // 若当前正在行动的是其他在线玩家或 AI，仅在操作台提示，不锁死屏幕观察地图！
-  // 例外：红星决斗轮流拼点时，双方与观战玩家均可看到对峙进度条与实时点数，非投骰方展示只读等待态
-  if (!canControlCurrent && pending.type !== 'STAR_RED_DUEL_ROLL') {
+  // 例外：红星决斗轮流拼点时，双方与观战玩家均可看到对峙进度与真骰子翻滚，非投骰方展示只读等待态
+  if (!hasActiveDuelModal && !canControlCurrent) {
     return null;
   }
 
   const send = (action: GameActionPayload) =>
-    onAction(getPendingActorId(game) ?? currentPlayer.id, action);
+    onAction(getPendingActorId(game) ?? currentPlayer?.id ?? '', action);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
       <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl">
+        {/* 红星拼点波动（先攻方后守方轮流真掷骰动画界面） */}
+        {hasActiveDuelModal && (duelOutro || pending?.type === 'STAR_RED_DUEL_ROLL') && (() => {
+          const d = duelOutro
+            ? {
+                attackerName: duelOutro.attackerName,
+                attackerEmoji: duelOutro.attackerEmoji,
+                attackerAnimalId: duelOutro.attackerAnimalId,
+                attackerBasePower: duelOutro.attackerBasePower,
+                attackerDice: duelOutro.attackerDice as number | undefined,
+                defenderName: duelOutro.defenderName,
+                defenderEmoji: duelOutro.defenderEmoji,
+                defenderAnimalId: duelOutro.defenderAnimalId,
+                defenderBasePower: duelOutro.defenderBasePower,
+                defenderDice: duelOutro.defenderDice as number | undefined,
+                turnRole: 'defender' as const,
+              }
+            : pending?.type === 'STAR_RED_DUEL_ROLL'
+              ? {
+                  attackerName: pending.attackerName,
+                  attackerEmoji: pending.attackerEmoji,
+                  attackerAnimalId: pending.attackerAnimal.animalId,
+                  attackerBasePower: pending.attackerBasePower,
+                  attackerDice: pending.attackerDice,
+                  defenderName: pending.defenderName,
+                  defenderEmoji: pending.defenderEmoji,
+                  defenderAnimalId: pending.defenderAnimal.animalId,
+                  defenderBasePower: pending.defenderBasePower,
+                  defenderDice: undefined,
+                  turnRole: pending.turnRole,
+                }
+              : null;
+          if (!d) return null;
+
+          const atkAnimalDef = getAnimalDef(d.attackerAnimalId);
+          const defAnimalDef = getAnimalDef(d.defenderAnimalId);
+          const atkDiceVisible =
+            duelRollAnim?.role === 'attacker' && duelRollAnim.stage === 'rolling'
+              ? undefined
+              : d.attackerDice;
+          const defDiceVisible =
+            duelRollAnim?.role === 'defender' && duelRollAnim.stage === 'rolling'
+              ? undefined
+              : d.defenderDice;
+          const atkTotal = d.attackerBasePower + (atkDiceVisible ? atkDiceVisible * 50 : 0);
+          const defTotal = d.defenderBasePower + (defDiceVisible ? defDiceVisible * 50 : 0);
+          const isAtkTurn = !duelOutro && d.turnRole === 'attacker' && duelRollAnim === null;
+          const activeRollerName = d.turnRole === 'attacker' ? d.attackerName : d.defenderName;
+          const animActorName =
+            duelRollAnim?.role === 'attacker' ? d.attackerName : d.defenderName;
+
+          let defenderNeedHint: string | null = null;
+          if (!duelOutro && d.turnRole === 'defender' && atkDiceVisible !== undefined && duelRollAnim === null) {
+            const gap = atkTotal - d.defenderBasePower;
+            const tieDice = gap >= 0 && gap % 50 === 0 ? gap / 50 : null;
+            const winDice = Math.floor(gap / 50) + 1;
+            if (winDice <= 1) {
+              defenderNeedHint = '💪 守方只需投出 ≥ 1 点即可反超获胜！';
+            } else if (winDice <= 6) {
+              defenderNeedHint = `🔥 守方投出 ≥ ${winDice} 点（+${winDice * 50}）即可反杀！${
+                tieDice && tieDice >= 1 && tieDice <= 6 ? `（投 ${tieDice} 点平局）` : ''
+              }`;
+            } else if (tieDice === 6) {
+              defenderNeedHint = '⚖️ 守方投出 6 点（+300）可打成平局保全坐骑！';
+            } else {
+              defenderNeedHint = '⚠️ 守方即使投出 6 点仍略逊一筹，放手一搏吧！';
+            }
+          }
+
+          return (
+            <div className="p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
+                  <Swords className="h-3.5 w-3.5" /> 红星决斗 · 轮流扔骰拼点
+                </span>
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                  🎲 点数 × 50 加入战力
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2.5">
+                {/* 进攻方 */}
+                <div
+                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
+                    isAtkTurn || duelRollAnim?.role === 'attacker'
+                      ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
+                    <span>{d.attackerEmoji}</span>
+                    <span className="max-w-[75px] truncate">{d.attackerName}</span>
+                  </div>
+                  <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                    进攻方
+                  </span>
+                  <AnimalAvatar
+                    animalId={atkAnimalDef.id}
+                    className="mt-2 h-12 w-12"
+                    emojiClassName="text-3xl"
+                  />
+                  <div className="mt-1 text-xs font-extrabold text-slate-900">{atkAnimalDef.name}</div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                    基础攻 {d.attackerBasePower}
+                  </div>
+                  {atkDiceVisible !== undefined ? (
+                    <div className="mt-2 rounded-xl bg-rose-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
+                      🎲 {atkDiceVisible} (+{atkDiceVisible * 50}) → {atkTotal}
+                    </div>
+                  ) : duelRollAnim?.role === 'attacker' ? (
+                    <div className="mt-2 animate-pulse rounded-xl bg-amber-200 px-2.5 py-1 text-[11px] font-black text-amber-900">
+                      🎲 扔骰中...
+                    </div>
+                  ) : (
+                    <div className="mt-2 animate-pulse rounded-xl bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-800">
+                      待投拼点骰...
+                    </div>
+                  )}
+                </div>
+
+                {/* VS 中隔 */}
+                <div className="flex flex-col items-center justify-center px-0.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-amber-500 text-xs font-black text-white shadow-md">
+                    VS
+                  </div>
+                </div>
+
+                {/* 防守方 */}
+                <div
+                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
+                    (!isAtkTurn && duelRollAnim === null) || duelRollAnim?.role === 'defender'
+                      ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
+                      : 'border-slate-200 bg-white opacity-85'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
+                    <span>{d.defenderEmoji}</span>
+                    <span className="max-w-[75px] truncate">{d.defenderName}</span>
+                  </div>
+                  <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
+                    防守方
+                  </span>
+                  <AnimalAvatar
+                    animalId={defAnimalDef.id}
+                    className="mt-2 h-12 w-12"
+                    emojiClassName="text-3xl"
+                  />
+                  <div className="mt-1 text-xs font-extrabold text-slate-900">{defAnimalDef.name}</div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                    基础攻 {d.defenderBasePower}
+                  </div>
+                  {defDiceVisible !== undefined ? (
+                    <div className="mt-2 rounded-xl bg-sky-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
+                      🎲 {defDiceVisible} (+{defDiceVisible * 50}) → {defTotal}
+                    </div>
+                  ) : duelRollAnim?.role === 'defender' ? (
+                    <div className="mt-2 animate-pulse rounded-xl bg-sky-200 px-2.5 py-1 text-[11px] font-black text-sky-900">
+                      🎲 扔骰中...
+                    </div>
+                  ) : !isAtkTurn && duelRollAnim === null ? (
+                    <div className="mt-2 animate-pulse rounded-xl bg-sky-100 px-2.5 py-1 text-[11px] font-extrabold text-sky-800">
+                      轮到应战投骰！
+                    </div>
+                  ) : (
+                    <div className="mt-2 rounded-xl bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-400">
+                      等待先手投完
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* 立体点阵拼点骰台（真骰子翻滚 + 定格出点） */}
+              <div className="mt-3.5 flex flex-col items-center justify-center rounded-2xl border-2 border-amber-200 bg-white/90 px-4 py-3.5 shadow-inner">
+                {duelRollAnim ? (
+                  <>
+                    <DiceFace
+                      value={
+                        duelRollAnim.stage === 'rolling' ? duelRollingFace : duelRollAnim.finalDice
+                      }
+                      rolling={duelRollAnim.stage === 'rolling'}
+                      size="md"
+                    />
+                    <div className="mt-3 text-center">
+                      {duelRollAnim.stage === 'rolling' ? (
+                        <div className="text-xs font-black text-slate-600">
+                          🎲 {animActorName} 正在投掷拼点骰子...
+                        </div>
+                      ) : (
+                        <div className="text-sm font-black text-rose-600">
+                          🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                        </div>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="opacity-85">
+                      <DiceFace value={6} rolling={false} size="sm" />
+                    </div>
+                    <div className="mt-2 text-xs font-extrabold text-slate-600">
+                      🎲 轮到 <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {defenderNeedHint && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-extrabold text-amber-900">
+                  {defenderNeedHint}
+                </div>
+              )}
+
+              <div className="mt-4">
+                {duelOutro ? (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 py-3 text-xs font-black text-amber-900">
+                    {duelRollAnim?.stage === 'result'
+                      ? '⚔️ 双方拼点已定！即将揭晓 3D 决斗胜负...'
+                      : `🎲 ${d.defenderName} 正在掷出决定胜负的骰子...`}
+                  </div>
+                ) : duelRollAnim !== null ? (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 py-3 text-xs font-extrabold text-amber-900">
+                    {duelRollAnim.stage === 'rolling'
+                      ? `🎲 ${d.attackerName} 拼点骰子滚动中...`
+                      : `✨ ${d.attackerName} 投出 ${d.attackerDice} 点，即将轮到 ${d.defenderName}...`}
+                  </div>
+                ) : canControlCurrent ? (
+                  <button
+                    onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                  >
+                    <Dices className="h-5 w-5" />
+                    <span>轮到 {activeRollerName} · 点击投掷拼点骰子！</span>
+                    <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                      空格
+                    </kbd>
+                  </button>
+                ) : (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
+                    <Dices className="h-4 w-4 animate-spin text-amber-600" />
+                    <span>⏳ 正在等待 {activeRollerName} 投掷拼点骰子...</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {!duelOutro && pending && currentPlayer && (
+          <>
         {/* 0. 幸运 5/6 点自选出发角 */}
         {pending.type === 'START_CORNER_PICK' && (
           <div className="p-6">
@@ -835,155 +1205,6 @@ export function ActionModals({
             </div>
           </div>
         )}
-
-        {/* 3.5 红星拼点波动：攻守双方轮流投掷拼点骰子（D6×50 加入战力） */}
-        {pending.type === 'STAR_RED_DUEL_ROLL' && (() => {
-          const atkAnimalDef = getAnimalDef(pending.attackerAnimal.animalId);
-          const defAnimalDef = getAnimalDef(pending.defenderAnimal.animalId);
-          const atkTotal =
-            pending.attackerBasePower + (pending.attackerDice ? pending.attackerDice * 50 : 0);
-          const isAtkTurn = pending.turnRole === 'attacker';
-          const activeRollerName = isAtkTurn ? pending.attackerName : pending.defenderName;
-
-          // 当攻方已投出后，计算守方反杀/保平所需点数提示
-          let defenderNeedHint: string | null = null;
-          if (!isAtkTurn && pending.attackerDice !== undefined) {
-            const gap = atkTotal - pending.defenderBasePower;
-            const tieDice = gap >= 0 && gap % 50 === 0 ? gap / 50 : null;
-            const winDice = Math.floor(gap / 50) + 1;
-            if (winDice <= 1) {
-              defenderNeedHint = '💪 守方只需投出 ≥ 1 点即可反超获胜！';
-            } else if (winDice <= 6) {
-              defenderNeedHint = `🔥 守方投出 ≥ ${winDice} 点（+${winDice * 50}）即可反杀！${
-                tieDice && tieDice >= 1 && tieDice <= 6 ? `（投 ${tieDice} 点平局）` : ''
-              }`;
-            } else if (tieDice === 6) {
-              defenderNeedHint = '⚖️ 守方投出 6 点（+300）可打成平局保全坐骑！';
-            } else {
-              defenderNeedHint = '⚠️ 守方即使投出 6 点仍略逊一筹，放手一搏吧！';
-            }
-          }
-
-          return (
-            <div className="p-6">
-              <div className="flex items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
-                  <Swords className="h-3.5 w-3.5" /> 红星决斗 · 轮流拼点
-                </span>
-                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                  🎲 点数 × 50 加入战力
-                </span>
-              </div>
-
-              <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2.5">
-                {/* 进攻方 */}
-                <div
-                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
-                    isAtkTurn
-                      ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
-                      : 'border-slate-200 bg-white'
-                  }`}
-                >
-                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
-                    <span>{pending.attackerEmoji}</span>
-                    <span className="max-w-[75px] truncate">{pending.attackerName}</span>
-                  </div>
-                  <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                    进攻方
-                  </span>
-                  <AnimalAvatar
-                    animalId={atkAnimalDef.id}
-                    className="mt-2 h-12 w-12"
-                    emojiClassName="text-3xl"
-                  />
-                  <div className="mt-1 text-xs font-extrabold text-slate-900">{atkAnimalDef.name}</div>
-                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
-                    基础攻 {pending.attackerBasePower}
-                  </div>
-                  {pending.attackerDice !== undefined ? (
-                    <div className="mt-2 rounded-xl bg-rose-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
-                      🎲 {pending.attackerDice} (+{pending.attackerDice * 50}) → {atkTotal}
-                    </div>
-                  ) : (
-                    <div className="mt-2 animate-pulse rounded-xl bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-800">
-                      待投拼点骰...
-                    </div>
-                  )}
-                </div>
-
-                {/* VS 中隔 */}
-                <div className="flex flex-col items-center justify-center px-0.5">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-amber-500 text-xs font-black text-white shadow-md">
-                    VS
-                  </div>
-                </div>
-
-                {/* 防守方 */}
-                <div
-                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
-                    !isAtkTurn
-                      ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
-                      : 'border-slate-200 bg-white opacity-85'
-                  }`}
-                >
-                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
-                    <span>{pending.defenderEmoji}</span>
-                    <span className="max-w-[75px] truncate">{pending.defenderName}</span>
-                  </div>
-                  <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
-                    防守方
-                  </span>
-                  <AnimalAvatar
-                    animalId={defAnimalDef.id}
-                    className="mt-2 h-12 w-12"
-                    emojiClassName="text-3xl"
-                  />
-                  <div className="mt-1 text-xs font-extrabold text-slate-900">{defAnimalDef.name}</div>
-                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
-                    基础攻 {pending.defenderBasePower}
-                  </div>
-                  {!isAtkTurn ? (
-                    <div className="mt-2 animate-pulse rounded-xl bg-sky-100 px-2.5 py-1 text-[11px] font-extrabold text-sky-800">
-                      轮到应战投骰！
-                    </div>
-                  ) : (
-                    <div className="mt-2 rounded-xl bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-400">
-                      等待先手投完
-                    </div>
-                  )}
-                </div>
-              </div>
-
-              {defenderNeedHint && (
-                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-extrabold text-amber-900">
-                  {defenderNeedHint}
-                </div>
-              )}
-
-              <div className="mt-4">
-                {canControlCurrent ? (
-                  <button
-                    onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
-                  >
-                    <Dices className="h-5 w-5" />
-                    <span>
-                      轮到 {activeRollerName} · 投掷拼点骰子！
-                    </span>
-                    <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
-                      空格
-                    </kbd>
-                  </button>
-                ) : (
-                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
-                    <Dices className="h-4 w-4 animate-spin text-amber-600" />
-                    <span>⏳ 正在等待 {activeRollerName} 投掷拼点骰子...</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          );
-        })()}
 
         {/* 4. 蓝星确认 */}
         {pending.type === 'STAR_BLUE_CONFIRM' && (
@@ -1500,6 +1721,8 @@ export function ActionModals({
               无力偿还 · 宣布破产淘汰
             </button>
           </div>
+        )}
+          </>
         )}
       </div>
     </div>

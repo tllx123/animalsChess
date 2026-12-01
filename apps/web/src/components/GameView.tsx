@@ -46,7 +46,7 @@ import {
 import { BoardCanvas, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
-import { ActionModals } from './ActionModals';
+import { ActionModals, type DuelOutroState } from './ActionModals';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
@@ -156,6 +156,8 @@ export function GameView({
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
   const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
   const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
+  const [duelOutro, setDuelOutro] = useState<DuelOutroState | null>(null);
+  const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -339,7 +341,7 @@ export function GameView({
     }, 5500);
   };
 
-  const showPublicBroadcast = (b: PublicBroadcast) => {
+  const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     setActiveBroadcast(b);
     const has3DStage = Boolean(b.battleSummary || b.powerUpSummary);
@@ -351,6 +353,47 @@ export function GameView({
     }, has3DStage ? 5200 : 4500);
   };
 
+  const showPublicBroadcast = (b: PublicBroadcast) => {
+    const bs = b.battleSummary;
+    if (
+      bs &&
+      bs.defenderDice !== undefined &&
+      bs.attackerDice !== undefined &&
+      bs.attackerBasePower !== undefined &&
+      bs.defenderBasePower !== undefined
+    ) {
+      if (duelOutroTimerRef.current) clearTimeout(duelOutroTimerRef.current);
+      const latestPlayers = gameRef.current.players;
+      const atk = latestPlayers.find((p) => p.id === bs.attackerId);
+      const def = latestPlayers.find((p) => p.id === bs.defenderId);
+      setDuelOutro({
+        seq: b.seq,
+        attackerId: bs.attackerId,
+        attackerName: atk?.name ?? b.actorName,
+        attackerEmoji: atk?.avatarEmoji ?? b.actorEmoji,
+        attackerColor: atk?.color ?? '#E11D48',
+        attackerAnimalId: bs.attackerAnimalId,
+        attackerBasePower: bs.attackerBasePower,
+        attackerDice: bs.attackerDice,
+        defenderId: bs.defenderId,
+        defenderName: def?.name ?? '防守方',
+        defenderEmoji: def?.avatarEmoji ?? '🐾',
+        defenderColor: def?.color ?? '#2563EB',
+        defenderAnimalId: bs.defenderAnimalId,
+        defenderBasePower: bs.defenderBasePower,
+        defenderDice: bs.defenderDice,
+      });
+      // 先在拼点台播完守方真骰子翻滚 + 定格对比，再拉起 3D 决斗结果大舞台
+      duelOutroTimerRef.current = setTimeout(() => {
+        setDuelOutro(null);
+        duelOutroTimerRef.current = null;
+        presentBroadcastNow(b);
+      }, 1480);
+      return;
+    }
+    presentBroadcastNow(b);
+  };
+
   // 组件卸载时统一清理定时器与队列
   useEffect(() => {
     return () => {
@@ -359,6 +402,7 @@ export function GameView({
       if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
       if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
       if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
+      if (duelOutroTimerRef.current) clearTimeout(duelOutroTimerRef.current);
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       animQueueRef.current = [];
       deferredCashRef.current = [];
@@ -874,7 +918,7 @@ export function GameView({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (effectiveIsAnimating || isActionPending) {
+      if (effectiveIsAnimating || isActionPending || Boolean(duelOutro)) {
         return;
       }
       if (game.phase === 'STAR_RED_DUEL_ROLL') {
@@ -913,6 +957,7 @@ export function GameView({
     canOperatePendingActor,
     currentPlayer,
     pendingActor,
+    duelOutro,
     game.phase,
     dispatchAction,
   ]);
@@ -1112,6 +1157,7 @@ export function GameView({
               activeEmotes={activeEmotes}
               suppressNotice={
                 effectiveIsAnimating ||
+                Boolean(duelOutro) ||
                 cashBannerItems.length > 0 ||
                 Boolean(activeTollEvent) ||
                 lossOverlayItems.length > 0 ||
@@ -1929,6 +1975,7 @@ export function GameView({
         game={game}
         canControlCurrent={canOperatePendingActor}
         suppressModal={effectiveIsAnimating}
+        duelOutro={duelOutro}
         onAction={dispatchAction}
         isHost={isHost}
         onRestartToLobby={onRestartToLobby}
