@@ -1242,6 +1242,21 @@ export function GameView({
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
                   <span className="truncate">{displayActor?.name}</span>
+                  {displayActor && displayActor.jailFreeCards > 0 && (
+                    <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券">
+                      🎫×{displayActor.jailFreeCards}
+                    </span>
+                  )}
+                  {displayActor && (displayActor.freeTollCharges ?? 0) > 0 && (
+                    <span className="shrink-0 rounded bg-cyan-100 px-1 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符">
+                      🛡️×{displayActor.freeTollCharges}
+                    </span>
+                  )}
+                  {displayActor && (displayActor.halfPriceBuyCharges ?? 0) > 0 && (
+                    <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券">
+                      🏷️×{displayActor.halfPriceBuyCharges}
+                    </span>
+                  )}
                   {game.lastStep?.diceValue && (
                     <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white sm:hidden">
                       🎲{game.lastStep.diceValue}
@@ -1346,7 +1361,9 @@ export function GameView({
                           ? `等待 ${currentPlayer?.name} 选角`
                           : game.phase === 'JAIL_TURN'
                             ? `${currentPlayer?.name} 狱中抉择...`
-                            : game.phase === 'WAIT_ROLL'
+                            : game.phase === 'TOLL_CHOICE'
+                              ? `等待 ${currentPlayer?.name} 选择是否免路费...`
+                              : game.phase === 'WAIT_ROLL'
                               ? `等待 ${currentPlayer?.name}`
                               : game.phase === 'CHANCE_DRAW'
                                 ? `${currentPlayer?.name} 正在点击抽奖...`
@@ -1488,18 +1505,18 @@ export function GameView({
                                 </span>
                               )}
                               {p.jailFreeCards > 0 && (
-                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券">
-                                  🎫×{p.jailFreeCards}
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券（坐牢自用或500金币售予他人）">
+                                  🎫出狱×{p.jailFreeCards}
                                 </span>
                               )}
                               {(p.freeTollCharges ?? 0) > 0 && (
-                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符">
+                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符（踩他人动物自选免缴）">
                                   🛡️免路费×{p.freeTollCharges}
                                 </span>
                               )}
                               {(p.halfPriceBuyCharges ?? 0) > 0 && (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价购动物优惠券">
-                                  🏷️半价券×{p.halfPriceBuyCharges}
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券（买无主动物自选5折）">
+                                  🏷️半价×{p.halfPriceBuyCharges}
                                 </span>
                               )}
                               {p.bankrupt && (
@@ -1639,6 +1656,52 @@ export function GameView({
                     </button>
                   ))}
                 </div>
+                {/* 持有特权道具券一览（出狱券 / 免路费护身符 / 半价驯兽券） */}
+                <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-2xs">
+                  <div className="text-xs font-black text-slate-800">
+                    🎒 {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的持有道具券
+                  </div>
+                  <div className="mt-2 grid grid-cols-3 gap-2">
+                    <div
+                      className={`rounded-xl p-2 text-center ring-1 ${
+                        deckTargetPlayer.jailFreeCards > 0
+                          ? 'bg-emerald-50 text-emerald-900 ring-emerald-200'
+                          : 'bg-slate-50 text-slate-400 ring-slate-200/70'
+                      }`}
+                      title="入狱时免费出狱，或别人出狱时决定是否 500 金币售出"
+                    >
+                      <div className="text-xs font-extrabold">🎫 出狱券</div>
+                      <div className="mt-0.5 text-sm font-black">×{deckTargetPlayer.jailFreeCards}</div>
+                    </div>
+                    <div
+                      className={`rounded-xl p-2 text-center ring-1 ${
+                        (deckTargetPlayer.freeTollCharges ?? 0) > 0
+                          ? 'bg-cyan-50 text-cyan-900 ring-cyan-200'
+                          : 'bg-slate-50 text-slate-400 ring-slate-200/70'
+                      }`}
+                      title="踩到别人动物且需交费时，自选是否消耗 1 张免单"
+                    >
+                      <div className="text-xs font-extrabold">🛡️ 免路费</div>
+                      <div className="mt-0.5 text-sm font-black">
+                        ×{deckTargetPlayer.freeTollCharges ?? 0}
+                      </div>
+                    </div>
+                    <div
+                      className={`rounded-xl p-2 text-center ring-1 ${
+                        (deckTargetPlayer.halfPriceBuyCharges ?? 0) > 0
+                          ? 'bg-amber-50 text-amber-900 ring-amber-200'
+                          : 'bg-slate-50 text-slate-400 ring-slate-200/70'
+                      }`}
+                      title="购买无主动物时，自选打 5 折使用或原价买下保留"
+                    >
+                      <div className="text-xs font-extrabold">🏷️ 半价券</div>
+                      <div className="mt-0.5 text-sm font-black">
+                        ×{deckTargetPlayer.halfPriceBuyCharges ?? 0}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+
                 <div className="rounded-2xl bg-amber-50 p-3">
                   <div className="text-xs font-black text-amber-900">
                     {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的集字进度

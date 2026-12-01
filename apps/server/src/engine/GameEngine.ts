@@ -345,7 +345,9 @@ export class GameEngine {
       case 'ROLL_FORK_DICE':
         return this.handleRollForkDice(state, currentPlayer);
       case 'BUY_DECISION':
-        return this.handleBuyDecision(state, currentPlayer, action.buy);
+        return this.handleBuyDecision(state, currentPlayer, action.buy, action.useHalfCoupon);
+      case 'TOLL_DECISION':
+        return this.handleTollDecision(state, currentPlayer, action.useFreeToll);
       case 'STAR_RED_CHOOSE':
         return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId);
       case 'STAR_BLUE_CONFIRM':
@@ -808,17 +810,18 @@ export class GameEngine {
     if (node.type === 'animal' && tile.animalId) {
       const animal = getAnimalDef(tile.animalId);
       if (tile.ownerId === null) {
-        const hasHalfCoupon = (player.halfPriceBuyCharges ?? 0) > 0;
-        const actualPrice = hasHalfCoupon ? Math.floor(animal.attack * 0.5) : animal.attack;
+        const couponCount = player.halfPriceBuyCharges ?? 0;
+        const hasHalfCoupon = couponCount > 0;
         state.phase = 'BUY_PROMPT';
         state.pendingAction = {
           type: 'BUY_PROMPT',
           playerId: player.id,
           tileId: node.id,
           animalId: animal.id,
-          price: actualPrice,
-          originalPrice: hasHalfCoupon ? animal.attack : undefined,
-          usedHalfPriceCoupon: hasHalfCoupon || undefined,
+          price: animal.attack,
+          halfPrice: hasHalfCoupon ? Math.floor(animal.attack * 0.5) : undefined,
+          hasHalfCoupon: hasHalfCoupon || undefined,
+          halfCouponCount: hasHalfCoupon ? couponCount : undefined,
         };
         return state;
       }
@@ -852,72 +855,27 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物，先检查免路费护身符
+      // 他人动物：若存在过路费且持有免路费护身符，让玩家自主选择抵扣或留券付费
       const owner = this.getPlayer(state, tile.ownerId);
       const toll = Math.max(0, Math.round(animal.defense * (state.config.tollMultiplier ?? 1)));
-      if (toll > 0 && (player.freeTollCharges ?? 0) > 0) {
-        player.freeTollCharges = (player.freeTollCharges ?? 1) - 1;
-        this.addLog(
-          state,
-          'chance',
-          `🛡️ ${player.avatarEmoji} ${player.name} 触发【免路费护身符】，踩中 ${owner.name} 的【${animal.name}】免缴 ${toll} 金币过路费！`
-        );
-        this.setBroadcast(
-          player,
-          '🛡️ 免路费护身符生效！',
-          `抵消了应付给 ${owner.name} 的 ${toll} 金币过路费！`,
-          'good',
-          { animalId: animal.id }
-        );
-        this.setFloatingNotice(state, `护身符免缴 ${toll} 过路费！`, 'good');
-        return this.endTurn(state);
+      const freeTollCount = player.freeTollCharges ?? 0;
+      if (toll > 0 && freeTollCount > 0) {
+        state.phase = 'TOLL_CHOICE';
+        state.pendingAction = {
+          type: 'TOLL_CHOICE',
+          playerId: player.id,
+          tileId: node.id,
+          animalId: animal.id,
+          ownerId: owner.id,
+          ownerName: owner.name,
+          ownerEmoji: owner.avatarEmoji,
+          toll,
+          freeTollCount,
+          canAffordPay: player.cash >= toll,
+        };
+        return state;
       }
-      if (player.cash >= toll) {
-        this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
-        this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
-        if (toll > 0) {
-          state.lastStep = {
-            ...state.lastStep,
-            tollEvent: {
-              payerId: player.id,
-              payerName: player.name,
-              payerEmoji: player.avatarEmoji,
-              payerColor: player.color,
-              ownerId: owner.id,
-              ownerName: owner.name,
-              ownerEmoji: owner.avatarEmoji,
-              ownerColor: owner.color,
-              animalId: animal.id,
-              animalName: animal.name,
-              tileName: node.name,
-              amount: toll,
-            },
-          };
-        }
-        this.addLog(
-          state,
-          'toll',
-          `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币。`
-        );
-        this.setFloatingNotice(state, `支付防守费 -${toll}`, 'bad');
-        return this.endTurn(state);
-      }
-
-      // 现金不足，进入抵债流程
-      state.phase = 'DEBT_SETTLE';
-      state.pendingAction = {
-        type: 'DEBT_SETTLE',
-        playerId: player.id,
-        amountOwed: toll,
-        creditorId: owner.id,
-        reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币`,
-      };
-      this.addLog(
-        state,
-        'debt',
-        `${player.avatarEmoji} ${player.name} 现金不足以支付 ${toll} 金币过路费，需变卖动物抵债！`
-      );
-      return state;
+      return this.settleAnimalToll(state, player, owner, node, animal, toll);
     }
 
     if (node.type === 'star' && node.starColor) {
@@ -939,7 +897,108 @@ export class GameEngine {
     return this.endTurn(state);
   }
 
-  private handleBuyDecision(state: GameState, player: PlayerState, buy: boolean): GameState {
+  /** 统一结算踩中他人动物格的过路费（付现或进入抵债） */
+  private settleAnimalToll(
+    state: GameState,
+    player: PlayerState,
+    owner: PlayerState,
+    node: MapNode,
+    animal: AnimalDef,
+    toll: number
+  ): GameState {
+    if (player.cash >= toll) {
+      this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
+      this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
+      if (toll > 0) {
+        state.lastStep = {
+          ...state.lastStep,
+          tollEvent: {
+            payerId: player.id,
+            payerName: player.name,
+            payerEmoji: player.avatarEmoji,
+            payerColor: player.color,
+            ownerId: owner.id,
+            ownerName: owner.name,
+            ownerEmoji: owner.avatarEmoji,
+            ownerColor: owner.color,
+            animalId: animal.id,
+            animalName: animal.name,
+            tileName: node.name,
+            amount: toll,
+          },
+        };
+      }
+      this.addLog(
+        state,
+        'toll',
+        `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币。`
+      );
+      this.setFloatingNotice(state, `支付防守费 -${toll}`, 'bad');
+      return this.endTurn(state);
+    }
+
+    state.phase = 'DEBT_SETTLE';
+    state.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: player.id,
+      amountOwed: toll,
+      creditorId: owner.id,
+      reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币`,
+    };
+    this.addLog(
+      state,
+      'debt',
+      `${player.avatarEmoji} ${player.name} 现金不足以支付 ${toll} 金币过路费，需变卖动物抵债！`
+    );
+    return state;
+  }
+
+  private handleTollDecision(
+    state: GameState,
+    player: PlayerState,
+    useFreeToll: boolean
+  ): GameState {
+    if (state.phase !== 'TOLL_CHOICE' || state.pendingAction?.type !== 'TOLL_CHOICE') {
+      throw new Error('当前不在免路费使用决策阶段');
+    }
+
+    const pending = state.pendingAction;
+    const owner = this.getPlayer(state, pending.ownerId);
+    const node = this.getStateNode(state, pending.tileId);
+    const animal = getAnimalDef(pending.animalId);
+    state.pendingAction = null;
+
+    if (useFreeToll) {
+      if ((player.freeTollCharges ?? 0) <= 0) {
+        throw new Error('你当前没有可用的免路费护身符');
+      }
+      player.freeTollCharges = (player.freeTollCharges ?? 1) - 1;
+      this.addLog(
+        state,
+        'chance',
+        `🛡️ ${player.avatarEmoji} ${player.name} 使用【免路费护身符】，踩中 ${owner.name} 的【${animal.name}】免缴 ${pending.toll} 金币过路费！`
+      );
+      this.setBroadcast(
+        player,
+        '🛡️ 免路费护身符生效！',
+        `主动抵消了应付给 ${owner.name} 的 ${pending.toll} 金币过路费！`,
+        'good',
+        { animalId: animal.id }
+      );
+      this.setFloatingNotice(state, `护身符免缴 ${pending.toll} 过路费！`, 'good');
+      return this.endTurn(state);
+    }
+
+    // 保留护身符，自掏腰包支付本次过路费
+    return this.settleAnimalToll(state, player, owner, node, animal, pending.toll);
+  }
+
+  private handleBuyDecision(
+    state: GameState,
+    player: PlayerState,
+    buy: boolean,
+    useHalfCoupon = false
+  ): GameState {
     if (state.phase !== 'BUY_PROMPT' || state.pendingAction?.type !== 'BUY_PROMPT') {
       throw new Error('当前不在购买动物阶段');
     }
@@ -953,12 +1012,21 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
-    if (player.cash < pending.price) {
+    const willUseCoupon = Boolean(useHalfCoupon);
+    if (willUseCoupon && (player.halfPriceBuyCharges ?? 0) <= 0) {
+      throw new Error('你当前没有可用的半价驯兽券');
+    }
+
+    const actualPrice = willUseCoupon
+      ? (pending.halfPrice ?? Math.floor(pending.price * 0.5))
+      : pending.price;
+
+    if (player.cash < actualPrice) {
       throw new Error('金币不足，无法购买该动物');
     }
 
-    this.changeCash(player, -pending.price, `收服【${animal.name}】${pending.usedHalfPriceCoupon ? '(半价券)' : ''}`);
-    if (pending.usedHalfPriceCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
+    this.changeCash(player, -actualPrice, `收服【${animal.name}】${willUseCoupon ? '(半价券)' : ''}`);
+    if (willUseCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
       player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
     }
     this.grantAnimalToPlayer(state, pending.tileId, player.id);
@@ -966,11 +1034,11 @@ export class GameEngine {
     this.addLog(
       state,
       'buy',
-      `${player.avatarEmoji} ${player.name} 花费 ${pending.price} 金币${pending.usedHalfPriceCoupon ? '（半价券五折！）' : ''}购得【${animal.name}】${
+      `${player.avatarEmoji} ${player.name} 花费 ${actualPrice} 金币${willUseCoupon ? '（使用半价券五折！）' : ''}购得【${animal.name}】${
         player.animals.length === 1 ? '（默认设为骑行动物！）' : ''
       }`
     );
-    this.setFloatingNotice(state, `购得 ${animal.name} (-${pending.price})`, 'good');
+    this.setFloatingNotice(state, `购得 ${animal.name} (-${actualPrice})`, 'good');
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -2184,10 +2252,10 @@ export class GameEngine {
       case 'gain_buff_charge': {
         if (eff.buff === 'free_toll') {
           player.freeTollCharges = (player.freeTollCharges ?? 0) + eff.count;
-          outcomeText = `🛡️ 获得 ${eff.count} 次【免路费护身符】（当前 ${player.freeTollCharges} 次）！下次踩到别人动物自动免交过路费！`;
+          outcomeText = `🛡️ 获得 ${eff.count} 张【免路费护身符】（当前 ${player.freeTollCharges} 张）！踩到别人动物时可自由选择抵扣或留券！`;
         } else {
           player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 0) + eff.count;
-          outcomeText = `🏷️ 获得 ${eff.count} 张【半价驯兽券】（当前 ${player.halfPriceBuyCharges} 张）！下次购买无主动物只需半价！`;
+          outcomeText = `🏷️ 获得 ${eff.count} 张【半价驯兽券】（当前 ${player.halfPriceBuyCharges} 张）！买无主动物时可自由选择打五折或原价留券！`;
         }
         break;
       }

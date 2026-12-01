@@ -186,7 +186,8 @@ export type TurnPhase =
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
-  | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买
+  | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
+  | 'TOLL_CHOICE'        // 踩到他人动物且持有免路费券，自选免交或原价付钱留券
   | 'STAR_RED_SELECT'    // 红星：选择战斗对手
   | 'STAR_BLUE_CONFIRM'  // 蓝星：确认免费夺取前方最近动物
   | 'STAR_YELLOW_CONFIRM'// 黄星：确认半价购买/夺取后方最近动物
@@ -202,9 +203,25 @@ export interface PendingBuy {
   playerId: string;
   tileId: string;
   animalId: string;
+  /** 动物原价（未打折） */
   price: number;
-  originalPrice?: number;
-  usedHalfPriceCoupon?: boolean;
+  /** 持有半价券时的折后价 */
+  halfPrice?: number;
+  hasHalfCoupon?: boolean;
+  halfCouponCount?: number;
+}
+
+export interface PendingTollChoice {
+  type: 'TOLL_CHOICE';
+  playerId: string;
+  tileId: string;
+  animalId: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmoji: string;
+  toll: number;
+  freeTollCount: number;
+  canAffordPay: boolean;
 }
 
 export interface PendingFork {
@@ -385,6 +402,7 @@ export type PendingAction =
   | PendingJailTurn
   | PendingJailPassOffer
   | PendingBuy
+  | PendingTollChoice
   | PendingFork
   | PendingStarRed
   | PendingStarBlue
@@ -748,7 +766,8 @@ export type GameActionPayload =
   | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
   | { type: 'ROLL_DICE' }
   | { type: 'ROLL_FORK_DICE' }
-  | { type: 'BUY_DECISION'; buy: boolean }
+  | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
+  | { type: 'TOLL_DECISION'; useFreeToll: boolean }
   | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string }
   | { type: 'STAR_BLUE_CONFIRM' }
   | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }

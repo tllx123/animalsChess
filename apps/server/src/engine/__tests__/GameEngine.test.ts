@@ -1043,23 +1043,43 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.currentPlayerIndex).toBe(0);
     expect(state.phase).toBe('WAIT_ROLL');
 
-    // 5) 免路费护身符与半价驯兽券
+    // 5) 免路费护身符与半价驯兽券（支持自主选择保留或使用）
     state.players[0].freeTollCharges = 1;
     state.players[0].halfPriceBuyCharges = 1;
     state.board['seg_forest_4'].ownerId = 'p2';
-    const p1CashBeforeFree = state.players[0].cash;
-    const p2CashBeforeFree = state.players[1].cash;
-    // p1 处于 seg_forest_3，投 1 步踩 seg_forest_4（p2 动物） -> 免路费生效不扣钱
+    const f4Def = getAnimalDef(state.board['seg_forest_4'].animalId!);
+    const p1CashBeforeKeepToll = state.players[0].cash;
+    const p2CashBeforeKeepToll = state.players[1].cash;
+
+    // 5a) p1 踩 seg_forest_4（p2 动物）进入 TOLL_CHOICE：先测试选择保留护身符、自付过路费
     const eToll = new GameEngine(fixedRng([0.01]));
     state.players[0].position = 'seg_forest_3';
     eToll.applyAction(state, 'p1', { type: 'ROLL_DICE' });
-    expect(state.players[0].freeTollCharges).toBe(0);
-    expect(state.players[0].cash).toBe(p1CashBeforeFree);
-    expect(state.players[1].cash).toBe(p2CashBeforeFree);
+    expect(state.phase).toBe('TOLL_CHOICE');
+    expect(state.pendingAction?.type).toBe('TOLL_CHOICE');
+    eToll.applyAction(state, 'p1', { type: 'TOLL_DECISION', useFreeToll: false });
+    expect(state.players[0].freeTollCharges).toBe(1);
+    expect(state.players[0].cash).toBe(p1CashBeforeKeepToll - f4Def.defense);
+    expect(state.players[1].cash).toBe(p2CashBeforeKeepToll + f4Def.defense);
 
-    // 半价券：踩无主动物 seg_forest_5 放弃不扣券；再踩 seg_forest_5 确认购买半价扣券
+    // 5b) 再踩一次 seg_forest_4，此次选择使用免路费护身符免单
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_3';
+    const p1CashBeforeUseToll = state.players[0].cash;
+    const p2CashBeforeUseToll = state.players[1].cash;
+    eToll.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('TOLL_CHOICE');
+    eToll.applyAction(state, 'p1', { type: 'TOLL_DECISION', useFreeToll: true });
+    expect(state.players[0].freeTollCharges).toBe(0);
+    expect(state.players[0].cash).toBe(p1CashBeforeUseToll);
+    expect(state.players[1].cash).toBe(p2CashBeforeUseToll);
+
+    // 5c) 半价券：踩无主动物 seg_forest_5 放弃不扣券；踩 seg_forest_1 可原价买保留券；再踩 seg_forest_5 用半价券买
     state.board['seg_forest_5'].ownerId = null;
+    state.board['seg_forest_1'].ownerId = null;
     const f5Def = getAnimalDef(state.board['seg_forest_5'].animalId!);
+    const f1Def = getAnimalDef(state.board['seg_forest_1'].animalId!);
     const halfPrice = Math.floor(f5Def.attack * 0.5);
     const eBuy = new GameEngine(fixedRng([0.01, 0.01]));
     state.currentPlayerIndex = 0;
@@ -1068,18 +1088,31 @@ describe('GameEngine 核心规则引擎', () => {
     eBuy.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('BUY_PROMPT');
     if (state.pendingAction?.type === 'BUY_PROMPT') {
-      expect(state.pendingAction.price).toBe(halfPrice);
-      expect(state.pendingAction.usedHalfPriceCoupon).toBe(true);
+      expect(state.pendingAction.price).toBe(f5Def.attack);
+      expect(state.pendingAction.halfPrice).toBe(halfPrice);
+      expect(state.pendingAction.hasHalfCoupon).toBe(true);
     }
     eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: false });
     expect(state.players[0].halfPriceBuyCharges).toBe(1); // 放弃时不扣券
 
+    // 原价购买 seg_forest_1 并保留半价券
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'n_start';
+    const cashBeforeFullBuy = state.players[0].cash;
+    eBuy.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true, useHalfCoupon: false });
+    expect(state.players[0].halfPriceBuyCharges).toBe(1);
+    expect(state.players[0].cash).toBe(cashBeforeFullBuy - f1Def.attack);
+
+    // 用半价券购买 seg_forest_5
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_4';
     const cashBeforeHalfBuy = state.players[0].cash;
     eBuy.applyAction(state, 'p1', { type: 'ROLL_DICE' });
-    eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+    eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true, useHalfCoupon: true });
     expect(state.players[0].halfPriceBuyCharges).toBe(0);
     expect(state.players[0].cash).toBe(cashBeforeHalfBuy - halfPrice);
   });

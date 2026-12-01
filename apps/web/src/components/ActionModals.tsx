@@ -534,7 +534,7 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 1. 购买动物询问 */}
+        {/* 1. 购买动物询问（支持自选使用半价驯兽券或原价留券） */}
         {pending.type === 'BUY_PROMPT' && (
           <div className="p-6">
             <div className="mb-3 flex items-center justify-between">
@@ -549,13 +549,13 @@ export function ActionModals({
             <AnimalCard animalId={pending.animalId} />
 
             <div className="mt-4 rounded-2xl bg-amber-100/70 p-3 text-xs leading-relaxed text-amber-950">
-              {pending.usedHalfPriceCoupon && pending.originalPrice && (
+              {pending.hasHalfCoupon && pending.halfPrice !== undefined && (
                 <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
-                  🏷️ 半价驯兽券生效！原价 {pending.originalPrice} → 仅需 {pending.price} 金币（放弃不扣券）
+                  🏷️ 持有 {pending.halfCouponCount ?? 1} 张半价驯兽券：可打 5 折（{pending.halfPrice} 金币）或原价买下保留券！
                 </div>
               )}
               <div>
-                💡 花费 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
+                💡 原价 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
                 <b>{getAnimalDef(pending.animalId).defense} 金币</b>（防守价）。
               </div>
               {currentPlayer.ridingAnimalId === null && (
@@ -565,21 +565,102 @@ export function ActionModals({
               )}
             </div>
 
-            <div className="mt-5 flex gap-3">
+            {pending.hasHalfCoupon && pending.halfPrice !== undefined ? (
+              <div className="mt-5 space-y-2.5">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <button
+                    disabled={currentPlayer.cash < pending.halfPrice}
+                    onClick={() => send({ type: 'BUY_DECISION', buy: true, useHalfCoupon: true })}
+                    className="rounded-2xl bg-emerald-600 px-3 py-3 text-xs font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300 sm:text-sm"
+                  >
+                    {currentPlayer.cash < pending.halfPrice
+                      ? `半价亦不足 (${pending.halfPrice})`
+                      : `🏷️ 用半价券收服 (-${pending.halfPrice})`}
+                  </button>
+                  <button
+                    disabled={currentPlayer.cash < pending.price}
+                    onClick={() => send({ type: 'BUY_DECISION', buy: true, useHalfCoupon: false })}
+                    className="rounded-2xl border-2 border-amber-400 bg-amber-50 px-3 py-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 sm:text-sm"
+                  >
+                    {currentPlayer.cash < pending.price
+                      ? `原价不足 (${pending.price})`
+                      : `💰 原价收服留券 (-${pending.price})`}
+                  </button>
+                </div>
+                <button
+                  onClick={() => send({ type: 'BUY_DECISION', buy: false })}
+                  className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  暂不购买（不耗券）
+                </button>
+              </div>
+            ) : (
+              <div className="mt-5 flex gap-3">
+                <button
+                  onClick={() => send({ type: 'BUY_DECISION', buy: false })}
+                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  暂不购买
+                </button>
+                <button
+                  disabled={currentPlayer.cash < pending.price}
+                  onClick={() => send({ type: 'BUY_DECISION', buy: true, useHalfCoupon: false })}
+                  className="flex-[1.5] rounded-2xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                >
+                  {currentPlayer.cash < pending.price
+                    ? `金币不足（差 ${pending.price - currentPlayer.cash}）`
+                    : `收服它 (-${pending.price} 金币)`}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* 1.5 踩中他人动物格过路费决策（可自选使用免路费护身符或自己付钱留券） */}
+        {pending.type === 'TOLL_CHOICE' && (
+          <div className="p-6">
+            <div className="mb-3 flex items-center justify-between">
+              <span className="rounded-full bg-cyan-100 px-3 py-1 text-xs font-extrabold text-cyan-800">
+                🛡️ 过路费抵扣选择
+              </span>
+              <span className="text-xs font-bold text-slate-600">
+                {currentPlayer.avatarEmoji} {currentPlayer.name} · 现金 {currentPlayer.cash}
+              </span>
+            </div>
+
+            <AnimalCard animalId={pending.animalId} />
+
+            <div className="mt-4 rounded-2xl border border-cyan-200 bg-cyan-50/80 p-3 text-xs leading-relaxed text-cyan-950">
+              <div>
+                踩中{' '}
+                <b>
+                  {pending.ownerEmoji} {pending.ownerName}
+                </b>{' '}
+                的【{getAnimalDef(pending.animalId).name}】，需支付过路费{' '}
+                <b className="text-rose-600">{pending.toll} 金币</b>。
+              </div>
+              <div className="mt-1 font-bold text-cyan-800">
+                🛡️ 你持有 <b>{pending.freeTollCount} 张</b>【免路费护身符】，可自由决定是否本次使用（留着可防更高额巨兽）。
+              </div>
+            </div>
+
+            <div className="mt-5 space-y-2.5">
               <button
-                onClick={() => send({ type: 'BUY_DECISION', buy: false })}
-                className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                onClick={() => send({ type: 'TOLL_DECISION', useFreeToll: true })}
+                className="flex w-full items-center justify-between rounded-2xl bg-cyan-600 px-4 py-3 text-sm font-black text-white shadow-md transition hover:bg-cyan-700"
               >
-                暂不购买
+                <span>🛡️ 使用【免路费护身符】免单！</span>
+                <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">
+                  省 {pending.toll} 金币
+                </span>
               </button>
               <button
-                disabled={currentPlayer.cash < pending.price}
-                onClick={() => send({ type: 'BUY_DECISION', buy: true })}
-                className="flex-[1.5] rounded-2xl bg-emerald-600 py-3 text-sm font-extrabold text-white shadow-md hover:bg-emerald-700 disabled:cursor-not-allowed disabled:bg-slate-300"
+                onClick={() => send({ type: 'TOLL_DECISION', useFreeToll: false })}
+                className="w-full rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
               >
-                {currentPlayer.cash < pending.price
-                  ? `金币不足（差 ${pending.price - currentPlayer.cash}）`
-                  : `收服它 (-${pending.price} 金币)`}
+                {pending.canAffordPay
+                  ? `💰 自付 ${pending.toll} 金币（保留护身符）`
+                  : `💰 硬扛留券（现金不足，将进入变卖抵债）`}
               </button>
             </div>
           </div>

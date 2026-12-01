@@ -81,14 +81,49 @@ export class AIController {
       case 'BUY_PROMPT': {
         const pending = state.pendingAction;
         if (pending?.type !== 'BUY_PROMPT') return null;
+        const nearWin = currentPlayer.animals.length >= state.config.winAnimalCount - 2;
+        const canHalf = Boolean(pending.hasHalfCoupon && pending.halfPrice !== undefined);
+        const halfPrice = pending.halfPrice ?? Math.floor(pending.price * 0.5);
+
+        // 若有半价券：动物原价 >= 600 或原价买不起但半价买得起，优先使用半价券；否则保留券原价买
+        if (canHalf) {
+          const canBuyFull = currentPlayer.cash >= pending.price;
+          const canBuyHalf = currentPlayer.cash >= halfPrice;
+          if (!canBuyHalf) {
+            return { type: 'BUY_DECISION', buy: false };
+          }
+          const worthUsingCoupon =
+            pending.price >= 600 ||
+            !canBuyFull ||
+            (nearWin && currentPlayer.cash - pending.price < 200);
+          if (worthUsingCoupon) {
+            const shouldBuyHalf =
+              nearWin || currentPlayer.cash - halfPrice >= 150 || currentPlayer.animals.length === 0;
+            return { type: 'BUY_DECISION', buy: shouldBuyHalf, useHalfCoupon: true };
+          }
+          const shouldBuyFull =
+            nearWin || currentPlayer.cash - pending.price >= 180 || currentPlayer.animals.length === 0;
+          return { type: 'BUY_DECISION', buy: shouldBuyFull, useHalfCoupon: false };
+        }
+
         if (currentPlayer.cash < pending.price) {
           return { type: 'BUY_DECISION', buy: false };
         }
-        // AI 策略：只要买完还能留出 >= 200 缓冲（或只差 <=2 只就能赢）就果断买
+        // AI 策略：只要买完还能留出 >= 180 缓冲（或只差 <=2 只就能赢）就果断买
         const remainAfterBuy = currentPlayer.cash - pending.price;
-        const nearWin = currentPlayer.animals.length >= state.config.winAnimalCount - 2;
         const shouldBuy = nearWin || remainAfterBuy >= 180 || currentPlayer.animals.length === 0;
         return { type: 'BUY_DECISION', buy: shouldBuy };
+      }
+
+      case 'TOLL_CHOICE': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TOLL_CHOICE') return null;
+        // 过路费 >= 400，或现金不够交过路费、或付完后现金低于 350 时，果断使用免路费券
+        const useFree =
+          pending.toll >= 400 ||
+          currentPlayer.cash < pending.toll ||
+          currentPlayer.cash - pending.toll < 350;
+        return { type: 'TOLL_DECISION', useFreeToll: useFree };
       }
 
       case 'STAR_RED_SELECT': {
