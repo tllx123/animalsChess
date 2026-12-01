@@ -11,6 +11,7 @@ import {
   calcDefense,
   findNearestAnimalTile,
   getAnimalDef,
+  getPendingActorId,
   pickChanceCardByMode,
   type LobbyPlayerSlot,
 } from '@animal-monopoly/shared';
@@ -422,10 +423,10 @@ describe('GameEngine 核心规则引擎', () => {
 
     let steps = 0;
     while (state.phase !== 'GAME_OVER' && steps < 6000) {
-      const current = state.players[state.currentPlayerIndex];
+      const actorId = getPendingActorId(state)!;
       const action = ai.decideAction(state);
       expect(action).not.toBeNull();
-      engine.applyAction(state, current.id, action!);
+      engine.applyAction(state, actorId, action!);
       steps += 1;
     }
 
@@ -513,9 +514,9 @@ describe('GameEngine 核心规则引擎', () => {
     expect(upTo600.length).toBeGreaterThanOrEqual(Math.floor(ANIMALS.length * 0.7));
   });
 
-  it('监狱系统：踩到入狱格停赛3回合，可花500金币购买其他玩家的出狱券立即出狱', () => {
+  it('监狱系统：踩到入狱格停赛3回合，向其他玩家购买出狱券可被拒绝并改选其他持券玩家', () => {
     const engine = new GameEngine(fixedRng([0.01]));
-    const state = engine.createInitialGameState('TEST_JAIL', makeSlots(2), FIXED_START_CFG);
+    const state = engine.createInitialGameState('TEST_JAIL', makeSlots(3), FIXED_START_CFG);
 
     const gotoJailNode = MAP_NODES.find((n) => n.type === 'goto_jail')!;
     expect(gotoJailNode).toBeDefined();
@@ -523,8 +524,9 @@ describe('GameEngine 核心规则引擎', () => {
     const prevNodeId = gotoJailNode.prev[0];
     state.players[0].position = prevNodeId;
     state.players[1].jailFreeCards = 1;
+    state.players[2].jailFreeCards = 1;
     const p1CashBefore = state.players[0].cash;
-    const p2CashBefore = state.players[1].cash;
+    const p3CashBefore = state.players[2].cash;
 
     // p1 投 1 步踩入狱格 -> 传送到监狱并坐牢 3 回合，切到 p2
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
@@ -532,33 +534,70 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].jailTurnsLeft).toBe(3);
     expect(state.currentPlayerIndex).toBe(1);
 
-    // p2 先选自己停在空地或推进回 p1
-    state.currentPlayerIndex = 1;
-    state.players[1].position = 'n_start';
-    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
-    if (state.phase === 'BUY_PROMPT') {
-      engine.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
+    // 切回 p1 回合（验证进入 JAIL_TURN 且提示有卖家 p2 和 p3）
+    state.currentPlayerIndex = 0;
+    state.players[0].jailTurnsLeft = 3;
+    // 直接通过 endTurn 循环或设好 JAIL_TURN 前置轮转：从 p3 切到 p1
+    state.currentPlayerIndex = 2;
+    state.players[2].position = 'n_start';
+    state.phase = 'WAIT_ROLL';
+    const afterP3 = engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    if (afterP3.phase === 'BUY_PROMPT') {
+      engine.applyAction(afterP3, 'p3', { type: 'BUY_DECISION', buy: false });
     }
 
-    // 轮回 p1，应进入 JAIL_TURN 并提示有卖家 p2
+    // 轮回 p1，应进入 JAIL_TURN 并提示有卖家 p2、p3
     expect(state.currentPlayerIndex).toBe(0);
     expect(state.phase).toBe('JAIL_TURN');
     expect(state.pendingAction?.type).toBe('JAIL_TURN');
     if (state.pendingAction?.type === 'JAIL_TURN') {
       expect(state.pendingAction.sellers.some((s) => s.playerId === 'p2')).toBe(true);
+      expect(state.pendingAction.sellers.some((s) => s.playerId === 'p3')).toBe(true);
       expect(state.pendingAction.cardPrice).toBe(500);
     }
 
-    // p1 花 500 向 p2 买出狱券 -> 立刻进入 WAIT_ROLL 可正常投骰
+    // 1) p1 向 p2 请求买出狱券 -> 进入 JAIL_PASS_OFFER 等待 p2 回应
     engine.applyAction(state, 'p1', {
       type: 'JAIL_DECISION',
       choice: 'buy_from_player',
       sellerId: 'p2',
     });
+    expect(state.phase).toBe('JAIL_PASS_OFFER');
+    expect(state.pendingAction?.type).toBe('JAIL_PASS_OFFER');
+    if (state.pendingAction?.type === 'JAIL_PASS_OFFER') {
+      expect(state.pendingAction.sellerId).toBe('p2');
+      expect(getPendingActorId(state)).toBe('p2');
+    }
+
+    // 2) p2 有权拒绝出售 -> 退回 JAIL_TURN 且记录已拒绝，禁止同回合重复请求 p2
+    engine.applyAction(state, 'p2', { type: 'JAIL_PASS_RESPONSE', accept: false });
+    expect(state.phase).toBe('JAIL_TURN');
+    expect(state.pendingAction?.type).toBe('JAIL_TURN');
+    if (state.pendingAction?.type === 'JAIL_TURN') {
+      expect(state.pendingAction.declinedSellerIds).toContain('p2');
+      expect(state.pendingAction.lastDeclinedSellerName).toBe(state.players[1].name);
+    }
+    expect(() =>
+      engine.applyAction(state, 'p1', {
+        type: 'JAIL_DECISION',
+        choice: 'buy_from_player',
+        sellerId: 'p2',
+      })
+    ).toThrow(/已拒绝/);
+
+    // 3) p1 改选向 p3 请求购买，p3 同意出售 -> 扣费、转券并出狱进入 WAIT_ROLL
+    engine.applyAction(state, 'p1', {
+      type: 'JAIL_DECISION',
+      choice: 'buy_from_player',
+      sellerId: 'p3',
+    });
+    expect(state.phase).toBe('JAIL_PASS_OFFER');
+    engine.applyAction(state, 'p3', { type: 'JAIL_PASS_RESPONSE', accept: true });
     expect(state.players[0].jailTurnsLeft).toBe(0);
     expect(state.players[0].cash).toBe(p1CashBefore - 500);
-    expect(state.players[1].cash).toBe(p2CashBefore + 500);
-    expect(state.players[1].jailFreeCards).toBe(0);
+    expect(state.players[2].cash).toBe(p3CashBefore + 500);
+    expect(state.players[2].jailFreeCards).toBe(0);
+    expect(state.players[1].jailFreeCards).toBe(1);
     expect(state.phase).toBe('WAIT_ROLL');
 
     // 验证“路过监狱格安全，刚好踩中监狱格直接入狱”

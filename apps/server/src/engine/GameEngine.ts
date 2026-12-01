@@ -13,6 +13,7 @@ import {
   generateDynamicMapNodes,
   getAnimalDef,
   getMapNode,
+  getPendingActorId,
   pickChanceCardByMode,
   type AnimalDef,
   type BoardTileState,
@@ -297,8 +298,9 @@ export class GameEngine {
       throw new Error('游戏已结束');
     }
 
-    const currentPlayer = state.players[state.currentPlayerIndex];
-    if (!currentPlayer || currentPlayer.id !== actorPlayerId) {
+    const expectedActorId = getPendingActorId(state);
+    const activeActor = state.players.find((p) => p.id === expectedActorId);
+    if (!activeActor || activeActor.id !== actorPlayerId) {
       throw new Error('当前不是你的回合');
     }
 
@@ -307,7 +309,7 @@ export class GameEngine {
     this.turnCashItems = [];
     this.turnBroadcast = null;
 
-    const resultState = this.dispatchAction(state, currentPlayer, action);
+    const resultState = this.dispatchAction(state, activeActor, action);
     if (this.turnCashItems.length > 0) {
       resultState.recentCashChanges = {
         seq: this.nextSeq(),
@@ -338,6 +340,8 @@ export class GameEngine {
         return this.handleRollDice(state, currentPlayer);
       case 'JAIL_DECISION':
         return this.handleJailDecision(state, currentPlayer, action.choice, action.sellerId);
+      case 'JAIL_PASS_RESPONSE':
+        return this.handleJailPassResponse(state, currentPlayer, action.accept);
       case 'ROLL_FORK_DICE':
         return this.handleRollForkDice(state, currentPlayer);
       case 'BUY_DECISION':
@@ -2791,9 +2795,14 @@ export class GameEngine {
     }
 
     if (choice === 'buy_from_player') {
-      const targetSellerId = sellerId ?? pending.sellers[0]?.playerId;
+      const declined = pending.declinedSellerIds ?? [];
+      const targetSellerId =
+        sellerId ?? pending.sellers.find((s) => !declined.includes(s.playerId))?.playerId;
       if (!targetSellerId) {
-        throw new Error('当前没有玩家拥有出狱券可供购买');
+        throw new Error('当前没有可请求购买出狱券的玩家');
+      }
+      if (declined.includes(targetSellerId)) {
+        throw new Error('该玩家本回合已拒绝出售出狱券，请选择其他玩家');
       }
       const seller = this.getPlayer(state, targetSellerId);
       if (seller.bankrupt || seller.id === player.id || seller.jailFreeCards <= 0) {
@@ -2804,18 +2813,26 @@ export class GameEngine {
         throw new Error(`金币不足 ${price}，无法购买出狱券`);
       }
 
-      this.changeCash(player, -price, `向 ${seller.name} 购得【出狱券】`);
-      this.changeCash(seller, price, `向 ${player.name} 售出【出狱券】`);
-      seller.jailFreeCards -= 1;
-      player.jailTurnsLeft = 0;
-      state.pendingAction = null;
-      state.phase = 'WAIT_ROLL';
+      // 发起购买请求，由持券卖家自主决定同意出售或拒绝
+      state.phase = 'JAIL_PASS_OFFER';
+      state.pendingAction = {
+        type: 'JAIL_PASS_OFFER',
+        buyerId: player.id,
+        buyerName: player.name,
+        buyerEmoji: player.avatarEmoji,
+        sellerId: seller.id,
+        sellerName: seller.name,
+        sellerEmoji: seller.avatarEmoji,
+        cardPrice: price,
+        jailTurnsLeft: player.jailTurnsLeft,
+        sellerCardCount: seller.jailFreeCards,
+        declinedSellerIds: [...declined],
+      };
       this.addLog(
         state,
-        'buy',
-        `🎫 ${player.avatarEmoji} ${player.name} 花费 ${price} 金币向 ${seller.name} 购得【出狱券】，立即出狱并可正常掷骰！`
+        'system',
+        `🎫 ${player.avatarEmoji} ${player.name} 想花 ${price} 金币向 ${seller.avatarEmoji} ${seller.name} 购买【出狱券】，等待对方回应...`
       );
-      this.setFloatingNotice(state, `花费 ${price} 购券出狱！`, 'gold');
       return state;
     }
 
@@ -2840,6 +2857,86 @@ export class GameEngine {
       this.setFloatingNotice(state, `坐牢休息（余 ${player.jailTurnsLeft} 轮）`, 'neutral');
     }
     return this.endTurn(state);
+  }
+
+  private handleJailPassResponse(
+    state: GameState,
+    seller: PlayerState,
+    accept: boolean
+  ): GameState {
+    if (state.phase !== 'JAIL_PASS_OFFER' || state.pendingAction?.type !== 'JAIL_PASS_OFFER') {
+      throw new Error('当前不在出狱券出售确认阶段');
+    }
+
+    const pending = state.pendingAction;
+    if (seller.id !== pending.sellerId) {
+      throw new Error('只有被请求的持券玩家才能回应');
+    }
+
+    const buyer = this.getPlayer(state, pending.buyerId);
+    const price = pending.cardPrice;
+
+    if (accept) {
+      if (seller.bankrupt || seller.jailFreeCards <= 0) {
+        throw new Error('你当前没有可用的出狱券');
+      }
+      if (buyer.cash < price) {
+        throw new Error(`对方金币不足 ${price}，无法完成购买`);
+      }
+
+      this.changeCash(buyer, -price, `向 ${seller.name} 购得【出狱券】`);
+      this.changeCash(seller, price, `向 ${buyer.name} 售出【出狱券】`);
+      seller.jailFreeCards -= 1;
+      buyer.jailTurnsLeft = 0;
+      state.pendingAction = null;
+      state.phase = 'WAIT_ROLL';
+      this.addLog(
+        state,
+        'buy',
+        `🎫 ${seller.avatarEmoji} ${seller.name} 同意出售！${buyer.avatarEmoji} ${buyer.name} 花费 ${price} 金币购得【出狱券】，立即出狱并可正常掷骰！`
+      );
+      this.setBroadcast(
+        buyer,
+        '🎫 购券出狱成功！',
+        `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
+        'good'
+      );
+      this.setFloatingNotice(state, `花费 ${price} 购券出狱！`, 'gold');
+      return state;
+    }
+
+    // 卖家拒绝出售：记录该卖家并退回 JAIL_TURN 让狱中玩家选择其他持券人或等待
+    const nextDeclined = pending.declinedSellerIds.includes(seller.id)
+      ? [...pending.declinedSellerIds]
+      : [...pending.declinedSellerIds, seller.id];
+    const sellers = state.players
+      .filter((p) => p.id !== buyer.id && !p.bankrupt && p.jailFreeCards > 0)
+      .map((p) => ({
+        playerId: p.id,
+        playerName: p.name,
+        avatarEmoji: p.avatarEmoji,
+        cardCount: p.jailFreeCards,
+      }));
+
+    state.phase = 'JAIL_TURN';
+    state.pendingAction = {
+      type: 'JAIL_TURN',
+      playerId: buyer.id,
+      jailTurnsLeft: buyer.jailTurnsLeft,
+      hasOwnCard: buyer.jailFreeCards > 0,
+      cardPrice: price,
+      sellers,
+      canAffordBuy: buyer.cash >= price,
+      declinedSellerIds: nextDeclined,
+      lastDeclinedSellerName: seller.name,
+    };
+    this.addLog(
+      state,
+      'system',
+      `🚫 ${seller.avatarEmoji} ${seller.name} 拒绝向 ${buyer.name} 出售【出狱券】，${buyer.name} 可继续选择其他持券玩家或停赛等待。`
+    );
+    this.setFloatingNotice(state, `${seller.name} 拒绝出售出狱券`, 'bad');
+    return state;
   }
 
   private getPlayer(state: GameState, playerId: string): PlayerState {

@@ -1,4 +1,10 @@
-import { START_CORNERS, getAnimalDef, type GameActionPayload, type GameState } from '@animal-monopoly/shared';
+import {
+  START_CORNERS,
+  getAnimalDef,
+  getPendingActorId,
+  type GameActionPayload,
+  type GameState,
+} from '@animal-monopoly/shared';
 
 export class AIController {
   /**
@@ -7,7 +13,8 @@ export class AIController {
   public decideAction(state: GameState): GameActionPayload | null {
     if (state.phase === 'GAME_OVER') return null;
 
-    const currentPlayer = state.players[state.currentPlayerIndex];
+    const actorId = getPendingActorId(state);
+    const currentPlayer = state.players.find((p) => p.id === actorId);
     if (!currentPlayer || (!currentPlayer.isAI && !currentPlayer.autoManaged) || currentPlayer.bankrupt) {
       return null;
     }
@@ -38,19 +45,34 @@ export class AIController {
         if (pending.hasOwnCard) {
           return { type: 'JAIL_DECISION', choice: 'use_own' };
         }
-        // AI 若资金宽裕（留足 300 缓冲后能买出狱券），向持有者购买
+        // AI 若资金宽裕（留足 300 缓冲后能买出狱券），向尚未拒绝过的持有者请求购买
+        const declined = pending.declinedSellerIds ?? [];
+        const availableSellers = pending.sellers.filter((s) => !declined.includes(s.playerId));
         if (
-          pending.sellers.length > 0 &&
+          availableSellers.length > 0 &&
           pending.canAffordBuy &&
           currentPlayer.cash - pending.cardPrice >= 300
         ) {
           return {
             type: 'JAIL_DECISION',
             choice: 'buy_from_player',
-            sellerId: pending.sellers[0].playerId,
+            sellerId: availableSellers[0].playerId,
           };
         }
         return { type: 'JAIL_DECISION', choice: 'wait' };
+      }
+
+      case 'JAIL_PASS_OFFER': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'JAIL_PASS_OFFER') return null;
+        const buyer = state.players.find((p) => p.id === pending.buyerId);
+        // 若买家快凑齐动物获胜，或自己只有 1 张券且身家充裕而对方动物不少，倾向拒绝以拖住对手；否则欣然赚取金币
+        const buyerNearWin = Boolean(buyer && buyer.animals.length >= state.config.winAnimalCount - 1);
+        const keepForSelf =
+          currentPlayer.jailFreeCards <= 1 &&
+          currentPlayer.cash >= 1600 &&
+          Boolean(buyer && buyer.animals.length >= currentPlayer.animals.length);
+        return { type: 'JAIL_PASS_RESPONSE', accept: !(buyerNearWin || keepForSelf) };
       }
 
       case 'FORK_CHOICE':

@@ -334,7 +334,8 @@ export function ActionModals({
     return null;
   }
 
-  const send = (action: GameActionPayload) => onAction(currentPlayer.id, action);
+  const send = (action: GameActionPayload) =>
+    onAction(pending.type === 'JAIL_PASS_OFFER' ? pending.sellerId : currentPlayer.id, action);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
@@ -378,79 +379,156 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 0.5 狱中回合抉择（使用自有出狱券 / 500金币向其他玩家购买 / 坐牢等1回合） */}
-        {pending.type === 'JAIL_TURN' && (
+        {/* 0.5 狱中回合抉择（使用自有出狱券 / 500金币向其他玩家请求购买 / 坐牢等1回合） */}
+        {pending.type === 'JAIL_TURN' && (() => {
+          const declinedIds = pending.declinedSellerIds ?? [];
+          const hasAnyAvailableSeller = pending.sellers.some(
+            (s) => !declinedIds.includes(s.playerId)
+          );
+          return (
+            <div className="p-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-extrabold text-white">
+                  ⛓️ 生态监狱 · 停赛中
+                </span>
+                <span className="text-xs font-bold text-slate-600">
+                  现金 {currentPlayer.cash} · 余 {pending.jailTurnsLeft} 回合
+                </span>
+              </div>
+              <h3 className="mt-3 text-xl font-black text-slate-900">
+                {currentPlayer.avatarEmoji} {currentPlayer.name} 正在坐牢
+              </h3>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                原本需停止行动 <b>{pending.jailTurnsLeft}</b> 回合。若有【出狱券】，或向其他持券玩家出价购买（<b>{pending.cardPrice}</b> 金币，需对方同意），可立即重获自由并正常投骰前进！
+              </p>
+
+              {pending.lastDeclinedSellerName && (
+                <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-700">
+                  🚫 【{pending.lastDeclinedSellerName}】本回合拒绝出售出狱券，请改选其他持券玩家或等待 1 回合。
+                </div>
+              )}
+
+              <div className="mt-4 space-y-2.5">
+                {pending.hasOwnCard && (
+                  <button
+                    onClick={() => send({ type: 'JAIL_DECISION', choice: 'use_own' })}
+                    className="flex w-full items-center justify-between rounded-2xl bg-emerald-600 px-4 py-3 text-left text-sm font-black text-white shadow-md hover:bg-emerald-700"
+                  >
+                    <span>🎫 使用自己的【出狱券】立即出狱</span>
+                    <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">免费</span>
+                  </button>
+                )}
+
+                {pending.sellers.length > 0 ? (
+                  <div className="rounded-2xl border-2 border-amber-200 bg-white p-3.5">
+                    <div className="mb-2 text-xs font-black text-amber-800">
+                      🤝 以下玩家手中有【出狱券】，可出价 {pending.cardPrice} 金币请求向其购买：
+                    </div>
+                    <div className="space-y-2">
+                      {pending.sellers.map((s) => {
+                        const isDeclined = declinedIds.includes(s.playerId);
+                        const disabled = !pending.canAffordBuy || isDeclined;
+                        return (
+                          <button
+                            key={s.playerId}
+                            disabled={disabled}
+                            onClick={() =>
+                              send({
+                                type: 'JAIL_DECISION',
+                                choice: 'buy_from_player',
+                                sellerId: s.playerId,
+                              })
+                            }
+                            className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
+                              isDeclined
+                                ? 'cursor-not-allowed border-rose-200 bg-rose-50/60 text-rose-400'
+                                : 'border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400'
+                            }`}
+                          >
+                            <span>
+                              {s.avatarEmoji} 向 <b>{s.playerName}</b> 请求购买出狱券（余 {s.cardCount} 张）
+                            </span>
+                            <span
+                              className={`rounded-lg px-2 py-0.5 text-white ${
+                                isDeclined
+                                  ? 'bg-rose-400'
+                                  : pending.canAffordBuy
+                                    ? 'bg-amber-500'
+                                    : 'bg-slate-400'
+                              }`}
+                            >
+                              {isDeclined
+                                ? '已拒绝'
+                                : pending.canAffordBuy
+                                  ? `-${pending.cardPrice} 金币`
+                                  : '金币不足'}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    {!hasAnyAvailableSeller && (
+                      <div className="mt-2 text-center text-[11px] font-semibold text-rose-600">
+                        所有持券玩家本回合均已拒绝出售，请选择等待 1 回合。
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  !pending.hasOwnCard && (
+                    <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-3 text-center text-xs text-slate-500">
+                      当前场上暂无其他玩家持有【出狱券】可供购买。
+                    </div>
+                  )
+                )}
+
+                <button
+                  onClick={() => send({ type: 'JAIL_DECISION', choice: 'wait' })}
+                  className="w-full rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                >
+                  {pending.jailTurnsLeft <= 1
+                    ? '⛓️ 服完最后 1 回合刑期（下回合自由）'
+                    : `⛓️ 狱中停赛 1 回合（还剩 ${pending.jailTurnsLeft - 1} 回合）`}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 0.6 出狱券交易请求：被请求的持券卖家选择同意出售或拒绝 */}
+        {pending.type === 'JAIL_PASS_OFFER' && (
           <div className="p-6">
             <div className="flex items-center justify-between gap-2">
-              <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-extrabold text-white">
-                ⛓️ 生态监狱 · 停赛中
+              <span className="rounded-full bg-amber-600 px-3 py-1 text-xs font-extrabold text-white">
+                🎫 出狱券购买请求
               </span>
               <span className="text-xs font-bold text-slate-600">
-                现金 {currentPlayer.cash} · 余 {pending.jailTurnsLeft} 回合
+                出价 {pending.cardPrice} 金币 · 你余 {pending.sellerCardCount} 张
               </span>
             </div>
             <h3 className="mt-3 text-xl font-black text-slate-900">
-              {currentPlayer.avatarEmoji} {currentPlayer.name} 正在坐牢
+              {pending.buyerEmoji} {pending.buyerName} 想购买你的【出狱券】
             </h3>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              原本需停止行动 <b>{pending.jailTurnsLeft}</b> 回合。若有【出狱券】，或向其他玩家购买【出狱券】（<b>{pending.cardPrice}</b> 金币），可立即重获自由并正常投骰前进！
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              {pending.buyerName} 当前还在监狱（余 <b>{pending.jailTurnsLeft}</b> 回合），愿意出价{' '}
+              <b className="text-amber-700">{pending.cardPrice} 金币</b> 向{' '}
+              <b>
+                {pending.sellerEmoji} {pending.sellerName}
+              </b>{' '}
+              购买 1 张出狱券。你有权同意赚取金币或拒绝出售（拒绝后对方可继续向其他持券玩家请求）。
             </p>
 
-            <div className="mt-4 space-y-2.5">
-              {pending.hasOwnCard && (
-                <button
-                  onClick={() => send({ type: 'JAIL_DECISION', choice: 'use_own' })}
-                  className="flex w-full items-center justify-between rounded-2xl bg-emerald-600 px-4 py-3 text-left text-sm font-black text-white shadow-md hover:bg-emerald-700"
-                >
-                  <span>🎫 使用自己的【出狱券】立即出狱</span>
-                  <span className="rounded-full bg-white/20 px-2 py-0.5 text-xs">免费</span>
-                </button>
-              )}
-
-              {pending.sellers.length > 0 ? (
-                <div className="rounded-2xl border-2 border-amber-200 bg-white p-3.5">
-                  <div className="mb-2 text-xs font-black text-amber-800">
-                    🤝 以下玩家手中有【出狱券】，可花 {pending.cardPrice} 金币向其购买：
-                  </div>
-                  <div className="space-y-2">
-                    {pending.sellers.map((s) => (
-                      <button
-                        key={s.playerId}
-                        disabled={!pending.canAffordBuy}
-                        onClick={() =>
-                          send({
-                            type: 'JAIL_DECISION',
-                            choice: 'buy_from_player',
-                            sellerId: s.playerId,
-                          })
-                        }
-                        className="flex w-full items-center justify-between rounded-xl border border-amber-300 bg-amber-50/70 px-3 py-2.5 text-xs font-extrabold text-amber-950 transition hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-                      >
-                        <span>
-                          {s.avatarEmoji} 向 <b>{s.playerName}</b> 购买出狱券（余 {s.cardCount} 张）
-                        </span>
-                        <span className="rounded-lg bg-amber-500 px-2 py-0.5 text-white">
-                          {pending.canAffordBuy ? `-${pending.cardPrice} 金币` : '金币不足'}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              ) : (
-                !pending.hasOwnCard && (
-                  <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-3 text-center text-xs text-slate-500">
-                    当前场上暂无其他玩家持有【出狱券】可供购买。
-                  </div>
-                )
-              )}
-
+            <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
               <button
-                onClick={() => send({ type: 'JAIL_DECISION', choice: 'wait' })}
-                className="w-full rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
+                onClick={() => send({ type: 'JAIL_PASS_RESPONSE', accept: true })}
+                className="rounded-2xl bg-emerald-600 py-3 text-sm font-black text-white shadow-md transition hover:bg-emerald-700"
               >
-                {pending.jailTurnsLeft <= 1
-                  ? '⛓️ 服完最后 1 回合刑期（下回合自由）'
-                  : `⛓️ 狱中停赛 1 回合（还剩 ${pending.jailTurnsLeft - 1} 回合）`}
+                ✅ 同意出售（+{pending.cardPrice} 金币）
+              </button>
+              <button
+                onClick={() => send({ type: 'JAIL_PASS_RESPONSE', accept: false })}
+                className="rounded-2xl border-2 border-rose-300 bg-rose-50 py-3 text-sm font-black text-rose-700 transition hover:bg-rose-100"
+              >
+                ❌ 拒绝出售
               </button>
             </div>
           </div>

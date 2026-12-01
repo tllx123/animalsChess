@@ -183,6 +183,7 @@ export type TurnPhase =
   | 'START_CORNER_ROLL'  // 开局阶段：依次投骰决定从哪个角出发
   | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
+  | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买
@@ -358,12 +359,31 @@ export interface PendingJailTurn {
     cardCount: number;
   }>;
   canAffordBuy: boolean;
+  /** 本回合已拒绝过购买请求且不可再选的持券玩家 ID 列表 */
+  declinedSellerIds?: string[];
+  /** 若刚被某个卖家拒绝，记录其昵称供界面醒目提示改选他人 */
+  lastDeclinedSellerName?: string;
+}
+
+export interface PendingJailPassOffer {
+  type: 'JAIL_PASS_OFFER';
+  buyerId: string;
+  buyerName: string;
+  buyerEmoji: string;
+  sellerId: string;
+  sellerName: string;
+  sellerEmoji: string;
+  cardPrice: number;
+  jailTurnsLeft: number;
+  sellerCardCount: number;
+  declinedSellerIds: string[];
 }
 
 export type PendingAction =
   | PendingStartCornerRoll
   | PendingStartCornerPick
   | PendingJailTurn
+  | PendingJailPassOffer
   | PendingBuy
   | PendingFork
   | PendingStarRed
@@ -725,6 +745,7 @@ export type GameActionPayload =
   | { type: 'ROLL_START_CORNER' }
   | { type: 'PICK_START_CORNER'; cornerNodeId: string }
   | { type: 'JAIL_DECISION'; choice: 'use_own' | 'buy_from_player' | 'wait'; sellerId?: string }
+  | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
   | { type: 'ROLL_DICE' }
   | { type: 'ROLL_FORK_DICE' }
   | { type: 'BUY_DECISION'; buy: boolean }
@@ -815,3 +836,14 @@ export const AI_COLORS = [
 export const PLAYER_COLORS = [...HUMAN_COLORS, ...AI_COLORS];
 
 export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '🐯', '🦄'];
+
+/**
+ * 获取当前阶段真正需要做出交互决策的玩家 ID（绝大多数阶段为 currentPlayer，
+ * 但在出狱券交易询价阶段为被请求的持券卖家）。
+ */
+export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction' | 'players' | 'currentPlayerIndex'>): string | null {
+  if (game.phase === 'JAIL_PASS_OFFER' && game.pendingAction?.type === 'JAIL_PASS_OFFER') {
+    return game.pendingAction.sellerId;
+  }
+  return game.players[game.currentPlayerIndex]?.id ?? null;
+}

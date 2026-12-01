@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   CHANCE_MODE_LABELS,
   MAP_NODE_MAP,
@@ -7,6 +7,7 @@ import {
   START_CORNER_MAP,
   WORD_SETS,
   getAnimalDef,
+  getPendingActorId,
   type CashChangeItem,
   type GameActionPayload,
   type GameState,
@@ -52,7 +53,7 @@ interface GameViewProps {
   mySlotId: string | null;
   muted: boolean;
   onToggleMute: () => void;
-  onAction: (actorId: string, action: GameActionPayload) => void;
+  onAction: (actorId: string, action: GameActionPayload) => Promise<boolean> | void;
   onSetAISpeed?: (aiSpeed: 1 | 1.5 | 2 | 3) => void;
   onToggleAuto?: (playerId?: string, enabled?: boolean) => void;
   onRestartToLobby: () => void;
@@ -169,6 +170,64 @@ export function GameView({
   const isPlayingRef = useRef<boolean>(false);
   const phaseRef = useRef(game.phase);
   phaseRef.current = game.phase;
+  const gameRef = useRef(game);
+  gameRef.current = game;
+  const actionLockRef = useRef(false);
+  const submittedStateLockRef = useRef<{
+    phase: string;
+    seq: number;
+    playerIdx: number;
+  } | null>(null);
+  const [isActionPending, setIsActionPending] = useState(false);
+
+  const dispatchAction = useCallback(
+    async (actorId: string, action: GameActionPayload) => {
+      if (actionLockRef.current) return;
+      const g = gameRef.current;
+      const lock = submittedStateLockRef.current;
+      if (
+        lock &&
+        lock.phase === g.phase &&
+        lock.seq === (g.lastStep?.actionSeq ?? 0) &&
+        lock.playerIdx === g.currentPlayerIndex
+      ) {
+        return;
+      }
+      if (
+        isPlayingRef.current &&
+        (action.type === 'ROLL_DICE' ||
+          action.type === 'ROLL_START_CORNER' ||
+          action.type === 'ROLL_FORK_DICE')
+      ) {
+        return;
+      }
+      actionLockRef.current = true;
+      setIsActionPending(true);
+      const isRollAction =
+        action.type === 'ROLL_DICE' ||
+        action.type === 'ROLL_START_CORNER' ||
+        action.type === 'ROLL_FORK_DICE';
+      if (isRollAction) {
+        submittedStateLockRef.current = {
+          phase: g.phase,
+          seq: g.lastStep?.actionSeq ?? 0,
+          playerIdx: g.currentPlayerIndex,
+        };
+      }
+      try {
+        const res = await onAction(actorId, action);
+        if (res === false) {
+          submittedStateLockRef.current = null;
+        }
+      } catch {
+        submittedStateLockRef.current = null;
+      } finally {
+        actionLockRef.current = false;
+        setIsActionPending(false);
+      }
+    },
+    [onAction]
+  );
 
   const flushDeferredFeedback = () => {
     setVisualCashMap({});
@@ -300,6 +359,11 @@ export function GameView({
       deferredBroadcastRef.current = null;
       currentPlayingRef.current = null;
       isPlayingRef.current = false;
+      lastSeqRef.current = 0;
+      lastCashSeqRef.current = 0;
+      lastBroadcastSeqRef.current = 0;
+      submittedStateLockRef.current = null;
+      actionLockRef.current = false;
     };
   }, []);
 
@@ -331,8 +395,9 @@ export function GameView({
     const timers = animTimersRef.current;
 
     // 当正在演出 AI / 托管玩家动作时，同步按房主设定的 AI 倍速缩减步进延时
-    const actorObj = game.players.find((p) => p.id === item.actorId);
-    const aiSpeed = game.config.aiSpeed ?? 1;
+    const latestGame = gameRef.current;
+    const actorObj = latestGame.players.find((p) => p.id === item.actorId);
+    const aiSpeed = latestGame.config.aiSpeed ?? 1;
     const speedFactor =
       actorObj && (actorObj.isAI || actorObj.autoManaged)
         ? aiSpeed === 3
@@ -597,11 +662,21 @@ export function GameView({
     }
   }, [rightTab, inspectPlayerId]);
 
-  // 监听后端每次新的骰子/移动动作、资金变动与全局战斗/大事播报
+  // 监听后端每次新的骰子/移动动作、资金变动与全局战斗/大事播报（使用 useLayoutEffect 确保首帧绘制前已锁定起点，不闪到目标点）
   const currentActionSeq = game.lastStep?.actionSeq ?? 0;
   const currentCashSeq = game.recentCashChanges?.seq ?? 0;
   const currentBroadcastSeq = game.publicBroadcast?.seq ?? 0;
-  useEffect(() => {
+  useLayoutEffect(() => {
+    const lock = submittedStateLockRef.current;
+    if (
+      lock &&
+      (lock.phase !== game.phase ||
+        lock.seq !== currentActionSeq ||
+        lock.playerIdx !== game.currentPlayerIndex)
+    ) {
+      submittedStateLockRef.current = null;
+    }
+
     let newlyEnqueued: (typeof animQueueRef.current)[number] | null = null;
 
     const step = game.lastStep;
@@ -717,10 +792,42 @@ export function GameView({
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq, game.phase]);
+  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq, game.phase, game.currentPlayerIndex]);
+
+  // 渲染期同步计算未完成/未入队动画的锁定起点，保证新状态到达第 0 帧也不先把棋子画到终点再瞬移回来
+  const pendingStep = game.lastStep;
+  const hasPendingStep = Boolean(
+    pendingStep?.actionSeq &&
+      pendingStep.actionSeq !== lastSeqRef.current &&
+      pendingStep.dicePlayerId &&
+      ((pendingStep.diceValue ?? pendingStep.forkDiceValue ?? pendingStep.startCornerDiceValue) ||
+        (pendingStep.pathTaken && pendingStep.pathTaken.length > 1) ||
+        pendingStep.starScan)
+  );
+  const effectiveVisualPositions: Record<string, string> = { ...visualPositions };
+  for (const q of animQueueRef.current) {
+    if (!effectiveVisualPositions[q.actorId]) {
+      const qStart = q.kind === 'start' ? 'n_start' : q.path[0] ?? q.starScan?.refPlayerPos;
+      if (qStart) effectiveVisualPositions[q.actorId] = qStart;
+    }
+  }
+  if (hasPendingStep && pendingStep?.dicePlayerId && !effectiveVisualPositions[pendingStep.dicePlayerId]) {
+    const pStart = pendingStep.startCornerDiceValue
+      ? 'n_start'
+      : pendingStep.pathTaken?.[0] ?? pendingStep.starScan?.refPlayerPos;
+    if (pStart) effectiveVisualPositions[pendingStep.dicePlayerId] = pStart;
+  }
+  const effectiveAnimActorId =
+    animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
+  const effectiveIsAnimating = isAnimating || hasPendingStep;
 
   const currentPlayer = game.players[game.currentPlayerIndex];
-  const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
+  const pendingActorId = getPendingActorId(game);
+  const pendingActor =
+    (pendingActorId ? game.players.find((p) => p.id === pendingActorId) : null) ?? currentPlayer;
+  const displayActor =
+    (effectiveAnimActorId ? game.players.find((p) => p.id === effectiveAnimActorId) : null) ??
+    currentPlayer;
   const isHost = mySlotId === room.hostSlotId;
   const myPlayer = mySlotId ? game.players.find((p) => p.id === mySlotId) : null;
 
@@ -731,6 +838,14 @@ export function GameView({
     if (currentPlayer.isLocalHuman && isHost) return true;
     return false;
   }, [currentPlayer, mySlotId, isHost]);
+
+  // 当前客户端是否可以响应当前决策弹窗（如 JAIL_PASS_OFFER 阶段需由被请求的卖家回应）
+  const canOperatePendingActor = useMemo(() => {
+    if (!pendingActor || pendingActor.isAI || pendingActor.bankrupt) return false;
+    if (pendingActor.id === mySlotId) return true;
+    if (pendingActor.isLocalHuman && isHost) return true;
+    return false;
+  }, [pendingActor, mySlotId, isHost]);
 
   // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
   useEffect(() => {
@@ -753,29 +868,35 @@ export function GameView({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (isAnimating || !canOperateCurrent || !currentPlayer || currentPlayer.autoManaged) {
+      if (
+        effectiveIsAnimating ||
+        isActionPending ||
+        !canOperateCurrent ||
+        !currentPlayer ||
+        currentPlayer.autoManaged
+      ) {
         return;
       }
       if (game.phase === 'WAIT_ROLL') {
         e.preventDefault();
-        onAction(currentPlayer.id, { type: 'ROLL_DICE' });
+        void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
       } else if (game.phase === 'START_CORNER_ROLL') {
         e.preventDefault();
-        onAction(currentPlayer.id, { type: 'ROLL_START_CORNER' });
+        void dispatchAction(currentPlayer.id, { type: 'ROLL_START_CORNER' });
       } else if (game.phase === 'FORK_CHOICE') {
         e.preventDefault();
-        onAction(currentPlayer.id, { type: 'ROLL_FORK_DICE' });
+        void dispatchAction(currentPlayer.id, { type: 'ROLL_FORK_DICE' });
       } else if (game.phase === 'STAR_BLUE_CONFIRM') {
         e.preventDefault();
-        onAction(currentPlayer.id, { type: 'STAR_BLUE_CONFIRM' });
+        void dispatchAction(currentPlayer.id, { type: 'STAR_BLUE_CONFIRM' });
       } else if (game.phase === 'CHANCE_DISPLAY') {
         e.preventDefault();
-        onAction(currentPlayer.id, { type: 'CHANCE_CONFIRM' });
+        void dispatchAction(currentPlayer.id, { type: 'CHANCE_CONFIRM' });
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isAnimating, canOperateCurrent, currentPlayer, game.phase, onAction]);
+  }, [effectiveIsAnimating, isActionPending, canOperateCurrent, currentPlayer, game.phase, dispatchAction]);
 
   // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
   const deckTargetPlayer = useMemo(() => {
@@ -964,14 +1085,14 @@ export function GameView({
           <div className="relative min-h-[220px] min-w-0 flex-1 overflow-hidden">
             <BoardCanvas
               game={game}
-              visualPositions={visualPositions}
+              visualPositions={effectiveVisualPositions}
               activeStepNodeId={activeStepNodeId}
-              focusPlayerId={animActorId}
+              focusPlayerId={effectiveAnimActorId}
               focusTarget={focusTarget}
               starScanUi={starScanUi}
               activeEmotes={activeEmotes}
               suppressNotice={
-                isAnimating ||
+                effectiveIsAnimating ||
                 cashBannerItems.length > 0 ||
                 Boolean(activeTollEvent) ||
                 lossOverlayItems.length > 0 ||
@@ -1128,7 +1249,7 @@ export function GameView({
                   )}
                 </div>
                 <div className="truncate text-[11px] text-slate-500 sm:text-xs">
-                  {activeNodeMap[(displayActor ? visualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
+                  {activeNodeMap[(displayActor ? effectiveVisualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
                 </div>
               </div>
             </div>
@@ -1174,7 +1295,7 @@ export function GameView({
                 </span>
               )}
 
-              {isAnimating ? (
+              {effectiveIsAnimating ? (
                 <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
                   <Dices className="h-4 w-4 animate-spin" />{' '}
                   {stepProgress ? `走步 ${stepProgress.current}/${stepProgress.total}` : '掷骰中...'}
@@ -1189,35 +1310,47 @@ export function GameView({
                 </button>
               ) : game.phase === 'START_CORNER_ROLL' && canOperateCurrent && currentPlayer ? (
                 <button
-                  onClick={() => onAction(currentPlayer.id, { type: 'ROLL_START_CORNER' })}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                  disabled={isActionPending}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void dispatchAction(currentPlayer.id, { type: 'ROLL_START_CORNER' });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                 >
-                  <Compass className="h-4 w-4 sm:h-5 sm:w-5" /> 投骰选出发角！
+                  <Compass className="h-4 w-4 sm:h-5 sm:w-5" /> {isActionPending ? '投掷中...' : '投骰选出发角！'}
                   <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
                 <button
-                  onClick={() => onAction(currentPlayer.id, { type: 'ROLL_DICE' })}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                  disabled={isActionPending}
+                  onClick={(e) => {
+                    e.currentTarget.blur();
+                    void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                 >
-                  <Dices className="h-4 w-4 sm:h-5 sm:w-5" /> 投掷骰子！
+                  <Dices className="h-4 w-4 sm:h-5 sm:w-5" /> {isActionPending ? '投掷中...' : '投掷骰子！'}
                   <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : (
                 <div className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600 sm:px-4 sm:py-2 sm:text-xs">
-                  {currentPlayer?.isAI
-                    ? 'AI 思考中...'
-                    : currentPlayer?.autoManaged
-                      ? `${currentPlayer.name} 托管代打中...`
-                      : game.phase === 'START_CORNER_ROLL'
-                      ? `等待 ${currentPlayer?.name} 选角`
-                      : game.phase === 'JAIL_TURN'
-                        ? `${currentPlayer?.name} 狱中抉择...`
-                        : game.phase === 'WAIT_ROLL'
-                          ? `等待 ${currentPlayer?.name}`
-                          : game.phase === 'CHANCE_DRAW'
-                            ? `${currentPlayer?.name} 正在点击抽奖...`
-                            : `处理事件中...`}
+                  {game.phase === 'JAIL_PASS_OFFER'
+                    ? pendingActor?.isAI
+                      ? `${pendingActor.name} 正在考虑是否出售出狱券...`
+                      : `⏳ 等待 ${pendingActor?.name} 同意或拒绝出售出狱券...`
+                    : currentPlayer?.isAI
+                      ? 'AI 思考中...'
+                      : currentPlayer?.autoManaged
+                        ? `${currentPlayer.name} 托管代打中...`
+                        : game.phase === 'START_CORNER_ROLL'
+                          ? `等待 ${currentPlayer?.name} 选角`
+                          : game.phase === 'JAIL_TURN'
+                            ? `${currentPlayer?.name} 狱中抉择...`
+                            : game.phase === 'WAIT_ROLL'
+                              ? `等待 ${currentPlayer?.name}`
+                              : game.phase === 'CHANCE_DRAW'
+                                ? `${currentPlayer?.name} 正在点击抽奖...`
+                                : `处理事件中...`}
                 </div>
               )}
             </div>
@@ -1429,13 +1562,13 @@ export function GameView({
                               tabIndex={0}
                               onClick={(e) => {
                                 e.stopPropagation();
-                                handleLocateTile(visualPositions[p.id] ?? p.position, false);
+                                handleLocateTile(effectiveVisualPositions[p.id] ?? p.position, false);
                               }}
                               onKeyDown={(e) => {
                                 if (e.key === 'Enter' || e.key === ' ') {
                                   e.preventDefault();
                                   e.stopPropagation();
-                                  handleLocateTile(visualPositions[p.id] ?? p.position, false);
+                                  handleLocateTile(effectiveVisualPositions[p.id] ?? p.position, false);
                                 }
                               }}
                               title={`在棋盘定位【${p.name}】当前位置`}
@@ -1590,9 +1723,9 @@ export function GameView({
       {/* 局内所有互动弹窗 & 终局结算 */}
       <ActionModals
         game={game}
-        canControlCurrent={canOperateCurrent}
-        suppressModal={isAnimating}
-        onAction={onAction}
+        canControlCurrent={canOperatePendingActor}
+        suppressModal={effectiveIsAnimating}
+        onAction={dispatchAction}
         isHost={isHost}
         onRestartToLobby={onRestartToLobby}
       />

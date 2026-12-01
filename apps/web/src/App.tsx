@@ -17,6 +17,22 @@ export function App() {
   const activeRoomIdRef = useRef<string | null>(null);
   const sessionIdentityRef = useRef<{ name: string; avatar: string } | null>(null);
   const hadDisconnectedRef = useRef(false);
+  const actionPendingRef = useRef(false);
+  const errorTimerRef = useRef<number | null>(null);
+
+  const showErrorMsg = (msg: string | null) => {
+    if (errorTimerRef.current !== null) {
+      window.clearTimeout(errorTimerRef.current);
+      errorTimerRef.current = null;
+    }
+    setErrorMsg(msg);
+    if (msg) {
+      errorTimerRef.current = window.setTimeout(() => {
+        setErrorMsg(null);
+        errorTimerRef.current = null;
+      }, 3800);
+    }
+  };
 
   useEffect(() => {
     const offConn = socketService.onConnectChange((isConn) => {
@@ -36,7 +52,7 @@ export function App() {
             if (activeRoomIdRef.current === res.room.roomId) {
               setRoom(res.room);
               setMySlotId(res.mySlotId);
-              setErrorMsg(null);
+              showErrorMsg(null);
             }
           })
           .catch(() => {
@@ -65,12 +81,15 @@ export function App() {
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
-      setErrorMsg(payload.reason || '房主已解散房间');
+      showErrorMsg(payload.reason || '房主已解散房间');
     });
     return () => {
       offConn();
       offRoom();
       offDisband();
+      if (errorTimerRef.current !== null) {
+        window.clearTimeout(errorTimerRef.current);
+      }
     };
   }, []);
 
@@ -80,12 +99,12 @@ export function App() {
   };
 
   const runSafe = async <T,>(fn: () => Promise<T>) => {
-    setErrorMsg(null);
+    showErrorMsg(null);
     try {
       return await fn();
     } catch (err) {
       const msg = err instanceof Error ? err.message : '操作失败';
-      setErrorMsg(msg);
+      showErrorMsg(msg);
       return undefined;
     }
   };
@@ -145,7 +164,7 @@ export function App() {
   };
 
   const handleDisbandRoom = async () => {
-    setErrorMsg(null);
+    showErrorMsg(null);
     try {
       await socketService.disbandRoom();
       activeRoomIdRef.current = null;
@@ -158,13 +177,24 @@ export function App() {
         setRoom(null);
         setMySlotId(null);
       }
-      setErrorMsg(msg);
+      showErrorMsg(msg);
     }
   };
 
-  const handleAction = async (actorId: string, action: GameActionPayload) => {
-    const next = await runSafe(() => socketService.sendAction(actorId, action));
-    if (next) setRoom(next);
+  const handleAction = async (actorId: string, action: GameActionPayload): Promise<boolean> => {
+    // 防止同帧双击、空格连击或网络延迟期间重复发送相同回合指令
+    if (actionPendingRef.current) return false;
+    actionPendingRef.current = true;
+    try {
+      const next = await runSafe(() => socketService.sendAction(actorId, action));
+      if (next) {
+        setRoom(next);
+        return true;
+      }
+      return false;
+    } finally {
+      actionPendingRef.current = false;
+    }
   };
 
   const handleSetAISpeed = async (aiSpeed: 1 | 1.5 | 2 | 3) => {

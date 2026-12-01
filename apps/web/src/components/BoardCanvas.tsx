@@ -1554,7 +1554,7 @@ export function BoardCanvas({
                 }}
               >
                 {occupants.map((p) => {
-                  const isTurn = currentPlayer?.id === p.id;
+                  const isTurn = (focusPlayer?.id ?? currentPlayer?.id) === p.id;
                   const isTurnCueActive = turnCue?.id === p.id;
                   const isScanRefTarget = starScanUi?.refPlayerId === p.id;
                   const activeEmote = activeEmotes?.[p.id];
@@ -1681,7 +1681,7 @@ export function BoardCanvas({
           {game.players
             .filter((p) => !p.bankrupt)
             .map((p) => {
-              const n = activeNodeMap[p.position];
+              const n = activeNodeMap[visualPositions?.[p.id] ?? p.position];
               if (!n) return null;
               return (
                 <circle

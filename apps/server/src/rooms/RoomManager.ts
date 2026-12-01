@@ -2,6 +2,7 @@ import {
   AI_COLORS,
   HUMAN_COLORS,
   PLAYER_AVATARS,
+  getPendingActorId,
   type GameActionPayload,
   type GameConfig,
   type LobbyPlayerSlot,
@@ -370,7 +371,8 @@ export class RoomManager {
       throw new Error('对局尚未开始');
     }
 
-    const currentPlayer = room.game.players[room.game.currentPlayerIndex];
+    const expectedActorId = getPendingActorId(room.game);
+    const currentPlayer = room.game.players.find((p) => p.id === expectedActorId);
     if (!currentPlayer || currentPlayer.id !== actorPlayerId) {
       throw new Error('当前不是该玩家的回合');
     }
@@ -533,12 +535,20 @@ export class RoomManager {
       return;
     }
 
-    const current = room.game.players[room.game.currentPlayerIndex];
+    const pendingActorId = getPendingActorId(room.game);
+    const current = room.game.players.find((p) => p.id === pendingActorId);
     if (!current || current.bankrupt) return;
 
+    const turnOwnerId = room.game.players[room.game.currentPlayerIndex]?.id;
     const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
-    const isActorChanged = prevActorId !== undefined && prevActorId !== current.id;
-    this.lastScheduledActorByRoom.set(room.roomId, current.id);
+    const isActorChanged =
+      room.game.phase !== 'JAIL_PASS_OFFER' &&
+      prevActorId !== undefined &&
+      turnOwnerId !== undefined &&
+      prevActorId !== turnOwnerId;
+    if (turnOwnerId && room.game.phase !== 'JAIL_PASS_OFFER') {
+      this.lastScheduledActorByRoom.set(room.roomId, turnOwnerId);
+    }
 
     if (!current.isAI && !current.autoManaged) {
       this.scheduleTurnTimeoutIfNeeded(room);
@@ -583,22 +593,26 @@ export class RoomManager {
 
     let delayMs: number;
     if (isNewStep) {
+      const inChanceDraw = room.game.phase === 'CHANCE_DRAW';
       if (hasDiceAnim) {
-        // 前端：0~1300ms骰子演出 -> 每360ms快步走1格 -> 750ms落脚停稳 -> 留出扣钱/战斗大特效观看时间
-        delayMs = (stepCount > 0 ? 1340 + stepCount * 360 + 1350 : 2100) + effectExtraMs;
+        // 前端：0~1300ms骰子演出 -> 每360ms快步走1格 -> 落脚停稳；踩到抽奖格后紧凑衔接开抽，不干等
+        const settlePad = inChanceDraw ? 760 : 1350;
+        delayMs = (stepCount > 0 ? 1340 + stepCount * 360 + settlePad : 2100) + effectExtraMs;
       } else if (stepCount > 0) {
-        delayMs = 120 + stepCount * 340 + 1200 + effectExtraMs;
+        delayMs = 120 + stepCount * 340 + (inChanceDraw ? 680 : 1200) + effectExtraMs;
       } else {
-        delayMs = 1500 + effectExtraMs;
+        delayMs = (inChanceDraw ? 850 : 1500) + effectExtraMs;
       }
     } else {
       delayMs =
         (room.game.phase === 'CHANCE_DISPLAY'
-          ? 1900
+          ? 1250
           : room.game.phase === 'CHANCE_DRAW'
-            ? 950
-            : 1400) +
-        (hasBattle ? 2200 : hasCashLoss ? 1200 : 0);
+            ? 240
+            : room.game.phase === 'JAIL_PASS_OFFER'
+              ? 360
+              : 1150) +
+        (hasBattle ? 2200 : hasCashLoss ? 900 : 0);
     }
 
     // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手
@@ -609,18 +623,20 @@ export class RoomManager {
     const speed = room.game.config.aiSpeed ?? 1;
     const scaledDelayMs =
       speed === 3
-        ? Math.max(420, Math.round(totalDelayMs * 0.34))
+        ? Math.max(260, Math.round(totalDelayMs * 0.34))
         : speed === 2
-          ? Math.max(600, Math.round(totalDelayMs * 0.58))
+          ? Math.max(420, Math.round(totalDelayMs * 0.58))
           : speed === 1.5
-            ? Math.max(720, Math.round(totalDelayMs * 0.72))
+            ? Math.max(540, Math.round(totalDelayMs * 0.72))
             : totalDelayMs;
 
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
       const action = this.aiController.decideAction(room.game);
       if (!action) return;
-      const activePlayer = room.game.players[room.game.currentPlayerIndex];
+      const expectedId = getPendingActorId(room.game);
+      const activePlayer = room.game.players.find((p) => p.id === expectedId);
+      if (!activePlayer) return;
       const updated = this.engine.applyAction(room.game, activePlayer.id, action);
       if (updated.phase === 'GAME_OVER') {
         this.finalizeGameIfNeeded(room);
@@ -643,7 +659,8 @@ export class RoomManager {
       return;
     }
 
-    const current = room.game.players[room.game.currentPlayerIndex];
+    const pendingActorId = getPendingActorId(room.game);
+    const current = room.game.players.find((p) => p.id === pendingActorId);
     const timeoutSec = room.game.config.turnTimeoutSeconds ?? 0;
     if (!current || current.isAI || current.autoManaged || current.bankrupt || timeoutSec <= 0) {
       room.game.turnDeadlineAt = null;
@@ -654,24 +671,25 @@ export class RoomManager {
     room.game.turnDeadlineAt = Date.now() + timeoutMs;
 
     const timer = setTimeout(() => {
-      if (!room.game || room.game.phase === 'GAME_OVER') return;
-      const actor = room.game.players[room.game.currentPlayerIndex];
+      const game = room.game;
+      if (!game || game.phase === 'GAME_OVER') return;
+      const actor = game.players.find((p) => p.id === getPendingActorId(game));
       if (!actor || actor.id !== current.id || actor.isAI || actor.bankrupt) return;
 
       actor.autoManaged = true;
-      room.game.turnDeadlineAt = null;
-      room.game.logs.unshift({
+      game.turnDeadlineAt = null;
+      game.logs.unshift({
         id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-        round: room.game.round,
+        round: game.round,
         type: 'system',
         message: `⏰ ${actor.avatarEmoji} ${actor.name} 操作超时，已自动切换为 AI 托管代打！`,
         timestamp: Date.now(),
       });
-      if (room.game.logs.length > 80) room.game.logs.length = 80;
+      if (game.logs.length > 80) game.logs.length = 80;
 
-      const action = this.aiController.decideAction(room.game);
+      const action = this.aiController.decideAction(game);
       if (action) {
-        const updated = this.engine.applyAction(room.game, actor.id, action);
+        const updated = this.engine.applyAction(game, actor.id, action);
         if (updated.phase === 'GAME_OVER') {
           this.finalizeGameIfNeeded(room);
           this.clearTurnTimeoutTimer(room.roomId);
