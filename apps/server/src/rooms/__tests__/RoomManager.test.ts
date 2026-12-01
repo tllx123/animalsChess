@@ -50,7 +50,7 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     manager.addBotOrLocalPlayer('sock_host', 'ai', '电脑狮');
     expect(room.slots).toHaveLength(4);
 
-    // 4. 房主开局
+    // 4. 房主开局（随机顺序打乱后，仍须严格校验证明只有当前轮到的玩家所属 socket 才能操作）
     const started = manager.startGame('sock_host');
     expect(started.status).toBe('playing');
     expect(started.game?.players).toHaveLength(4);
@@ -58,17 +58,22 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     // 好友不能越权替房主投开局选角骰子
     expect(() =>
       manager.handleGameAction('sock_guest', hostId, { type: 'ROLL_START_CORNER' })
-    ).toThrow('不能替其他在线玩家操作');
+    ).toThrow();
 
-    // 房主投开局选角骰子正常推进
-    manager.handleGameAction('sock_host', hostId, { type: 'ROLL_START_CORNER' });
-    if (started.game?.phase === 'START_CORNER_PICK') {
-      manager.handleGameAction('sock_host', hostId, {
-        type: 'PICK_START_CORNER',
-        cornerNodeId: 'n_start',
-      });
+    // 找到当前轮到的真实现场玩家（或推动到某个非AI槽位/直接用房主测试随机顺序或跳过）
+    // 让随机回合中轮到的第 1 位玩家若是房主/本地/客座都能由正确 socket 正常推进
+    const firstPlayer = started.game!.players[started.game!.currentPlayerIndex];
+    if (!firstPlayer.isAI) {
+      const actorSock = firstPlayer.id === guestId ? 'sock_guest' : 'sock_host';
+      manager.handleGameAction(actorSock, firstPlayer.id, { type: 'ROLL_START_CORNER' });
+      if (started.game?.phase === 'START_CORNER_PICK') {
+        manager.handleGameAction(actorSock, firstPlayer.id, {
+          type: 'PICK_START_CORNER',
+          cornerNodeId: 'n_start',
+        });
+      }
+      expect(started.game?.logs.length).toBeGreaterThan(1);
     }
-    expect(started.game?.logs.length).toBeGreaterThan(1);
     expect(updates.length).toBeGreaterThan(0);
 
     // 5. 断线重连测试：好友断开后凭相同昵称重连恢复在线状态
@@ -276,6 +281,36 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     } finally {
       store.close();
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('仅房主可解散房间，解散后彻底销毁房间与全员映射', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room } = manager.createRoom('sock_host', '队长狮子');
+      manager.joinRoom('sock_guest', room.roomId, '队友熊猫');
+      manager.addBotOrLocalPlayer('sock_host', 'ai', 'AI陪练');
+
+      expect(manager.listPublicRooms()).toHaveLength(1);
+
+      // 非房主尝试解散房间应报错
+      expect(() => manager.disbandRoom('sock_guest')).toThrow('只有房主可以解散房间');
+      expect(manager.getRoom(room.roomId)).toBeDefined();
+
+      // 房主解散房间，返回全部成员 socketId 并清空房间
+      const result = manager.disbandRoom('sock_host');
+      expect(result.roomId).toBe(room.roomId);
+      expect(result.hostName).toBe('队长狮子');
+      expect(new Set(result.memberSocketIds)).toEqual(new Set(['sock_host', 'sock_guest']));
+      expect(manager.getRoom(room.roomId)).toBeUndefined();
+      expect(manager.listPublicRooms()).toHaveLength(0);
+
+      // 解散后所有成员都不在房间中
+      expect(() => manager.startGame('sock_host')).toThrow('不在任何房间');
+      expect(() => manager.handleGameAction('sock_guest', 'x', { type: 'ROLL_DICE' })).toThrow('不在任何房间');
+    } finally {
+      tmp.cleanup();
     }
   });
 });

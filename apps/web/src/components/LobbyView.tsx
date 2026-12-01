@@ -46,6 +46,7 @@ interface LobbyViewProps {
   onUpdateConfig: (patch: Partial<GameConfig>) => void;
   onStartGame: () => void;
   onLeaveRoom: () => void;
+  onDisbandRoom: () => void;
   onOpenDex: () => void;
 }
 
@@ -61,6 +62,7 @@ export function LobbyView({
   onUpdateConfig,
   onStartGame,
   onLeaveRoom,
+  onDisbandRoom,
   onOpenDex,
 }: LobbyViewProps) {
   const [playerName, setPlayerName] = useState('森林探险家');
@@ -73,6 +75,8 @@ export function LobbyView({
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
+  const [confirmDisband, setConfirmDisband] = useState(false);
+  const confirmTimerRef = useRef<number | null>(null);
   const profileLoadedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -152,6 +156,7 @@ export function LobbyView({
   };
 
   useEffect(() => {
+    setConfirmDisband(false);
     if (!room) {
       void fetchRooms();
       void fetchIpProfile();
@@ -162,8 +167,20 @@ export function LobbyView({
   useEffect(() => {
     return () => {
       if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
     };
   }, []);
+
+  const handleDisbandClick = () => {
+    if (!confirmDisband) {
+      setConfirmDisband(true);
+      if (confirmTimerRef.current) window.clearTimeout(confirmTimerRef.current);
+      confirmTimerRef.current = window.setTimeout(() => setConfirmDisband(false), 3200);
+      return;
+    }
+    setConfirmDisband(false);
+    onDisbandRoom();
+  };
 
   const currentHistory = leaderboard.find((h) => h.name === playerName.trim()) ?? null;
   const visibleLeaderboard =
@@ -542,12 +559,26 @@ export function LobbyView({
                   </div>
                 </div>
 
-                <button
-                  onClick={onLeaveRoom}
-                  className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
-                >
-                  退出房间
-                </button>
+                <div className="flex items-center gap-2">
+                  {isHost && (
+                    <button
+                      onClick={handleDisbandClick}
+                      className={`rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
+                        confirmDisband
+                          ? 'border-rose-600 bg-rose-600 text-white shadow-sm'
+                          : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                      }`}
+                    >
+                      {confirmDisband ? '确认解散房间？' : '解散房间'}
+                    </button>
+                  )}
+                  <button
+                    onClick={onLeaveRoom}
+                    className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                  >
+                    退出房间
+                  </button>
+                </div>
               </div>
 
               {/* 玩家列表 */}
@@ -668,7 +699,7 @@ export function LobbyView({
                   </label>
 
                   <div className="rounded-2xl bg-amber-50 p-3 text-xs text-amber-900">
-                    💡 提示：支持 1 人单独游玩（或添加 1-7 个 AI/本地玩家随时凑成 2-8 人激战）！
+                    💡 提示：开局将随机抽签打乱全体玩家行动顺序与出生角，支持 1-8 人随时激战！
                   </div>
                 </div>
               </div>

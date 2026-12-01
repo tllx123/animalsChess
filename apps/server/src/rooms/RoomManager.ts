@@ -361,6 +361,39 @@ export class RoomManager {
     }
   }
 
+  /** 房主解散房间：清理定时器与房间实例，使所有成员回归大厅 */
+  public disbandRoom(socketId: string): {
+    roomId: string;
+    hostName: string;
+    memberSocketIds: string[];
+  } {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以解散房间');
+    }
+
+    const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name ?? '房主';
+    const memberSocketIds: string[] = [];
+
+    for (const [sid, ref] of this.socketToRoom.entries()) {
+      if (ref.roomId === room.roomId) {
+        memberSocketIds.push(sid);
+        this.socketToRoom.delete(sid);
+      }
+    }
+
+    this.clearAITimer(room.roomId);
+    this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.recordedFinishedRooms.delete(room.roomId);
+    this.rooms.delete(room.roomId);
+
+    return {
+      roomId: room.roomId,
+      hostName,
+      memberSocketIds,
+    };
+  }
+
   private scheduleAIIfNeeded(room: RoomState): void {
     this.clearAITimer(room.roomId);
     if (!room.game || room.game.phase === 'GAME_OVER') return;

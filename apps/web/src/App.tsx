@@ -29,9 +29,15 @@ export function App() {
         else if (topLog.type === 'move') soundService.playDice();
       }
     });
+    const offDisband = socketService.onRoomDisbanded((payload) => {
+      setRoom(null);
+      setMySlotId(null);
+      setErrorMsg(payload.reason || '房主已解散房间');
+    });
     return () => {
       offConn();
       offRoom();
+      offDisband();
     };
   }, []);
 
@@ -98,6 +104,14 @@ export function App() {
     setMySlotId(null);
   };
 
+  const handleDisbandRoom = async () => {
+    const res = await runSafe(() => socketService.disbandRoom());
+    if (res) {
+      setRoom(null);
+      setMySlotId(null);
+    }
+  };
+
   const handleAction = async (actorId: string, action: GameActionPayload) => {
     const next = await runSafe(() => socketService.sendAction(actorId, action));
     if (next) setRoom(next);
@@ -121,6 +135,7 @@ export function App() {
             onAction={handleAction}
             onRestartToLobby={handleRestartToLobby}
             onLeaveRoom={handleLeaveRoom}
+            onDisbandRoom={handleDisbandRoom}
             onOpenDex={() => setDexOpen(true)}
           />
         </div>
@@ -137,6 +152,7 @@ export function App() {
           onUpdateConfig={handleUpdateConfig}
           onStartGame={handleStartGame}
           onLeaveRoom={handleLeaveRoom}
+          onDisbandRoom={handleDisbandRoom}
           onOpenDex={() => setDexOpen(true)}
         />
       )}

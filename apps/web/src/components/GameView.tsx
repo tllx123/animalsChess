@@ -47,6 +47,7 @@ interface GameViewProps {
   onAction: (actorId: string, action: GameActionPayload) => void;
   onRestartToLobby: () => void;
   onLeaveRoom: () => void;
+  onDisbandRoom?: () => void;
   onOpenDex: () => void;
 }
 
@@ -59,8 +60,10 @@ export function GameView({
   onAction,
   onRestartToLobby,
   onLeaveRoom,
+  onDisbandRoom,
   onOpenDex,
 }: GameViewProps) {
+  const [confirmDisband, setConfirmDisband] = useState(false);
   const [rightTab, setRightTab] = useState<'players' | 'deck' | 'logs'>('players');
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
@@ -692,6 +695,28 @@ export function GameView({
           >
             {muted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
           </button>
+          {room.hostSlotId === mySlotId && onDisbandRoom && (
+            <button
+              onClick={() => {
+                if (!confirmDisband) {
+                  setConfirmDisband(true);
+                  window.setTimeout(() => setConfirmDisband(false), 3200);
+                  return;
+                }
+                setConfirmDisband(false);
+                onDisbandRoom();
+              }}
+              title="解散整个房间"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-extrabold transition ${
+                confirmDisband
+                  ? 'border-rose-600 bg-rose-600 text-white'
+                  : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+              }`}
+            >
+              <X className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{confirmDisband ? '确认解散?' : '解散'}</span>
+            </button>
+          )}
           <button
             onClick={onLeaveRoom}
             title="退出对局"

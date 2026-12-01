@@ -447,6 +447,7 @@ export interface GameConfig {
   landStartBonus: number;
   sellRefundRate: number; // 默认 0.6
   randomStartCorner?: boolean; // 默认 true：开局掷骰选四个出发角
+  randomTurnOrder?: boolean;   // 默认 true：开局随机打乱玩家行动顺序
   dynamicMap?: boolean;        // 默认 true：除南境转盘外，每局随机打乱地形生态与飞跃陷阱位置
   jailTurns?: number;          // 默认 3 回合
   jailCardPrice?: number;      // 向玩家购买出狱券价格，默认 500

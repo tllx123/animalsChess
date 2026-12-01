@@ -84,12 +84,20 @@ describe('动物图鉴与大地图基础校验', () => {
   });
 });
 
-const FIXED_START_CFG = { ...DEFAULT_GAME_CONFIG, randomStartCorner: false, dynamicMap: false };
+const FIXED_START_CFG = {
+  ...DEFAULT_GAME_CONFIG,
+  randomStartCorner: false,
+  dynamicMap: false,
+  randomTurnOrder: false,
+};
 
 describe('GameEngine 核心规则引擎', () => {
   it('开局四角掷骰选角：1-4点直接分配对应角，5-6点自由自选，全员落位后进入第1回合', () => {
     const setupEngine = new GameEngine();
-    const state = setupEngine.createInitialGameState('CORNER_TEST', makeSlots(3));
+    const state = setupEngine.createInitialGameState('CORNER_TEST', makeSlots(3), {
+      ...DEFAULT_GAME_CONFIG,
+      randomTurnOrder: false,
+    });
     expect(state.phase).toBe('START_CORNER_ROLL');
     expect(state.round).toBe(0);
 
@@ -1346,5 +1354,24 @@ describe('GameEngine 核心规则引擎', () => {
         newPower: baseAtk + 200 + buffDelta,
       })
     );
+  });
+
+  it('默认开局应随机洗牌玩家行动顺序，不再固定按进入房间顺序出手', () => {
+    const slots = makeSlots(4);
+    const seenFirstIds = new Set<string>();
+    const seenOrders = new Set<string>();
+
+    for (let i = 0; i < 16; i++) {
+      const seedEngine = new GameEngine(fixedRng([(i * 0.19 + 0.05) % 1, (i * 0.37 + 0.11) % 1, (i * 0.53 + 0.23) % 1]));
+      const state = seedEngine.createInitialGameState(`ORDER_${i}`, slots, DEFAULT_GAME_CONFIG);
+      const ids = state.players.map((p) => p.id);
+      expect(new Set(ids)).toEqual(new Set(['p1', 'p2', 'p3', 'p4']));
+      expect(state.pendingAction).toEqual({ type: 'START_CORNER_ROLL', playerId: ids[0] });
+      seenFirstIds.add(ids[0]);
+      seenOrders.add(ids.join(','));
+    }
+
+    expect(seenOrders.size).toBeGreaterThan(1);
+    expect(seenFirstIds.size).toBeGreaterThan(1);
   });
 });

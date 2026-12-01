@@ -184,6 +184,18 @@ io.on('connection', (socket) => {
     });
   });
 
+  socket.on('room:disband', (_payload, cb) => {
+    safeAck(cb, () => {
+      const res = roomManager.disbandRoom(socket.id);
+      io.to(res.roomId).emit('room:disbanded', {
+        roomId: res.roomId,
+        reason: `房主 ${res.hostName} 已解散房间`,
+      });
+      io.in(res.roomId).socketsLeave(res.roomId);
+      return { roomId: res.roomId };
+    });
+  });
+
   socket.on(
     'game:action',
     (payload: { actorPlayerId: string; action: GameActionPayload }, cb) => {

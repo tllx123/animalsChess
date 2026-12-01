@@ -28,6 +28,14 @@ class SocketService {
     };
   }
 
+  public onRoomDisbanded(cb: (payload: { roomId: string; reason: string }) => void): () => void {
+    const s = this.connect();
+    s.on('room:disbanded', cb);
+    return () => {
+      s.off('room:disbanded', cb);
+    };
+  }
+
   public onConnectChange(cb: (connected: boolean) => void): () => void {
     const s = this.connect();
     const onConn = () => cb(true);
@@ -91,6 +99,10 @@ class SocketService {
 
   public leaveRoom() {
     return this.emitAck<boolean>('room:leave');
+  }
+
+  public disbandRoom() {
+    return this.emitAck<{ roomId: string }>('room:disband');
   }
 
   public sendAction(actorPlayerId: string, action: GameActionPayload) {

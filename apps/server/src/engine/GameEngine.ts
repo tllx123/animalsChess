@@ -35,6 +35,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   landStartBonus: 800,
   sellRefundRate: 0.6,
   randomStartCorner: true,
+  randomTurnOrder: true,
   dynamicMap: true,
   jailTurns: 3,
   jailCardPrice: 500,
@@ -117,8 +118,10 @@ export class GameEngine {
     const mapNodes = useDynamicMap ? generateDynamicMapNodes(this.rng) : undefined;
     const board = this.generateBoardTiles(mapNodes);
     const useCornerRoll = config.randomStartCorner !== false;
+    const useRandomOrder = config.randomTurnOrder !== false;
+    const orderedSlots = useRandomOrder ? shuffle(slots, this.rng) : slots;
 
-    const players: PlayerState[] = slots.map((slot) => ({
+    const players: PlayerState[] = orderedSlots.map((slot) => ({
       id: slot.id,
       name: slot.name,
       avatarEmoji: slot.avatarEmoji,
@@ -162,12 +165,13 @@ export class GameEngine {
       winnerId: null,
     };
 
+    const orderPreview = players.map((p, idx) => `${idx + 1}.${p.avatarEmoji}${p.name}`).join(' → ');
     this.addLog(
       state,
       'system',
       useCornerRoll
-        ? `动物大富翁开局！共 ${players.length} 名玩家入场，请先投掷骰子决定从四个角中的哪一个出发（1=西南 / 2=西北 / 3=东北 / 4=东南 / 5~6=自选）！`
-        : `动物大富翁开局！共 ${players.length} 名玩家入场，集齐 ${config.winAnimalCount} 只动物即刻获胜！`
+        ? `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}请先投掷骰子决定从四个角中的哪一个出发（1=西南 / 2=西北 / 3=东北 / 4=东南 / 5~6=自选）！`
+        : `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}集齐 ${config.winAnimalCount} 只动物即刻获胜！`
     );
 
     return state;
