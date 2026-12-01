@@ -136,7 +136,7 @@ export class ProfileStore {
   /**
    * 对局结束时结算成长积分：
    * - 按排名发放：第 1 名 +10、第 2 名 +5、第 3 名 +2、第 4 名 +1、其余不计分；
-   * - 仅将真人玩家（非 AI）的积分按昵称累计记入历史积分榜，并把最新总分写回 rankings 条目方便界面展示。
+   * - 真人玩家与 AI 均按昵称累计记入历史积分榜（标记 isAI 字段便于前端切换“总榜 / 只看真人”），并把最新总分写回 rankings 条目。
    */
   public recordGameResult(game: GameState): void {
     if (game.phase !== 'GAME_OVER' || !game.rankings) return;
@@ -150,17 +150,13 @@ export class ProfileStore {
       const isAI = player ? player.isAI : Boolean(entry.isAI);
       entry.isAI = isAI;
 
-      if (isAI) {
-        entry.scoreEarned = 0;
-        continue;
-      }
-
       const name = entry.playerName.trim();
       if (!name) continue;
 
       const scoreEarned = getRankRewardScore(entry.rank);
       const prev = this.data.leaderboard[name] ?? {
         name,
+        isAI,
         totalScore: 0,
         gamesPlayed: 0,
         firstCount: 0,
@@ -173,6 +169,7 @@ export class ProfileStore {
 
       const updated: PlayerHistoryRecord = {
         name,
+        isAI: prev.isAI !== undefined ? prev.isAI && isAI : isAI,
         totalScore: prev.totalScore + scoreEarned,
         gamesPlayed: prev.gamesPlayed + 1,
         firstCount: prev.firstCount + (entry.rank === 1 ? 1 : 0),
@@ -194,9 +191,10 @@ export class ProfileStore {
     }
   }
 
-  /** 查询按玩家名字累计的成长积分排行榜 */
-  public getLeaderboard(limit = 50): PlayerHistoryRecord[] {
+  /** 查询按玩家名字累计的成长积分排行榜（支持筛选总榜或只看真人） */
+  public getLeaderboard(limit = 50, filter: 'all' | 'human' = 'all'): PlayerHistoryRecord[] {
     return Object.values(this.data.leaderboard)
+      .filter((item) => (filter === 'human' ? !item.isAI : true))
       .sort((a, b) => {
         if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
         if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;

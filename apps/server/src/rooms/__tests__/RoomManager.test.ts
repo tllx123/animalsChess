@@ -154,7 +154,8 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(mockGame.rankings![0].scoreEarned).toBe(10);
       expect(mockGame.rankings![0].totalScore).toBe(10);
       expect(mockGame.rankings![1].isAI).toBe(true);
-      expect(mockGame.rankings![1].scoreEarned).toBe(0);
+      expect(mockGame.rankings![1].scoreEarned).toBe(5);
+      expect(mockGame.rankings![1].totalScore).toBe(5);
       expect(mockGame.rankings![2].scoreEarned).toBe(2);
       expect(mockGame.rankings![3].scoreEarned).toBe(1);
       expect(mockGame.rankings![4].scoreEarned).toBe(0);
@@ -170,20 +171,28 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       } as GameState;
       reloaded.recordGameResult(mockGame2);
 
-      const lb = new ProfileStore(tmp.filePath).getLeaderboard();
-      expect(lb.map((x) => x.name)).not.toContain('机灵狐狸AI');
-      expect(lb[0]).toEqual(
+      const storeAfter = new ProfileStore(tmp.filePath);
+      const lbAll = storeAfter.getLeaderboard(50, 'all');
+      expect(lbAll.map((x) => x.name)).toContain('机灵狐狸AI');
+      expect(lbAll.find((x) => x.name === '机灵狐狸AI')).toEqual(
+        expect.objectContaining({ isAI: true, totalScore: 5, secondCount: 1 })
+      );
+
+      const lbHuman = storeAfter.getLeaderboard(50, 'human');
+      expect(lbHuman.map((x) => x.name)).not.toContain('机灵狐狸AI');
+      expect(lbHuman[0]).toEqual(
         expect.objectContaining({
           name: '霸气虎王',
+          isAI: false,
           totalScore: 15,
           gamesPlayed: 2,
           firstCount: 1,
           secondCount: 1,
         })
       );
-      expect(lb.find((x) => x.name === '雪域狼王')?.totalScore).toBe(2);
-      expect(lb.find((x) => x.name === '闪电兔')?.totalScore).toBe(1);
-      expect(lb.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
+      expect(lbHuman.find((x) => x.name === '雪域狼王')?.totalScore).toBe(2);
+      expect(lbHuman.find((x) => x.name === '闪电兔')?.totalScore).toBe(1);
+      expect(lbHuman.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
     } finally {
       tmp.cleanup();
     }

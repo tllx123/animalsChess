@@ -281,7 +281,7 @@ export function ActionModals({
                             破产
                           </span>
                         )}
-                        {!r.isAI && (r.scoreEarned ?? 0) > 0 && (
+                        {(r.scoreEarned ?? 0) > 0 && (
                           <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 text-[10px] font-black text-white shadow-2xs">
                             +{r.scoreEarned} 积分
                           </span>
@@ -289,7 +289,7 @@ export function ActionModals({
                       </div>
                       <div className="text-xs text-slate-500">
                         持有动物 {r.animalCount} 只（折算 {r.animalValue}） · 现金 {r.cash}
-                        {!r.isAI && r.totalScore !== undefined && (
+                        {r.totalScore !== undefined && (
                           <span className="ml-2 font-bold text-amber-700">
                             · 历史总分 {r.totalScore}
                           </span>

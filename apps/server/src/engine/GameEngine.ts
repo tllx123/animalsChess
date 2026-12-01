@@ -2174,7 +2174,7 @@ export class GameEngine {
         isWinner: e.isWinner,
         bankrupt: e.bankrupt,
         isAI: e.isAI,
-        scoreEarned: e.isAI ? 0 : (rewardMap[rank] ?? 0),
+        scoreEarned: rewardMap[rank] ?? 0,
       };
     });
   }

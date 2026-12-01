@@ -68,6 +68,7 @@ export function LobbyView({
   const [copied, setCopied] = useState(false);
   const [recognizedIp, setRecognizedIp] = useState<string | null>(null);
   const [leaderboard, setLeaderboard] = useState<PlayerHistoryRecord[]>([]);
+  const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const profileLoadedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -162,6 +163,8 @@ export function LobbyView({
   }, []);
 
   const currentHistory = leaderboard.find((h) => h.name === playerName.trim()) ?? null;
+  const visibleLeaderboard =
+    leaderboardFilter === 'human' ? leaderboard.filter((item) => !item.isAI) : leaderboard;
 
   const isHost = Boolean(room && mySlotId === room.hostSlotId);
 
@@ -388,26 +391,54 @@ export function LobbyView({
               {rightTab === 'leaderboard' ? (
                 <div className="mt-4 flex flex-1 flex-col justify-between">
                   <div>
-                    <div className="mb-3 rounded-xl bg-amber-50/80 px-3 py-2 text-[11px] font-bold text-amber-900">
-                      🏅 积分规则：第1名 <span className="text-amber-700">+10分</span> · 第2名{' '}
-                      <span className="text-amber-700">+5分</span> · 第3名{' '}
-                      <span className="text-amber-700">+2分</span> · 第4名{' '}
-                      <span className="text-amber-700">+1分</span>（其余不计分）
+                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/80 px-3 py-2 text-[11px] font-bold text-amber-900">
+                      <span>
+                        🏅 1名 <span className="text-amber-700">+10</span> · 2名{' '}
+                        <span className="text-amber-700">+5</span> · 3名{' '}
+                        <span className="text-amber-700">+2</span> · 4名{' '}
+                        <span className="text-amber-700">+1</span>
+                      </span>
+                      <div className="inline-flex rounded-lg border border-amber-200 bg-white p-0.5">
+                        <button
+                          onClick={() => setLeaderboardFilter('all')}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
+                            leaderboardFilter === 'all'
+                              ? 'bg-amber-500 text-white shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          总榜（含AI）
+                        </button>
+                        <button
+                          onClick={() => setLeaderboardFilter('human')}
+                          className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
+                            leaderboardFilter === 'human'
+                              ? 'bg-amber-500 text-white shadow-2xs'
+                              : 'text-slate-500 hover:text-slate-800'
+                          }`}
+                        >
+                          只看真人
+                        </button>
+                      </div>
                     </div>
 
-                    {leaderboard.length === 0 ? (
+                    {visibleLeaderboard.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/30 px-4 py-10 text-center">
                         <div className="text-3xl">🏆</div>
-                        <div className="mt-2 text-sm font-black text-slate-700">暂无历史积分记录</div>
+                        <div className="mt-2 text-sm font-black text-slate-700">
+                          {leaderboardFilter === 'human' && leaderboard.length > 0
+                            ? '暂无真人玩家历史积分记录'
+                            : '暂无历史积分记录'}
+                        </div>
                         <div className="mt-1 text-xs text-slate-400">
-                          完成一局游戏后，系统将自动按你的昵称记录历次积分与冠亚季成绩！
+                          完成一局游戏后，系统将自动按昵称记录历次积分与冠亚季成绩！
                         </div>
                       </div>
                     ) : (
                       <div className="max-h-[380px] space-y-2 overflow-y-auto pr-1">
-                        {leaderboard.map((item, index) => {
+                        {visibleLeaderboard.map((item, index) => {
                           const rank = index + 1;
-                          const isMe = item.name === playerName.trim();
+                          const isMe = !item.isAI && item.name === playerName.trim();
                           return (
                             <div
                               key={item.name}
@@ -422,6 +453,11 @@ export function LobbyView({
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
                                     <span className="truncate">{item.name}</span>
+                                    {item.isAI && (
+                                      <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                        AI
+                                      </span>
+                                    )}
                                     {isMe && (
                                       <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white">
                                         我

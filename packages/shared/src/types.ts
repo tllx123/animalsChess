@@ -354,13 +354,14 @@ export interface RankingEntry {
   isAI?: boolean;
   /** 本局按名次获得的成长积分（第1名10分，第2名5分，第3名2分，第4名1分，其余不计分） */
   scoreEarned?: number;
-  /** 计入成长榜后的最新历史总积分（仅人类玩家记录） */
+  /** 计入成长榜后的最新历史总积分 */
   totalScore?: number;
 }
 
 /** 玩家按名字统计的成长历史战绩 */
 export interface PlayerHistoryRecord {
   name: string;
+  isAI?: boolean;
   totalScore: number;
   gamesPlayed: number;
   firstCount: number;

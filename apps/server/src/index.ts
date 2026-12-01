@@ -63,11 +63,12 @@ app.post('/api/profile', (req, res) => {
   res.json({ profile });
 });
 
-// 查询按名字累计的历史积分排行榜
+// 查询按名字累计的历史积分排行榜（filter=all|human）
 app.get('/api/leaderboard', (req, res) => {
   const limitRaw = Number(req.query.limit ?? 50);
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
-  res.json({ leaderboard: profileStore.getLeaderboard(limit) });
+  const filter = req.query.filter === 'human' ? 'human' : 'all';
+  res.json({ leaderboard: profileStore.getLeaderboard(limit, filter) });
 });
 
 // 生产环境若前端已打包，自动托管静态文件
