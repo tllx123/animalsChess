@@ -18,6 +18,7 @@ import {
   Copy,
   Crown,
   Dices,
+  HelpCircle,
   Plus,
   RefreshCw,
   Trash2,
@@ -26,6 +27,7 @@ import {
   UserPlus,
   Users,
   Wifi,
+  X,
 } from 'lucide-react';
 import { RankCrownBadge } from './RankCrownBadge';
 import { PlayerStatsModal } from './PlayerStatsModal';
@@ -79,6 +81,7 @@ export function LobbyView({
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
+  const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
   const confirmTimerRef = useRef<number | null>(null);
   const profileLoadedRef = useRef(false);
@@ -457,13 +460,17 @@ export function LobbyView({
               {rightTab === 'leaderboard' ? (
                 <div className="mt-4 flex flex-1 flex-col justify-between">
                   <div>
-                    <div className="mb-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-50/80 px-3 py-2 text-[11px] font-bold text-amber-900">
-                      <span>
-                        🏅 1名 <span className="text-amber-700">+10</span> · 2名{' '}
-                        <span className="text-amber-700">+5</span> · 3名{' '}
-                        <span className="text-amber-700">+2</span> · 4名{' '}
-                        <span className="text-amber-700">+1</span>
-                      </span>
+                    <div className="mb-2.5 flex items-center justify-between gap-2 rounded-xl bg-amber-50/80 px-2.5 py-1.5 text-[11px] font-bold text-amber-900">
+                      <button
+                        type="button"
+                        onClick={() => setScoreRuleOpen(true)}
+                        title="点击查看积分排名与加分规则"
+                        aria-label="查看积分规则说明"
+                        className="inline-flex items-center gap-1 rounded-lg border border-amber-200 bg-white px-2 py-1 text-[11px] font-black text-amber-800 shadow-2xs transition hover:border-amber-400 hover:bg-amber-50"
+                      >
+                        <HelpCircle className="h-3.5 w-3.5 text-amber-500" />
+                        <span>积分规则</span>
+                      </button>
                       <div className="inline-flex rounded-lg border border-amber-200 bg-white p-0.5">
                         <button
                           onClick={() => setLeaderboardFilter('all')}
@@ -979,6 +986,72 @@ export function LobbyView({
         playerName={selectedStatsPlayer}
         onClose={() => setSelectedStatsPlayer(null)}
       />
+
+      {scoreRuleOpen && (
+        <div
+          onClick={() => setScoreRuleOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/45 p-4 backdrop-blur-xs"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl border-2 border-amber-300 bg-white p-5 shadow-2xl"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="flex items-center gap-2 text-base font-black text-slate-900">
+                <Trophy className="h-5 w-5 text-amber-500" /> 历史积分榜规则说明
+              </div>
+              <button
+                type="button"
+                onClick={() => setScoreRuleOpen(false)}
+                className="rounded-xl p-1 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="mt-4 space-y-3 text-xs text-slate-600">
+              <div className="rounded-2xl bg-amber-50/80 p-3">
+                <div className="mb-2 font-black text-amber-900">🏅 单局终局名次加分</div>
+                <div className="grid grid-cols-2 gap-1.5 font-bold">
+                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
+                    <span>🥇 第 1 名</span>
+                    <span className="font-black text-amber-600">+10 分</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
+                    <span>🥈 第 2 名</span>
+                    <span className="font-black text-slate-600">+5 分</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
+                    <span>🥉 第 3 名</span>
+                    <span className="font-black text-orange-600">+2 分</span>
+                  </div>
+                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
+                    <span>🎖️ 第 4 名</span>
+                    <span className="font-black text-slate-500">+1 分</span>
+                  </div>
+                </div>
+                <div className="mt-2 text-[11px] text-slate-500">
+                  第 5 名及以后不计分（+0）；排名优先按是否冠军、未破产淘汰顺序、总资产与动物数量排序。
+                </div>
+              </div>
+
+              <div className="space-y-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-3 leading-relaxed">
+                <div className="font-black text-slate-800">📊 统计与战报说明</div>
+                <p>• 真人与 AI 对局成绩均按昵称持久化入库，支持在榜单上方切换「总榜（含AI）」与「只看真人」。</p>
+                <p>• 点击任意排行榜玩家，可查看其历次参战对局，再点单局即可查阅全员资产、动物明细与高光战报。</p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setScoreRuleOpen(false)}
+              className="mt-4 w-full rounded-2xl bg-amber-500 py-2.5 text-sm font-black text-white shadow-sm transition hover:bg-amber-600"
+            >
+              我知道了
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
