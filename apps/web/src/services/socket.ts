@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
-import type { GameActionPayload, GameConfig, RoomState } from '@animal-monopoly/shared';
+import type { GameActionPayload, GameConfig, RoomEmoteEvent, RoomState } from '@animal-monopoly/shared';
 
 interface AckResponse<T> {
   ok: boolean;
@@ -34,6 +34,19 @@ class SocketService {
     return () => {
       s.off('room:disbanded', cb);
     };
+  }
+
+  public onEmote(cb: (ev: RoomEmoteEvent) => void): () => void {
+    const s = this.connect();
+    s.on('room:emote', cb);
+    return () => {
+      s.off('room:emote', cb);
+    };
+  }
+
+  public sendEmote(payload: { playerId: string; playerName: string; emote: string; label: string }): void {
+    const s = this.connect();
+    s.emit('room:emote', payload);
   }
 
   public onConnectChange(cb: (connected: boolean) => void): () => void {

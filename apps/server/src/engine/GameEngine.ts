@@ -11,10 +11,12 @@ import {
   generateDynamicMapNodes,
   getAnimalDef,
   getMapNode,
+  pickChanceCardByMode,
   type AnimalDef,
   type BoardTileState,
   type CashChangeItem,
   type ChanceCardDef,
+  type ChanceTargetKind,
   type GameActionPayload,
   type GameConfig,
   type GameLogEntry,
@@ -39,6 +41,10 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   dynamicMap: true,
   jailTurns: 3,
   jailCardPrice: 500,
+  boardAnimalCount: 90,
+  tollMultiplier: 1,
+  startWithFreeAnimal: false,
+  chanceCardMode: 'classic',
 };
 
 function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
@@ -115,7 +121,39 @@ export class GameEngine {
     config: GameConfig = DEFAULT_GAME_CONFIG
   ): GameState {
     const useDynamicMap = config.dynamicMap !== false;
-    const mapNodes = useDynamicMap ? generateDynamicMapNodes(this.rng) : undefined;
+    let mapNodes: MapNode[] | undefined = useDynamicMap ? generateDynamicMapNodes(this.rng) : undefined;
+
+    // 按局内配置的投放动物数（30 ~ 90）裁剪多余动物格为趣味事件格
+    const rawAnimalTarget = config.boardAnimalCount ?? 90;
+    const targetAnimalCount = Math.max(30, Math.min(90, Math.round(rawAnimalTarget)));
+    const sourceNodes = mapNodes ?? MAP_NODES;
+    const allAnimalNodes = sourceNodes.filter((n) => n.type === 'animal');
+    if (targetAnimalCount < allAnimalNodes.length) {
+      const cloned = sourceNodes.map((n) => ({
+        ...n,
+        next: [...n.next],
+        prev: [...n.prev],
+      }));
+      const shuffledIds = shuffle(
+        allAnimalNodes.map((n) => n.id),
+        this.rng
+      );
+      const excessIds = shuffledIds.slice(targetAnimalCount);
+      excessIds.forEach((nodeId, idx) => {
+        const node = cloned.find((n) => n.id === nodeId);
+        if (!node) return;
+        if (idx % 2 === 0) {
+          node.type = 'chance';
+          node.name = '荒野奇遇';
+        } else {
+          node.type = 'tax';
+          node.name = '生态宝箱(+200)';
+          node.cashDelta = 200;
+        }
+      });
+      mapNodes = cloned;
+    }
+
     const board = this.generateBoardTiles(mapNodes);
     const useCornerRoll = config.randomStartCorner !== false;
     const useRandomOrder = config.randomTurnOrder !== false;
@@ -144,6 +182,37 @@ export class GameEngine {
       bankruptOrder: null,
       connected: slot.connected,
     }));
+
+    // 若开启「开局自带初始坐骑」，从棋盘未登场的低阶亲民动物池为每位玩家配发 1 只随身坐骑
+    if (config.startWithFreeAnimal) {
+      const usedBoardAnimalIds = new Set(
+        Object.values(board)
+          .map((t) => t.animalId)
+          .filter((id): id is string => Boolean(id))
+      );
+      const starterPool = shuffle(
+        ANIMALS.filter((a) => !usedBoardAnimalIds.has(a.id) && a.attack <= 500),
+        this.rng
+      );
+      const fallbackPool = shuffle(
+        ANIMALS.filter((a) => a.attack <= 500),
+        this.rng
+      );
+      const pickList = starterPool.length >= players.length ? starterPool : [...starterPool, ...fallbackPool];
+      players.forEach((p, idx) => {
+        const chosen = pickList[idx % pickList.length];
+        if (!chosen) return;
+        const instanceId = uid('starter');
+        p.animals.push({
+          instanceId,
+          animalId: chosen.id,
+          tileId: `starter_${p.id}`,
+          bonusAttack: 0,
+          acquiredRound: 0,
+        });
+        p.ridingAnimalId = instanceId;
+      });
+    }
 
     const state: GameState = {
       roomId,
@@ -273,6 +342,8 @@ export class GameEngine {
         return this.handleChanceDraw(state, currentPlayer);
       case 'CHANCE_CONFIRM':
         return this.handleChanceConfirm(state, currentPlayer);
+      case 'CHANCE_CHOOSE_TARGET':
+        return this.handleChanceChooseTarget(state, currentPlayer, action.targetPlayerId);
       case 'DEBT_SELL_ANIMAL':
         return this.handleDebtSellAnimal(state, currentPlayer, action.animalInstanceId);
       case 'DEBT_DECLARE_BANKRUPT':
@@ -732,7 +803,7 @@ export class GameEngine {
 
       // 他人动物，先检查免路费护身符
       const owner = this.getPlayer(state, tile.ownerId);
-      const toll = animal.defense;
+      const toll = Math.max(0, Math.round(animal.defense * (state.config.tollMultiplier ?? 1)));
       if (toll > 0 && (player.freeTollCharges ?? 0) > 0) {
         player.freeTollCharges = (player.freeTollCharges ?? 1) - 1;
         this.addLog(
@@ -1101,7 +1172,21 @@ export class GameEngine {
     const loserAnimal = myPower > targetPower ? targetAnimal : myAnimal;
     const loserDef = getAnimalDef(loserAnimal.animalId);
 
-    this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
+    if (state.board[loserAnimal.tileId]?.animalId) {
+      this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
+    } else {
+      const idx = loser.animals.findIndex((a) => a.instanceId === loserAnimal.instanceId);
+      if (idx !== -1) {
+        const [removed] = loser.animals.splice(idx, 1);
+        if (loser.ridingAnimalId === removed.instanceId) {
+          loser.ridingAnimalId = null;
+        }
+        winner.animals.push(removed);
+        if (winner.ridingAnimalId === null) {
+          winner.ridingAnimalId = removed.instanceId;
+        }
+      }
+    }
 
     const summary = {
       attackerId: player.id,
@@ -1297,7 +1382,8 @@ export class GameEngine {
   }
 
   private resolveChanceTile(state: GameState, player: PlayerState): GameState {
-    const card: ChanceCardDef = CHANCE_CARDS[Math.floor(this.rng() * CHANCE_CARDS.length)];
+    const mode = state.config.chanceCardMode ?? 'classic';
+    const card: ChanceCardDef = pickChanceCardByMode(mode, this.rng);
     let outcomeText = '';
     let cashDelta = 0;
     let collectedChar: string | undefined;
@@ -1309,6 +1395,8 @@ export class GameEngine {
     let pendingExtraTurn: boolean | undefined;
     let overrideMoveDelta: number | undefined;
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
+    let pendingTargetKind: ChanceTargetKind | undefined;
+    let pendingTargetAmount: number | undefined;
 
     const eff = card.effect;
 
@@ -1468,6 +1556,41 @@ export class GameEngine {
       case 'penalty_flat': {
         cashDelta = -eff.amount;
         outcomeText = `需缴纳 ${eff.amount} 金币罚金！`;
+        break;
+      }
+
+      case 'penalty_cash_percent': {
+        const raw = Math.floor((player.cash * eff.percent) / 100);
+        const owe = Math.max(eff.minAmount ?? 150, raw);
+        cashDelta = -owe;
+        outcomeText = `遭遇重税风暴！需按当前现金 ${eff.percent}% 缴纳 ${owe} 金币重税！`;
+        break;
+      }
+
+      case 'debuff_riding_attack': {
+        const riding = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : undefined;
+        const rDef = riding ? getAnimalDef(riding.animalId) : null;
+        if (riding && rDef) {
+          const prevPow = this.getAnimalPower(riding);
+          const actualDrop = Math.max(0, Math.min(eff.amount, prevPow - 100));
+          riding.bonusAttack -= actualDrop;
+          const nextPow = this.getAnimalPower(riding);
+          outcomeText =
+            actualDrop > 0
+              ? `糟糕！【${rDef.name}】受到暗伤，攻击力永久 -${actualDrop}（当前战力 ${nextPow}）！`
+              : `【${rDef.name}】战力已处于保底线 ${nextPow}，险险保住最后力量！`;
+        } else {
+          cashDelta = -200;
+          outcomeText = '当前未骑行动物，改缴 200 金币应急医疗费！';
+        }
+        break;
+      }
+
+      case 'self_to_loop': {
+        pendingFlyToTileId = 'branch_c2_1';
+        outcomeText = '😈 时空裂隙开启！确认后你将直接堕入【南境魔鬼转盘】内兜圈！';
         break;
       }
 
@@ -1764,18 +1887,58 @@ export class GameEngine {
           ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)!
           : target.animals[0];
 
-        const myIdx = player.animals.findIndex((a) => a.instanceId === myMount.instanceId);
-        const tgtIdx = target.animals.findIndex((a) => a.instanceId === targetMount.instanceId);
-        player.animals.splice(myIdx, 1, targetMount);
-        target.animals.splice(tgtIdx, 1, myMount);
-        player.ridingAnimalId = targetMount.instanceId;
-        target.ridingAnimalId = myMount.instanceId;
-        state.board[myMount.tileId].ownerId = target.id;
-        state.board[targetMount.tileId].ownerId = player.id;
+        this.swapPlayerMounts(state, player, myMount, target, targetMount);
 
         const myDef = getAnimalDef(myMount.animalId);
         const tgtDef = getAnimalDef(targetMount.animalId);
         outcomeText = `顺手牵羊成功！你用「${myDef.name}」换走了 ${target.name} 的「${tgtDef.name}」（含领地一并交换）！`;
+        break;
+      }
+
+      case 'swap_riding_target': {
+        const myMount = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : player.animals[0];
+        const candidates = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            !p.bankrupt &&
+            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        );
+        if (!myMount || candidates.length === 0) {
+          const bonus = 300;
+          this.changeCash(player, bonus, `指定换乘补贴（${card.title}）`);
+          cashDelta = bonus;
+          outcomeText = !myMount
+            ? `你当前没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
+            : `其他对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
+        } else {
+          pendingTargetKind = 'swap_riding';
+          outcomeText = '🎯 精准点名生效！确认后可亲手选择一位对手，强行交换彼此的骑行动物！';
+        }
+        break;
+      }
+
+      case 'send_opponent_loop_target': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        if (others.length === 0) {
+          outcomeText = '场上暂无其他活跃对手。';
+        } else {
+          pendingTargetKind = 'send_loop';
+          outcomeText = '🎯 魔鬼指针就绪！确认后亲自挑选一位对手，将其直接流放进【南境魔鬼转盘】！';
+        }
+        break;
+      }
+
+      case 'steal_cash_target': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        if (others.length === 0) {
+          outcomeText = '场上暂无其他活跃对手。';
+        } else {
+          pendingTargetKind = 'steal_cash';
+          pendingTargetAmount = eff.amount;
+          outcomeText = `🎯 赏金追缴授权！确认后亲自点名一位对手，向其收取 ${eff.amount} 金币！`;
+        }
         break;
       }
 
@@ -1865,6 +2028,8 @@ export class GameEngine {
       pendingStarColor,
       pendingFlyToTileId,
       pendingExtraTurn,
+      pendingTargetKind,
+      pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
     };
 
@@ -1930,6 +2095,50 @@ export class GameEngine {
       return this.resolveLandingTile(state, player);
     }
 
+    if (pending.pendingTargetKind) {
+      const targetKind = pending.pendingTargetKind;
+      const candidates = state.players
+        .filter((p) => {
+          if (p.id === player.id || p.bankrupt) return false;
+          if (targetKind === 'swap_riding') {
+            return p.ridingAnimalId
+              ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
+              : p.animals.length > 0;
+          }
+          return true;
+        })
+        .map((p) => {
+          const mount = p.ridingAnimalId
+            ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
+            : p.animals[0];
+          const mDef = mount ? getAnimalDef(mount.animalId) : null;
+          return {
+            playerId: p.id,
+            playerName: p.name,
+            avatarEmoji: p.avatarEmoji,
+            color: p.color,
+            cash: p.cash,
+            animalCount: p.animals.length,
+            ridingAnimalId: mount?.animalId ?? null,
+            ridingAnimalName: mDef?.name ?? null,
+            ridingPower: mount ? this.getAnimalPower(mount) : 0,
+          };
+        });
+
+      if (candidates.length > 0) {
+        state.phase = 'CHANCE_TARGET_SELECT';
+        state.pendingAction = {
+          type: 'CHANCE_TARGET_SELECT',
+          playerId: player.id,
+          cardTitle: pending.card.title,
+          targetKind,
+          amount: pending.pendingTargetAmount,
+          candidates,
+        };
+        return state;
+      }
+    }
+
     if (pending.pendingExtraTurn) {
       state.phase = 'WAIT_ROLL';
       state.pendingAction = null;
@@ -1951,6 +2160,106 @@ export class GameEngine {
           powerUpSummary: pu,
         }
       );
+    }
+
+    return this.endTurn(state);
+  }
+
+  /** 对调两位玩家的坐骑与关联地块所有权（兼容无地块的初始随身动物） */
+  private swapPlayerMounts(
+    state: GameState,
+    p1: PlayerState,
+    mount1: OwnedAnimal,
+    p2: PlayerState,
+    mount2: OwnedAnimal
+  ): void {
+    const idx1 = p1.animals.findIndex((a) => a.instanceId === mount1.instanceId);
+    const idx2 = p2.animals.findIndex((a) => a.instanceId === mount2.instanceId);
+    p1.animals.splice(idx1, 1, mount2);
+    p2.animals.splice(idx2, 1, mount1);
+    p1.ridingAnimalId = mount2.instanceId;
+    p2.ridingAnimalId = mount1.instanceId;
+    if (state.board[mount1.tileId]) state.board[mount1.tileId].ownerId = p2.id;
+    if (state.board[mount2.tileId]) state.board[mount2.tileId].ownerId = p1.id;
+  }
+
+  private handleChanceChooseTarget(
+    state: GameState,
+    player: PlayerState,
+    targetPlayerId: string
+  ): GameState {
+    if (state.phase !== 'CHANCE_TARGET_SELECT' || state.pendingAction?.type !== 'CHANCE_TARGET_SELECT') {
+      throw new Error('当前不在奇遇卡指定目标阶段');
+    }
+
+    const pending = state.pendingAction;
+    const valid = pending.candidates.some((c) => c.playerId === targetPlayerId);
+    if (!valid) {
+      throw new Error('请选择有效的目标对手');
+    }
+
+    const target = this.getPlayer(state, targetPlayerId);
+    state.pendingAction = null;
+
+    if (pending.targetKind === 'swap_riding') {
+      const myMount = player.ridingAnimalId
+        ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+        : player.animals[0];
+      const tgtMount = target.ridingAnimalId
+        ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
+        : target.animals[0];
+
+      if (myMount && tgtMount) {
+        const myDef = getAnimalDef(myMount.animalId);
+        const tgtDef = getAnimalDef(tgtMount.animalId);
+        this.swapPlayerMounts(state, player, myMount, target, tgtMount);
+        this.addLog(
+          state,
+          'chance',
+          `🎯 ${player.avatarEmoji} ${player.name} 点名【${target.name}】强行互换坐骑！用【${myDef.name}】换走了对方的【${tgtDef.name}】！`
+        );
+        this.setBroadcast(
+          player,
+          `🎯 ${pending.cardTitle}`,
+          `用【${myDef.name}】强行换走了 ${target.name} 的【${tgtDef.name}】！`,
+          'chance',
+          { animalId: tgtDef.id }
+        );
+        this.setFloatingNotice(state, `换走 ${target.name} 的 ${tgtDef.name}！`, 'gold');
+      }
+    } else if (pending.targetKind === 'send_loop') {
+      target.position = 'branch_c2_1';
+      this.addLog(
+        state,
+        'chance',
+        `🎯 ${player.avatarEmoji} ${player.name} 发动【${pending.cardTitle}】，把 ${target.name} 直接送进【南境魔鬼转盘】！`
+      );
+      this.setBroadcast(
+        player,
+        `😈 精准放逐进魔鬼转盘！`,
+        `${player.name} 将 ${target.name} 直接打入了南境魔鬼转盘入口！`,
+        'bad'
+      );
+      this.setFloatingNotice(state, `把 ${target.name} 送进魔鬼转盘！`, 'gold');
+    } else if (pending.targetKind === 'steal_cash') {
+      const amount = pending.amount ?? 350;
+      const taken = Math.min(target.cash, amount);
+      if (taken > 0) {
+        this.changeCash(target, -taken, `被 ${player.name} 点名收取（${pending.cardTitle}）`);
+        this.changeCash(player, taken, `点名向 ${target.name} 征收（${pending.cardTitle}）`);
+      }
+      this.addLog(
+        state,
+        'chance',
+        `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 征收了 ${taken} 金币！`
+      );
+      this.setBroadcast(
+        player,
+        `🎯 ${pending.cardTitle}`,
+        `${player.name} 向 ${target.name} 征收了 ${taken} 金币赏金！`,
+        'chance'
+      );
+      this.setFloatingNotice(state, `征收 ${target.name} +${taken} 金币！`, 'gold');
     }
 
     return this.endTurn(state);

@@ -237,11 +237,23 @@ export class RoomManager {
     if (room.status !== 'lobby') {
       throw new Error('游戏开始后无法修改设置');
     }
+    const validModes = new Set(['classic', 'hardcore', 'chaos', 'welfare']);
+    const validMultipliers = new Set([0.5, 1, 1.5, 2]);
+    const nextTollMult = Number(patch.tollMultiplier ?? room.config.tollMultiplier ?? 1);
+    const nextMode = patch.chanceCardMode ?? room.config.chanceCardMode ?? 'classic';
+
     room.config = {
       ...room.config,
       ...patch,
-      startingCash: Math.max(1000, Math.min(20000, Number(patch.startingCash ?? room.config.startingCash))),
-      winAnimalCount: Math.max(3, Math.min(20, Number(patch.winAnimalCount ?? room.config.winAnimalCount))),
+      startingCash: Math.max(1000, Math.min(15000, Number(patch.startingCash ?? room.config.startingCash))),
+      winAnimalCount: Math.max(3, Math.min(25, Number(patch.winAnimalCount ?? room.config.winAnimalCount))),
+      boardAnimalCount: Math.max(
+        30,
+        Math.min(90, Math.round(Number(patch.boardAnimalCount ?? room.config.boardAnimalCount ?? 90)))
+      ),
+      jailTurns: Math.max(1, Math.min(5, Math.round(Number(patch.jailTurns ?? room.config.jailTurns ?? 3)))),
+      tollMultiplier: validMultipliers.has(nextTollMult) ? nextTollMult : 1,
+      chanceCardMode: validModes.has(nextMode) ? nextMode : 'classic',
     };
     this.onRoomUpdated(room);
     return room;

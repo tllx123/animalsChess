@@ -94,32 +94,28 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI对手');
     manager.startGame('sock_h');
 
-    // 人类投骰子（如果停在需要决策的格子，一直推进到换 AI）
+    // 无论开局随机先手是人类还是 AI，交替推进人类决策与 AI 定时托管，直至平稳进入第 1 轮并切回人类
     let guard = 0;
-    while (
-      room.game &&
-      room.game.players[room.game.currentPlayerIndex].id === hostId &&
-      room.game.phase !== 'GAME_OVER' &&
-      guard < 10
-    ) {
-      const p = room.game.phase;
-      if (p === 'START_CORNER_ROLL') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_START_CORNER' });
-      else if (p === 'START_CORNER_PICK') manager.handleGameAction('sock_h', hostId, { type: 'PICK_START_CORNER', cornerNodeId: 'n_start' });
-      else if (p === 'WAIT_ROLL') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_DICE' });
-      else if (p === 'FORK_CHOICE') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_FORK_DICE' });
-      else if (p === 'BUY_PROMPT') manager.handleGameAction('sock_h', hostId, { type: 'BUY_DECISION', buy: false });
-      else if (p === 'CHANCE_DISPLAY') manager.handleGameAction('sock_h', hostId, { type: 'CHANCE_CONFIRM' });
-      else if (p === 'STAR_BLUE_CONFIRM') manager.handleGameAction('sock_h', hostId, { type: 'STAR_BLUE_CONFIRM' });
-      else if (p === 'STAR_YELLOW_CONFIRM') manager.handleGameAction('sock_h', hostId, { type: 'STAR_YELLOW_CONFIRM', accept: false });
-      else break;
+    while (room.game && room.game.phase !== 'GAME_OVER' && room.game.round < 1 && guard < 20) {
+      const cur = room.game.players[room.game.currentPlayerIndex];
+      if (cur.isAI) {
+        vi.advanceTimersByTime(120000);
+      } else {
+        const p = room.game.phase;
+        if (p === 'START_CORNER_ROLL') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_START_CORNER' });
+        else if (p === 'START_CORNER_PICK') manager.handleGameAction('sock_h', hostId, { type: 'PICK_START_CORNER', cornerNodeId: 'n_start' });
+        else if (p === 'WAIT_ROLL') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_DICE' });
+        else if (p === 'FORK_CHOICE') manager.handleGameAction('sock_h', hostId, { type: 'ROLL_FORK_DICE' });
+        else if (p === 'BUY_PROMPT') manager.handleGameAction('sock_h', hostId, { type: 'BUY_DECISION', buy: false });
+        else if (p === 'CHANCE_DRAW') manager.handleGameAction('sock_h', hostId, { type: 'CHANCE_DRAW' });
+        else if (p === 'CHANCE_DISPLAY') manager.handleGameAction('sock_h', hostId, { type: 'CHANCE_CONFIRM' });
+        else if (p === 'STAR_BLUE_CONFIRM') manager.handleGameAction('sock_h', hostId, { type: 'STAR_BLUE_CONFIRM' });
+        else if (p === 'STAR_YELLOW_CONFIRM') manager.handleGameAction('sock_h', hostId, { type: 'STAR_YELLOW_CONFIRM', accept: false });
+        else break;
+      }
       guard++;
     }
-
-    // 确认已轮到 AI（index 1），快进计时器让 AI 自动走完回合
-    if (room.game && room.game.players[room.game.currentPlayerIndex].isAI) {
-      vi.advanceTimersByTime(120000);
-      expect(room.game.round).toBeGreaterThanOrEqual(1);
-    }
+    expect(room.game?.round).toBeGreaterThanOrEqual(1);
 
     vi.useRealTimers();
     tmp.cleanup();

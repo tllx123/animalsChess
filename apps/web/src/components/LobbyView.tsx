@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   ANIMALS,
+  CHANCE_MODE_LABELS,
+  GAME_CONFIG_PRESETS,
   MAP_NODES,
   PLAYER_AVATARS,
+  type ChanceCardMode,
   type GameConfig,
   type PlayerHistoryRecord,
   type PlayerProfileInfo,
@@ -682,10 +685,35 @@ export function LobbyView({
             </div>
 
             {/* 房主设置 & 开局按钮 */}
-            <div className="flex flex-col justify-between rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-4">
+            <div className="flex flex-col justify-between rounded-3xl border border-amber-200 bg-white p-5 shadow-sm lg:col-span-4">
               <div>
-                <h2 className="text-lg font-black text-slate-900">对局参数设置</h2>
-                <div className="mt-4 space-y-4">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="text-lg font-black text-slate-900">对局参数设置</h2>
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                    {CHANCE_MODE_LABELS[room.config.chanceCardMode ?? 'classic'].badge}
+                  </span>
+                </div>
+
+                {/* 一键预设流派 */}
+                <div className="mt-3">
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-500">一键预设模式</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {GAME_CONFIG_PRESETS.map((preset) => (
+                      <button
+                        key={preset.id}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onUpdateConfig(preset.patch)}
+                        title={preset.desc}
+                        className="rounded-xl border border-amber-200 bg-amber-50/60 px-2.5 py-1.5 text-left text-[11px] font-extrabold text-slate-800 transition hover:border-amber-400 hover:bg-amber-100 disabled:opacity-60"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="mt-3.5 space-y-3">
                   <div>
                     <div className="flex justify-between text-xs font-bold text-slate-600">
                       <span>初始资金</span>
@@ -693,13 +721,13 @@ export function LobbyView({
                     </div>
                     <input
                       type="range"
-                      min={1500}
-                      max={8000}
-                      step={500}
+                      min={1000}
+                      max={15000}
+                      step={100}
                       disabled={!isHost}
                       value={room.config.startingCash}
                       onChange={(e) => onUpdateConfig({ startingCash: Number(e.target.value) })}
-                      className="mt-1.5 w-full accent-amber-500"
+                      className="mt-1 w-full accent-amber-500"
                     />
                   </div>
 
@@ -710,43 +738,162 @@ export function LobbyView({
                     </div>
                     <input
                       type="range"
-                      min={5}
-                      max={15}
+                      min={3}
+                      max={25}
                       step={1}
                       disabled={!isHost}
                       value={room.config.winAnimalCount}
                       onChange={(e) => onUpdateConfig({ winAnimalCount: Number(e.target.value) })}
-                      className="mt-1.5 w-full accent-amber-500"
+                      className="mt-1 w-full accent-amber-500"
                     />
                   </div>
 
-                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs font-bold text-slate-700">
-                    <div>
-                      <div className="text-slate-900">🗺️ 每局随机地形与飞跃陷阱</div>
-                      <div className="text-[11px] font-medium text-slate-500">
-                        除南境魔鬼转盘外，每局自动重排生态与陷阱飞线
-                      </div>
+                  <div>
+                    <div className="flex justify-between text-xs font-bold text-slate-600">
+                      <span>棋盘投放动物个数</span>
+                      <span className="text-amber-700">{room.config.boardAnimalCount ?? 90} 只</span>
                     </div>
                     <input
-                      type="checkbox"
+                      type="range"
+                      min={30}
+                      max={90}
+                      step={5}
                       disabled={!isHost}
-                      checked={room.config.dynamicMap !== false}
-                      onChange={(e) => onUpdateConfig({ dynamicMap: e.target.checked })}
-                      className="h-4 w-4 accent-amber-600"
+                      value={room.config.boardAnimalCount ?? 90}
+                      onChange={(e) => onUpdateConfig({ boardAnimalCount: Number(e.target.value) })}
+                      className="mt-1 w-full accent-amber-500"
                     />
-                  </label>
+                    <div className="text-[10px] text-slate-400">
+                      调低动物数会加速地图奇遇与争夺（未投放格自动变为奇遇/宝箱）
+                    </div>
+                  </div>
 
-                  <div className="rounded-2xl bg-amber-50 p-3 text-xs text-amber-900">
-                    💡 提示：开局将随机抽签打乱全体玩家行动顺序与出生角，支持 1-8 人随时激战！
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="mb-1 text-[11px] font-bold text-slate-600">过路费倍率</div>
+                      <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-0.5">
+                        {[0.5, 1, 1.5, 2].map((mult) => (
+                          <button
+                            key={mult}
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ tollMultiplier: mult })}
+                            className={`rounded-lg py-1 text-[10px] font-black transition ${
+                              (room.config.tollMultiplier ?? 1) === mult
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {mult}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="flex justify-between text-[11px] font-bold text-slate-600">
+                        <span>坐牢停赛</span>
+                        <span className="text-amber-700">{room.config.jailTurns ?? 3} 回合</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={1}
+                        max={5}
+                        step={1}
+                        disabled={!isHost}
+                        value={room.config.jailTurns ?? 3}
+                        onChange={(e) => onUpdateConfig({ jailTurns: Number(e.target.value) })}
+                        className="mt-2 w-full accent-amber-500"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 抽奖卡模式选择 */}
+                  <div>
+                    <div className="mb-1 text-[11px] font-bold text-slate-600">🃏 抽奖卡模式</div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {(Object.keys(CHANCE_MODE_LABELS) as ChanceCardMode[]).map((modeKey) => {
+                        const info = CHANCE_MODE_LABELS[modeKey];
+                        const active = (room.config.chanceCardMode ?? 'classic') === modeKey;
+                        return (
+                          <button
+                            key={modeKey}
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ chanceCardMode: modeKey })}
+                            className={`rounded-xl border px-2.5 py-1.5 text-left transition ${
+                              active
+                                ? modeKey === 'hardcore'
+                                  ? 'border-rose-500 bg-rose-50 text-rose-900 ring-1 ring-rose-400'
+                                  : 'border-amber-500 bg-amber-100/90 text-amber-950 ring-1 ring-amber-400'
+                                : 'border-slate-200 bg-slate-50 text-slate-600 hover:bg-slate-100'
+                            }`}
+                          >
+                            <div className="text-[11px] font-black">{info.badge}</div>
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <div className="mt-1 text-[10px] font-medium text-slate-500">
+                      {CHANCE_MODE_LABELS[room.config.chanceCardMode ?? 'classic'].desc}
+                    </div>
+                  </div>
+
+                  {/* 规则开关组 */}
+                  <div className="space-y-1.5">
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🐾 开局每人送 1 只初始小坐骑</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.startWithFreeAnimal)}
+                        onChange={(e) => onUpdateConfig({ startWithFreeAnimal: e.target.checked })}
+                        className="h-4 w-4 accent-emerald-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🗺️ 每局随机地形与飞跃陷阱</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={room.config.dynamicMap !== false}
+                        onChange={(e) => onUpdateConfig({ dynamicMap: e.target.checked })}
+                        className="h-4 w-4 accent-amber-600"
+                      />
+                    </label>
+
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <label className="flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                        <span>🎲 随机顺序</span>
+                        <input
+                          type="checkbox"
+                          disabled={!isHost}
+                          checked={room.config.randomTurnOrder !== false}
+                          onChange={(e) => onUpdateConfig({ randomTurnOrder: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                      </label>
+                      <label className="flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                        <span>🧭 随机四角</span>
+                        <input
+                          type="checkbox"
+                          disabled={!isHost}
+                          checked={room.config.randomStartCorner !== false}
+                          onChange={(e) => onUpdateConfig({ randomStartCorner: e.target.checked })}
+                          className="h-3.5 w-3.5 accent-amber-600"
+                        />
+                      </label>
+                    </div>
                   </div>
                 </div>
               </div>
 
-              <div className="mt-6">
+              <div className="mt-4">
                 {isHost ? (
                   <button
                     onClick={onStartGame}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-4 text-base font-black text-white shadow-lg transition hover:brightness-105"
+                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105"
                   >
                     <Dices className="h-5 w-5" /> 开始动物大富翁！
                   </button>

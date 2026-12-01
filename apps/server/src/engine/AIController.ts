@@ -123,6 +123,25 @@ export class AIController {
       case 'CHANCE_DISPLAY':
         return { type: 'CHANCE_CONFIRM' };
 
+      case 'CHANCE_TARGET_SELECT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'CHANCE_TARGET_SELECT' || pending.candidates.length === 0) return null;
+        if (pending.targetKind === 'swap_riding') {
+          const best = [...pending.candidates].sort((a, b) => b.ridingPower - a.ridingPower)[0];
+          return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: best.playerId };
+        }
+        if (pending.targetKind === 'steal_cash') {
+          const richest = [...pending.candidates].sort((a, b) => b.cash - a.cash)[0];
+          return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: richest.playerId };
+        }
+        // send_loop：优先流放持有动物最多（最接近胜利）的对手
+        const threat = [...pending.candidates].sort((a, b) => {
+          if (b.animalCount !== a.animalCount) return b.animalCount - a.animalCount;
+          return b.cash - a.cash;
+        })[0];
+        return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: threat.playerId };
+      }
+
       case 'DEBT_SETTLE': {
         if (currentPlayer.animals.length === 0) {
           return { type: 'DEBT_DECLARE_BANKRUPT' };

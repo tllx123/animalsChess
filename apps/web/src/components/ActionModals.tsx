@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   CHANCE_CARDS,
+  CHANCE_MODE_LABELS,
   START_CORNERS,
   WORD_SETS,
   getAnimalDef,
@@ -749,9 +750,24 @@ export function ActionModals({
         {/* 7. 抽奖卡展示（4x4 12格全品类精准停格转盘 + 开奖破茧特效） */}
         {(pending.type === 'CHANCE_DRAW' || (pending.type === 'CHANCE_DISPLAY' && drawSpinning)) && (
           <div className="relative overflow-hidden p-4 text-center sm:p-6">
-            <div className="mx-auto mb-2 inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3.5 py-1 text-xs font-black text-white shadow">
-              <Sparkles className="h-3.5 w-3.5" />
-              {pending.type === 'CHANCE_DRAW' ? pending.tileName : '幸运转盘正在定格...'}
+            <div className="mb-2 flex flex-wrap items-center justify-center gap-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3.5 py-1 text-xs font-black text-white shadow">
+                <Sparkles className="h-3.5 w-3.5" />
+                {pending.type === 'CHANCE_DRAW' ? pending.tileName : '幸运转盘正在定格...'}
+              </div>
+              {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
+                <span
+                  className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-black shadow-2xs ${
+                    game.config.chanceCardMode === 'hardcore'
+                      ? 'bg-rose-600 text-white'
+                      : game.config.chanceCardMode === 'chaos'
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-emerald-600 text-white'
+                  }`}
+                >
+                  {CHANCE_MODE_LABELS[game.config.chanceCardMode].badge}
+                </span>
+              )}
             </div>
             <h3 className="text-xl font-black text-slate-900 sm:text-2xl">
               {lockedSlotIdx !== null
@@ -923,6 +939,63 @@ export function ActionModals({
             >
               确认并继续
             </button>
+          </div>
+        )}
+
+        {/* 7.5 强互动奇遇卡：主动点名狙击对手 */}
+        {pending.type === 'CHANCE_TARGET_SELECT' && (
+          <div className="p-6">
+            <div className="flex items-center gap-2 text-rose-600">
+              <Swords className="h-6 w-6" />
+              <h3 className="text-xl font-black">🎯 {pending.cardTitle}</h3>
+            </div>
+            <p className="mt-1 text-xs font-semibold text-slate-600">
+              {pending.targetKind === 'swap_riding'
+                ? '挑选一名拥有坐骑的对手，强行把你的骑行动物（含领地）与对方互换！'
+                : pending.targetKind === 'send_loop'
+                  ? '挑选一名场上对手，立即将他流放进【南境魔鬼转盘】内兜圈！'
+                  : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
+            </p>
+            <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto">
+              {pending.candidates.map((c) => (
+                <button
+                  key={c.playerId}
+                  onClick={() =>
+                    send({ type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: c.playerId })
+                  }
+                  className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-amber-200 bg-white p-3 text-left transition hover:border-rose-400 hover:bg-rose-50/40"
+                >
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div
+                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-amber-50 text-xl"
+                      style={{ borderColor: c.color }}
+                    >
+                      {c.avatarEmoji}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="truncate text-sm font-black text-slate-900">
+                        {c.playerName}
+                      </div>
+                      <div className="text-[11px] font-medium text-slate-500">
+                        现金 {c.cash} · 持有 {c.animalCount} 只动物
+                        {c.ridingAnimalName && (
+                          <span className="ml-1.5 font-bold text-rose-600">
+                            · 坐骑：{c.ridingAnimalName} ({c.ridingPower})
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
+                    {pending.targetKind === 'swap_riding'
+                      ? '互换！'
+                      : pending.targetKind === 'send_loop'
+                        ? '送入转盘'
+                        : '点名收税'}
+                  </span>
+                </button>
+              ))}
+            </div>
           </div>
         )}
 

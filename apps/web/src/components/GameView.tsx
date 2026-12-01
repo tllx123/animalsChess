@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  CHANCE_MODE_LABELS,
   MAP_NODE_MAP,
+  ROOM_EMOTES,
   STAR_LABELS,
   START_CORNER_MAP,
   WORD_SETS,
@@ -9,6 +11,7 @@ import {
   type GameActionPayload,
   type GameState,
   type PublicBroadcast,
+  type RoomEmoteEvent,
   type RoomState,
   type StarScanPlan,
   type TollEvent,
@@ -37,6 +40,7 @@ import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
 import { soundService } from '../services/sound';
+import { socketService } from '../services/socket';
 
 interface GameViewProps {
   room: RoomState;
@@ -68,6 +72,51 @@ export function GameView({
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
+  const [activeEmotes, setActiveEmotes] = useState<Record<string, { id: string; emote: string; label: string }>>({});
+  const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
+  const emoteTimersRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    const offEmote = socketService.onEmote((ev: RoomEmoteEvent) => {
+      if (!ev.playerId) return;
+      soundService.playCoin();
+      setActiveEmotes((prev) => ({
+        ...prev,
+        [ev.playerId]: { id: ev.id, emote: ev.emote, label: ev.label },
+      }));
+      if (emoteTimersRef.current[ev.playerId]) {
+        window.clearTimeout(emoteTimersRef.current[ev.playerId]);
+      }
+      emoteTimersRef.current[ev.playerId] = window.setTimeout(() => {
+        setActiveEmotes((prev) => {
+          const next = { ...prev };
+          delete next[ev.playerId];
+          return next;
+        });
+      }, 3400);
+    });
+    return () => {
+      offEmote();
+      for (const tid of Object.values(emoteTimersRef.current)) {
+        window.clearTimeout(tid);
+      }
+    };
+  }, []);
+
+  const handleSendEmote = (emote: string, label: string) => {
+    const me =
+      (mySlotId ? game.players.find((p) => p.id === mySlotId) : null) ??
+      game.players.find((p) => !p.isAI) ??
+      currentPlayer;
+    if (!me) return;
+    socketService.sendEmote({
+      playerId: me.id,
+      playerName: me.name,
+      emote,
+      label,
+    });
+    setEmoteMenuOpen(false);
+  };
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
 
   // 骰子翻滚动画 + 逐格慢速走棋动画状态（使用串行队列，保证前一位完全走完再播放下一位）
@@ -661,6 +710,22 @@ export function GameView({
             <span className="hidden rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600 sm:inline">
               房间 #{room.roomId}
             </span>
+            {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
+              <span
+                className={`hidden rounded-lg px-2 py-0.5 text-[11px] font-black sm:inline ${
+                  game.config.chanceCardMode === 'hardcore'
+                    ? 'bg-rose-100 text-rose-700'
+                    : 'bg-indigo-100 text-indigo-700'
+                }`}
+              >
+                {CHANCE_MODE_LABELS[game.config.chanceCardMode].badge}
+              </span>
+            )}
+            {(game.config.tollMultiplier ?? 1) !== 1 && (
+              <span className="hidden rounded-lg bg-amber-50 px-2 py-0.5 text-[11px] font-black text-amber-700 sm:inline">
+                路费 {game.config.tollMultiplier}x
+              </span>
+            )}
           </div>
         </div>
 
@@ -738,6 +803,7 @@ export function GameView({
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={animActorId}
               starScanUi={starScanUi}
+              activeEmotes={activeEmotes}
               suppressNotice={
                 isAnimating ||
                 cashBannerItems.length > 0 ||
@@ -899,7 +965,35 @@ export function GameView({
               </div>
             </div>
 
-            <div className="shrink-0">
+            <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+              {/* 快捷棋盘互动表情按钮 */}
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setEmoteMenuOpen((v) => !v)}
+                  title="发送棋盘互动表情气泡"
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100"
+                >
+                  <span>💬</span>
+                  <span className="hidden sm:inline">表情</span>
+                </button>
+                {emoteMenuOpen && (
+                  <div className="absolute right-0 bottom-12 z-40 grid w-52 grid-cols-2 gap-1.5 rounded-2xl border-2 border-amber-300 bg-white/95 p-2 shadow-2xl backdrop-blur-md">
+                    {ROOM_EMOTES.map((em) => (
+                      <button
+                        key={em.label}
+                        type="button"
+                        onClick={() => handleSendEmote(em.emote, em.label)}
+                        className="flex items-center gap-1.5 rounded-xl bg-amber-50/70 px-2 py-1.5 text-left text-[11px] font-black text-slate-800 transition hover:bg-amber-100"
+                      >
+                        <span className="text-sm">{em.emote}</span>
+                        <span className="truncate">{em.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+
               {isAnimating ? (
                 <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
                   <Dices className="h-4 w-4 animate-spin" />{' '}

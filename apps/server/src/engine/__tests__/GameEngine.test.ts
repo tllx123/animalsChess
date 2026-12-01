@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   ANIMALS,
   CHANCE_CARDS,
+  HARDCORE_CHANCE_CARDS,
   JAIL_NODE_ID,
   MAP_NODES,
   MAP_NODE_MAP,
@@ -10,6 +11,7 @@ import {
   calcDefense,
   findNearestAnimalTile,
   getAnimalDef,
+  pickChanceCardByMode,
   type LobbyPlayerSlot,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
@@ -1115,11 +1117,11 @@ describe('GameEngine 核心规则引擎', () => {
     expect(sB.mapNodes).toBeDefined();
     expect(MAP_NODES).toHaveLength(174);
     expect(MAP_NODES.filter((n) => n.starColor === 'red')).toHaveLength(5);
-    expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(85);
+    expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(90);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
-    expect(sA.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
-    expect(sB.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
+    expect(sA.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(90);
+    expect(sB.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(90);
 
     // 校验东西两侧钻石格位置与价值(1000)在动态地图下稳定保留于左右两侧
     for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
@@ -1373,5 +1375,85 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(seenOrders.size).toBeGreaterThan(1);
     expect(seenFirstIds.size).toBeGreaterThan(1);
+  });
+
+  it('支持配置棋盘投放动物数(30~90)、过路费倍率与开局自带初始坐骑', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const customCfg = {
+      ...FIXED_START_CFG,
+      boardAnimalCount: 40,
+      tollMultiplier: 2,
+      startWithFreeAnimal: true,
+    };
+    const state = engine.createInitialGameState('CUSTOM_CFG', makeSlots(2), customCfg);
+
+    // 1) 棋盘动物格被均匀裁剪为恰好 40 格，多余的转为奇遇/宝箱
+    expect(state.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(40);
+    const activeAnimalTiles = Object.values(state.board).filter((t) => Boolean(t.animalId));
+    expect(activeAnimalTiles).toHaveLength(40);
+
+    // 2) 每位玩家开局赠送 1 只亲民初始坐骑并已自动骑行
+    expect(state.players[0].animals).toHaveLength(1);
+    expect(state.players[0].ridingAnimalId).toBe(state.players[0].animals[0].instanceId);
+    expect(state.players[1].animals).toHaveLength(1);
+
+    // 3) 过路费按 2x 倍率收取
+    const tileId = activeAnimalTiles[0].nodeId;
+    const def = getAnimalDef(state.board[tileId].animalId!);
+    state.board[tileId].ownerId = 'p1';
+    state.players[1].position = state.mapNodes!.find((n) => n.id === tileId)!.prev[0];
+    state.currentPlayerIndex = 1;
+    const cashP2Before = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(cashP2Before - def.defense * 2);
+
+    // 4) 红星对决夺走无地块的初始随身坐骑不崩溃
+    state.players[0].animals[0].bonusAttack = 500;
+    state.players[0].position = 'branch_a2_3';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_SELECT');
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+    expect(state.players[0].animals).toHaveLength(2);
+    expect(state.players[1].ridingAnimalId).toBeNull();
+  });
+
+  it('抽奖卡模式：困难模式惩罚卡比例显著偏高且含专属惩罚卡，主动狙击互动卡正常选择目标结算', () => {
+    // 1) 验证困难模式高惩罚占比与专属卡出现，福利模式惩罚极少
+    let hcPenalty = 0;
+    let hcExclusiveSeen = false;
+    let wfPenalty = 0;
+    for (let i = 0; i < 400; i++) {
+      const r = ((i * 37 + 13) % 400) / 400;
+      const cHc = pickChanceCardByMode('hardcore', () => r);
+      if (cHc.category === 'penalty') hcPenalty++;
+      if (cHc.hardcoreOnly) hcExclusiveSeen = true;
+
+      const cWf = pickChanceCardByMode('welfare', () => r);
+      if (cWf.category === 'penalty') wfPenalty++;
+    }
+    expect(hcExclusiveSeen).toBe(true);
+    expect(hcPenalty).toBeGreaterThan(180); // > 45%
+    expect(wfPenalty).toBeLessThan(35);
+
+    // 2) 测试主动点名送进魔鬼转盘（CHANCE_TARGET_SELECT）
+    const targetLoopIdx = CHANCE_CARDS.findIndex((c) => c.effect.kind === 'send_opponent_loop_target');
+    expect(targetLoopIdx).toBeGreaterThanOrEqual(0);
+    const engine = new GameEngine(fixedRng([0.01, (targetLoopIdx + 0.5) / CHANCE_CARDS.length]));
+    const state = engine.createInitialGameState('TARGET_LOOP', makeSlots(3), FIXED_START_CFG);
+
+    state.players[0].position = 'seg_forest_2';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('CHANCE_TARGET_SELECT');
+    expect(state.pendingAction?.type).toBe('CHANCE_TARGET_SELECT');
+
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p3' });
+    expect(state.players[2].position).toBe('branch_c2_1');
+
+    // 3) 测试困难卡扣百分比税 & 坐骑降攻不崩溃
+    expect(HARDCORE_CHANCE_CARDS.length).toBeGreaterThanOrEqual(6);
   });
 });

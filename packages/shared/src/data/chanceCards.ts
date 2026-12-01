@@ -1,4 +1,4 @@
-import type { ChanceCardDef, WordSetDef } from '../types.js';
+import type { ChanceCardDef, ChanceCardMode, WordSetDef } from '../types.js';
 
 export const WORD_SETS: WordSetDef[] = [
   {
@@ -857,4 +857,153 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '光芒万丈！你拾获一颗稀世罕见的天然大钻石，直接进账奖励 +1000 金币！',
     effect: { kind: 'bonus_flat', amount: 1000 },
   },
+  // ================= 主动点名狙击强互动卡（6 张，可手动挑选特定对手下手） =================
+  {
+    id: 'c_target_swap_1',
+    title: '🎯 精准牵羊 · 指定交换坐骑',
+    category: 'interact',
+    description: '高能点名！亲自挑选场上任意一位有坐骑的对手，强行把你的骑行动物（含领地）与对方互换！',
+    effect: { kind: 'swap_riding_target' },
+  },
+  {
+    id: 'c_target_swap_2',
+    title: '🎯 王牌截胡 · 强制易主坐骑',
+    category: 'interact',
+    description: '确认后可亲手锁定一位目标对手，将对方的当前骑行动物收归自己名下（互换领地）！',
+    effect: { kind: 'swap_riding_target' },
+  },
+  {
+    id: 'c_target_loop_1',
+    title: '🎯 精准空投 · 指定送进转盘',
+    category: 'interact',
+    description: '恶魔指针！由你亲手挑选一位威胁最大的对手，直接把他传送到【南境魔鬼转盘】内兜圈！',
+    effect: { kind: 'send_opponent_loop_target' },
+  },
+  {
+    id: 'c_target_loop_2',
+    title: '🎯 时空放逐 · 点名流放转盘',
+    category: 'interact',
+    description: '指定一名场上对手，立即打入【南境魔鬼转盘】承受陷阱洗礼！',
+    effect: { kind: 'send_opponent_loop_target' },
+  },
+  {
+    id: 'c_target_steal_1',
+    title: '🎯 赏金追缴 · 指定收取保护费',
+    category: 'interact',
+    description: '挑选任意一位对手，向其强行征收 350 金币赏金（对方现金不足有多少扣多少）！',
+    effect: { kind: 'steal_cash_target', amount: 350 },
+  },
+  {
+    id: 'c_target_steal_2',
+    title: '🎯 霸王借贷 · 指定索取金币',
+    category: 'interact',
+    description: '锁定一位富裕对手，立即向其索要 400 金币补给费！',
+    effect: { kind: 'steal_cash_target', amount: 400 },
+  },
 ];
+
+/** 仅在「困难炼狱模式」激活出现的高压惩罚危机卡池（6 张） */
+export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
+  {
+    id: 'c_hc_tax_25',
+    title: '😈 炼狱税官 · 现金重税 25%',
+    category: 'penalty',
+    description: '困难模式专卡！生态税官查账，立即强制征收你当前现金的 25%（最低 200 金币）！',
+    effect: { kind: 'penalty_cash_percent', percent: 25, minAmount: 200 },
+    hardcoreOnly: true,
+  },
+  {
+    id: 'c_hc_tax_30',
+    title: '😈 暴风抄家 · 现金重税 30%',
+    category: 'penalty',
+    description: '困难模式专卡！风暴席卷金库，直接没收当前现金的 30%（最低 250 金币）！',
+    effect: { kind: 'penalty_cash_percent', percent: 30, minAmount: 250 },
+    hardcoreOnly: true,
+  },
+  {
+    id: 'c_hc_debuff_150',
+    title: '😈 诅咒虚弱 · 坐骑攻击 -150',
+    category: 'penalty',
+    description: '困难模式专卡！剧毒荆棘划伤你的骑行动物，使其攻击力永久降低 150（底线保留 100）！',
+    effect: { kind: 'debuff_riding_attack', amount: 150 },
+    hardcoreOnly: true,
+  },
+  {
+    id: 'c_hc_debuff_200',
+    title: '😈 战意衰败 · 坐骑攻击 -200',
+    category: 'penalty',
+    description: '困难模式专卡！你的骑行动物陷入疲惫，攻击力永久下滑 200（底线保留 100）！',
+    effect: { kind: 'debuff_riding_attack', amount: 200 },
+    hardcoreOnly: true,
+  },
+  {
+    id: 'c_hc_self_loop',
+    title: '😈 空间塌陷 · 堕入魔鬼转盘',
+    category: 'penalty',
+    description: '困难模式专卡！脚下裂开传送门，确认后你将被直接丢进【南境魔鬼转盘】内绕圈！',
+    effect: { kind: 'self_to_loop' },
+    hardcoreOnly: true,
+  },
+  {
+    id: 'c_hc_animal_fee',
+    title: '😈 高压瘟疫检疫费（每兽 120）',
+    category: 'penalty',
+    description: '困难模式专卡！全图生态戒严，名下每饲养 1 只动物需缴纳 120 金币高额检疫税！',
+    effect: { kind: 'penalty_per_animal', amountPerAnimal: 120 },
+    hardcoreOnly: true,
+  },
+];
+
+function isPunitiveEffect(card: ChanceCardDef): boolean {
+  if (card.category === 'penalty') return true;
+  const k = card.effect.kind;
+  return (
+    k === 'goto_jail' ||
+    k === 'kill_riding_animal' ||
+    k === 'you_give_each_player' ||
+    k === 'penalty_cash_percent' ||
+    k === 'debuff_riding_attack' ||
+    k === 'self_to_loop' ||
+    (k === 'move_steps' && card.effect.delta < 0)
+  );
+}
+
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡 */
+export function pickChanceCardByMode(
+  mode: ChanceCardMode = 'classic',
+  rng: () => number = Math.random
+): ChanceCardDef {
+  if (mode === 'classic') {
+    return CHANCE_CARDS[Math.floor(rng() * CHANCE_CARDS.length)];
+  }
+
+  const pool =
+    mode === 'hardcore' ? [...CHANCE_CARDS, ...HARDCORE_CHANCE_CARDS] : CHANCE_CARDS;
+
+  const weights = pool.map((card) => {
+    const punitive = isPunitiveEffect(card);
+    if (mode === 'hardcore') {
+      if (card.hardcoreOnly) return 5.5;
+      if (punitive) return 4.2;
+      if (card.category === 'interact') return 1.0;
+      return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
+    }
+    if (mode === 'chaos') {
+      if (card.category === 'interact') return 4.5;
+      if (punitive) return 1.1;
+      return 0.65;
+    }
+    // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
+    if (punitive) return 0.15;
+    if (card.category === 'reward' || card.category === 'collect') return 3.2;
+    return 1.0;
+  });
+
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  let r = rng() * totalWeight;
+  for (let i = 0; i < pool.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return pool[i];
+  }
+  return pool[pool.length - 1];
+}

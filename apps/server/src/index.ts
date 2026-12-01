@@ -214,6 +214,25 @@ io.on('connection', (socket) => {
     }
   );
 
+  // 局内快捷互动表情气泡广播
+  socket.on(
+    'room:emote',
+    (payload: { playerId: string; playerName: string; emote: string; label: string }) => {
+      for (const r of socket.rooms) {
+        if (r !== socket.id) {
+          io.to(r).emit('room:emote', {
+            id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            playerId: String(payload.playerId ?? ''),
+            playerName: String(payload.playerName ?? ''),
+            emote: String(payload.emote ?? '👏').slice(0, 8),
+            label: String(payload.label ?? '').slice(0, 16),
+            timestamp: Date.now(),
+          });
+        }
+      }
+    }
+  );
+
   socket.on('disconnect', () => {
     roomManager.handleDisconnect(socket.id);
   });

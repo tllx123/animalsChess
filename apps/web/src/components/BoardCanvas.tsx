@@ -82,6 +82,7 @@ interface BoardCanvasProps {
   activeStepNodeId?: string | null;
   focusPlayerId?: string | null;
   starScanUi?: StarScanUiState | null;
+  activeEmotes?: Record<string, { id: string; emote: string; label: string }>;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
 }
@@ -92,6 +93,7 @@ export function BoardCanvas({
   activeStepNodeId,
   focusPlayerId,
   starScanUi,
+  activeEmotes,
   suppressNotice = false,
   onSelectTile,
 }: BoardCanvasProps) {
@@ -1209,8 +1211,18 @@ export function BoardCanvas({
                   {occupants.map((p) => {
                     const isTurn = currentPlayer?.id === p.id;
                     const isScanRefTarget = starScanUi?.refPlayerId === p.id;
+                    const activeEmote = activeEmotes?.[p.id];
                     return (
                       <div key={p.id} className="relative flex flex-col items-center">
+                        {activeEmote && (
+                          <div
+                            key={activeEmote.id}
+                            className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
+                          >
+                            <span className="text-sm">{activeEmote.emote}</span>
+                            <span>{activeEmote.label}</span>
+                          </div>
+                        )}
                         <div
                           style={{ borderColor: p.color }}
                           className={`relative flex h-9 w-9 items-center justify-center border-[3px] text-lg shadow-lg ${

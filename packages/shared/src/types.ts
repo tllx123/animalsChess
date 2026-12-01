@@ -94,6 +94,10 @@ export interface BoardTileState {
 
 export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
 
+export type ChanceCardMode = 'classic' | 'hardcore' | 'chaos' | 'welfare';
+
+export type ChanceTargetKind = 'swap_riding' | 'send_loop' | 'steal_cash';
+
 export type ChanceEffect =
   | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
   | { kind: 'bonus_if_tag_count'; tag: AnimalTag; minCount: number; amount: number; fallbackAmount?: number }
@@ -106,6 +110,9 @@ export type ChanceEffect =
   | { kind: 'penalty_if_missing_tag'; tag: AnimalTag; amount: number }
   | { kind: 'penalty_per_animal'; amountPerAnimal: number }
   | { kind: 'penalty_flat'; amount: number }
+  | { kind: 'penalty_cash_percent'; percent: number; minAmount?: number }
+  | { kind: 'debuff_riding_attack'; amount: number }
+  | { kind: 'self_to_loop' }
   | { kind: 'collect_word'; setId: string; char?: string }
   | { kind: 'collect_word_multi'; setId: string; count: number }
   | { kind: 'each_player_gives_you'; amount: number }
@@ -119,7 +126,10 @@ export type ChanceEffect =
   | { kind: 'fly_to_animal'; cornerNodeId?: string; cornerLabel: string; maxPrice: number }
   | { kind: 'redistribute_wealth'; mode: 'average_all' | 'tax_richest_to_poor'; shareRate?: number }
   | { kind: 'swap_riding_random' }
+  | { kind: 'swap_riding_target' }
   | { kind: 'send_opponent_loop'; targetMode: 'richest' | 'random' }
+  | { kind: 'send_opponent_loop_target' }
+  | { kind: 'steal_cash_target'; amount: number }
   | { kind: 'escape_loop_or_boost'; boostSteps: number }
   | { kind: 'extra_turn' }
   | { kind: 'gain_buff_charge'; buff: 'free_toll' | 'half_price_buy'; count: number }
@@ -139,6 +149,8 @@ export interface ChanceCardDef {
   category: ChanceCategory;
   description: string;
   effect: ChanceEffect;
+  /** 是否仅在困难模式(hardcore)中激活出现 */
+  hardcoreOnly?: boolean;
 }
 
 export interface PlayerState {
@@ -178,6 +190,7 @@ export type TurnPhase =
   | 'STAR_BLACK_SELECT'  // 黑星：选择更换骑行动物
   | 'CHANCE_DRAW'        // 踩到抽奖格，等待玩家亲自点击抽奖并触发开奖动画
   | 'CHANCE_DISPLAY'     // 展示抽奖卡结果，等待确认继续
+  | 'CHANCE_TARGET_SELECT'// 强互动奇遇卡：主动选择一位对手作为狙击目标
   | 'DEBT_SETTLE'        // 资金不足，卖动物抵债或宣布破产
   | 'GAME_OVER';         // 游戏结束
 
@@ -278,8 +291,30 @@ export interface PendingChance {
   pendingStarColor?: StarColor;
   pendingFlyToTileId?: string;
   pendingExtraTurn?: boolean;
+  /** 确认后进入指定对手狙击选择阶段 */
+  pendingTargetKind?: ChanceTargetKind;
+  pendingTargetAmount?: number;
   /** 本次抽卡直接触发了坐骑加攻（用于确认关闭卡面后展示 3D 加攻舞台） */
   powerUpSummary?: PowerUpSummary;
+}
+
+export interface PendingChanceTargetSelect {
+  type: 'CHANCE_TARGET_SELECT';
+  playerId: string;
+  cardTitle: string;
+  targetKind: ChanceTargetKind;
+  amount?: number;
+  candidates: Array<{
+    playerId: string;
+    playerName: string;
+    avatarEmoji: string;
+    color: string;
+    cash: number;
+    animalCount: number;
+    ridingAnimalId: string | null;
+    ridingAnimalName: string | null;
+    ridingPower: number;
+  }>;
 }
 
 export interface PendingDebt {
@@ -329,6 +364,7 @@ export type PendingAction =
   | PendingStarBlack
   | PendingChanceDraw
   | PendingChance
+  | PendingChanceTargetSelect
   | PendingDebt;
 
 export interface GameLogEntry {
@@ -451,7 +487,105 @@ export interface GameConfig {
   dynamicMap?: boolean;        // 默认 true：除南境转盘外，每局随机打乱地形生态与飞跃陷阱位置
   jailTurns?: number;          // 默认 3 回合
   jailCardPrice?: number;      // 向玩家购买出狱券价格，默认 500
+  boardAnimalCount?: number;   // 场上投放的动物数量（30 ~ 90），默认 90
+  tollMultiplier?: number;     // 过路费倍率（0.5 / 1 / 1.5 / 2），默认 1
+  startWithFreeAnimal?: boolean;// 开局赠送 1 只初级坐骑，默认 false
+  chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
 }
+
+export const CHANCE_MODE_LABELS: Record<
+  ChanceCardMode,
+  { name: string; badge: string; desc: string }
+> = {
+  classic: { name: '经典均衡', badge: '🎲 经典', desc: '奖励、互动、惩罚分布均衡' },
+  hardcore: { name: '困难炼狱', badge: '😈 困难罚多', desc: '罚税/坐监/降攻/换回转盘等高压惩罚占比暴增' },
+  chaos: { name: '混乱大乱斗', badge: '🎭 高能互动', desc: '换坐骑/送进转盘/劫首富/红星卡大幅翻倍' },
+  welfare: { name: '淘金福利', badge: '💰 轻松爽玩', desc: '高额赏金/集字/加攻大幅提升，几乎无恶性惩罚' },
+};
+
+export interface GameConfigPreset {
+  id: string;
+  label: string;
+  desc: string;
+  patch: Partial<GameConfig>;
+}
+
+export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
+  {
+    id: 'standard',
+    label: '⚖️ 标准竞技',
+    desc: '经典均衡配置，90只动物全图探索',
+    patch: {
+      startingCash: 3000,
+      winAnimalCount: 10,
+      boardAnimalCount: 90,
+      tollMultiplier: 1,
+      jailTurns: 3,
+      startWithFreeAnimal: false,
+      chanceCardMode: 'classic',
+    },
+  },
+  {
+    id: 'blitz',
+    label: '⚡ 极速爽局',
+    desc: '高资金+送初始坐骑+6只即胜，快速节奏',
+    patch: {
+      startingCash: 4500,
+      winAnimalCount: 6,
+      boardAnimalCount: 70,
+      tollMultiplier: 1,
+      jailTurns: 2,
+      startWithFreeAnimal: true,
+      chanceCardMode: 'welfare',
+    },
+  },
+  {
+    id: 'hardcore',
+    label: '🔥 炼狱高压',
+    desc: '1.5倍路费+低启动金+困难高惩罚抽奖池',
+    patch: {
+      startingCash: 2200,
+      winAnimalCount: 10,
+      boardAnimalCount: 65,
+      tollMultiplier: 1.5,
+      jailTurns: 4,
+      startWithFreeAnimal: false,
+      chanceCardMode: 'hardcore',
+    },
+  },
+  {
+    id: 'chaos',
+    label: '🎭 混乱互殴',
+    desc: '开局直接配坐骑+90动物+高能互动抽奖卡',
+    patch: {
+      startingCash: 3500,
+      winAnimalCount: 12,
+      boardAnimalCount: 90,
+      tollMultiplier: 1.5,
+      jailTurns: 3,
+      startWithFreeAnimal: true,
+      chanceCardMode: 'chaos',
+    },
+  },
+];
+
+export interface RoomEmoteEvent {
+  id: string;
+  playerId: string;
+  playerName: string;
+  emote: string;
+  label: string;
+  timestamp: number;
+}
+
+export const ROOM_EMOTES: Array<{ emote: string; label: string }> = [
+  { emote: '👏', label: '漂亮！' },
+  { emote: '😈', label: '哈哈踩雷' },
+  { emote: '🔥', label: '来单挑啊' },
+  { emote: '😭', label: '放我一马' },
+  { emote: '💸', label: '破产边缘' },
+  { emote: '🎉', label: '欧皇降临' },
+];
 
 export interface TollEvent {
   payerId: string;
@@ -587,6 +721,7 @@ export type GameActionPayload =
   | { type: 'STAR_BLACK_CHOOSE'; animalInstanceId: string | null }
   | { type: 'CHANCE_DRAW' }
   | { type: 'CHANCE_CONFIRM' }
+  | { type: 'CHANCE_CHOOSE_TARGET'; targetPlayerId: string }
   | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
   | { type: 'DEBT_DECLARE_BANKRUPT' };
 
