@@ -1869,6 +1869,23 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.phase).toBe('STAR_RED_SELECT');
 
     engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+    // 开启红星拼点波动后，进入双方轮流投掷拼点骰阶段：先轮到攻方 p1
+    expect(state.phase).toBe('STAR_RED_DUEL_ROLL');
+    expect(getPendingActorId(state)).toBe('p1');
+    expect(() => engine.applyAction(state, 'p2', { type: 'STAR_RED_DUEL_ROLL' })).toThrow(/当前不是你的回合/);
+
+    // 攻方 p1 投出 6 点(+300)，轮到守方 p2
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(state.phase).toBe('STAR_RED_DUEL_ROLL');
+    expect(getPendingActorId(state)).toBe('p2');
+    if (state.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
+      expect(state.pendingAction.turnRole).toBe('defender');
+      expect(state.pendingAction.attackerDice).toBe(6);
+    }
+    expect(() => engine.applyAction(state, 'p1', { type: 'STAR_RED_DUEL_ROLL' })).toThrow(/当前不是你的回合/);
+
+    // 守方 p2 投出 1 点(+50)，触发最终爆冷结算
+    engine.applyAction(state, 'p2', { type: 'STAR_RED_DUEL_ROLL' });
 
     const expectedAtkPower = weakAnimal.attack + 300;
     const expectedDefPower = strongerAnimal.attack + 50;

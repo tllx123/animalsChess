@@ -543,12 +543,14 @@ export class RoomManager {
 
     const turnOwnerId = room.game.players[room.game.currentPlayerIndex]?.id;
     const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
+    const isInteractiveCrossActor =
+      room.game.phase === 'JAIL_PASS_OFFER' || room.game.phase === 'STAR_RED_DUEL_ROLL';
     const isActorChanged =
-      room.game.phase !== 'JAIL_PASS_OFFER' &&
+      !isInteractiveCrossActor &&
       prevActorId !== undefined &&
       turnOwnerId !== undefined &&
       prevActorId !== turnOwnerId;
-    if (turnOwnerId && room.game.phase !== 'JAIL_PASS_OFFER') {
+    if (turnOwnerId && !isInteractiveCrossActor) {
       this.lastScheduledActorByRoom.set(room.roomId, turnOwnerId);
     }
 
@@ -613,7 +615,9 @@ export class RoomManager {
             ? 240
             : room.game.phase === 'JAIL_PASS_OFFER'
               ? 360
-              : 1150) +
+              : room.game.phase === 'STAR_RED_DUEL_ROLL'
+                ? 680
+                : 1150) +
         (hasBattle ? 2200 : hasCashLoss ? 900 : 0);
     }
 

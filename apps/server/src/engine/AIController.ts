@@ -173,6 +173,9 @@ export class AIController {
         return { type: 'STAR_RED_CHOOSE', targetPlayerId: weakest.playerId };
       }
 
+      case 'STAR_RED_DUEL_ROLL':
+        return { type: 'STAR_RED_DUEL_ROLL' };
+
       case 'STAR_BLUE_CONFIRM':
         return { type: 'STAR_BLUE_CONFIRM' };
 

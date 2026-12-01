@@ -189,6 +189,7 @@ export type TurnPhase =
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
   | 'TOLL_CHOICE'        // 踩到他人动物且持有免路费券，自选免交或原价付钱留券
   | 'STAR_RED_SELECT'    // 红星：选择战斗对手
+  | 'STAR_RED_DUEL_ROLL' // 红星拼点波动：攻守双方轮流投掷拼点骰子
   | 'STAR_BLUE_CONFIRM'  // 蓝星：确认免费夺取前方最近动物
   | 'STAR_YELLOW_CONFIRM'// 黄星：确认半价购买/夺取后方最近动物
   | 'STAR_BLACK_SELECT'  // 黑星：选择更换骑行动物
@@ -244,6 +245,25 @@ export interface PendingStarRed {
     ridingAnimal: OwnedAnimal;
     attack: number;
   }>;
+}
+
+export interface PendingStarRedDuelRoll {
+  type: 'STAR_RED_DUEL_ROLL';
+  attackerId: string;
+  attackerName: string;
+  attackerEmoji: string;
+  attackerColor: string;
+  attackerAnimal: OwnedAnimal;
+  attackerBasePower: number;
+  defenderId: string;
+  defenderName: string;
+  defenderEmoji: string;
+  defenderColor: string;
+  defenderAnimal: OwnedAnimal;
+  defenderBasePower: number;
+  /** 当前轮到哪一方投掷拼点骰子（先攻方，后守方） */
+  turnRole: 'attacker' | 'defender';
+  attackerDice?: number;
 }
 
 export interface StarScanPlan {
@@ -406,6 +426,7 @@ export type PendingAction =
   | PendingTollChoice
   | PendingFork
   | PendingStarRed
+  | PendingStarRedDuelRoll
   | PendingStarBlue
   | PendingStarYellow
   | PendingStarBlack
@@ -776,6 +797,7 @@ export type GameActionPayload =
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
   | { type: 'TOLL_DECISION'; useFreeToll: boolean }
   | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string }
+  | { type: 'STAR_RED_DUEL_ROLL' }
   | { type: 'STAR_BLUE_CONFIRM' }
   | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }
   | { type: 'STAR_BLACK_CHOOSE'; animalInstanceId: string | null }
@@ -891,6 +913,11 @@ export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '
 export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction' | 'players' | 'currentPlayerIndex'>): string | null {
   if (game.phase === 'JAIL_PASS_OFFER' && game.pendingAction?.type === 'JAIL_PASS_OFFER') {
     return game.pendingAction.sellerId;
+  }
+  if (game.phase === 'STAR_RED_DUEL_ROLL' && game.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
+    return game.pendingAction.turnRole === 'attacker'
+      ? game.pendingAction.attackerId
+      : game.pendingAction.defenderId;
   }
   return game.players[game.currentPlayerIndex]?.id ?? null;
 }

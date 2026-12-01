@@ -9,6 +9,7 @@ import {
   WORD_SETS,
   calcEffectiveAnimalToll,
   getAnimalDef,
+  getPendingActorId,
   getPlayerBiomeCounts,
   type ChanceCardDef,
   type GameActionPayload,
@@ -335,12 +336,13 @@ export function ActionModals({
   if (pending.type === 'START_CORNER_ROLL') return null;
 
   // 若当前正在行动的是其他在线玩家或 AI，仅在操作台提示，不锁死屏幕观察地图！
-  if (!canControlCurrent) {
+  // 例外：红星决斗轮流拼点时，双方与观战玩家均可看到对峙进度条与实时点数，非投骰方展示只读等待态
+  if (!canControlCurrent && pending.type !== 'STAR_RED_DUEL_ROLL') {
     return null;
   }
 
   const send = (action: GameActionPayload) =>
-    onAction(pending.type === 'JAIL_PASS_OFFER' ? pending.sellerId : currentPlayer.id, action);
+    onAction(getPendingActorId(game) ?? currentPlayer.id, action);
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
@@ -833,6 +835,155 @@ export function ActionModals({
             </div>
           </div>
         )}
+
+        {/* 3.5 红星拼点波动：攻守双方轮流投掷拼点骰子（D6×50 加入战力） */}
+        {pending.type === 'STAR_RED_DUEL_ROLL' && (() => {
+          const atkAnimalDef = getAnimalDef(pending.attackerAnimal.animalId);
+          const defAnimalDef = getAnimalDef(pending.defenderAnimal.animalId);
+          const atkTotal =
+            pending.attackerBasePower + (pending.attackerDice ? pending.attackerDice * 50 : 0);
+          const isAtkTurn = pending.turnRole === 'attacker';
+          const activeRollerName = isAtkTurn ? pending.attackerName : pending.defenderName;
+
+          // 当攻方已投出后，计算守方反杀/保平所需点数提示
+          let defenderNeedHint: string | null = null;
+          if (!isAtkTurn && pending.attackerDice !== undefined) {
+            const gap = atkTotal - pending.defenderBasePower;
+            const tieDice = gap >= 0 && gap % 50 === 0 ? gap / 50 : null;
+            const winDice = Math.floor(gap / 50) + 1;
+            if (winDice <= 1) {
+              defenderNeedHint = '💪 守方只需投出 ≥ 1 点即可反超获胜！';
+            } else if (winDice <= 6) {
+              defenderNeedHint = `🔥 守方投出 ≥ ${winDice} 点（+${winDice * 50}）即可反杀！${
+                tieDice && tieDice >= 1 && tieDice <= 6 ? `（投 ${tieDice} 点平局）` : ''
+              }`;
+            } else if (tieDice === 6) {
+              defenderNeedHint = '⚖️ 守方投出 6 点（+300）可打成平局保全坐骑！';
+            } else {
+              defenderNeedHint = '⚠️ 守方即使投出 6 点仍略逊一筹，放手一搏吧！';
+            }
+          }
+
+          return (
+            <div className="p-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
+                  <Swords className="h-3.5 w-3.5" /> 红星决斗 · 轮流拼点
+                </span>
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                  🎲 点数 × 50 加入战力
+                </span>
+              </div>
+
+              <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2.5">
+                {/* 进攻方 */}
+                <div
+                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
+                    isAtkTurn
+                      ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
+                      : 'border-slate-200 bg-white'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
+                    <span>{pending.attackerEmoji}</span>
+                    <span className="max-w-[75px] truncate">{pending.attackerName}</span>
+                  </div>
+                  <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                    进攻方
+                  </span>
+                  <AnimalAvatar
+                    animalId={atkAnimalDef.id}
+                    className="mt-2 h-12 w-12"
+                    emojiClassName="text-3xl"
+                  />
+                  <div className="mt-1 text-xs font-extrabold text-slate-900">{atkAnimalDef.name}</div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                    基础攻 {pending.attackerBasePower}
+                  </div>
+                  {pending.attackerDice !== undefined ? (
+                    <div className="mt-2 rounded-xl bg-rose-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
+                      🎲 {pending.attackerDice} (+{pending.attackerDice * 50}) → {atkTotal}
+                    </div>
+                  ) : (
+                    <div className="mt-2 animate-pulse rounded-xl bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-800">
+                      待投拼点骰...
+                    </div>
+                  )}
+                </div>
+
+                {/* VS 中隔 */}
+                <div className="flex flex-col items-center justify-center px-0.5">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-amber-500 text-xs font-black text-white shadow-md">
+                    VS
+                  </div>
+                </div>
+
+                {/* 防守方 */}
+                <div
+                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
+                    !isAtkTurn
+                      ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
+                      : 'border-slate-200 bg-white opacity-85'
+                  }`}
+                >
+                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
+                    <span>{pending.defenderEmoji}</span>
+                    <span className="max-w-[75px] truncate">{pending.defenderName}</span>
+                  </div>
+                  <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
+                    防守方
+                  </span>
+                  <AnimalAvatar
+                    animalId={defAnimalDef.id}
+                    className="mt-2 h-12 w-12"
+                    emojiClassName="text-3xl"
+                  />
+                  <div className="mt-1 text-xs font-extrabold text-slate-900">{defAnimalDef.name}</div>
+                  <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                    基础攻 {pending.defenderBasePower}
+                  </div>
+                  {!isAtkTurn ? (
+                    <div className="mt-2 animate-pulse rounded-xl bg-sky-100 px-2.5 py-1 text-[11px] font-extrabold text-sky-800">
+                      轮到应战投骰！
+                    </div>
+                  ) : (
+                    <div className="mt-2 rounded-xl bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-400">
+                      等待先手投完
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {defenderNeedHint && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-center text-xs font-extrabold text-amber-900">
+                  {defenderNeedHint}
+                </div>
+              )}
+
+              <div className="mt-4">
+                {canControlCurrent ? (
+                  <button
+                    onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                  >
+                    <Dices className="h-5 w-5" />
+                    <span>
+                      轮到 {activeRollerName} · 投掷拼点骰子！
+                    </span>
+                    <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                      空格
+                    </kbd>
+                  </button>
+                ) : (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
+                    <Dices className="h-4 w-4 animate-spin text-amber-600" />
+                    <span>⏳ 正在等待 {activeRollerName} 投掷拼点骰子...</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
 
         {/* 4. 蓝星确认 */}
         {pending.type === 'STAR_BLUE_CONFIRM' && (

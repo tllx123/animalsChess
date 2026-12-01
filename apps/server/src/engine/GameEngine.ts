@@ -355,6 +355,8 @@ export class GameEngine {
         return this.handleTollDecision(state, currentPlayer, action.useFreeToll);
       case 'STAR_RED_CHOOSE':
         return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId);
+      case 'STAR_RED_DUEL_ROLL':
+        return this.handleStarRedDuelRoll(state, currentPlayer);
       case 'STAR_BLUE_CONFIRM':
         return this.handleStarBlueConfirm(state, currentPlayer);
       case 'STAR_YELLOW_CONFIRM':
@@ -1268,21 +1270,111 @@ export class GameEngine {
     const targetPlayer = this.getPlayer(state, targetPlayerId);
     const myAnimal = pending.myRidingAnimal;
     const targetAnimal = candidate.ridingAnimal;
-    const myDef = getAnimalDef(myAnimal.animalId);
-    const targetDef = getAnimalDef(targetAnimal.animalId);
     const myBasePower = pending.myAttack;
     const targetBasePower = candidate.attack;
 
-    const useDuelDice = Boolean(state.config.redStarDuelDice);
-    const attackerDice = useDuelDice ? this.rollD6() : undefined;
-    const defenderDice = useDuelDice ? this.rollD6() : undefined;
+    // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
+    if (state.config.redStarDuelDice) {
+      state.phase = 'STAR_RED_DUEL_ROLL';
+      state.pendingAction = {
+        type: 'STAR_RED_DUEL_ROLL',
+        attackerId: player.id,
+        attackerName: player.name,
+        attackerEmoji: player.avatarEmoji,
+        attackerColor: player.color,
+        attackerAnimal: myAnimal,
+        attackerBasePower: myBasePower,
+        defenderId: targetPlayer.id,
+        defenderName: targetPlayer.name,
+        defenderEmoji: targetPlayer.avatarEmoji,
+        defenderColor: targetPlayer.color,
+        defenderAnimal: targetAnimal,
+        defenderBasePower: targetBasePower,
+        turnRole: 'attacker',
+      };
+      this.addLog(
+        state,
+        'battle',
+        `⚔️ ${player.avatarEmoji} ${player.name} 锁定 ${targetPlayer.avatarEmoji} ${targetPlayer.name} 展开红星拼点决斗，请双方轮流投掷拼点骰子！`
+      );
+      return state;
+    }
+
+    state.pendingAction = null;
+    return this.resolveStarRedBattleOutcome(
+      state,
+      player,
+      targetPlayer,
+      myAnimal,
+      targetAnimal,
+      myBasePower,
+      targetBasePower
+    );
+  }
+
+  private handleStarRedDuelRoll(state: GameState, actor: PlayerState): GameState {
+    if (state.phase !== 'STAR_RED_DUEL_ROLL' || state.pendingAction?.type !== 'STAR_RED_DUEL_ROLL') {
+      throw new Error('当前不在红星决斗拼点阶段');
+    }
+
+    const pending = state.pendingAction;
+    if (pending.turnRole === 'attacker') {
+      if (actor.id !== pending.attackerId) {
+        throw new Error('当前轮到进攻方投掷拼点骰');
+      }
+      const attackerDice = this.rollD6();
+      pending.attackerDice = attackerDice;
+      pending.turnRole = 'defender';
+      const curPower = pending.attackerBasePower + attackerDice * 50;
+      this.addLog(
+        state,
+        'battle',
+        `🎲 红星拼点：${pending.attackerEmoji} ${pending.attackerName} 投出 ${attackerDice} 点（+${attackerDice * 50}），总战力达到 ${curPower}，等待 ${pending.defenderName} 应战投骰！`
+      );
+      return state;
+    }
+
+    if (actor.id !== pending.defenderId) {
+      throw new Error('当前轮到防守方投掷拼点骰');
+    }
+    const defenderDice = this.rollD6();
+    const attacker = this.getPlayer(state, pending.attackerId);
+    const attackerDice = pending.attackerDice ?? this.rollD6();
+    state.pendingAction = null;
+
+    return this.resolveStarRedBattleOutcome(
+      state,
+      attacker,
+      actor,
+      pending.attackerAnimal,
+      pending.defenderAnimal,
+      pending.attackerBasePower,
+      pending.defenderBasePower,
+      attackerDice,
+      defenderDice
+    );
+  }
+
+  /** 统一结算红星决斗（支持纯基础攻对比或攻守双拼点后战力对比） */
+  private resolveStarRedBattleOutcome(
+    state: GameState,
+    player: PlayerState,
+    targetPlayer: PlayerState,
+    myAnimal: OwnedAnimal,
+    targetAnimal: OwnedAnimal,
+    myBasePower: number,
+    targetBasePower: number,
+    attackerDice?: number,
+    defenderDice?: number
+  ): GameState {
+    const myDef = getAnimalDef(myAnimal.animalId);
+    const targetDef = getAnimalDef(targetAnimal.animalId);
+    const useDuelDice = attackerDice !== undefined && defenderDice !== undefined;
     const myPower = myBasePower + (attackerDice ? attackerDice * 50 : 0);
     const targetPower = targetBasePower + (defenderDice ? defenderDice * 50 : 0);
     const diceDetail = useDuelDice
-      ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice! * 50} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice! * 50}）`
+      ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice * 50} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice * 50}）`
       : '';
-
-    state.pendingAction = null;
 
     if (myPower === targetPower) {
       // 攻击力相同直接平局，无事发生

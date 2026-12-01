@@ -874,13 +874,17 @@ export function GameView({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (
-        effectiveIsAnimating ||
-        isActionPending ||
-        !canOperateCurrent ||
-        !currentPlayer ||
-        currentPlayer.autoManaged
-      ) {
+      if (effectiveIsAnimating || isActionPending) {
+        return;
+      }
+      if (game.phase === 'STAR_RED_DUEL_ROLL') {
+        if (canOperatePendingActor && pendingActor && !pendingActor.autoManaged) {
+          e.preventDefault();
+          void dispatchAction(pendingActor.id, { type: 'STAR_RED_DUEL_ROLL' });
+        }
+        return;
+      }
+      if (!canOperateCurrent || !currentPlayer || currentPlayer.autoManaged) {
         return;
       }
       if (game.phase === 'WAIT_ROLL') {
@@ -902,7 +906,16 @@ export function GameView({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [effectiveIsAnimating, isActionPending, canOperateCurrent, currentPlayer, game.phase, dispatchAction]);
+  }, [
+    effectiveIsAnimating,
+    isActionPending,
+    canOperateCurrent,
+    canOperatePendingActor,
+    currentPlayer,
+    pendingActor,
+    game.phase,
+    dispatchAction,
+  ]);
 
   // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
   const deckTargetPlayer = useMemo(() => {
@@ -1374,7 +1387,9 @@ export function GameView({
                     ? pendingActor?.isAI
                       ? `${pendingActor.name} 正在考虑是否出售出狱券...`
                       : `⏳ 等待 ${pendingActor?.name} 同意或拒绝出售出狱券...`
-                    : currentPlayer?.isAI
+                    : game.phase === 'STAR_RED_DUEL_ROLL'
+                      ? `🎲 红星拼点中：等待 ${pendingActor?.name} 投掷拼点骰...`
+                      : currentPlayer?.isAI
                       ? 'AI 思考中...'
                       : currentPlayer?.autoManaged
                         ? `${currentPlayer.name} 托管代打中...`
