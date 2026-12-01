@@ -97,7 +97,20 @@ export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
 
 export type ChanceCardMode = 'classic' | 'hardcore' | 'chaos' | 'welfare';
 
-export type ChanceTargetKind = 'swap_riding' | 'send_loop' | 'steal_cash';
+export type StrategyCardKind =
+  | 'nudge_step'     // 精确微调卡（±1 步）
+  | 'double_dice'    // 双骰狂飙卡（2~12 步）
+  | 'remote_dice'    // 遥控命运骰（自选 1~6 步）
+  | 'power_rage'     // 临时狂暴药水（1 轮内决斗 +300 战力）
+  | 'toll_boost'     // 领地暴击印（1 轮内过路费 +50%）
+  | 'duel_challenge' // 擂台战帖卡（主动发起红星决斗）
+  | 'slow_curse'     // 寒冰拖步咒（限对手下次移动最多 2 步）
+  | 'swap_position'; // 移形换影卡（与对手互换位置）
+
+export const STRATEGY_HAND_LIMIT = 3;
+export const STRATEGY_OVERFLOW_CASH = 200;
+
+export type ChanceTargetKind = 'swap_riding' | 'send_loop' | 'steal_cash' | 'debuff_riding';
 
 export type ChanceEffect =
   | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
@@ -113,6 +126,7 @@ export type ChanceEffect =
   | { kind: 'penalty_flat'; amount: number }
   | { kind: 'penalty_cash_percent'; percent: number; minAmount?: number }
   | { kind: 'debuff_riding_attack'; amount: number }
+  | { kind: 'debuff_opponent_riding_target'; amount: number }
   | { kind: 'self_to_loop' }
   | { kind: 'collect_word'; setId: string; char?: string }
   | { kind: 'collect_word_multi'; setId: string; count: number }
@@ -135,7 +149,8 @@ export type ChanceEffect =
   | { kind: 'extra_turn' }
   | { kind: 'gain_buff_charge'; buff: 'free_toll' | 'half_price_buy'; count: number }
   | { kind: 'kill_riding_animal' }
-  | { kind: 'trigger_star'; starColor: StarColor };
+  | { kind: 'trigger_star'; starColor: StarColor }
+  | { kind: 'gain_strategy_card'; cardKind: StrategyCardKind };
 
 export interface WordSetDef {
   id: string;
@@ -150,14 +165,84 @@ export interface ChanceCardDef {
   category: ChanceCategory;
   description: string;
   effect: ChanceEffect;
-  /** 是否仅在困难模式(hardcore)中激活出现 */
+  /** 高压惩罚危机卡标记（经典/混乱/困难卡池均包含，困难模式中显著提升抽取权重） */
   hardcoreOnly?: boolean;
+  /** 是否仅在开启「策略手牌槽」模式后进入奇遇卡池 */
+  strategyPoolOnly?: boolean;
+}
+
+export type AIPersonality = 'hunter' | 'hoarder' | 'steady';
+
+export const AI_PERSONALITY_META: Record<
+  AIPersonality,
+  { label: string; emoji: string; badge: string; desc: string }
+> = {
+  hunter: {
+    label: '猎杀型',
+    emoji: '⚔️',
+    badge: '⚔️ 猎杀',
+    desc: '好战激进，热衷购买高攻坐骑与发起红星决斗，留存出狱券卡对手',
+  },
+  hoarder: {
+    label: '囤地型',
+    emoji: '🐾',
+    badge: '🐾 囤兽',
+    desc: '见空地就积极抢购，热衷凑齐生态套装与快速抢占版图',
+  },
+  steady: {
+    label: '稳健型',
+    emoji: '🛡️',
+    badge: '🛡️ 稳健',
+    desc: '严控现金安全垫，精打细算使用半价/免路费券与暴击收租',
+  },
+};
+
+export type AchievementId =
+  | 'first_win'
+  | 'dex_30'
+  | 'dex_80'
+  | 'dex_all'
+  | 'champ_5'
+  | 'red_duel_king'
+  | 'loop_survivor'
+  | 'word_collector';
+
+export interface AchievementDef {
+  id: AchievementId;
+  title: string;
+  emoji: string;
+  desc: string;
+  tier: 'bronze' | 'silver' | 'gold' | 'legend';
+}
+
+export const ACHIEVEMENT_DEFS: AchievementDef[] = [
+  { id: 'first_win', title: '初露锋芒', emoji: '🌟', desc: '首次在对局中夺得第 1 名', tier: 'bronze' },
+  { id: 'dex_30', title: '图鉴探索者', emoji: '📖', desc: '累计收集并点亮 30 种不同动物', tier: 'bronze' },
+  { id: 'dex_80', title: '百兽收藏家', emoji: '🦁', desc: '累计收集并点亮 80 种不同动物', tier: 'silver' },
+  { id: 'dex_all', title: '全图鉴大宗师', emoji: '👑', desc: '集齐全部 113 种动物大百科图鉴', tier: 'legend' },
+  { id: 'champ_5', title: '常胜将军', emoji: '🏆', desc: '累计获得 5 次第 1 名冠军', tier: 'gold' },
+  { id: 'red_duel_king', title: '红星连胜王', emoji: '⚔️', desc: '累计在红星决斗中赢下 5 场对决', tier: 'silver' },
+  { id: 'loop_survivor', title: '魔鬼转盘老司机', emoji: '😈', desc: '曾掉入南境魔鬼转盘并最终逆转夺冠', tier: 'gold' },
+  { id: 'word_collector', title: '集字幸运星', emoji: '🀄', desc: '累计凑齐至少 1 次完整主题字牌套装', tier: 'silver' },
+];
+
+export interface PlayerDexProgress {
+  name: string;
+  collectedAnimalIds: string[];
+  wonRidingAnimalIds: string[];
+  achievements: AchievementId[];
+  redDuelWins: number;
+  loopWinCount: number;
+  wordSetCount: number;
+  updatedAt: number;
 }
 
 export interface PlayerState {
   id: string;
   name: string;
   avatarEmoji: string;
+  /** 玩家上传的自定义静态头像 DataURL（可选，展示优先于 avatarEmoji） */
+  avatarImage?: string;
   color: string;
   isAI: boolean;
   isLocalHuman: boolean; // 是否为房主本机热座操作玩家
@@ -173,6 +258,18 @@ export interface PlayerState {
   jailFreeCards: number;  // 持有的出狱券数量
   freeTollCharges?: number;     // 免过路费护身符次数
   halfPriceBuyCharges?: number; // 半价购动物优惠券次数
+  strategyCards?: StrategyCardKind[]; // 策略手牌列表（上限 3 张）
+  usedStrategyCardThisTurn?: boolean; // 本回合投骰前是否已使用过主动策略卡
+  pendingRollModifier?: { kind: 'nudge'; delta: 1 | -1 } | { kind: 'double_dice' };
+  tempAttackBoost?: number;     // 临时狂暴战力加成（持续到自己下回合开始）
+  tempTollBoostRate?: number;   // 临时过路费增幅倍率（如 0.5 表示 +50%，持续到自己下回合开始）
+  tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
+  aiPersonality?: AIPersonality; // AI 人格性格（猎杀/囤地/稳健）
+  stats?: {
+    acquiredAnimalIds?: string[]; // 本局曾经拥有过的动物 ID（供图鉴收集度结算）
+    redDuelWins?: number;         // 本局红星/战帖决斗胜场
+    enteredDevilLoop?: boolean;   // 本局是否曾进入过南境魔鬼转盘
+  };
   bankrupt: boolean;
   bankruptOrder: number | null; // 淘汰顺序（越晚淘汰越大）
   connected: boolean;
@@ -220,6 +317,7 @@ export interface PendingTollChoice {
   ownerId: string;
   ownerName: string;
   ownerEmoji: string;
+  ownerAvatarImage?: string;
   toll: number;
   synergyExtra?: number;
   freeTollCount: number;
@@ -252,18 +350,22 @@ export interface PendingStarRedDuelRoll {
   attackerId: string;
   attackerName: string;
   attackerEmoji: string;
+  attackerAvatarImage?: string;
   attackerColor: string;
   attackerAnimal: OwnedAnimal;
   attackerBasePower: number;
   defenderId: string;
   defenderName: string;
   defenderEmoji: string;
+  defenderAvatarImage?: string;
   defenderColor: string;
   defenderAnimal: OwnedAnimal;
   defenderBasePower: number;
   /** 当前轮到哪一方投掷拼点骰子（先攻方，后守方） */
   turnRole: 'attacker' | 'defender';
   attackerDice?: number;
+  /** 若由主动策略卡「擂台战帖」发起，决斗完是否返回当前玩家 WAIT_ROLL 继续投骰 */
+  resumeWaitRollAfterDuel?: boolean;
 }
 
 export interface StarScanPlan {
@@ -271,6 +373,7 @@ export interface StarScanPlan {
   refPlayerId: string;
   refPlayerName: string;
   refPlayerEmoji: string;
+  refPlayerAvatarImage?: string;
   refPlayerColor: string;
   refPlayerPos: string;
   playerSearchPath: string[]; // 从己方格一格格扫向目标前/后方玩家的路径
@@ -355,6 +458,7 @@ export interface PendingChanceTargetSelect {
     playerId: string;
     playerName: string;
     avatarEmoji: string;
+    avatarImage?: string;
     color: string;
     cash: number;
     animalCount: number;
@@ -394,6 +498,7 @@ export interface PendingJailTurn {
     playerId: string;
     playerName: string;
     avatarEmoji: string;
+    avatarImage?: string;
     cardCount: number;
   }>;
   canAffordBuy: boolean;
@@ -408,9 +513,11 @@ export interface PendingJailPassOffer {
   buyerId: string;
   buyerName: string;
   buyerEmoji: string;
+  buyerAvatarImage?: string;
   sellerId: string;
   sellerName: string;
   sellerEmoji: string;
+  sellerAvatarImage?: string;
   cardPrice: number;
   jailTurnsLeft: number;
   sellerCardCount: number;
@@ -440,7 +547,12 @@ export interface GameLogEntry {
   round: number;
   timestamp: number;
   type: 'move' | 'buy' | 'toll' | 'star' | 'chance' | 'battle' | 'debt' | 'win' | 'system';
+  /** 面向全场的第三人称文案（用“他”指代当事人） */
   message: string;
+  /** 当事玩家 ID（存在时，当事人本人视角改看 selfMessage） */
+  actorId?: string;
+  /** 当事玩家本人视角的第二人称文案（用“你”） */
+  selfMessage?: string;
 }
 
 export interface RankingEntry {
@@ -448,6 +560,7 @@ export interface RankingEntry {
   playerId: string;
   playerName: string;
   avatarEmoji: string;
+  avatarImage?: string;
   color: string;
   animalCount: number;
   cash: number;
@@ -481,7 +594,9 @@ export interface PlayerProfileInfo {
   ip: string;
   nickname: string | null;
   avatarEmoji: string | null;
+  avatarImage?: string | null;
   history: PlayerHistoryRecord | null;
+  dex?: PlayerDexProgress | null;
 }
 
 /** 终局名次积分奖励规则：1->10, 2->5, 3->2, 4->1, 其余不计分 */
@@ -511,6 +626,7 @@ export interface MatchPlayerDetail extends RankingEntry {
   animals?: MatchAnimalSnapshot[];
   completedWordSets?: number;
   jailFreeCards?: number;
+  aiPersonality?: AIPersonality;
 }
 
 /** 玩家历史对局列表中的单局摘要 */
@@ -565,6 +681,8 @@ export interface GameConfig {
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
   ecosystemSynergy?: boolean;  // 默认 false：启用生态套装羁绊（同生态凑3只，过路费+20%上限+200）
   redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
+  strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
+  enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
 }
 
 export const CHANCE_MODE_LABELS: Record<
@@ -647,8 +765,11 @@ export interface RoomEmoteEvent {
   id: string;
   playerId: string;
   playerName: string;
+  avatarImage?: string;
   emote: string;
   label: string;
+  text?: string;
+  isSpectator?: boolean;
   timestamp: number;
 }
 
@@ -661,14 +782,25 @@ export const ROOM_EMOTES: Array<{ emote: string; label: string }> = [
   { emote: '🎉', label: '欧皇降临' },
 ];
 
+export const ROOM_QUICK_CHATS: string[] = [
+  '手气绝了！',
+  '别踩我蓝鲸！',
+  '这波要翻盘！',
+  '稳住别进转盘',
+  '红星来战！',
+  '大佬求放过',
+];
+
 export interface TollEvent {
   payerId: string;
   payerName: string;
   payerEmoji: string;
+  payerAvatarImage?: string;
   payerColor: string;
   ownerId: string;
   ownerName: string;
   ownerEmoji: string;
+  ownerAvatarImage?: string;
   ownerColor: string;
   animalId: string;
   animalName: string;
@@ -680,6 +812,8 @@ export interface LastStepResult {
   actionSeq?: number; // 递增序列号，方便前端识别每次新的投骰/移动动画
   dicePlayerId?: string;
   diceValue?: number;
+  diceValues?: number[];
+  diceSubtitle?: string;
   forkDiceValue?: number;
   startCornerDiceValue?: number;
   chosenCornerId?: string;
@@ -711,6 +845,7 @@ export interface CashChangeItem {
   playerId: string;
   playerName: string;
   playerEmoji: string;
+  playerAvatarImage?: string;
   playerColor: string;
   delta: number; // 正为进账，负为扣费
   balanceAfter: number;
@@ -738,9 +873,13 @@ export interface PublicBroadcast {
   actorId: string;
   actorName: string;
   actorEmoji: string;
+  actorAvatarImage?: string;
   actorColor: string;
   title: string;
+  /** 面向全场的第三人称文案（用“他”指代当事人） */
   detail: string;
+  /** 当事玩家本人视角的第二人称文案（用“你”），缺省时直接使用 detail */
+  selfDetail?: string;
   tone: 'battle' | 'good' | 'bad' | 'chance' | 'neutral';
   animalId?: string;
   battleSummary?: LastStepResult['battleSummary'];
@@ -770,12 +909,22 @@ export interface LobbyPlayerSlot {
   id: string;
   name: string;
   avatarEmoji: string;
+  /** 玩家上传的自定义静态头像 DataURL（可选，展示优先于 avatarEmoji） */
+  avatarImage?: string;
   color: string;
   isAI: boolean;
   isLocalHuman: boolean;
+  aiPersonality?: AIPersonality;
   socketId: string | null;
   ready: boolean;
   connected: boolean;
+}
+
+export interface SpectatorInfo {
+  id: string;
+  name: string;
+  avatarEmoji: string;
+  avatarImage?: string;
 }
 
 export interface RoomState {
@@ -784,6 +933,7 @@ export interface RoomState {
   status: 'lobby' | 'playing' | 'finished';
   config: GameConfig;
   slots: LobbyPlayerSlot[];
+  spectators?: SpectatorInfo[];
   game: GameState | null;
 }
 
@@ -793,6 +943,13 @@ export type GameActionPayload =
   | { type: 'JAIL_DECISION'; choice: 'use_own' | 'buy_from_player' | 'wait'; sellerId?: string }
   | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
   | { type: 'ROLL_DICE' }
+  | {
+      type: 'USE_STRATEGY_CARD';
+      cardKind: StrategyCardKind;
+      stepDelta?: 1 | -1;
+      remoteSteps?: number;
+      targetPlayerId?: string;
+    }
   | { type: 'ROLL_FORK_DICE' }
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
   | { type: 'TOLL_DECISION'; useFreeToll: boolean }

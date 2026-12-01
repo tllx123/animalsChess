@@ -10,12 +10,24 @@ export function App() {
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<RoomState | null>(null);
   const [mySlotId, setMySlotId] = useState<string | null>(null);
+  const [isSpectator, setIsSpectator] = useState(false);
+  const [spectatorIdentity, setSpectatorIdentity] = useState<{
+    id: string;
+    name: string;
+    avatar: string;
+    avatarImage?: string | null;
+  } | null>(null);
+  const [activePlayerName, setActivePlayerName] = useState<string>('');
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [dexOpen, setDexOpen] = useState(false);
   const [muted, setMuted] = useState(soundService.muted);
   const lastLogIdRef = useRef<string | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
-  const sessionIdentityRef = useRef<{ name: string; avatar: string } | null>(null);
+  const sessionIdentityRef = useRef<{
+    name: string;
+    avatar: string;
+    avatarImage?: string | null;
+  } | null>(null);
   const hadDisconnectedRef = useRef(false);
   const actionPendingRef = useRef(false);
   const errorTimerRef = useRef<number | null>(null);
@@ -44,10 +56,10 @@ export function App() {
       // Socket 断线重连后若此前仍在房间内，自动重新绑定槽位恢复连接
       if (hadDisconnectedRef.current && activeRoomIdRef.current && sessionIdentityRef.current) {
         hadDisconnectedRef.current = false;
-        const { name, avatar } = sessionIdentityRef.current;
+        const { name, avatar, avatarImage } = sessionIdentityRef.current;
         const rid = activeRoomIdRef.current;
         socketService
-          .joinRoom(rid, name, avatar)
+          .joinRoom(rid, name, avatar, avatarImage)
           .then((res) => {
             if (activeRoomIdRef.current === res.room.roomId) {
               setRoom(res.room);
@@ -109,26 +121,89 @@ export function App() {
     }
   };
 
-  const handleCreateRoom = async (name: string, avatar: string) => {
-    const res = await runSafe(() => socketService.createRoom(name, avatar));
+  const handleCreateRoom = async (name: string, avatar: string, avatarImage?: string | null) => {
+    const res = await runSafe(() => socketService.createRoom(name, avatar, avatarImage));
     if (res) {
       activeRoomIdRef.current = res.room.roomId;
-      sessionIdentityRef.current = { name, avatar };
+      sessionIdentityRef.current = { name, avatar, avatarImage };
       hadDisconnectedRef.current = false;
+      setActivePlayerName(name);
+      setIsSpectator(false);
+      setSpectatorIdentity(null);
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
   };
 
-  const handleJoinRoom = async (roomId: string, name: string, avatar: string) => {
-    const res = await runSafe(() => socketService.joinRoom(roomId, name, avatar));
+  const handleJoinRoom = async (
+    roomId: string,
+    name: string,
+    avatar: string,
+    avatarImage?: string | null
+  ) => {
+    setActivePlayerName(name);
+    showErrorMsg(null);
+    try {
+      const res = await socketService.joinRoom(roomId, name, avatar, avatarImage);
+      activeRoomIdRef.current = res.room.roomId;
+      sessionIdentityRef.current = { name, avatar, avatarImage };
+      hadDisconnectedRef.current = false;
+      setIsSpectator(false);
+      setSpectatorIdentity(null);
+      setRoom(res.room);
+      setMySlotId(res.mySlotId);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '操作失败';
+      // 若该房间已开局，无缝自动切换为「观战模式」进入
+      if (msg.includes('已经开始对局')) {
+        const specRes = await runSafe(() =>
+          socketService.spectateRoom(roomId, name, avatar, avatarImage)
+        );
+        if (specRes) {
+          activeRoomIdRef.current = specRes.room.roomId;
+          sessionIdentityRef.current = { name, avatar, avatarImage };
+          hadDisconnectedRef.current = false;
+          setIsSpectator(specRes.isSpectator);
+          setSpectatorIdentity(
+            specRes.isSpectator
+              ? { id: specRes.spectatorId, name, avatar, avatarImage }
+              : null
+          );
+          setRoom(specRes.room);
+          setMySlotId(specRes.mySlotId);
+        }
+        return;
+      }
+      showErrorMsg(msg);
+    }
+  };
+
+  const handleSpectateRoom = async (
+    roomId: string,
+    name: string,
+    avatar: string,
+    avatarImage?: string | null
+  ) => {
+    setActivePlayerName(name);
+    const res = await runSafe(() =>
+      socketService.spectateRoom(roomId, name, avatar, avatarImage)
+    );
     if (res) {
       activeRoomIdRef.current = res.room.roomId;
-      sessionIdentityRef.current = { name, avatar };
+      sessionIdentityRef.current = { name, avatar, avatarImage };
       hadDisconnectedRef.current = false;
+      setIsSpectator(res.isSpectator);
+      setSpectatorIdentity(
+        res.isSpectator ? { id: res.spectatorId, name, avatar, avatarImage } : null
+      );
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
+  };
+
+  const handleCycleAIPersonality = async (slotId: string) => {
+    const next = await runSafe(() => socketService.cycleAIPersonality(slotId));
+    if (next) setRoom(next);
   };
 
   const handleAddSlot = async (kind: 'ai' | 'local', name?: string) => {
@@ -161,6 +236,8 @@ export function App() {
     await runSafe(() => socketService.leaveRoom());
     setRoom(null);
     setMySlotId(null);
+    setIsSpectator(false);
+    setSpectatorIdentity(null);
   };
 
   const handleDisbandRoom = async () => {
@@ -170,6 +247,8 @@ export function App() {
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
+      setIsSpectator(false);
+      setSpectatorIdentity(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '操作失败';
       if (msg.includes('不在任何房间') || msg.includes('房间已关闭')) {
@@ -220,6 +299,8 @@ export function App() {
             room={room}
             game={room.game}
             mySlotId={mySlotId}
+            isSpectator={isSpectator}
+            spectatorIdentity={spectatorIdentity}
             muted={muted}
             onToggleMute={toggleMute}
             onAction={handleAction}
@@ -239,6 +320,8 @@ export function App() {
           errorMsg={errorMsg}
           onCreateRoom={handleCreateRoom}
           onJoinRoom={handleJoinRoom}
+          onSpectateRoom={handleSpectateRoom}
+          onCycleAIPersonality={handleCycleAIPersonality}
           onAddSlot={handleAddSlot}
           onRemoveSlot={handleRemoveSlot}
           onUpdateConfig={handleUpdateConfig}
@@ -246,10 +329,19 @@ export function App() {
           onLeaveRoom={handleLeaveRoom}
           onDisbandRoom={handleDisbandRoom}
           onOpenDex={() => setDexOpen(true)}
+          onPlayerNameSync={setActivePlayerName}
         />
       )}
 
-      <AnimalDexModal open={dexOpen} onClose={() => setDexOpen(false)} />
+      <AnimalDexModal
+        open={dexOpen}
+        onClose={() => setDexOpen(false)}
+        playerName={
+          activePlayerName ||
+          (mySlotId ? room?.slots.find((s) => s.id === mySlotId)?.name : undefined) ||
+          ''
+        }
+      />
     </>
   );
 }

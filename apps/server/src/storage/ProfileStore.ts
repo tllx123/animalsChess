@@ -2,22 +2,79 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
+  ANIMALS,
   getAnimalDef,
   getRankRewardScore,
+  type AchievementId,
   type GameState,
   type MatchAnimalSnapshot,
   type MatchDetailRecord,
   type MatchPlayerDetail,
+  type PlayerDexProgress,
   type PlayerHistoryRecord,
   type PlayerMatchSummary,
   type PlayerProfileInfo,
 } from '@animal-monopoly/shared';
 
+interface DexProfileRow {
+  name: string;
+  collected_animals_json: string;
+  won_riding_animals_json: string;
+  achievements_json: string;
+  red_duel_wins: number;
+  loop_win_count: number;
+  word_set_count: number;
+  updated_at: number;
+}
+
+function parseJsonList<T>(raw: string | null | undefined): T[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as T[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function computeUnlockedAchievements(params: {
+  firstCount: number;
+  collectedCount: number;
+  redDuelWins: number;
+  loopWinCount: number;
+  wordSetCount: number;
+  existing?: AchievementId[];
+}): AchievementId[] {
+  const set = new Set<AchievementId>(params.existing ?? []);
+  if (params.firstCount >= 1) set.add('first_win');
+  if (params.firstCount >= 5) set.add('champ_5');
+  if (params.collectedCount >= 30) set.add('dex_30');
+  if (params.collectedCount >= 80) set.add('dex_80');
+  if (params.collectedCount >= ANIMALS.length) set.add('dex_all');
+  if (params.redDuelWins >= 5) set.add('red_duel_king');
+  if (params.loopWinCount >= 1) set.add('loop_survivor');
+  if (params.wordSetCount >= 1) set.add('word_collector');
+  return Array.from(set);
+}
+
 interface StoredIpRow {
   ip: string;
   nickname: string;
   avatar_emoji: string | null;
+  avatar_image: string | null;
   updated_at: number;
+}
+
+const AVATAR_IMAGE_DATA_URL_RE = /^data:image\/(png|jpeg|jpg|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_AVATAR_IMAGE_CHARS = 65536; // 上限 64KB Base64 文本，足以容纳压缩后 128x128 静态头像
+
+/** 校验并规范化自定义静态头像 DataURL；若格式非法或超限则返回 undefined */
+export function sanitizeAvatarImage(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_AVATAR_IMAGE_CHARS) return undefined;
+  if (!AVATAR_IMAGE_DATA_URL_RE.test(trimmed)) return undefined;
+  return trimmed;
 }
 
 interface LeaderboardRow {
@@ -145,6 +202,7 @@ export class ProfileStore {
         ip TEXT PRIMARY KEY,
         nickname TEXT NOT NULL,
         avatar_emoji TEXT,
+        avatar_image TEXT,
         updated_at INTEGER NOT NULL
       );
 
@@ -195,7 +253,24 @@ export class ProfileStore {
 
       CREATE INDEX IF NOT EXISTS idx_match_participants_player
         ON match_participants (player_name, finished_at DESC);
+
+      CREATE TABLE IF NOT EXISTS player_dex_profiles (
+        name TEXT PRIMARY KEY,
+        collected_animals_json TEXT NOT NULL DEFAULT '[]',
+        won_riding_animals_json TEXT NOT NULL DEFAULT '[]',
+        achievements_json TEXT NOT NULL DEFAULT '[]',
+        red_duel_wins INTEGER NOT NULL DEFAULT 0,
+        loop_win_count INTEGER NOT NULL DEFAULT 0,
+        word_set_count INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL
+      );
     `);
+
+    // 兼容已存在的旧 ip_profiles 表结构增量补列
+    const ipCols = this.db.prepare('PRAGMA table_info(ip_profiles)').all() as Array<{ name: string }>;
+    if (!ipCols.some((c) => c.name === 'avatar_image')) {
+      this.db.exec('ALTER TABLE ip_profiles ADD COLUMN avatar_image TEXT;');
+    }
 
     // 兼容已存在的旧 match_history 表结构增量补列
     const cols = this.db.prepare('PRAGMA table_info(match_history)').all() as Array<{ name: string }>;
@@ -287,11 +362,11 @@ export class ProfileStore {
     }
   }
 
-  /** 根据客户端 IP 获取记住的最新昵称与对应的历史战绩 */
+  /** 根据客户端 IP 获取记住的最新昵称与对应的历史积分战绩 */
   public getProfileByIp(rawIp?: string | string[] | null): PlayerProfileInfo {
     const ip = normalizeClientIp(rawIp);
     const saved = this.db
-      .prepare('SELECT ip, nickname, avatar_emoji, updated_at FROM ip_profiles WHERE ip = ?')
+      .prepare('SELECT ip, nickname, avatar_emoji, avatar_image, updated_at FROM ip_profiles WHERE ip = ?')
       .get(ip) as StoredIpRow | undefined;
 
     if (!saved) {
@@ -299,6 +374,7 @@ export class ProfileStore {
         ip,
         nickname: null,
         avatarEmoji: null,
+        avatarImage: null,
         history: null,
       };
     }
@@ -307,15 +383,23 @@ export class ProfileStore {
       ip,
       nickname: saved.nickname,
       avatarEmoji: saved.avatar_emoji,
+      avatarImage: saved.avatar_image ?? null,
       history: this.getHistoryByName(saved.nickname),
+      dex: this.getPlayerDexProgress(saved.nickname),
     };
   }
 
-  /** 记录或更新指定 IP 当前使用的昵称（同一 IP 改名后将一直沿用新名字） */
+  /**
+   * 记录或更新指定 IP 当前使用的昵称与头像
+   * - avatarImage 传 string（合法静态图 DataURL）=> 写入新图片
+   * - avatarImage 传 null 或 "" => 主动清除并恢复默认动物头像
+   * - avatarImage 传 undefined（或非法格式/超限）=> 保留原库里的值
+   */
   public saveNicknameForIp(
     rawIp: string | string[] | null | undefined,
     nicknameRaw: string,
-    avatarEmoji?: string | null
+    avatarEmoji?: string | null,
+    avatarImage?: string | null
   ): PlayerProfileInfo {
     const ip = normalizeClientIp(rawIp);
     const nickname = nicknameRaw.trim().slice(0, 14);
@@ -326,31 +410,44 @@ export class ProfileStore {
     const existing =
       ip !== 'unknown'
         ? (this.db
-            .prepare('SELECT avatar_emoji FROM ip_profiles WHERE ip = ?')
-            .get(ip) as { avatar_emoji: string | null } | undefined)
+            .prepare('SELECT avatar_emoji, avatar_image FROM ip_profiles WHERE ip = ?')
+            .get(ip) as { avatar_emoji: string | null; avatar_image: string | null } | undefined)
         : undefined;
 
     const nextAvatar =
       avatarEmoji !== undefined ? avatarEmoji : existing?.avatar_emoji ?? null;
 
+    let nextAvatarImage: string | null = existing?.avatar_image ?? null;
+    if (avatarImage === null || avatarImage === '') {
+      nextAvatarImage = null;
+    } else if (typeof avatarImage === 'string') {
+      const sanitized = sanitizeAvatarImage(avatarImage);
+      if (sanitized) {
+        nextAvatarImage = sanitized;
+      }
+    }
+
     if (ip !== 'unknown') {
       this.db
         .prepare(
-          `INSERT INTO ip_profiles (ip, nickname, avatar_emoji, updated_at)
-           VALUES (?, ?, ?, ?)
+          `INSERT INTO ip_profiles (ip, nickname, avatar_emoji, avatar_image, updated_at)
+           VALUES (?, ?, ?, ?, ?)
            ON CONFLICT(ip) DO UPDATE SET
              nickname = excluded.nickname,
              avatar_emoji = excluded.avatar_emoji,
+             avatar_image = excluded.avatar_image,
              updated_at = excluded.updated_at`
         )
-        .run(ip, nickname, nextAvatar, Date.now());
+        .run(ip, nickname, nextAvatar, nextAvatarImage, Date.now());
     }
 
     return {
       ip,
       nickname,
       avatarEmoji: nextAvatar,
+      avatarImage: nextAvatarImage,
       history: this.getHistoryByName(nickname),
+      dex: this.getPlayerDexProgress(nickname),
     };
   }
 
@@ -397,6 +494,25 @@ export class ProfileStore {
         match_id, player_name, rank, is_ai, score_earned,
         total_assets, animal_count, cash, is_winner, bankrupt, finished_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const selectExistingDex = this.db.prepare(
+      `SELECT name, collected_animals_json, won_riding_animals_json, achievements_json,
+              red_duel_wins, loop_win_count, word_set_count, updated_at
+       FROM player_dex_profiles WHERE name = ?`
+    );
+    const upsertDex = this.db.prepare(`
+      INSERT INTO player_dex_profiles (
+        name, collected_animals_json, won_riding_animals_json, achievements_json,
+        red_duel_wins, loop_win_count, word_set_count, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET
+        collected_animals_json = excluded.collected_animals_json,
+        won_riding_animals_json = excluded.won_riding_animals_json,
+        achievements_json = excluded.achievements_json,
+        red_duel_wins = excluded.red_duel_wins,
+        loop_win_count = excluded.loop_win_count,
+        word_set_count = excluded.word_set_count,
+        updated_at = excluded.updated_at
     `);
 
     const detailedPlayers: MatchPlayerDetail[] = [];
@@ -464,9 +580,11 @@ export class ProfileStore {
         });
 
         let ridingAnimalName: string | null = null;
+        let ridingAnimalId: string | null = null;
         if (player?.ridingAnimalId) {
           const ridingOwned = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
           if (ridingOwned) {
+            ridingAnimalId = ridingOwned.animalId;
             try {
               ridingAnimalName = getAnimalDef(ridingOwned.animalId).name;
             } catch {
@@ -475,12 +593,49 @@ export class ProfileStore {
           }
         }
 
+        // 同步累计图鉴点亮动物集合与荣誉勋章（兼容历史战绩增量累加）
+        const prevDex = selectExistingDex.get(name) as unknown as DexProfileRow | undefined;
+        const collectedSet = new Set<string>(parseJsonList<string>(prevDex?.collected_animals_json));
+        for (const owned of player?.animals ?? []) {
+          if (owned.animalId) collectedSet.add(owned.animalId);
+        }
+        for (const acqId of player?.stats?.acquiredAnimalIds ?? []) {
+          if (acqId) collectedSet.add(acqId);
+        }
+        const wonRidingSet = new Set<string>(parseJsonList<string>(prevDex?.won_riding_animals_json));
+        if (entry.isWinner && ridingAnimalId) {
+          wonRidingSet.add(ridingAnimalId);
+        }
+        const nextDuelWins = (prevDex?.red_duel_wins ?? 0) + (player?.stats?.redDuelWins ?? 0);
+        const nextLoopWins =
+          (prevDex?.loop_win_count ?? 0) + (entry.isWinner && player?.stats?.enteredDevilLoop ? 1 : 0);
+        const nextWordSets = (prevDex?.word_set_count ?? 0) + (player?.completedWordSets ?? 0);
+        const nextAchievements = computeUnlockedAchievements({
+          firstCount: next1st,
+          collectedCount: collectedSet.size,
+          redDuelWins: nextDuelWins,
+          loopWinCount: nextLoopWins,
+          wordSetCount: nextWordSets,
+          existing: parseJsonList<AchievementId>(prevDex?.achievements_json),
+        });
+        upsertDex.run(
+          name,
+          JSON.stringify(Array.from(collectedSet)),
+          JSON.stringify(Array.from(wonRidingSet)),
+          JSON.stringify(nextAchievements),
+          nextDuelWins,
+          nextLoopWins,
+          nextWordSets,
+          now
+        );
+
         detailedPlayers.push({
           ...entry,
           ridingAnimalName,
           animals,
           completedWordSets: player?.completedWordSets ?? 0,
           jailFreeCards: player?.jailFreeCards ?? 0,
+          aiPersonality: player?.aiPersonality,
         });
       }
 
@@ -555,10 +710,10 @@ export class ProfileStore {
   public getPlayerMatches(
     name: string,
     limit = 50
-  ): { history: PlayerHistoryRecord | null; matches: PlayerMatchSummary[] } {
+  ): { history: PlayerHistoryRecord | null; matches: PlayerMatchSummary[]; dex: PlayerDexProgress } {
     const clean = name.trim();
     if (!clean) {
-      return { history: null, matches: [] };
+      return { history: null, matches: [], dex: this.getPlayerDexProgress('') };
     }
 
     const history = this.getHistoryByName(clean);
@@ -604,7 +759,124 @@ export class ProfileStore {
       bankrupt: Boolean(r.bankrupt),
     }));
 
-    return { history, matches };
+    return {
+      history,
+      matches,
+      dex: this.getPlayerDexProgress(clean),
+    };
+  }
+
+  /** 查询指定玩家的图鉴点亮收集进度与荣誉勋章（若旧数据库尚未建表统计，自动从历史对局回填一次） */
+  public getPlayerDexProgress(name: string): PlayerDexProgress {
+    const clean = name.trim();
+    const empty: PlayerDexProgress = {
+      name: clean,
+      collectedAnimalIds: [],
+      wonRidingAnimalIds: [],
+      achievements: [],
+      redDuelWins: 0,
+      loopWinCount: 0,
+      wordSetCount: 0,
+      updatedAt: 0,
+    };
+    if (!clean) return empty;
+
+    const existing = this.db
+      .prepare(
+        `SELECT name, collected_animals_json, won_riding_animals_json, achievements_json,
+                red_duel_wins, loop_win_count, word_set_count, updated_at
+         FROM player_dex_profiles WHERE name = ?`
+      )
+      .get(clean) as unknown as DexProfileRow | undefined;
+
+    if (existing) {
+      return {
+        name: existing.name,
+        collectedAnimalIds: parseJsonList<string>(existing.collected_animals_json),
+        wonRidingAnimalIds: parseJsonList<string>(existing.won_riding_animals_json),
+        achievements: parseJsonList<AchievementId>(existing.achievements_json),
+        redDuelWins: existing.red_duel_wins,
+        loopWinCount: existing.loop_win_count,
+        wordSetCount: existing.word_set_count,
+        updatedAt: existing.updated_at,
+      };
+    }
+
+    // 兼容历史旧局：从 match_participants 关联的 match_history.players_json 自动汇总点亮旧记录
+    const historyRows = this.db
+      .prepare(
+        `SELECT mh.players_json, mh.finished_at
+         FROM match_participants mp
+         INNER JOIN match_history mh ON mh.id = mp.match_id
+         WHERE mp.player_name = ?`
+      )
+      .all(clean) as Array<{ players_json: string | null; finished_at: number }>;
+
+    if (historyRows.length === 0) {
+      return empty;
+    }
+
+    const collectedSet = new Set<string>();
+    const wonRidingSet = new Set<string>();
+    let wordSetCount = 0;
+    let latestTs = 0;
+    for (const row of historyRows) {
+      latestTs = Math.max(latestTs, row.finished_at ?? 0);
+      if (!row.players_json) continue;
+      try {
+        const plist = JSON.parse(row.players_json) as MatchPlayerDetail[];
+        const me = plist.find((p) => p.playerName.trim() === clean);
+        if (!me) continue;
+        for (const a of me.animals ?? []) {
+          if (a.animalId) collectedSet.add(a.animalId);
+        }
+        wordSetCount += me.completedWordSets ?? 0;
+        if (me.isWinner && me.ridingAnimalName) {
+          const ridingMatch = (me.animals ?? []).find((a) => a.name === me.ridingAnimalName);
+          if (ridingMatch?.animalId) wonRidingSet.add(ridingMatch.animalId);
+        }
+      } catch {
+        // 忽略损坏的历史 JSON
+      }
+    }
+
+    const hist = this.getHistoryByName(clean);
+    const achievements = computeUnlockedAchievements({
+      firstCount: hist?.firstCount ?? 0,
+      collectedCount: collectedSet.size,
+      redDuelWins: 0,
+      loopWinCount: 0,
+      wordSetCount,
+    });
+    const collectedAnimalIds = Array.from(collectedSet);
+    const wonRidingAnimalIds = Array.from(wonRidingSet);
+    const ts = latestTs || Date.now();
+    this.db
+      .prepare(
+        `INSERT OR IGNORE INTO player_dex_profiles (
+          name, collected_animals_json, won_riding_animals_json, achievements_json,
+          red_duel_wins, loop_win_count, word_set_count, updated_at
+        ) VALUES (?, ?, ?, ?, 0, 0, ?, ?)`
+      )
+      .run(
+        clean,
+        JSON.stringify(collectedAnimalIds),
+        JSON.stringify(wonRidingAnimalIds),
+        JSON.stringify(achievements),
+        wordSetCount,
+        ts
+      );
+
+    return {
+      name: clean,
+      collectedAnimalIds,
+      wonRidingAnimalIds,
+      achievements,
+      redDuelWins: 0,
+      loopWinCount: 0,
+      wordSetCount,
+      updatedAt: ts,
+    };
   }
 
   /** 根据单局 ID 查询某一局的完整详细战报数据 */

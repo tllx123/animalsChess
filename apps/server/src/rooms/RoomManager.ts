@@ -3,16 +3,38 @@ import {
   HUMAN_COLORS,
   PLAYER_AVATARS,
   getPendingActorId,
+  type AIPersonality,
   type GameActionPayload,
   type GameConfig,
   type LobbyPlayerSlot,
+  type RoomEmoteEvent,
   type RoomState,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
-import { ProfileStore } from '../storage/ProfileStore.js';
+import { ProfileStore, sanitizeAvatarImage } from '../storage/ProfileStore.js';
 
 const AI_NAMES = ['机灵狐狸AI', '森林熊猫AI', '狂野雄狮AI', '深海鲸灵AI', '极地雪鸮AI', '草原猎豹AI', '闪电螳螂AI'];
+const AI_PERSONALITIES: AIPersonality[] = ['hunter', 'hoarder', 'steady'];
+
+function getAIPersonalityLine(
+  personality: AIPersonality | undefined,
+  actionType: GameActionPayload['type']
+): { emote: string; text: string } | null {
+  if (personality === 'hunter') {
+    if (actionType === 'STAR_RED_CHOOSE' || actionType === 'USE_STRATEGY_CARD') {
+      return { emote: '⚔️', text: '别躲，来战一局！' };
+    }
+    if (actionType === 'BUY_DECISION') return { emote: '🔥', text: '猛兽归我了！' };
+  } else if (personality === 'hoarder') {
+    if (actionType === 'BUY_DECISION') return { emote: '🐾', text: '全收进我兽栏！' };
+    if (actionType === 'CHANCE_DRAW') return { emote: '✨', text: '摸张卡补补货~' };
+  } else if (personality === 'steady') {
+    if (actionType === 'JAIL_PASS_RESPONSE') return { emote: '💰', text: '稳赚不赔的买卖！' };
+    if (actionType === 'TOLL_DECISION') return { emote: '🛡️', text: '省钱才是硬道理' };
+  }
+  return null;
+}
 
 function generateRoomCode(): string {
   const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
@@ -25,29 +47,55 @@ function generateRoomCode(): string {
 
 export class RoomManager {
   private rooms = new Map<string, RoomState>();
-  private socketToRoom = new Map<string, { roomId: string; slotId: string }>();
+  private socketToRoom = new Map<
+    string,
+    { roomId: string; slotId: string | null; isSpectator?: boolean }
+  >();
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private turnTimeoutTimers = new Map<string, NodeJS.Timeout>();
   private lastPlayedSeqByRoom = new Map<string, number>();
+  // 记录已为其预留演出时长的「加攻击力 3D 舞台」播报 seq，避免重复叠加等待
+  private lastPowerUpSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
   private aiController = new AIController();
   private profileStore: ProfileStore;
   private onRoomUpdated: (room: RoomState) => void;
+  private onRoomEmote?: (roomId: string, ev: RoomEmoteEvent) => void;
 
-  constructor(onRoomUpdated: (room: RoomState) => void, profileStore?: ProfileStore) {
+  constructor(
+    onRoomUpdated: (room: RoomState) => void,
+    profileStore?: ProfileStore,
+    onRoomEmote?: (roomId: string, ev: RoomEmoteEvent) => void
+  ) {
     this.onRoomUpdated = onRoomUpdated;
     this.profileStore = profileStore ?? new ProfileStore();
+    this.onRoomEmote = onRoomEmote;
   }
 
   public getRoom(roomId: string): RoomState | undefined {
     return this.rooms.get(roomId.toUpperCase());
   }
 
+  /** 根据连接 socketId 获取所属房间成员（玩家或观战席）已绑定的自定义头像 */
+  public getMemberAvatarImage(socketId: string, targetMemberId?: string): string | undefined {
+    const mapping = this.socketToRoom.get(socketId);
+    if (!mapping) return undefined;
+    const room = this.rooms.get(mapping.roomId);
+    if (!room) return undefined;
+    const lookupId = targetMemberId || mapping.slotId;
+    const slot = room.slots.find((s) => s.id === lookupId);
+    if (slot?.avatarImage) return slot.avatarImage;
+    const spec = (room.spectators ?? []).find((s) => s.id === lookupId);
+    if (spec?.avatarImage) return spec.avatarImage;
+    return undefined;
+  }
+
   public listPublicRooms(): Array<{
     roomId: string;
     playerCount: number;
+    spectatorCount: number;
     status: RoomState['status'];
     hostName: string;
     disconnectedNames: string[];
@@ -55,6 +103,7 @@ export class RoomManager {
     return Array.from(this.rooms.values()).map((r) => ({
       roomId: r.roomId,
       playerCount: r.slots.length,
+      spectatorCount: r.spectators?.length ?? 0,
       status: r.status,
       hostName: r.slots.find((s) => s.id === r.hostSlotId)?.name ?? '房主',
       disconnectedNames: r.slots
@@ -66,7 +115,8 @@ export class RoomManager {
   public createRoom(
     socketId: string,
     playerName: string,
-    avatarEmoji?: string
+    avatarEmoji?: string,
+    avatarImage?: string | null
   ): { room: RoomState; mySlotId: string } {
     this.leaveCurrentRoom(socketId);
 
@@ -75,10 +125,12 @@ export class RoomManager {
       roomId = generateRoomCode();
     }
 
+    const safeAvatarImage = sanitizeAvatarImage(avatarImage);
     const hostSlot: LobbyPlayerSlot = {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
       name: playerName.trim() || '玩家1',
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
+      ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: HUMAN_COLORS[0],
       isAI: false,
       isLocalHuman: false,
@@ -93,6 +145,7 @@ export class RoomManager {
       status: 'lobby',
       config: { ...DEFAULT_GAME_CONFIG },
       slots: [hostSlot],
+      spectators: [],
       game: null,
     };
 
@@ -105,7 +158,8 @@ export class RoomManager {
     socketId: string,
     roomIdRaw: string,
     playerName: string,
-    avatarEmoji?: string
+    avatarEmoji?: string,
+    avatarImage?: string | null
   ): { room: RoomState; mySlotId: string } {
     const roomId = roomIdRaw.trim().toUpperCase();
     const room = this.rooms.get(roomId);
@@ -113,6 +167,7 @@ export class RoomManager {
       throw new Error(`房间 ${roomId} 不存在`);
     }
 
+    const safeAvatarImage = sanitizeAvatarImage(avatarImage);
     // 支持断线重连恢复同槽位
     const cleanName = playerName.trim() || `玩家${room.slots.length + 1}`;
     const disconnectedMatch = room.slots.find(
@@ -122,11 +177,21 @@ export class RoomManager {
       this.leaveCurrentRoom(socketId);
       disconnectedMatch.socketId = socketId;
       disconnectedMatch.connected = true;
+      if (avatarImage === null || avatarImage === '') {
+        delete disconnectedMatch.avatarImage;
+      } else if (safeAvatarImage) {
+        disconnectedMatch.avatarImage = safeAvatarImage;
+      }
       if (room.game) {
         const gp = room.game.players.find((p) => p.id === disconnectedMatch.id);
         if (gp) {
           gp.ownerSocketId = socketId;
           gp.connected = true;
+          if (avatarImage === null || avatarImage === '') {
+            delete gp.avatarImage;
+          } else if (safeAvatarImage) {
+            gp.avatarImage = safeAvatarImage;
+          }
         }
       }
       // 若房主重连恢复身份，同步刷新本地同屏玩家的归属 socketId
@@ -159,6 +224,7 @@ export class RoomManager {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
       name: cleanName,
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[usedIdx % PLAYER_AVATARS.length],
+      ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: this.pickNextColor(room, false),
       isAI: false,
       isLocalHuman: false,
@@ -171,6 +237,58 @@ export class RoomManager {
     this.socketToRoom.set(socketId, { roomId, slotId: slot.id });
     this.onRoomUpdated(room);
     return { room, mySlotId: slot.id };
+  }
+
+  /** 允许好友凭房间号以观战席身份进入已开局（或等待中）的房间旁观并发送互动弹幕 */
+  public spectateRoom(
+    socketId: string,
+    roomIdRaw: string,
+    playerName: string,
+    avatarEmoji?: string,
+    avatarImage?: string | null
+  ): { room: RoomState; mySlotId: string | null; isSpectator: boolean; spectatorId: string } {
+    const roomId = roomIdRaw.trim().toUpperCase();
+    const room = this.rooms.get(roomId);
+    if (!room) {
+      throw new Error(`房间 ${roomId} 不存在`);
+    }
+
+    const safeAvatarImage = sanitizeAvatarImage(avatarImage);
+    // 若是原玩家断线重连，优先恢复其原本的参战身份
+    const cleanName = playerName.trim() || '观战好友';
+    const disconnectedMatch = room.slots.find(
+      (s) => !s.isAI && !s.isLocalHuman && !s.connected && s.name === cleanName
+    );
+    if (disconnectedMatch) {
+      const rejoined = this.joinRoom(socketId, roomId, cleanName, avatarEmoji, avatarImage);
+      return {
+        room: rejoined.room,
+        mySlotId: rejoined.mySlotId,
+        isSpectator: false,
+        spectatorId: rejoined.mySlotId,
+      };
+    }
+
+    this.leaveCurrentRoom(socketId);
+
+    const list = room.spectators ?? [];
+    if (list.length >= 20) {
+      throw new Error('该房间观战席已满（最多 20 人）');
+    }
+    const spectatorId = `spec_${Math.random().toString(36).slice(2, 9)}`;
+    const nextList = [
+      ...list.filter((s) => s.id !== socketId),
+      {
+        id: spectatorId,
+        name: cleanName.slice(0, 14),
+        avatarEmoji: avatarEmoji || '👁️',
+        ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
+      },
+    ];
+    room.spectators = nextList;
+    this.socketToRoom.set(socketId, { roomId, slotId: spectatorId, isSpectator: true });
+    this.onRoomUpdated(room);
+    return { room, mySlotId: null, isSpectator: true, spectatorId };
   }
 
   public addBotOrLocalPlayer(
@@ -190,9 +308,10 @@ export class RoomManager {
     }
 
     const idx = room.slots.length;
+    const aiCount = room.slots.filter((s) => s.isAI).length;
     const defaultName =
       kind === 'ai'
-        ? AI_NAMES[room.slots.filter((s) => s.isAI).length % AI_NAMES.length]
+        ? AI_NAMES[aiCount % AI_NAMES.length]
         : `本地玩家${room.slots.filter((s) => s.isLocalHuman).length + 1}`;
 
     const slot: LobbyPlayerSlot = {
@@ -202,12 +321,32 @@ export class RoomManager {
       color: this.pickNextColor(room, kind === 'ai'),
       isAI: kind === 'ai',
       isLocalHuman: kind === 'local',
+      aiPersonality: kind === 'ai' ? AI_PERSONALITIES[aiCount % AI_PERSONALITIES.length] : undefined,
       socketId: kind === 'local' ? socketId : null,
       ready: true,
       connected: true,
     };
 
     room.slots.push(slot);
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 房主在大厅等待区切换某个 AI 的人格类型（猎杀/囤地/稳健） */
+  public cycleAIPersonality(socketId: string, targetSlotId: string): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以调整 AI 人格');
+    }
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可修改 AI 人格');
+    }
+    const target = room.slots.find((s) => s.id === targetSlotId);
+    if (!target || !target.isAI) {
+      throw new Error('只能为 AI 选手设置人格性格');
+    }
+    const curIdx = target.aiPersonality ? AI_PERSONALITIES.indexOf(target.aiPersonality) : -1;
+    target.aiPersonality = AI_PERSONALITIES[(curIdx + 1) % AI_PERSONALITIES.length];
     this.onRoomUpdated(room);
     return room;
   }
@@ -264,6 +403,10 @@ export class RoomManager {
       homeTileBonus: Boolean(patch.homeTileBonus ?? room.config.homeTileBonus ?? false),
       ecosystemSynergy: Boolean(patch.ecosystemSynergy ?? room.config.ecosystemSynergy ?? false),
       redStarDuelDice: Boolean(patch.redStarDuelDice ?? room.config.redStarDuelDice ?? false),
+      strategyCards: Boolean(patch.strategyCards ?? room.config.strategyCards ?? false),
+      enableCashEffectAnim: Boolean(
+        patch.enableCashEffectAnim ?? room.config.enableCashEffectAnim ?? false
+      ),
       aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
       turnTimeoutSeconds: validTimeouts.has(nextTimeout) ? nextTimeout : 0,
     };
@@ -283,6 +426,7 @@ export class RoomManager {
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.scheduleAIIfNeeded(room);
@@ -298,6 +442,7 @@ export class RoomManager {
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
@@ -422,6 +567,14 @@ export class RoomManager {
     const room = this.rooms.get(ref.roomId);
     if (!room) return;
 
+    if (ref.isSpectator) {
+      if (room.spectators) {
+        room.spectators = room.spectators.filter((s) => s.id !== ref.slotId);
+      }
+      this.onRoomUpdated(room);
+      return;
+    }
+
     const slot = room.slots.find((s) => s.id === ref.slotId);
     if (slot) {
       slot.connected = false;
@@ -449,6 +602,14 @@ export class RoomManager {
     this.socketToRoom.delete(socketId);
     const room = this.rooms.get(ref.roomId);
     if (!room) return;
+
+    if (ref.isSpectator) {
+      if (room.spectators) {
+        room.spectators = room.spectators.filter((s) => s.id !== ref.slotId);
+      }
+      this.onRoomUpdated(room);
+      return;
+    }
 
     if (room.status === 'lobby') {
       const otherHumans = room.slots.filter(
@@ -518,6 +679,7 @@ export class RoomManager {
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.rooms.delete(room.roomId);
@@ -593,8 +755,22 @@ export class RoomManager {
           Math.max(1, scanPlan.animalSearchPath.length - 1) * 250 +
           950)
       : 0;
+    // 绿星 / 奇遇卡加攻击力会弹出 3D 能量觉醒舞台，需为其预留演出时间，避免下一位 AI 立刻掷骰抢镜
+    const broadcastSeq = room.game.publicBroadcast?.seq ?? 0;
+    const lastPowerUpSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
+    const hasFreshPowerUp =
+      Boolean(room.game.publicBroadcast?.powerUpSummary) &&
+      broadcastSeq > lastPowerUpSeq &&
+      room.game.phase !== 'CHANCE_DISPLAY' &&
+      room.game.phase !== 'CHANCE_DRAW';
+    if (hasFreshPowerUp) {
+      this.lastPowerUpSeqByRoom.set(room.roomId, broadcastSeq);
+    }
+    const powerUpExtraMs = hasFreshPowerUp ? 2600 : 0;
     const effectExtraMs =
-      (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) + starScanMs;
+      (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
+      starScanMs +
+      powerUpExtraMs;
 
     let delayMs: number;
     if (isNewStep) {
@@ -619,7 +795,8 @@ export class RoomManager {
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
                 ? 1500
                 : 1150) +
-        (hasBattle ? (hasDuelOutro ? 3400 : 2200) : hasCashLoss ? 900 : 0);
+        (hasBattle ? (hasDuelOutro ? 3400 : 2200) : hasCashLoss ? 900 : 0) +
+        powerUpExtraMs;
     }
 
     // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手
@@ -628,7 +805,11 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
-    const duelFloor = room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0;
+    // 拼点阶段与加攻 3D 舞台在倍速下仍保底一段演出时长
+    const duelFloor = Math.max(
+      room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
+      hasFreshPowerUp ? 1800 : 0
+    );
     const scaledDelayMs =
       speed === 3
         ? Math.max(duelFloor || 260, Math.round(totalDelayMs * 0.34))
@@ -646,6 +827,20 @@ export class RoomManager {
       const activePlayer = room.game.players.find((p) => p.id === expectedId);
       if (!activePlayer) return;
       const updated = this.engine.applyAction(room.game, activePlayer.id, action);
+      if (activePlayer.isAI && this.onRoomEmote) {
+        const line = getAIPersonalityLine(activePlayer.aiPersonality, action.type);
+        if (line && Math.random() < 0.55) {
+          this.onRoomEmote(room.roomId, {
+            id: `ai_em_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+            playerId: activePlayer.id,
+            playerName: activePlayer.name,
+            emote: line.emote,
+            label: line.text,
+            text: line.text,
+            timestamp: Date.now(),
+          });
+        }
+      }
       if (updated.phase === 'GAME_OVER') {
         this.finalizeGameIfNeeded(room);
         this.clearTurnTimeoutTimer(room.roomId);
@@ -741,6 +936,9 @@ export class RoomManager {
     const ref = this.socketToRoom.get(socketId);
     if (!ref) {
       throw new Error('你当前不在任何房间中');
+    }
+    if (ref.isSpectator || !ref.slotId) {
+      throw new Error('观战席身份仅可观看对局和发送互动气泡');
     }
     const room = this.rooms.get(ref.roomId);
     if (!room) {

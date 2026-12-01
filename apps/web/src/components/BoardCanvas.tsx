@@ -35,6 +35,7 @@ import {
 } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DynamicTerrainLayer } from './DynamicTerrainLayer';
+import { PlayerAvatar } from './PlayerAvatar';
 
 const BOARD_W = BOARD_WIDTH;
 const BOARD_H = BOARD_HEIGHT;
@@ -71,6 +72,7 @@ export interface StarScanUiState {
   refPlayerId: string;
   refPlayerName: string;
   refPlayerEmoji: string;
+  refPlayerAvatarImage?: string;
   refPlayerPos: string;
   litNodeIds: string[];
   headNodeId: string | null;
@@ -129,6 +131,7 @@ export function BoardCanvas({
     id: string;
     name: string;
     emoji: string;
+    avatarImage?: string;
     color: string;
     isAI: boolean;
   } | null>(null);
@@ -290,6 +293,7 @@ export function BoardCanvas({
         id: focusPlayer.id,
         name: focusPlayer.name,
         emoji: focusPlayer.avatarEmoji,
+        avatarImage: focusPlayer.avatarImage,
         color: focusPlayer.color,
         isAI: focusPlayer.isAI,
       });
@@ -653,7 +657,13 @@ export function BoardCanvas({
           className="animate-float-up pointer-events-none absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 bg-white/95 px-4 py-1.5 text-xs font-black text-slate-800 shadow-lg backdrop-blur sm:top-16 sm:text-sm"
           style={{ borderColor: turnCue.color }}
         >
-          <span className="text-base sm:text-lg">{turnCue.emoji}</span>
+          <PlayerAvatar
+            avatarEmoji={turnCue.emoji}
+            avatarImage={turnCue.avatarImage}
+            alt={turnCue.name}
+            className="h-6 w-6 border bg-white sm:h-7 sm:w-7"
+            emojiClassName="text-base sm:text-lg"
+          />
           <span>
             镜头转向 · 轮到 <span style={{ color: turnCue.color }}>{turnCue.name}</span>
             {turnCue.isAI ? ' (AI)' : ' 行动'}
@@ -1180,7 +1190,8 @@ export function BoardCanvas({
             ? calcEffectiveAnimalToll(
                 animal.defense,
                 owner ? (ownerBiomeLookup[owner.id]?.[animal.biome] ?? 0) : 0,
-                game.config
+                game.config,
+                owner?.tempTollBoostRate ?? 0
               )
             : null;
           const isOnPath = highlightPathSet.has(node.id);
@@ -1287,7 +1298,9 @@ export function BoardCanvas({
                 animal
                   ? `${animal.name}（攻 ${animal.attack} / 防 ${tollInfo?.totalToll ?? animal.defense}${
                       tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
-                    }）${owner ? ` - 归属：${owner.name}` : ' - 无主'}`
+                    }${tollInfo?.tollBoostActive ? ` 暴击印+${tollInfo.tollBoostExtra}` : ''}）${
+                      owner ? ` - 归属：${owner.name}` : ' - 无主'
+                    }`
                   : node.type === 'star' && node.starColor
                     ? `${STAR_LABELS[node.starColor].name}：${STAR_LABELS[node.starColor].desc}`
                     : `${node.name}（${BIOME_LABELS[node.biome]}）`
@@ -1339,9 +1352,17 @@ export function BoardCanvas({
                 <>
                   <div className="flex w-full items-center justify-between px-0.5 text-[10px] font-black">
                     <span className="text-rose-600">⚔{animal.attack}</span>
-                    <span className={tollInfo?.synergyActive ? 'font-black text-teal-700' : 'text-sky-600'}>
+                    <span
+                      className={
+                        tollInfo?.tollBoostActive
+                          ? 'font-black text-fuchsia-700'
+                          : tollInfo?.synergyActive
+                            ? 'font-black text-teal-700'
+                            : 'text-sky-600'
+                      }
+                    >
                       🛡{tollInfo?.totalToll ?? animal.defense}
-                      {tollInfo?.synergyActive ? '↑' : ''}
+                      {tollInfo?.tollBoostActive ? '🔥' : tollInfo?.synergyActive ? '↑' : ''}
                     </span>
                   </div>
                   <div className="flex h-8 w-8 items-center justify-center">
@@ -1600,7 +1621,7 @@ export function BoardCanvas({
                       )}
                       <div
                         style={{ borderColor: p.color }}
-                        className={`relative flex h-9 w-9 items-center justify-center border-[3px] text-lg shadow-lg ${
+                        className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg ${
                           p.isAI
                             ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
                             : 'rounded-full bg-white ring-2 ring-amber-300/60'
@@ -1610,7 +1631,13 @@ export function BoardCanvas({
                             : ''
                         }`}
                       >
-                        {p.avatarEmoji}
+                        <PlayerAvatar
+                          avatarEmoji={p.avatarEmoji}
+                          avatarImage={p.avatarImage}
+                          alt={p.name}
+                          className={p.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
+                          emojiClassName="text-lg"
+                        />
                         {p.isAI && (
                           <span
                             title="AI 电脑玩家"

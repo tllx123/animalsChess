@@ -1778,6 +1778,7 @@ export function findStarTargetFromNeighborPlayer(
     refPlayerId: refPlayer.id,
     refPlayerName: refPlayer.name,
     refPlayerEmoji: refPlayer.avatarEmoji,
+    refPlayerAvatarImage: refPlayer.avatarImage,
     refPlayerColor: refPlayer.color,
     refPlayerPos: refPlayer.position,
     playerSearchPath,

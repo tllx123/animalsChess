@@ -3,7 +3,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { RoomManager } from '../RoomManager.js';
-import { ProfileStore, normalizeClientIp } from '../../storage/ProfileStore.js';
+import {
+  ProfileStore,
+  normalizeClientIp,
+  sanitizeAvatarImage,
+} from '../../storage/ProfileStore.js';
 import type { GameState } from '@animal-monopoly/shared';
 
 function createTempStore() {
@@ -403,6 +407,151 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(playerObj.autoManaged).toBe(true);
     } finally {
       vi.useRealTimers();
+      tmp.cleanup();
+    }
+  });
+
+  it('支持图鉴收集与荣誉勋章持久化、AI三种人格轮转及观战席身份隔离', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room, mySlotId: hostId } = manager.createRoom('sock_h', '百兽收藏王');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', '猎手一号');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', '囤兽二号');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', '稳健三号');
+
+      const aiSlots = room.slots.filter((s) => s.isAI);
+      expect(aiSlots.map((a) => a.aiPersonality)).toEqual(['hunter', 'hoarder', 'steady']);
+
+      // 房主点击循环切换第一个 AI 人格：hunter -> hoarder
+      manager.cycleAIPersonality('sock_h', aiSlots[0].id);
+      expect(room.slots.find((s) => s.id === aiSlots[0].id)?.aiPersonality).toBe('hoarder');
+
+      manager.startGame('sock_h');
+      expect(room.status).toBe('playing');
+
+      // 1) 好友以观战身份进入已开局房间，不占 slots，不可越权操作对局，离开不影响玩家数
+      const specRes = manager.spectateRoom('sock_spec', room.roomId, '旁观老友', '🐼');
+      expect(specRes.isSpectator).toBe(true);
+      expect(specRes.mySlotId).toBeNull();
+      expect(room.slots).toHaveLength(4);
+      expect(room.spectators).toHaveLength(1);
+      expect(() =>
+        manager.handleGameAction('sock_spec', hostId, { type: 'ROLL_START_CORNER' })
+      ).toThrow(/观战席/);
+
+      manager.leaveCurrentRoom('sock_spec');
+      expect(room.spectators).toHaveLength(0);
+
+      // 2) 模拟终局写入 SQLite：检验动物收集点亮、骑行夺冠角标与魔鬼转盘/集字/红星勋章
+      const mockFinished = {
+        ...room.game!,
+        phase: 'GAME_OVER' as const,
+        round: 12,
+        players: room.game!.players.map((p) =>
+          p.id === hostId
+            ? {
+                ...p,
+                name: '百兽收藏王',
+                isAI: false,
+                completedWordSets: 1,
+                ridingAnimalId: 'ins_1',
+                animals: [
+                  {
+                    instanceId: 'ins_1',
+                    animalId: 'm_lion',
+                    tileId: 'seg_1',
+                    bonusAttack: 0,
+                    acquiredRound: 2,
+                  },
+                ],
+                stats: {
+                  acquiredAnimalIds: ['m_lion', 'm_tiger', 'm_goat'],
+                  redDuelWins: 5,
+                  enteredDevilLoop: true,
+                },
+              }
+            : p
+        ),
+        rankings: [
+          {
+            rank: 1,
+            playerId: hostId,
+            playerName: '百兽收藏王',
+            avatarEmoji: '🦊',
+            color: '#E11D48',
+            animalCount: 1,
+            cash: 3200,
+            animalValue: 1250,
+            totalAssets: 4450,
+            isWinner: true,
+            bankrupt: false,
+          },
+        ],
+      };
+
+      tmp.store.recordGameResult(mockFinished);
+      const dex = tmp.store.getPlayerDexProgress('百兽收藏王');
+      expect(dex.collectedAnimalIds).toEqual(expect.arrayContaining(['m_lion', 'm_tiger', 'm_goat']));
+      expect(dex.wonRidingAnimalIds).toContain('m_lion');
+      expect(dex.achievements).toEqual(
+        expect.arrayContaining(['first_win', 'red_duel_king', 'loop_survivor', 'word_collector'])
+      );
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('支持同 IP 保存与清空静态自定义头像，并在创建/加入/观战/开局链路完整透传', () => {
+    const tmp = createTempStore();
+    try {
+      const samplePng = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const sampleWebp = 'data:image/webp;base64,UklGRh4AAABXRUJQVlA4TBEAAAAvAAAAAAfQ//73v/+BiOh/AAA=';
+
+      // 1. 格式与体积安全校验
+      expect(sanitizeAvatarImage(samplePng)).toBe(samplePng);
+      expect(sanitizeAvatarImage(sampleWebp)).toBe(sampleWebp);
+      expect(sanitizeAvatarImage('data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7')).toBeUndefined();
+      expect(sanitizeAvatarImage('data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=')).toBeUndefined();
+      expect(sanitizeAvatarImage('javascript:alert(1)')).toBeUndefined();
+      expect(sanitizeAvatarImage(`data:image/png;base64,${'A'.repeat(70000)}`)).toBeUndefined();
+
+      // 2. ProfileStore 持久化保存、保留与主动恢复默认
+      const saved = tmp.store.saveNicknameForIp('192.168.1.99', '头像达人', '🦊', samplePng);
+      expect(saved.avatarImage).toBe(samplePng);
+      // 仅改昵称未传 avatarImage（undefined）时，保留已有图片
+      const renamed = tmp.store.saveNicknameForIp('192.168.1.99', '头像新秀');
+      expect(renamed.avatarImage).toBe(samplePng);
+
+      // 重开数据库后依旧可读取
+      const reopened = new ProfileStore(tmp.filePath);
+      expect(reopened.getProfileByIp('192.168.1.99').avatarImage).toBe(samplePng);
+      // 传 null 主动清除，恢复默认动物头像
+      const cleared = reopened.saveNicknameForIp('192.168.1.99', '头像新秀', '🦁', null);
+      expect(cleared.avatarImage).toBeNull();
+      expect(reopened.getProfileByIp('192.168.1.99').avatarImage).toBeNull();
+      reopened.close();
+
+      // 3. RoomManager 创建 / 加入 / 观战 / 开局透传 avatarImage 且保留 avatarEmoji
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room: created } = manager.createRoom('sock_h', '房主喵', '🐱', samplePng);
+      expect(created.slots[0].avatarEmoji).toBe('🐱');
+      expect(created.slots[0].avatarImage).toBe(samplePng);
+      expect(manager.getMemberAvatarImage('sock_h')).toBe(samplePng);
+
+      const { room: joined } = manager.joinRoom('sock_g', created.roomId, '嘉宾狗', '🐶', 'data:image/gif;base64,R0lGODlh');
+      expect(joined.slots[1].avatarEmoji).toBe('🐶');
+      expect(joined.slots[1].avatarImage).toBeUndefined();
+
+      const started = manager.startGame('sock_h');
+      const hostPlayer = started.game?.players.find((p) => p.name === '房主喵');
+      expect(hostPlayer?.avatarEmoji).toBe('🐱');
+      expect(hostPlayer?.avatarImage).toBe(samplePng);
+
+      const spec = manager.spectateRoom('sock_s', created.roomId, '围观鸽', '🕊️', sampleWebp);
+      expect(spec.room.spectators?.[0]?.avatarImage).toBe(sampleWebp);
+      expect(manager.getMemberAvatarImage('sock_s')).toBe(sampleWebp);
+    } finally {
       tmp.cleanup();
     }
   });

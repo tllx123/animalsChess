@@ -44,7 +44,15 @@ class SocketService {
     };
   }
 
-  public sendEmote(payload: { playerId: string; playerName: string; emote: string; label: string }): void {
+  public sendEmote(payload: {
+    playerId: string;
+    playerName: string;
+    avatarImage?: string;
+    emote: string;
+    label: string;
+    text?: string;
+    isSpectator?: boolean;
+  }): void {
     const s = this.connect();
     s.emit('room:emote', payload);
   }
@@ -75,19 +83,49 @@ class SocketService {
     });
   }
 
-  public createRoom(playerName: string, avatarEmoji?: string) {
+  public createRoom(playerName: string, avatarEmoji?: string, avatarImage?: string | null) {
     return this.emitAck<{ room: RoomState; mySlotId: string }>('room:create', {
       playerName,
       avatarEmoji,
+      avatarImage,
     });
   }
 
-  public joinRoom(roomId: string, playerName: string, avatarEmoji?: string) {
+  public joinRoom(
+    roomId: string,
+    playerName: string,
+    avatarEmoji?: string,
+    avatarImage?: string | null
+  ) {
     return this.emitAck<{ room: RoomState; mySlotId: string }>('room:join', {
       roomId,
       playerName,
       avatarEmoji,
+      avatarImage,
     });
+  }
+
+  public spectateRoom(
+    roomId: string,
+    playerName: string,
+    avatarEmoji?: string,
+    avatarImage?: string | null
+  ) {
+    return this.emitAck<{
+      room: RoomState;
+      mySlotId: string | null;
+      isSpectator: boolean;
+      spectatorId: string;
+    }>('room:spectate', {
+      roomId,
+      playerName,
+      avatarEmoji,
+      avatarImage,
+    });
+  }
+
+  public cycleAIPersonality(slotId: string) {
+    return this.emitAck<RoomState>('room:cycle_ai_personality', { slotId });
   }
 
   public addSlot(kind: 'ai' | 'local', name?: string) {

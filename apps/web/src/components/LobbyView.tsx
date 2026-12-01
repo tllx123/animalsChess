@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  AI_PERSONALITY_META,
   ANIMALS,
   CHANCE_MODE_LABELS,
   GAME_CONFIG_PRESETS,
@@ -7,6 +8,7 @@ import {
   PLAYER_AVATARS,
   type ChanceCardMode,
   type GameConfig,
+  type PlayerDexProgress,
   type PlayerHistoryRecord,
   type PlayerProfileInfo,
   type RoomState,
@@ -14,13 +16,16 @@ import {
 import {
   BookOpen,
   Bot,
+  Camera,
   ChevronRight,
   Copy,
   Crown,
   Dices,
+  Eye,
   HelpCircle,
   Plus,
   RefreshCw,
+  RotateCcw,
   Trash2,
   Trophy,
   UserCheck,
@@ -31,10 +36,13 @@ import {
 } from 'lucide-react';
 import { RankCrownBadge } from './RankCrownBadge';
 import { PlayerStatsModal } from './PlayerStatsModal';
+import { PlayerAvatar } from './PlayerAvatar';
+import { compressStaticAvatarFile } from '../utils/avatarImage';
 
 interface PublicRoomSummary {
   roomId: string;
   playerCount: number;
+  spectatorCount?: number;
   status: RoomState['status'];
   hostName: string;
   disconnectedNames?: string[];
@@ -45,8 +53,10 @@ interface LobbyViewProps {
   room: RoomState | null;
   mySlotId: string | null;
   errorMsg: string | null;
-  onCreateRoom: (name: string, avatar: string) => void;
-  onJoinRoom: (roomId: string, name: string, avatar: string) => void;
+  onCreateRoom: (name: string, avatar: string, avatarImage?: string | null) => void;
+  onJoinRoom: (roomId: string, name: string, avatar: string, avatarImage?: string | null) => void;
+  onSpectateRoom?: (roomId: string, name: string, avatar: string, avatarImage?: string | null) => void;
+  onCycleAIPersonality?: (slotId: string) => void;
   onAddSlot: (kind: 'ai' | 'local', name?: string) => void;
   onRemoveSlot: (slotId: string) => void;
   onUpdateConfig: (patch: Partial<GameConfig>) => void;
@@ -54,6 +64,7 @@ interface LobbyViewProps {
   onLeaveRoom: () => void;
   onDisbandRoom: () => void;
   onOpenDex: () => void;
+  onPlayerNameSync?: (name: string) => void;
 }
 
 export function LobbyView({
@@ -63,6 +74,8 @@ export function LobbyView({
   errorMsg,
   onCreateRoom,
   onJoinRoom,
+  onSpectateRoom,
+  onCycleAIPersonality,
   onAddSlot,
   onRemoveSlot,
   onUpdateConfig,
@@ -70,9 +83,14 @@ export function LobbyView({
   onLeaveRoom,
   onDisbandRoom,
   onOpenDex,
+  onPlayerNameSync,
 }: LobbyViewProps) {
   const [playerName, setPlayerName] = useState('森林探险家');
   const [avatar, setAvatar] = useState(PLAYER_AVATARS[0]);
+  const [avatarImage, setAvatarImage] = useState<string | null>(null);
+  const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
+  const [avatarUploading, setAvatarUploading] = useState(false);
+  const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
   const [joinCode, setJoinCode] = useState('');
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [copied, setCopied] = useState(false);
@@ -83,6 +101,7 @@ export function LobbyView({
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
   const [confirmDisband, setConfirmDisband] = useState(false);
+  const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const profileLoadedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
@@ -120,9 +139,16 @@ export function LobbyView({
         setRecognizedIp(data.profile.ip);
         if (data.profile.nickname && !profileLoadedRef.current) {
           setPlayerName(data.profile.nickname);
+          onPlayerNameSync?.(data.profile.nickname);
         }
         if (data.profile.avatarEmoji && !profileLoadedRef.current) {
           setAvatar(data.profile.avatarEmoji);
+        }
+        if (data.profile.avatarImage !== undefined && !profileLoadedRef.current) {
+          setAvatarImage(data.profile.avatarImage ?? null);
+        }
+        if (data.profile.dex) {
+          setMyDex(data.profile.dex);
         }
       }
     } catch {
@@ -132,12 +158,27 @@ export function LobbyView({
     }
   };
 
-  const persistProfileNow = (nextName: string, nextAvatar: string) => {
+  const persistProfileNow = (
+    nextName: string,
+    nextAvatar: string,
+    nextAvatarImage?: string | null
+  ) => {
     if (!nextName.trim()) return;
+    const payload: {
+      nickname: string;
+      avatarEmoji: string;
+      avatarImage?: string | null;
+    } = {
+      nickname: nextName.trim(),
+      avatarEmoji: nextAvatar,
+    };
+    if (nextAvatarImage !== undefined) {
+      payload.avatarImage = nextAvatarImage;
+    }
     void fetch('/api/profile', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ nickname: nextName.trim(), avatarEmoji: nextAvatar }),
+      body: JSON.stringify(payload),
     })
       .then(async (res) => {
         if (!res.ok) return;
@@ -151,15 +192,44 @@ export function LobbyView({
 
   const handleNameChange = (val: string) => {
     setPlayerName(val);
+    onPlayerNameSync?.(val);
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      persistProfileNow(val, avatar);
+      persistProfileNow(val, avatar, avatarImage);
     }, 380);
   };
 
   const handleAvatarChange = (em: string) => {
     setAvatar(em);
-    persistProfileNow(playerName, em);
+    // 点选预设动物头像时切回对应动物形象，避免被自定义图片遮住
+    setAvatarImage(null);
+    setAvatarUploadError(null);
+    if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+    persistProfileNow(playerName, em, null);
+  };
+
+  const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    setAvatarUploadError(null);
+    setAvatarUploading(true);
+    try {
+      const dataUrl = await compressStaticAvatarFile(file);
+      setAvatarImage(dataUrl);
+      persistProfileNow(playerName, avatar, dataUrl);
+    } catch (err) {
+      setAvatarUploadError(err instanceof Error ? err.message : '头像处理失败，请重试');
+    } finally {
+      setAvatarUploading(false);
+    }
+  };
+
+  const handleClearAvatarImage = () => {
+    setAvatarImage(null);
+    setAvatarUploadError(null);
+    if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
+    persistProfileNow(playerName, avatar, null);
   };
 
   useEffect(() => {
@@ -207,39 +277,47 @@ export function LobbyView({
   };
 
   return (
-    <div className="min-h-screen bg-[#F6F1E6] px-4 py-8">
+    <div className="min-h-screen bg-[#F6F1E6] px-3 py-3.5 sm:px-4 sm:py-8">
       <div className="mx-auto max-w-5xl">
-        {/* 顶部标题栏 */}
-        <header className="flex flex-wrap items-center justify-between gap-4 rounded-3xl border border-amber-200 bg-white/85 px-6 py-4 shadow-sm backdrop-blur">
-          <div className="flex items-center gap-3.5">
-            <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-amber-500 to-orange-600 text-2xl shadow-md">
+        {/* 顶部标题栏：手机端适度收紧字号与间距，避免标题与卡片显笨重 */}
+        <header className="flex flex-wrap items-center justify-between gap-2.5 rounded-2xl border border-amber-200 bg-white/85 px-4 py-3 shadow-sm backdrop-blur sm:gap-4 sm:rounded-3xl sm:px-6 sm:py-4">
+          <div className="flex items-center gap-2.5 sm:gap-3.5">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br from-amber-500 to-orange-600 text-xl shadow-md sm:h-12 sm:w-12 sm:rounded-2xl sm:text-2xl">
               🦁
             </div>
-            <div>
-              <h1 className="text-2xl font-black tracking-tight text-slate-900">
+            <div className="min-w-0">
+              <h1 className="text-lg font-black tracking-tight text-slate-900 sm:text-2xl">
                 动物大富翁 · 百兽争霸
               </h1>
-              <p className="text-xs font-medium text-slate-500">
-                {ANIMALS.length} 种动物图鉴 · {MAP_NODES.length} 格多岔路大地图 · 支持 1-8 人联机 / 本地同屏 / AI
+              <p className="mt-0.5 text-[11px] font-medium leading-snug text-slate-500 sm:text-xs">
+                {ANIMALS.length} 种动物图鉴 · {MAP_NODES.length} 格多岔路大地图 · 1-8 人联机 / 同屏 / AI
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end sm:gap-2.5">
             <span
-              className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
+              className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-1 text-[11px] font-bold sm:px-3 sm:text-xs ${
                 connected ? 'bg-emerald-100 text-emerald-700' : 'bg-rose-100 text-rose-700'
               }`}
             >
-              <Wifi className="h-3.5 w-3.5" />
+              <Wifi className="h-3.5 w-3.5 shrink-0" />
               {connected ? '联机服务已连接' : '连接服务器中...'}
             </span>
             <button
-              onClick={onOpenDex}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100"
+              onClick={() => {
+                onPlayerNameSync?.(playerName);
+                onOpenDex();
+              }}
+              className="inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl border border-amber-300 bg-amber-50 px-3 py-1.5 text-[11px] font-extrabold text-amber-900 transition hover:bg-amber-100 sm:px-3.5 sm:py-2 sm:text-xs"
             >
-              <BookOpen className="h-4 w-4" />
-              查看 {ANIMALS.length} 动物图鉴
+              <BookOpen className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
+              <span>查看 {ANIMALS.length} 动物图鉴</span>
+              {myDex && myDex.collectedAnimalIds.length > 0 && (
+                <span className="rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-black text-white">
+                  {myDex.collectedAnimalIds.length}/{ANIMALS.length}
+                </span>
+              )}
             </button>
           </div>
         </header>
@@ -262,7 +340,7 @@ export function LobbyView({
                   <input
                     value={playerName}
                     onChange={(e) => handleNameChange(e.target.value)}
-                    onBlur={() => persistProfileNow(playerName, avatar)}
+                    onBlur={() => persistProfileNow(playerName, avatar, avatarImage)}
                     maxLength={14}
                     placeholder="输入昵称"
                     className="mt-1 w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5 text-sm font-bold outline-none focus:border-amber-500"
@@ -288,14 +366,62 @@ export function LobbyView({
                   </div>
                 </div>
                 <div>
-                  <label className="text-xs font-bold text-slate-500">棋子头像</label>
-                  <div className="mt-1 flex flex-wrap gap-1.5">
+                  <label className="text-xs font-bold text-slate-500">棋子头像（预设或上传静态照片）</label>
+                  <div className="mt-1 flex items-center gap-3 rounded-2xl border border-amber-200/80 bg-amber-50/40 p-2.5">
+                    <PlayerAvatar
+                      avatarEmoji={avatar}
+                      avatarImage={avatarImage}
+                      alt={playerName || '我的头像'}
+                      className="h-12 w-12 border-2 border-amber-400 bg-white shadow-xs"
+                      emojiClassName="text-2xl"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <input
+                        ref={avatarFileInputRef}
+                        type="file"
+                        accept="image/png,image/jpeg,image/webp"
+                        onChange={handleAvatarFileSelected}
+                        className="hidden"
+                      />
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={avatarUploading}
+                          onClick={() => avatarFileInputRef.current?.click()}
+                          className="inline-flex items-center gap-1 rounded-lg bg-amber-500 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-2xs transition hover:bg-amber-600 disabled:opacity-50"
+                        >
+                          <Camera className="h-3.5 w-3.5" />
+                          {avatarUploading ? '裁剪压缩中...' : avatarImage ? '更换静态头像' : '上传个性头像'}
+                        </button>
+                        {avatarImage && (
+                          <button
+                            type="button"
+                            onClick={handleClearAvatarImage}
+                            className="inline-flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-[11px] font-bold text-slate-600 transition hover:bg-slate-50"
+                          >
+                            <RotateCcw className="h-3 w-3" /> 恢复动物头像
+                          </button>
+                        )}
+                      </div>
+                      <p className="mt-1 text-[10px] font-medium text-slate-500">
+                        {avatarImage
+                          ? '已启用自定义静态头像（随同 IP 记忆）'
+                          : '支持 JPG / PNG / WebP 静态图，自动居中裁剪压缩'}
+                      </p>
+                      {avatarUploadError && (
+                        <p className="mt-0.5 text-[10px] font-bold text-rose-600">
+                          {avatarUploadError}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
                     {PLAYER_AVATARS.map((em) => (
                       <button
                         key={em}
                         onClick={() => handleAvatarChange(em)}
-                        className={`flex h-10 w-10 items-center justify-center rounded-xl border-2 text-xl transition ${
-                          avatar === em
+                        className={`flex h-9 w-9 items-center justify-center rounded-xl border-2 text-lg transition ${
+                          !avatarImage && avatar === em
                             ? 'border-amber-500 bg-amber-100 scale-105'
                             : 'border-slate-200 bg-white hover:bg-slate-50'
                         }`}
@@ -312,7 +438,7 @@ export function LobbyView({
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <button
                     disabled={!connected}
-                    onClick={() => onCreateRoom(playerName, avatar)}
+                    onClick={() => onCreateRoom(playerName, avatar, avatarImage)}
                     className="flex flex-col items-start justify-between rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 p-4 text-left text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
                   >
                     <div className="flex items-center gap-2 text-base font-black">
@@ -335,7 +461,7 @@ export function LobbyView({
                       />
                       <button
                         disabled={!connected || !joinCode.trim()}
-                        onClick={() => onJoinRoom(joinCode, playerName, avatar)}
+                        onClick={() => onJoinRoom(joinCode, playerName, avatar, avatarImage)}
                         className="shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-40"
                       >
                         加入
@@ -372,22 +498,27 @@ export function LobbyView({
                         const canReconnect = Boolean(
                           r.disconnectedNames?.includes(playerName.trim())
                         );
-                        const canEnter = r.status === 'lobby' || canReconnect;
+                        const canSpectate = r.status !== 'lobby' && !canReconnect && Boolean(onSpectateRoom);
                         return (
                           <div
                             key={r.roomId}
-                            className={`flex items-center justify-between rounded-xl border px-3.5 py-2 ${
+                            className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 ${
                               canReconnect
                                 ? 'border-emerald-300 bg-emerald-50/70'
                                 : 'border-slate-200 bg-slate-50/70'
                             }`}
                           >
-                            <div className="text-xs">
+                            <div className="min-w-0 text-xs">
                               <span className="font-black text-slate-900">#{r.roomId}</span>
-                              <span className="mx-2 text-slate-400">·</span>
+                              <span className="mx-1.5 text-slate-400">·</span>
                               <span className="text-slate-600">房主 {r.hostName}</span>
-                              <span className="mx-2 text-slate-400">·</span>
+                              <span className="mx-1.5 text-slate-400">·</span>
                               <span className="font-semibold text-amber-700">{r.playerCount}/8 人</span>
+                              {(r.spectatorCount ?? 0) > 0 && (
+                                <span className="ml-1.5 inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                  <Eye className="h-2.5 w-2.5" /> {r.spectatorCount}
+                                </span>
+                              )}
                               {canReconnect && (
                                 <span className="ml-2 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
                                   可重回
@@ -395,23 +526,34 @@ export function LobbyView({
                               )}
                             </div>
                             <button
-                              disabled={!canEnter}
-                              onClick={() => onJoinRoom(r.roomId, playerName, avatar)}
-                              className={`rounded-lg px-3 py-1 text-xs font-bold text-white transition ${
+                              disabled={!canReconnect && r.status !== 'lobby' && !canSpectate}
+                              onClick={() => {
+                                if (canSpectate && onSpectateRoom) {
+                                  onSpectateRoom(r.roomId, playerName, avatar, avatarImage);
+                                } else {
+                                  onJoinRoom(r.roomId, playerName, avatar, avatarImage);
+                                }
+                              }}
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold text-white transition ${
                                 canReconnect
                                   ? 'bg-emerald-600 hover:bg-emerald-700'
                                   : r.status === 'lobby'
                                     ? 'bg-amber-500 hover:bg-amber-600'
-                                    : 'bg-slate-300'
+                                    : canSpectate
+                                      ? 'bg-indigo-600 hover:bg-indigo-700'
+                                      : 'bg-slate-300'
                               }`}
                             >
+                              {canSpectate && <Eye className="h-3 w-3" />}
                               {canReconnect
                                 ? r.status === 'lobby'
                                   ? '回到房间'
                                   : '重连对局'
                                 : r.status === 'lobby'
                                   ? '加入'
-                                  : '对局中'}
+                                  : canSpectate
+                                    ? '观战'
+                                    : '对局中'}
                             </button>
                           </div>
                         );
@@ -594,29 +736,31 @@ export function LobbyView({
           </div>
         ) : (
           /* 已进房间：大厅等待与玩家配置 */
-          <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-12">
-            <div className="rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-8">
-              <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:mt-6 sm:gap-6 lg:grid-cols-12">
+            <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-6 lg:col-span-8">
+              <div className="flex flex-col gap-3 border-b border-slate-100 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:pb-4">
                 <div>
-                  <div className="text-xs font-bold text-slate-500">联机房间号（分享给局域网/在线好友）</div>
-                  <div className="mt-1 flex items-center gap-2">
-                    <span className="rounded-xl bg-amber-100 px-3.5 py-1 text-2xl font-black tracking-widest text-amber-900">
+                  <div className="text-[11px] font-bold text-slate-500 sm:text-xs">
+                    联机房间号（分享给局域网/在线好友）
+                  </div>
+                  <div className="mt-1.5 flex items-center justify-between gap-2 sm:justify-start">
+                    <span className="rounded-xl bg-amber-100 px-3 py-1 text-xl font-black tracking-widest text-amber-900 sm:px-3.5 sm:text-2xl">
                       {room.roomId}
                     </span>
                     <button
                       onClick={copyRoomCode}
-                      className="inline-flex items-center gap-1 rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                      className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
                     >
-                      <Copy className="h-3.5 w-3.5" /> {copied ? '已复制' : '复制'}
+                      <Copy className="h-3.5 w-3.5" /> {copied ? '已复制' : '复制房间号'}
                     </button>
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
+                <div className={`grid gap-2 sm:flex sm:items-center ${isHost ? 'grid-cols-2' : 'grid-cols-1'}`}>
                   {isHost && (
                     <button
                       onClick={handleDisbandClick}
-                      className={`rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
+                      className={`whitespace-nowrap rounded-xl border px-3.5 py-2 text-xs font-extrabold transition ${
                         confirmDisband
                           ? 'border-rose-600 bg-rose-600 text-white shadow-sm'
                           : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
@@ -627,32 +771,32 @@ export function LobbyView({
                   )}
                   <button
                     onClick={onLeaveRoom}
-                    className="rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
+                    className="whitespace-nowrap rounded-xl border border-slate-200 px-3.5 py-2 text-xs font-bold text-slate-600 hover:bg-rose-50 hover:text-rose-700"
                   >
                     退出房间
                   </button>
                 </div>
               </div>
 
-              {/* 玩家列表 */}
-              <div className="mt-4 flex items-center justify-between">
-                <div className="inline-flex items-center gap-1.5 text-sm font-black text-slate-900">
+              {/* 玩家列表：手机端标题单独占一行防挤断，添加按钮等宽双列对齐 */}
+              <div className="mt-3.5 flex flex-col gap-2.5 sm:mt-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-black text-slate-900">
                   <Users className="h-4 w-4 text-amber-600" />
                   参赛玩家 ({room.slots.length} / 8)
                 </div>
                 {isHost && room.slots.length < 8 && (
-                  <div className="flex flex-wrap gap-2">
+                  <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
                     <button
                       onClick={() => onAddSlot('ai')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-indigo-50 px-3 py-1.5 text-xs font-extrabold text-indigo-700 hover:bg-indigo-100"
+                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-indigo-50 px-2.5 py-2 text-[11px] font-extrabold text-indigo-700 hover:bg-indigo-100 sm:px-3 sm:py-1.5 sm:text-xs"
                     >
-                      <Bot className="h-3.5 w-3.5" /> + 添加 AI 对手
+                      <Bot className="h-3.5 w-3.5 shrink-0" /> + 添加 AI 对手
                     </button>
                     <button
                       onClick={() => onAddSlot('local')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-emerald-50 px-3 py-1.5 text-xs font-extrabold text-emerald-700 hover:bg-emerald-100"
+                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-emerald-50 px-2.5 py-2 text-[11px] font-extrabold text-emerald-700 hover:bg-emerald-100 sm:px-3 sm:py-1.5 sm:text-xs"
                     >
-                      <UserPlus className="h-3.5 w-3.5" /> + 添加本地同屏玩家
+                      <UserPlus className="h-3.5 w-3.5 shrink-0" /> + 本地同屏玩家
                     </button>
                   </div>
                 )}
@@ -666,18 +810,53 @@ export function LobbyView({
                   >
                     <div className="flex items-center gap-3">
                       <div
-                        className="flex h-10 w-10 items-center justify-center rounded-full border-2 bg-white text-xl"
+                        className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
                         style={{ borderColor: s.color }}
                       >
-                        {s.avatarEmoji}
+                        <PlayerAvatar
+                          avatarEmoji={s.avatarEmoji}
+                          avatarImage={s.avatarImage}
+                          alt={s.name}
+                          className="h-full w-full"
+                          emojiClassName="text-xl"
+                        />
                       </div>
                       <div>
                         <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
                           {s.name}
                           {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
                         </div>
-                        <div className="text-[11px] font-semibold text-slate-500">
-                          {s.isAI ? '🤖 AI 自动选手' : s.isLocalHuman ? '🎮 本地同屏玩家' : '🌐 在线玩家'}
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                          {s.isAI ? (
+                            <>
+                              <span>🤖 AI 选手</span>
+                              {(() => {
+                                const pers = s.aiPersonality ?? 'steady';
+                                const pMeta = AI_PERSONALITY_META[pers];
+                                return isHost && onCycleAIPersonality ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCycleAIPersonality(s.id)}
+                                    title={`${pMeta.desc}（点击切换 AI 性格）`}
+                                    className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.2 text-[10px] font-extrabold text-indigo-700 transition hover:bg-indigo-100"
+                                  >
+                                    {pMeta.badge} ↻
+                                  </button>
+                                ) : (
+                                  <span
+                                    title={pMeta.desc}
+                                    className="rounded-md bg-indigo-50 px-1.5 py-0.2 text-[10px] font-bold text-indigo-700"
+                                  >
+                                    {pMeta.badge}
+                                  </span>
+                                );
+                              })()}
+                            </>
+                          ) : s.isLocalHuman ? (
+                            '🎮 本地同屏玩家'
+                          ) : (
+                            '🌐 在线玩家'
+                          )}
                         </div>
                       </div>
                     </div>
@@ -697,10 +876,10 @@ export function LobbyView({
             </div>
 
             {/* 房主设置 & 开局按钮 */}
-            <div className="flex flex-col justify-between rounded-3xl border border-amber-200 bg-white p-5 shadow-sm lg:col-span-4">
+            <div className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5 lg:col-span-4">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-lg font-black text-slate-900">对局参数设置</h2>
+                  <h2 className="text-base font-black text-slate-900 sm:text-lg">对局参数设置</h2>
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
                     {CHANCE_MODE_LABELS[room.config.chanceCardMode ?? 'classic'].badge}
                   </span>
@@ -961,6 +1140,28 @@ export function LobbyView({
                         checked={Boolean(room.config.redStarDuelDice)}
                         onChange={(e) => onUpdateConfig({ redStarDuelDice: e.target.checked })}
                         className="h-4 w-4 accent-rose-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🃏 策略手牌槽（奇遇可获主动卡，上限3张/回合限用1张）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.strategyCards)}
+                        onChange={(e) => onUpdateConfig({ strategyCards: e.target.checked })}
+                        className="h-4 w-4 accent-violet-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>✨ 扣款/过路费落币雨特效（仅控制天降落币，默认关闭）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.enableCashEffectAnim)}
+                        onChange={(e) => onUpdateConfig({ enableCashEffectAnim: e.target.checked })}
+                        className="h-4 w-4 accent-slate-700"
                       />
                     </label>
 

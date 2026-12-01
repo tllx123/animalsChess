@@ -1,0 +1,394 @@
+import { useState } from 'react';
+import {
+  MAP_NODE_MAP,
+  STRATEGY_CARD_META,
+  STRATEGY_HAND_LIMIT,
+  getAnimalDef,
+  type GameActionPayload,
+  type GameState,
+  type PlayerState,
+  type StrategyCardKind,
+} from '@animal-monopoly/shared';
+import { Sparkles, Swords, X } from 'lucide-react';
+import { AnimalAvatar } from './AnimalAvatar';
+import { PlayerAvatar } from './PlayerAvatar';
+
+interface StrategyCardModalProps {
+  open: boolean;
+  game: GameState;
+  player: PlayerState;
+  disabled?: boolean;
+  onClose: () => void;
+  onUseCard: (action: Extract<GameActionPayload, { type: 'USE_STRATEGY_CARD' }>) => void;
+}
+
+export function StrategyCardModal({
+  open,
+  game,
+  player,
+  disabled,
+  onClose,
+  onUseCard,
+}: StrategyCardModalProps) {
+  const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
+  const [nudgeDir, setNudgeDir] = useState<1 | -1>(1);
+  const [remoteNum, setRemoteNum] = useState<number>(3);
+  const [targetId, setTargetId] = useState<string>('');
+
+  if (!open) return null;
+
+  const hand = player.strategyCards ?? [];
+  const usedThisTurn = Boolean(player.usedStrategyCardThisTurn);
+  const nodeMap = new Map(
+    (game.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
+  );
+
+  const myRiding = player.ridingAnimalId
+    ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+    : undefined;
+  const myRidingDef = myRiding ? getAnimalDef(myRiding.animalId) : null;
+  const myEffectivePower =
+    myRiding && myRidingDef
+      ? myRidingDef.attack + myRiding.bonusAttack + (player.tempAttackBoost ?? 0)
+      : 0;
+
+  const getCandidatesFor = (kind: StrategyCardKind) => {
+    const others = game.players.filter((p) => p.id !== player.id && !p.bankrupt);
+    if (kind === 'duel_challenge') {
+      return others.filter((p) => p.ridingAnimalId !== null);
+    }
+    if (kind === 'swap_position') {
+      return others.filter((p) => p.jailTurnsLeft === 0);
+    }
+    return others;
+  };
+
+  const getTierCls = (tier: string) => {
+    if (tier === '稀有王牌') return 'bg-gradient-to-r from-amber-500 to-rose-500 text-white';
+    if (tier === '强力对抗') return 'bg-rose-100 text-rose-700';
+    return 'bg-sky-100 text-sky-700';
+  };
+
+  const handleSelectCard = (idx: number, kind: StrategyCardKind) => {
+    if (selectedIdx === idx) {
+      setSelectedIdx(null);
+      return;
+    }
+    setSelectedIdx(idx);
+    const cands = getCandidatesFor(kind);
+    setTargetId(cands[0]?.id ?? '');
+  };
+
+  const submitDirect = (kind: StrategyCardKind) => {
+    onClose();
+    onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind });
+  };
+
+  const submitConfigured = (kind: StrategyCardKind) => {
+    if (kind === 'nudge_step') {
+      onClose();
+      onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, stepDelta: nudgeDir });
+      return;
+    }
+    if (kind === 'remote_dice') {
+      onClose();
+      onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, remoteSteps: remoteNum });
+      return;
+    }
+    if (!targetId) return;
+    onClose();
+    onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, targetPlayerId: targetId });
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-sm sm:p-4"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88vh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border-2 border-violet-300 bg-[#FAF6ED] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* 头部 */}
+        <div className="flex shrink-0 items-center justify-between bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 px-4 py-3.5 text-white sm:px-5">
+          <div>
+            <h3 className="flex items-center gap-2 text-base font-black sm:text-lg">
+              <Sparkles className="h-5 w-5 text-amber-200" />
+              策略手牌槽 ({hand.length} / {STRATEGY_HAND_LIMIT})
+            </h3>
+            <p className="mt-0.5 text-[11px] font-medium text-violet-100">
+              每回合投骰前限用 1 张主动策略卡（满槽抽卡自动折算 +200 金币）
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="rounded-xl bg-white/15 p-1.5 text-white transition hover:bg-white/25"
+            aria-label="关闭"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* 内容区 */}
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-4">
+          {usedThisTurn && (
+            <div className="rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-extrabold text-amber-800">
+              ⏳ 本回合已使用过 1 张主动策略卡，请点击「投掷骰子」继续行动！
+            </div>
+          )}
+
+          {hand.length === 0 ? (
+            <div className="rounded-2xl border-2 border-dashed border-violet-200 bg-white/70 py-10 text-center">
+              <div className="text-3xl">🃏</div>
+              <div className="mt-2 text-sm font-black text-slate-700">当前手牌空空如也</div>
+              <p className="mt-1 text-xs text-slate-500">
+                踩到奇遇抽奖格有机会抽中 8 种主动策略卡！
+              </p>
+            </div>
+          ) : (
+            hand.map((kind, idx) => {
+              const meta = STRATEGY_CARD_META[kind];
+              const isExpanded = selectedIdx === idx;
+              const candidates = getCandidatesFor(kind);
+              const duelNoMount = kind === 'duel_challenge' && !myRiding;
+              const noTarget =
+                (meta.targetType === 'opponent_any' ||
+                  meta.targetType === 'opponent_non_jail' ||
+                  meta.targetType === 'opponent_riding') &&
+                candidates.length === 0;
+              const cardBlocked = Boolean(disabled || usedThisTurn || duelNoMount || noTarget);
+
+              return (
+                <div
+                  key={`${kind}-${idx}`}
+                  className={`rounded-2xl border-2 bg-white p-3 shadow-xs transition ${
+                    isExpanded ? 'border-violet-500 ring-2 ring-violet-200' : 'border-violet-200/80'
+                  }`}
+                >
+                  <div className="flex items-start justify-between gap-2.5">
+                    <div className="flex min-w-0 items-start gap-2.5">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-2xl ring-1 ring-violet-200">
+                        {meta.emoji}
+                      </div>
+                      <div className="min-w-0">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-black text-slate-900">{meta.name}</span>
+                          <span
+                            className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${getTierCls(
+                              meta.tierLabel
+                            )}`}
+                          >
+                            {meta.tierLabel}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                          {meta.description}
+                        </p>
+                      </div>
+                    </div>
+
+                    {meta.targetType === 'none' ? (
+                      <button
+                        type="button"
+                        disabled={cardBlocked}
+                        onClick={() => submitDirect(kind)}
+                        className="shrink-0 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                      >
+                        立即使用
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={cardBlocked}
+                        onClick={() => handleSelectCard(idx, kind)}
+                        className={`shrink-0 rounded-xl px-3 py-1.5 text-xs font-extrabold shadow-xs transition disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 ${
+                          isExpanded
+                            ? 'bg-slate-700 text-white'
+                            : 'bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white hover:brightness-110'
+                        }`}
+                      >
+                        {duelNoMount
+                          ? '需先骑行'
+                          : noTarget
+                            ? '暂无目标'
+                            : isExpanded
+                              ? '收起'
+                              : '选择发动'}
+                      </button>
+                    )}
+                  </div>
+
+                  {/* 参数选择区 */}
+                  {isExpanded && !cardBlocked && (
+                    <div className="mt-3 space-y-2.5 rounded-xl border border-violet-100 bg-violet-50/70 p-2.5">
+                      {kind === 'nudge_step' && (
+                        <>
+                          <div className="text-[11px] font-bold text-violet-900">
+                            选择本次投骰点数的微调方向：
+                          </div>
+                          <div className="grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              onClick={() => setNudgeDir(1)}
+                              className={`rounded-xl border-2 py-2 text-xs font-black transition ${
+                                nudgeDir === 1
+                                  ? 'border-violet-600 bg-violet-600 text-white'
+                                  : 'border-violet-200 bg-white text-slate-700'
+                              }`}
+                            >
+                              ➕ 骰子点数 +1 步
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setNudgeDir(-1)}
+                              className={`rounded-xl border-2 py-2 text-xs font-black transition ${
+                                nudgeDir === -1
+                                  ? 'border-violet-600 bg-violet-600 text-white'
+                                  : 'border-violet-200 bg-white text-slate-700'
+                              }`}
+                            >
+                              ➖ 骰子点数 -1 步（保底1）
+                            </button>
+                          </div>
+                        </>
+                      )}
+
+                      {kind === 'remote_dice' && (
+                        <>
+                          <div className="text-[11px] font-bold text-emerald-900">
+                            选择本次要前进的精准步数（确认后直接出发）：
+                          </div>
+                          <div className="grid grid-cols-6 gap-1.5">
+                            {[1, 2, 3, 4, 5, 6].map((num) => (
+                              <button
+                                key={num}
+                                type="button"
+                                onClick={() => setRemoteNum(num)}
+                                className={`rounded-xl border-2 py-2 text-sm font-black transition ${
+                                  remoteNum === num
+                                    ? 'border-emerald-600 bg-emerald-600 text-white shadow'
+                                    : 'border-emerald-200 bg-white text-slate-700 hover:bg-emerald-50'
+                                }`}
+                              >
+                                {num}
+                              </button>
+                            ))}
+                          </div>
+                        </>
+                      )}
+
+                      {(meta.targetType === 'opponent_any' ||
+                        meta.targetType === 'opponent_non_jail' ||
+                        meta.targetType === 'opponent_riding') && (
+                        <>
+                          <div className="flex items-center justify-between text-[11px] font-bold text-rose-900">
+                            <span>选择目标对手：</span>
+                            {kind === 'duel_challenge' && myRidingDef && (
+                              <span className="inline-flex items-center gap-1 text-amber-800">
+                                <Swords className="h-3.5 w-3.5" /> 我方：{myRidingDef.name} (
+                                {myEffectivePower})
+                              </span>
+                            )}
+                          </div>
+                          <div className="space-y-1.5">
+                            {candidates.map((c) => {
+                              const cMount = c.ridingAnimalId
+                                ? c.animals.find((a) => a.instanceId === c.ridingAnimalId)
+                                : undefined;
+                              const cDef = cMount ? getAnimalDef(cMount.animalId) : null;
+                              const cPower =
+                                cMount && cDef
+                                  ? cDef.attack + cMount.bonusAttack + (c.tempAttackBoost ?? 0)
+                                  : 0;
+                              const posName = nodeMap.get(c.position)?.name ?? c.position;
+                              const selected = targetId === c.id;
+                              return (
+                                <button
+                                  key={c.id}
+                                  type="button"
+                                  onClick={() => setTargetId(c.id)}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-xl border-2 px-2.5 py-2 text-left text-xs transition ${
+                                    selected
+                                      ? 'border-violet-600 bg-white ring-2 ring-violet-300'
+                                      : 'border-slate-200 bg-white/80 hover:border-violet-300'
+                                  }`}
+                                >
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <span
+                                      className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
+                                      style={{ borderColor: c.color }}
+                                    >
+                                      <PlayerAvatar
+                                        avatarEmoji={c.avatarEmoji}
+                                        avatarImage={c.avatarImage}
+                                        alt={c.name}
+                                        className="h-full w-full"
+                                        emojiClassName="text-base"
+                                      />
+                                    </span>
+                                    <div className="min-w-0">
+                                      <div className="truncate font-black text-slate-900">
+                                        {c.name}
+                                        {c.tempSlowCurse && (
+                                          <span className="ml-1 rounded bg-cyan-100 px-1 py-0.2 text-[10px] text-cyan-800">
+                                            🧊已减速
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="truncate text-[10px] font-medium text-slate-500">
+                                        {kind === 'duel_challenge' && cDef ? (
+                                          <span className="inline-flex items-center gap-1 font-bold text-rose-700">
+                                            <AnimalAvatar
+                                              animalId={cDef.id}
+                                              className="h-3.5 w-3.5"
+                                              emojiClassName="text-[10px]"
+                                            />
+                                            {cDef.name} (战力 {cPower})
+                                          </span>
+                                        ) : (
+                                          <span>
+                                            位于【{posName}】 · 动物 {c.animals.length} 只
+                                          </span>
+                                        )}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  <span
+                                    className={`shrink-0 rounded-lg px-2 py-0.5 text-[10px] font-black ${
+                                      selected
+                                        ? 'bg-violet-600 text-white'
+                                        : 'bg-slate-100 text-slate-500'
+                                    }`}
+                                  >
+                                    {selected ? '已选' : '选择'}
+                                  </span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </>
+                      )}
+
+                      <button
+                        type="button"
+                        onClick={() => submitConfigured(kind)}
+                        className="w-full rounded-xl bg-gradient-to-r from-violet-600 to-fuchsia-600 py-2 text-xs font-black text-white shadow hover:brightness-110"
+                      >
+                        {kind === 'remote_dice'
+                          ? `🎲 确定走 ${remoteNum} 步并立即出发`
+                          : kind === 'nudge_step'
+                            ? `🎯 确认激活（骰子 ${nudgeDir > 0 ? '+1' : '-1'} 步）`
+                            : '✨ 确认对该对手发动'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

@@ -66,15 +66,18 @@ export function calcEcosystemExtraToll(
   return Math.min(ECOSYSTEM_SYNERGY_MAX_EXTRA, Math.round(baseDefense * 0.2));
 }
 
-/** 计算单只动物在当前房间规则与主人同生态持有数下的实际生效过路费 */
+/** 计算单只动物在当前房间规则、主人同生态持有数及临时领地暴击印下的实际生效过路费 */
 export function calcEffectiveAnimalToll(
   baseDefense: number,
   ownerBiomeCount: number,
-  config?: Pick<GameConfig, 'ecosystemSynergy' | 'tollMultiplier'>
+  config?: Pick<GameConfig, 'ecosystemSynergy' | 'tollMultiplier'>,
+  ownerTollBoostRate = 0
 ): {
   totalToll: number;
   synergyExtra: number;
   synergyActive: boolean;
+  tollBoostExtra: number;
+  tollBoostActive: boolean;
 } {
   const synergyBaseExtra = calcEcosystemExtraToll(
     baseDefense,
@@ -82,11 +85,16 @@ export function calcEffectiveAnimalToll(
     config?.ecosystemSynergy
   );
   const mult = config?.tollMultiplier ?? 1;
+  const boostFactor = 1 + Math.max(0, ownerTollBoostRate);
+  const baseScaled = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult));
   const synergyExtra = Math.round(synergyBaseExtra * mult);
-  const totalToll = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult));
+  const totalToll = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult * boostFactor));
+  const tollBoostExtra = Math.max(0, totalToll - baseScaled);
   return {
     totalToll,
     synergyExtra,
     synergyActive: synergyBaseExtra > 0,
+    tollBoostExtra,
+    tollBoostActive: tollBoostExtra > 0,
   };
 }

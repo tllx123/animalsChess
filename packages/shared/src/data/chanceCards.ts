@@ -1,4 +1,5 @@
 import type { ChanceCardDef, ChanceCardMode, WordSetDef } from '../types.js';
+import { STRATEGY_CARD_LIST } from './strategyCards.js';
 
 export const WORD_SETS: WordSetDef[] = [
   {
@@ -513,7 +514,7 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '脚下一滑！被迫倒退 2 步！',
     effect: { kind: 'move_steps', delta: -2 },
   },
-  // ================= 五色星辰奇遇卡（严格按稀有度配比：蓝1 / 黄1 / 红2 / 绿2 / 黑3） =================
+  // ================= 五色星辰奇遇卡（严格按稀有度配比：蓝1 / 黄1 / 红4 / 绿3 / 黑3） =================
   {
     id: 'c_star_blue_1',
     title: '星辰降临 · 传说蓝星（极稀有）',
@@ -543,6 +544,20 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'trigger_star', starColor: 'red' },
   },
   {
+    id: 'c_star_red_3',
+    title: '星辰降临 · 宿命决斗令',
+    category: 'interact',
+    description: '战鼓再次擂响！确认后立即挑选对手发起骑行动物单挑，胜者当场夺走败者坐骑！',
+    effect: { kind: 'trigger_star', starColor: 'red' },
+  },
+  {
+    id: 'c_star_red_4',
+    title: '星辰降临 · 血战征召',
+    category: 'interact',
+    description: '触发红星决斗！确认后即刻点名对手登上兽王擂台，狭路相逢勇者胜！',
+    effect: { kind: 'trigger_star', starColor: 'red' },
+  },
+  {
     id: 'c_star_green_1',
     title: '星辰降临 · 绿星祝福',
     category: 'reward',
@@ -554,6 +569,13 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     title: '星辰降临 · 狂野觉醒',
     category: 'reward',
     description: '触发绿星力量！确认后立即强化当前骑行动物 +200 攻击力！',
+    effect: { kind: 'trigger_star', starColor: 'green' },
+  },
+  {
+    id: 'c_star_green_3',
+    title: '星辰降临 · 苍翠战魂',
+    category: 'reward',
+    description: '自然之力沸腾！确认后立即触发绿星祝福，当前骑行动物攻击力永久 +200！',
     effect: { kind: 'trigger_star', starColor: 'green' },
   },
   {
@@ -900,15 +922,26 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '锁定一位富裕对手，立即向其索要 400 金币补给费！',
     effect: { kind: 'steal_cash_target', amount: 400 },
   },
-];
-
-/** 仅在「困难炼狱模式」激活出现的高压惩罚危机卡池（6 张） */
-export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
+  {
+    id: 'c_debuff_100',
+    title: '🥀 旅途疲惫 · 坐骑攻击 -100',
+    category: 'penalty',
+    description: '连日奔波让你的骑行动物体力透支，攻击力永久降低 100（底线保留 100）！',
+    effect: { kind: 'debuff_riding_attack', amount: 100 },
+  },
+  {
+    id: 'c_target_debuff_150',
+    title: '🎯 精准削弱 · 对手坐骑 -150',
+    category: 'interact',
+    description: '战术麻痹箭就绪！确认后亲自挑选一位有坐骑的对手，使其骑行动物攻击力永久降低 150（底线保留 100）！',
+    effect: { kind: 'debuff_opponent_riding_target', amount: 150 },
+  },
+  // 原「困难炼狱」6 张高压危机卡：已合并入经典 / 混乱 / 困难卡池，困难模式下大幅提高抽取权重
   {
     id: 'c_hc_tax_25',
     title: '😈 炼狱税官 · 现金重税 25%',
     category: 'penalty',
-    description: '困难模式专卡！生态税官查账，立即强制征收你当前现金的 25%（最低 200 金币）！',
+    description: '突发税务稽查！生态税官突袭查账，立即强制征收你当前现金的 25%（最低 200 金币）！',
     effect: { kind: 'penalty_cash_percent', percent: 25, minAmount: 200 },
     hardcoreOnly: true,
   },
@@ -916,7 +949,7 @@ export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_hc_tax_30',
     title: '😈 暴风抄家 · 现金重税 30%',
     category: 'penalty',
-    description: '困难模式专卡！风暴席卷金库，直接没收当前现金的 30%（最低 250 金币）！',
+    description: '危机突袭！风暴席卷金库，直接没收当前现金的 30%（最低 250 金币）！',
     effect: { kind: 'penalty_cash_percent', percent: 30, minAmount: 250 },
     hardcoreOnly: true,
   },
@@ -924,7 +957,7 @@ export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_hc_debuff_150',
     title: '😈 诅咒虚弱 · 坐骑攻击 -150',
     category: 'penalty',
-    description: '困难模式专卡！剧毒荆棘划伤你的骑行动物，使其攻击力永久降低 150（底线保留 100）！',
+    description: '剧毒荆棘突现！毒刺划伤你的骑行动物，使其攻击力永久降低 150（底线保留 100）！',
     effect: { kind: 'debuff_riding_attack', amount: 150 },
     hardcoreOnly: true,
   },
@@ -932,7 +965,7 @@ export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_hc_debuff_200',
     title: '😈 战意衰败 · 坐骑攻击 -200',
     category: 'penalty',
-    description: '困难模式专卡！你的骑行动物陷入疲惫，攻击力永久下滑 200（底线保留 100）！',
+    description: '黑暗诅咒降临！你的骑行动物陷入疲惫，攻击力永久下滑 200（底线保留 100）！',
     effect: { kind: 'debuff_riding_attack', amount: 200 },
     hardcoreOnly: true,
   },
@@ -940,7 +973,7 @@ export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_hc_self_loop',
     title: '😈 空间塌陷 · 堕入魔鬼转盘',
     category: 'penalty',
-    description: '困难模式专卡！脚下裂开传送门，确认后你将被直接丢进【南境魔鬼转盘】内绕圈！',
+    description: '脚下裂开传送门！确认后你将被直接丢进【南境魔鬼转盘】内绕圈！',
     effect: { kind: 'self_to_loop' },
     hardcoreOnly: true,
   },
@@ -948,11 +981,26 @@ export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_hc_animal_fee',
     title: '😈 高压瘟疫检疫费（每兽 120）',
     category: 'penalty',
-    description: '困难模式专卡！全图生态戒严，名下每饲养 1 只动物需缴纳 120 金币高额检疫税！',
+    description: '全图生态戒严！名下每饲养 1 只动物需缴纳 120 金币高额检疫税！',
     effect: { kind: 'penalty_per_animal', amountPerAnimal: 120 },
     hardcoreOnly: true,
   },
 ];
+
+/** 高压惩罚危机卡集合（经典 / 混乱 / 困难卡池均包含，困难模式中权重显著提升） */
+export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = CHANCE_CARDS.filter((c) => c.hardcoreOnly);
+
+/** 开启「策略手牌槽」模式后并入奇遇卡池的 26 张主动策略卡（按 4/4/4/4/3/3/2/2 稀有梯度分布） */
+export const STRATEGY_CHANCE_CARDS: ChanceCardDef[] = STRATEGY_CARD_LIST.flatMap((meta) =>
+  Array.from({ length: meta.poolCount }, (_, idx) => ({
+    id: `c_strat_${meta.kind}_${idx + 1}`,
+    title: `策略手牌 · ${meta.emoji} ${meta.name}`,
+    category: meta.category,
+    description: `【${meta.tierLabel}】加入策略手牌栏，轮到你投骰前可随时使用（上限 3 张，满槽自动折算 +200 金币）：${meta.description}`,
+    effect: { kind: 'gain_strategy_card', cardKind: meta.kind },
+    strategyPoolOnly: true,
+  }))
+);
 
 function isPunitiveEffect(card: ChanceCardDef): boolean {
   if (card.category === 'penalty') return true;
@@ -968,33 +1016,38 @@ function isPunitiveEffect(card: ChanceCardDef): boolean {
   );
 }
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡 */
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持按房间开关并入策略手牌 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
-  rng: () => number = Math.random
+  rng: () => number = Math.random,
+  enableStrategyCards = false
 ): ChanceCardDef {
-  if (mode === 'classic') {
-    return CHANCE_CARDS[Math.floor(rng() * CHANCE_CARDS.length)];
-  }
+  const basePool =
+    mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
+  const pool = enableStrategyCards ? [...basePool, ...STRATEGY_CHANCE_CARDS] : basePool;
 
-  const pool =
-    mode === 'hardcore' ? [...CHANCE_CARDS, ...HARDCORE_CHANCE_CARDS] : CHANCE_CARDS;
+  if (mode === 'classic') {
+    return pool[Math.floor(rng() * pool.length)];
+  }
 
   const weights = pool.map((card) => {
     const punitive = isPunitiveEffect(card);
     if (mode === 'hardcore') {
       if (card.hardcoreOnly) return 5.5;
       if (punitive) return 4.2;
+      if (card.strategyPoolOnly) return 1.0;
       if (card.category === 'interact') return 1.0;
       return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
     }
     if (mode === 'chaos') {
       if (card.category === 'interact') return 4.5;
+      if (card.strategyPoolOnly) return 1.8;
       if (punitive) return 1.1;
       return 0.65;
     }
     // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
     if (punitive) return 0.15;
+    if (card.strategyPoolOnly) return 2.4;
     if (card.category === 'reward' || card.category === 'collect') return 3.2;
     return 1.0;
   });

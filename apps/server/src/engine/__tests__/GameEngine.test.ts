@@ -6,6 +6,9 @@ import {
   JAIL_NODE_ID,
   MAP_NODES,
   MAP_NODE_MAP,
+  STRATEGY_CHANCE_CARDS,
+  STRATEGY_HAND_LIMIT,
+  STRATEGY_OVERFLOW_CASH,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   calcDefense,
@@ -710,15 +713,15 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.lastStep?.pathTaken).toContain(exitNode.id);
   });
 
-  it('奇遇卡五色星辰：卡池权重蓝1/黄1/红2/绿2/黑3，抽中确认后触发对应星格事件', () => {
+  it('奇遇卡五色星辰：卡池权重蓝1/黄1/红4/绿3/黑3，抽中确认后触发对应星格事件', () => {
     const starCards = CHANCE_CARDS.filter((c) => c.effect.kind === 'trigger_star');
     const countByColor = (color: string) =>
       starCards.filter((c) => c.effect.kind === 'trigger_star' && c.effect.starColor === color).length;
 
     expect(countByColor('blue')).toBe(1);
     expect(countByColor('yellow')).toBe(1);
-    expect(countByColor('red')).toBe(2);
-    expect(countByColor('green')).toBe(2);
+    expect(countByColor('red')).toBe(4);
+    expect(countByColor('green')).toBe(3);
     expect(countByColor('black')).toBe(3);
 
     // 先用默认引擎初始化棋盘，再用精确固定骰子+抽卡索引的 engine 推进回合
@@ -1495,22 +1498,35 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBeNull();
   });
 
-  it('抽奖卡模式：困难模式惩罚卡比例显著偏高且含专属惩罚卡，主动狙击互动卡正常选择目标结算', () => {
-    // 1) 验证困难模式高惩罚占比与专属卡出现，福利模式惩罚极少
+  it('抽奖卡模式：经典/混乱已合入高压危机卡且淘金不包含，支持温和减攻与指定削弱对手坐骑', () => {
+    // 1) 验证经典/混乱包含高压卡，困难模式惩罚与高压占比显著偏高，福利模式不包含高压卡且惩罚极少
     let hcPenalty = 0;
     let hcExclusiveSeen = false;
+    let classicHardcoreSeen = false;
+    let chaosHardcoreSeen = false;
     let wfPenalty = 0;
+    let wfHardcoreSeen = false;
     for (let i = 0; i < 400; i++) {
       const r = ((i * 37 + 13) % 400) / 400;
+      const cClassic = pickChanceCardByMode('classic', () => r);
+      if (cClassic.hardcoreOnly) classicHardcoreSeen = true;
+
+      const cChaos = pickChanceCardByMode('chaos', () => r);
+      if (cChaos.hardcoreOnly) chaosHardcoreSeen = true;
+
       const cHc = pickChanceCardByMode('hardcore', () => r);
       if (cHc.category === 'penalty') hcPenalty++;
       if (cHc.hardcoreOnly) hcExclusiveSeen = true;
 
       const cWf = pickChanceCardByMode('welfare', () => r);
       if (cWf.category === 'penalty') wfPenalty++;
+      if (cWf.hardcoreOnly) wfHardcoreSeen = true;
     }
+    expect(classicHardcoreSeen).toBe(true);
+    expect(chaosHardcoreSeen).toBe(true);
     expect(hcExclusiveSeen).toBe(true);
     expect(hcPenalty).toBeGreaterThan(180); // > 45%
+    expect(wfHardcoreSeen).toBe(false);
     expect(wfPenalty).toBeLessThan(35);
 
     // 2) 测试主动点名送进魔鬼转盘（CHANCE_TARGET_SELECT）
@@ -1529,8 +1545,54 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p3' });
     expect(state.players[2].position).toBe('branch_c2_1');
 
-    // 3) 测试困难卡扣百分比税 & 坐骑降攻不崩溃
+    // 3) 测试自身温和减攻卡 (-100) 与指定削弱对手坐骑卡 (-150)
     expect(HARDCORE_CHANCE_CARDS.length).toBeGreaterThanOrEqual(6);
+    const selfDebuffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_debuff_100');
+    const targetDebuffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_target_debuff_150');
+    expect(selfDebuffIdx).toBeGreaterThanOrEqual(0);
+    expect(targetDebuffIdx).toBeGreaterThanOrEqual(0);
+
+    const engineDebuff = new GameEngine(fixedRng([0.01, (selfDebuffIdx + 0.5) / CHANCE_CARDS.length]));
+    const debuffState = engineDebuff.createInitialGameState('DEBUFF_TEST', makeSlots(2), FIXED_START_CFG);
+    // 给 p1 装一只 460 战力的动物并设为主骑行，给 p2 装一只 460 战力动物并设为主骑行
+    debuffState.players[0].animals = [{
+      instanceId: 'p1_d',
+      animalId: 'm_goat',
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }];
+    debuffState.players[0].ridingAnimalId = 'p1_d';
+    debuffState.players[1].animals = [{
+      instanceId: 'p2_d',
+      animalId: 'm_goat',
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }];
+    debuffState.players[1].ridingAnimalId = 'p2_d';
+
+    const p1Before = debuffState.players[0].animals[0].bonusAttack;
+    debuffState.players[0].position = 'seg_forest_2';
+    engineDebuff.applyAction(debuffState, 'p1', { type: 'ROLL_DICE' });
+    engineDebuff.applyAction(debuffState, 'p1', { type: 'CHANCE_DRAW' });
+    engineDebuff.applyAction(debuffState, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 100);
+
+    // 轮到 p2 抽指定削弱卡削弱 p1 坐骑 (-150)
+    const engineTargetDebuff = new GameEngine(
+      fixedRng([0.01, (targetDebuffIdx + 0.5) / CHANCE_CARDS.length])
+    );
+    debuffState.currentPlayerIndex = 1;
+    debuffState.phase = 'WAIT_ROLL';
+    debuffState.players[1].position = 'seg_forest_2';
+    engineTargetDebuff.applyAction(debuffState, 'p2', { type: 'ROLL_DICE' });
+    engineTargetDebuff.applyAction(debuffState, 'p2', { type: 'CHANCE_DRAW' });
+    engineTargetDebuff.applyAction(debuffState, 'p2', { type: 'CHANCE_CONFIRM' });
+    expect(debuffState.phase).toBe('CHANCE_TARGET_SELECT');
+    expect(debuffState.pendingAction?.type).toBe('CHANCE_TARGET_SELECT');
+    engineTargetDebuff.applyAction(debuffState, 'p2', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p1' });
+    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 250);
   });
 
   it('十字起点小转盘(默认启用)：4格无任何事件，路过出口不出圈，唯有恰好踩停在出口才返回起点；关闭则直通起点', () => {
@@ -1899,5 +1961,227 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.lastStep?.battleSummary?.defenderPower).toBe(expectedDefPower);
     expect(state.players[0].animals).toHaveLength(2);
     expect(state.players[1].ridingAnimalId).toBeNull();
+  });
+
+  it('策略手牌槽：默认关闭；开启后 26 张按 4/4/4/4/3/3/2/2 分布，满 3 张折算 +200 金币，8 种卡机制与每回合限 1 张完整生效', () => {
+    expect(DEFAULT_GAME_CONFIG.strategyCards).toBe(false);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(26);
+
+    // 1) 未开启时不会抽到策略手牌；开启后可正常抽到且满上限自动折算金币
+    const classicPool = [...CHANCE_CARDS, ...STRATEGY_CHANCE_CARDS];
+    const stratIdx = classicPool.findIndex((c) => c.id === 'c_strat_nudge_step_1');
+    expect(stratIdx).toBeGreaterThanOrEqual(CHANCE_CARDS.length);
+
+    for (let i = 0; i < 300; i++) {
+      const cOff = pickChanceCardByMode('classic', () => i / 300, false);
+      expect(cOff.strategyPoolOnly).toBeFalsy();
+    }
+
+    const drawEngine = new GameEngine(fixedRng([0.01, (stratIdx + 0.5) / classicPool.length]));
+    const sDraw = drawEngine.createInitialGameState('STRAT_DRAW', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+    });
+    sDraw.players[0].strategyCards = ['double_dice', 'power_rage', 'toll_boost']; // 已满 3 张
+    const cashBefore = sDraw.players[0].cash;
+    sDraw.players[0].position = 'seg_forest_2'; // 下1步 seg_forest_3 (chance)
+    drawEngine.applyAction(sDraw, 'p1', { type: 'ROLL_DICE' });
+    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_DRAW' });
+    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(sDraw.players[0].strategyCards).toHaveLength(STRATEGY_HAND_LIMIT);
+    expect(sDraw.players[0].cash).toBe(cashBefore + STRATEGY_OVERFLOW_CASH);
+
+    // 2) 测试精确微调卡（1点-1仍保底1步）、每回合限用 1 张、双骰狂飙、遥控命运骰、寒冰拖步咒
+    const ePlay = new GameEngine(fixedRng([0.0])); // 所有 rollD6 均投出 1 点
+    const st = ePlay.createInitialGameState('STRAT_PLAY', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+    });
+    const finishIfBuyOrChance = (engineRef: GameEngine, sRef: typeof st, pid: string) => {
+      if (sRef.phase === 'BUY_PROMPT') {
+        engineRef.applyAction(sRef, pid, { type: 'BUY_DECISION', buy: false });
+      }
+    };
+    st.players[0].strategyCards = ['nudge_step', 'double_dice'];
+    st.players[0].position = 'seg_forest_1';
+    ePlay.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'nudge_step', stepDelta: -1 });
+    expect(() =>
+      ePlay.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'double_dice' })
+    ).toThrow(/每回合限用 1 张/);
+    ePlay.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    // 1 点减 1 保底仍前进 1 步到 seg_forest_2
+    expect(st.players[0].position).toBe('seg_forest_2');
+    finishIfBuyOrChance(ePlay, st, 'p1');
+    expect(st.currentPlayerIndex).toBe(1);
+
+    // 下一位 p2 给 p1 上寒冰拖步咒后投骰
+    st.players[1].strategyCards = ['slow_curse', 'remote_dice'];
+    ePlay.applyAction(st, 'p2', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'slow_curse',
+      targetPlayerId: 'p1',
+    });
+    expect(st.players[0].tempSlowCurse).toBe(true);
+    expect(() =>
+      ePlay.applyAction(st, 'p2', { type: 'USE_STRATEGY_CARD', cardKind: 'remote_dice', remoteSteps: 2 })
+    ).toThrow(/每回合限用 1 张/);
+    st.players[1].position = 'n_start';
+    ePlay.applyAction(st, 'p2', { type: 'ROLL_DICE' });
+    finishIfBuyOrChance(ePlay, st, 'p2');
+    expect(st.currentPlayerIndex).toBe(0);
+
+    // p1 切回 WAIT_ROLL：测试用双骰本来投出 6+6=12，因中寒冰咒被限走 2 步
+    const eHighRoll = new GameEngine(fixedRng([0.99, 0.99])); // rollD6 = 6
+    st.players[0].strategyCards = ['double_dice'];
+    st.players[0].position = 'n_start';
+    eHighRoll.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'double_dice' });
+    eHighRoll.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.lastStep?.diceValues).toEqual([6, 6]);
+    expect(st.lastStep?.pathTaken).toHaveLength(3); // 起点 + 实际移动 2 步
+    expect(st.players[0].tempSlowCurse).toBe(false);
+    finishIfBuyOrChance(eHighRoll, st, 'p1');
+    expect(st.currentPlayerIndex).toBe(1);
+
+    // 3) 测试 p2 使用移形换影 & 遥控命运骰直接走 3 步
+    st.players[1].strategyCards = ['swap_position'];
+    st.players[0].position = 'seg_forest_1';
+    st.players[1].position = 'n_start';
+    ePlay.applyAction(st, 'p2', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'swap_position',
+      targetPlayerId: 'p1',
+    });
+    expect(st.players[1].position).toBe('seg_forest_1');
+    expect(st.players[0].position).toBe('n_start');
+    expect(st.phase).toBe('WAIT_ROLL');
+    ePlay.applyAction(st, 'p2', { type: 'ROLL_DICE' });
+    finishIfBuyOrChance(ePlay, st, 'p2');
+
+    // 再切到 p1 测试遥控命运骰直接走 2 步（停到 seg_forest_2）
+    st.players[0].strategyCards = ['remote_dice'];
+    st.players[0].position = 'n_start';
+    ePlay.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'remote_dice',
+      remoteSteps: 2,
+    });
+    expect(st.lastStep?.pathTaken).toHaveLength(3); // n_start + 2 步
+
+    // 4) 测试临时狂暴药水(+300)、领地暴击印(+50%路费) 与 擂台战帖打完回到 WAIT_ROLL
+    const eDuel = new GameEngine(fixedRng([0.99, 0.0]));
+    const sd = eDuel.createInitialGameState('STRAT_DUEL', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+      redStarDuelDice: true,
+    });
+    sd.players[0].animals = [{
+      instanceId: 'a1',
+      animalId: 'm_goat', // 攻 460 / 防 230
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }];
+    sd.players[0].ridingAnimalId = 'a1';
+    sd.board['seg_forest_1'].ownerId = 'p1';
+    sd.board['seg_forest_1'].animalId = 'm_goat';
+    sd.players[1].animals = [{
+      instanceId: 'a2',
+      animalId: 'm_wolf', // 攻 550
+      tileId: 'seg_forest_2',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }];
+    sd.players[1].ridingAnimalId = 'a2';
+    sd.board['seg_forest_2'].ownerId = 'p2';
+    sd.board['seg_forest_2'].animalId = 'm_wolf';
+
+    // p1 开领地暴击印 (+50% 路费 => 230 * 1.5 = 345) 并停到自己安全起点
+    sd.players[0].strategyCards = ['toll_boost'];
+    eDuel.applyAction(sd, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'toll_boost' });
+    expect(sd.players[0].tempTollBoostRate).toBe(0.5);
+    sd.players[0].position = 'n_start';
+    eDuel.applyAction(sd, 'p1', { type: 'ROLL_DICE' });
+    finishIfBuyOrChance(eDuel, sd, 'p1');
+
+    // p2 用遥控骰精准落到 p1 的 seg_forest_1 上，检验扣款恰好为 defense * 1.5！
+    const goatDefense = getAnimalDef('m_goat').defense;
+    const expectedBoostToll = Math.round(goatDefense * 1.5);
+    const p2CashBefore = sd.players[1].cash;
+    sd.players[1].strategyCards = ['remote_dice'];
+    sd.players[1].position = 'n_start';
+    eDuel.applyAction(sd, 'p2', { type: 'USE_STRATEGY_CARD', cardKind: 'remote_dice', remoteSteps: 1 });
+    expect(sd.players[1].position).toBe('seg_forest_1');
+    expect(sd.players[1].cash).toBe(p2CashBefore - expectedBoostToll);
+    // p2 结束回到 p1，p1 开启的 1 轮制 tempTollBoostRate 清零失效
+    expect(sd.currentPlayerIndex).toBe(0);
+    expect(sd.players[0].tempTollBoostRate).toBe(0);
+
+    // 验证临时狂暴药水(+300) + 擂台战帖打完回到 WAIT_ROLL
+    sd.players[0].strategyCards = ['power_rage'];
+    eDuel.applyAction(sd, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'power_rage' });
+    expect(sd.players[0].tempAttackBoost).toBe(300);
+    sd.players[0].position = 'n_start';
+    eDuel.applyAction(sd, 'p1', { type: 'ROLL_DICE' });
+    finishIfBuyOrChance(eDuel, sd, 'p1');
+    sd.players[1].position = 'n_start';
+    eDuel.applyAction(sd, 'p2', { type: 'ROLL_DICE' });
+    finishIfBuyOrChance(eDuel, sd, 'p2');
+    // 轮回 p1，上一轮开启的 tempAttackBoost 失效
+    expect(sd.currentPlayerIndex).toBe(0);
+    expect(sd.players[0].tempAttackBoost).toBe(0);
+
+    // 验证擂台战帖 + 红星拼点：打完后仍留在 WAIT_ROLL 让 p1 继续投骰
+    const eDuelClean = new GameEngine(fixedRng([0.99, 0.0]));
+    sd.players[0].strategyCards = ['duel_challenge'];
+    sd.players[0].tempAttackBoost = 300; // 460 + 300 = 760 vs 550
+    eDuelClean.applyAction(sd, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'duel_challenge',
+      targetPlayerId: 'p2',
+    });
+    expect(sd.phase).toBe('STAR_RED_DUEL_ROLL');
+    eDuelClean.applyAction(sd, 'p1', { type: 'STAR_RED_DUEL_ROLL' }); // p1 投 6(+300)=1060
+    eDuelClean.applyAction(sd, 'p2', { type: 'STAR_RED_DUEL_ROLL' }); // p2 投 1(+50)=600
+    expect(sd.lastStep?.battleSummary?.winnerId).toBe('p1');
+    expect(sd.phase).toBe('WAIT_ROLL');
+    expect(sd.currentPlayerIndex).toBe(0);
+  });
+
+  it('AI 三种人格分化：面对高安全线动物购买时，囤地型果断入手而稳健型保持高现金垫拒绝购买', () => {
+    const ai = new AIController();
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('AI_PERS', makeSlots(2), FIXED_START_CFG);
+
+    // 设置 p1 为稳健型(steady)，p2 为囤地型(hoarder)，两者现金均为 650，遇到价格 460 的动物（余 190）
+    st.players[0].aiPersonality = 'steady';
+    st.players[0].cash = 650;
+    st.players[0].animals = [
+      { instanceId: 'own0', animalId: 'm_goat', tileId: 't0', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.phase = 'BUY_PROMPT';
+    st.currentPlayerIndex = 0;
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p1',
+      tileId: 'seg_forest_1',
+      animalId: 'm_goat',
+      price: 460,
+    };
+    expect(ai.decideAction(st)).toEqual({ type: 'BUY_DECISION', buy: false });
+
+    st.players[1].aiPersonality = 'hoarder';
+    st.players[1].cash = 650;
+    st.players[1].animals = [
+      { instanceId: 'own1', animalId: 'm_goat', tileId: 't1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.currentPlayerIndex = 1;
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_2',
+      animalId: 'm_goat',
+      price: 460,
+    };
+    expect(ai.decideAction(st)).toEqual({ type: 'BUY_DECISION', buy: true });
   });
 });

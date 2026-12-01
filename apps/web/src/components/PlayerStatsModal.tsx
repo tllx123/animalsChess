@@ -1,11 +1,16 @@
 import { useEffect, useState } from 'react';
-import type {
-  MatchDetailRecord,
-  PlayerHistoryRecord,
-  PlayerMatchSummary,
+import {
+  ACHIEVEMENT_DEFS,
+  ANIMALS,
+  type MatchDetailRecord,
+  type PlayerDexProgress,
+  type PlayerHistoryRecord,
+  type PlayerMatchSummary,
 } from '@animal-monopoly/shared';
 import {
   ArrowLeft,
+  Award,
+  BookOpen,
   CalendarClock,
   ChevronRight,
   Crown,
@@ -19,6 +24,7 @@ import {
 } from 'lucide-react';
 import { RankCrownBadge } from './RankCrownBadge';
 import { AnimalAvatar } from './AnimalAvatar';
+import { PlayerAvatar } from './PlayerAvatar';
 
 interface PlayerStatsModalProps {
   playerName: string | null;
@@ -39,6 +45,7 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
   const [loadingList, setLoadingList] = useState(false);
   const [history, setHistory] = useState<PlayerHistoryRecord | null>(null);
   const [matches, setMatches] = useState<PlayerMatchSummary[]>([]);
+  const [dex, setDex] = useState<PlayerDexProgress | null>(null);
 
   const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
@@ -49,6 +56,7 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
     if (!playerName) {
       setHistory(null);
       setMatches([]);
+      setDex(null);
       setSelectedMatchId(null);
       setMatchDetail(null);
       setErrorText(null);
@@ -67,12 +75,14 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
         return (await res.json()) as {
           history: PlayerHistoryRecord | null;
           matches: PlayerMatchSummary[];
+          dex?: PlayerDexProgress | null;
         };
       })
       .then((data) => {
         if (cancelled) return;
         setHistory(data.history);
         setMatches(data.matches ?? []);
+        setDex(data.dex ?? null);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -207,6 +217,48 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                 </div>
               )}
 
+              {dex && (
+                <div className="mb-4 rounded-2xl border border-amber-200 bg-white p-3.5 shadow-2xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-black text-slate-800">
+                    <span className="inline-flex items-center gap-1.5">
+                      <BookOpen className="h-4 w-4 text-amber-500" />
+                      图鉴收集进度：
+                      <span className="text-amber-700">
+                        {dex.collectedAnimalIds.length} / {ANIMALS.length} 种
+                      </span>
+                      {dex.wonRidingAnimalIds.length > 0 && (
+                        <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
+                          👑 骑行夺冠 {dex.wonRidingAnimalIds.length}
+                        </span>
+                      )}
+                    </span>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-amber-800">
+                      <Award className="h-3.5 w-3.5 text-amber-500" />
+                      荣誉勋章 {dex.achievements.length}/{ACHIEVEMENT_DEFS.length}
+                    </span>
+                  </div>
+                  <div className="mt-2 flex flex-wrap gap-1.5">
+                    {ACHIEVEMENT_DEFS.map((ach) => {
+                      const unlocked = dex.achievements.includes(ach.id);
+                      return (
+                        <span
+                          key={ach.id}
+                          title={`${ach.title}：${ach.desc}`}
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-extrabold ${
+                            unlocked
+                              ? 'bg-gradient-to-r from-amber-400 to-orange-400 text-white shadow-2xs'
+                              : 'border border-slate-200 bg-slate-50 text-slate-400 opacity-70'
+                          }`}
+                        >
+                          <span>{ach.emoji}</span>
+                          <span>{ach.title}</span>
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
               {loadingList ? (
                 <div className="py-12 text-center text-sm font-bold text-slate-500">
                   正在从 SQLite 读取历史对局记录...
@@ -317,10 +369,16 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                         <div className="flex min-w-0 items-center gap-3">
                           <RankCrownBadge rank={p.rank} />
                           <div
-                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-xl"
+                            className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
                             style={{ borderColor: p.color }}
                           >
-                            {p.avatarEmoji}
+                            <PlayerAvatar
+                              avatarEmoji={p.avatarEmoji}
+                              avatarImage={p.avatarImage}
+                              alt={p.playerName}
+                              className="h-full w-full"
+                              emojiClassName="text-xl"
+                            />
                           </div>
                           <div className="min-w-0">
                             <div className="flex flex-wrap items-center gap-1.5 font-black text-slate-900">

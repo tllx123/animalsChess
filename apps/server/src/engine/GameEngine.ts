@@ -7,6 +7,9 @@ import {
   MAP_NODES,
   START_CORNERS,
   START_CORNER_MAP,
+  STRATEGY_CARD_META,
+  STRATEGY_HAND_LIMIT,
+  STRATEGY_OVERFLOW_CASH,
   TAG_LABELS,
   WORD_SET_MAP,
   buildMapNodes,
@@ -35,6 +38,7 @@ import {
   type PlayerState,
   type PublicBroadcast,
   type RankingEntry,
+  type StrategyCardKind,
 } from '@animal-monopoly/shared';
 
 export const DEFAULT_GAME_CONFIG: GameConfig = {
@@ -58,6 +62,8 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   chanceCardMode: 'classic',
   ecosystemSynergy: false,
   redStarDuelDice: false,
+  strategyCards: false,
+  enableCashEffectAnim: false,
 };
 
 function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
@@ -88,6 +94,11 @@ export class GameEngine {
     return this.seqCounter;
   }
 
+  /** 将面向当事人的第二人称文案转换为面向全场的第三人称（“你”→“他”） */
+  private toThirdPerson(text: string): string {
+    return text.replace(/你们/g, '他们').replace(/你/g, '他');
+  }
+
   private setBroadcast(
     player: PlayerState,
     title: string,
@@ -99,13 +110,17 @@ export class GameEngine {
       powerUpSummary?: PublicBroadcast['powerUpSummary'];
     }
   ): void {
+    // 全场看到“他”，当事人本人视角保留“你”
+    const publicDetail = this.toThirdPerson(detail);
     this.turnBroadcast = {
       actorId: player.id,
       actorName: player.name,
       actorEmoji: player.avatarEmoji,
+      actorAvatarImage: player.avatarImage,
       actorColor: player.color,
       title,
-      detail,
+      detail: publicDetail,
+      selfDetail: publicDetail !== detail ? detail : undefined,
       tone,
       animalId: extra?.animalId,
       battleSummary: extra?.battleSummary,
@@ -121,6 +136,7 @@ export class GameEngine {
       playerId: player.id,
       playerName: player.name,
       playerEmoji: player.avatarEmoji,
+      playerAvatarImage: player.avatarImage,
       playerColor: player.color,
       delta,
       balanceAfter: player.cash,
@@ -181,6 +197,7 @@ export class GameEngine {
       id: slot.id,
       name: slot.name,
       avatarEmoji: slot.avatarEmoji,
+      avatarImage: slot.avatarImage,
       color: slot.color,
       isAI: slot.isAI,
       isLocalHuman: slot.isLocalHuman,
@@ -192,6 +209,17 @@ export class GameEngine {
       jailFreeCards: 0,
       freeTollCharges: 0,
       halfPriceBuyCharges: 0,
+      strategyCards: [],
+      usedStrategyCardThisTurn: false,
+      tempAttackBoost: 0,
+      tempTollBoostRate: 0,
+      tempSlowCurse: false,
+      aiPersonality: slot.aiPersonality,
+      stats: {
+        acquiredAnimalIds: [],
+        redDuelWins: 0,
+        enteredDevilLoop: false,
+      },
       animals: [],
       ridingAnimalId: null,
       wordProgress: {},
@@ -229,6 +257,7 @@ export class GameEngine {
           acquiredRound: 0,
         });
         p.ridingAnimalId = instanceId;
+        this.recordAcquiredAnimal(p, chosen.id);
       });
     }
 
@@ -343,6 +372,8 @@ export class GameEngine {
         return this.handlePickStartCorner(state, currentPlayer, action.cornerNodeId);
       case 'ROLL_DICE':
         return this.handleRollDice(state, currentPlayer);
+      case 'USE_STRATEGY_CARD':
+        return this.handleUseStrategyCard(state, currentPlayer, action);
       case 'JAIL_DECISION':
         return this.handleJailDecision(state, currentPlayer, action.choice, action.sellerId);
       case 'JAIL_PASS_RESPONSE':
@@ -491,14 +522,296 @@ export class GameEngine {
     return state;
   }
 
+  private handleUseStrategyCard(
+    state: GameState,
+    player: PlayerState,
+    action: Extract<GameActionPayload, { type: 'USE_STRATEGY_CARD' }>
+  ): GameState {
+    if (!state.config.strategyCards) {
+      throw new Error('当前房间未开启策略手牌模式');
+    }
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('当前阶段不可使用主动策略卡，请在投骰前使用');
+    }
+    if (player.usedStrategyCardThisTurn) {
+      throw new Error('本回合已使用过 1 张主动策略卡，每回合限用 1 张');
+    }
+    const hand = player.strategyCards ?? [];
+    const cardIdx = hand.indexOf(action.cardKind);
+    if (cardIdx === -1) {
+      throw new Error('你当前未持有该策略卡');
+    }
+
+    const meta = STRATEGY_CARD_META[action.cardKind];
+    if (!meta) {
+      throw new Error('未知策略卡类型');
+    }
+
+    // 按卡片类型提前校验参数，避免校验失败却误扣卡牌
+    if (action.cardKind === 'nudge_step') {
+      if (action.stepDelta !== 1 && action.stepDelta !== -1) {
+        throw new Error('精确微调卡必须指定 +1 或 -1 步');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      player.pendingRollModifier = { kind: 'nudge', delta: action.stepDelta };
+      const signText = action.stepDelta > 0 ? '+1' : '-1';
+      this.addLog(
+        state,
+        'chance',
+        `🎯 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】：本次投骰点数将 ${signText} 步！`
+      );
+      this.setBroadcast(
+        player,
+        `🎯 ${meta.name} 已就绪`,
+        `${player.name} 激活了精确微调，本次投骰结果将自动 ${signText} 步！`,
+        'chance'
+      );
+      this.setFloatingNotice(state, `微调卡生效：本次骰子 ${signText} 步！`, 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'double_dice') {
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      player.pendingRollModifier = { kind: 'double_dice' };
+      this.addLog(
+        state,
+        'chance',
+        `🚀 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】：本次将同时投掷 2 颗骰子！`
+      );
+      this.setBroadcast(
+        player,
+        `🚀 ${meta.name} 已激活`,
+        `${player.name} 启动双骰狂飙，本次行动将掷 2 颗骰子走 2~12 步！`,
+        'chance'
+      );
+      this.setFloatingNotice(state, '双骰狂飙已激活：请投掷！', 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'power_rage') {
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      player.tempAttackBoost = (player.tempAttackBoost ?? 0) + 300;
+      this.addLog(
+        state,
+        'chance',
+        `🧪 ${player.avatarEmoji} ${player.name} 饮下【${meta.name}】：下回合开始前骑行动物决斗战力临时 +300！`
+      );
+      this.setBroadcast(
+        player,
+        `🧪 ${meta.name} 生效！`,
+        `${player.name} 在下回合开始前所有骑行动物决斗战力临时 +300！`,
+        'good'
+      );
+      this.setFloatingNotice(state, '临时狂暴：决斗战力 +300！', 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'toll_boost') {
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      player.tempTollBoostRate = (player.tempTollBoostRate ?? 0) + 0.5;
+      this.addLog(
+        state,
+        'chance',
+        `💎 ${player.avatarEmoji} ${player.name} 拍出【${meta.name}】：下回合开始前名下所有动物过路费 +50%！`
+      );
+      this.setBroadcast(
+        player,
+        `💎 ${meta.name} 开启！`,
+        `${player.name} 在下回合开始前所有领地过路费暴涨 50%！`,
+        'good'
+      );
+      this.setFloatingNotice(state, '领地暴击印：过路费 +50%！', 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'remote_dice') {
+      const steps = action.remoteSteps;
+      if (typeof steps !== 'number' || !Number.isInteger(steps) || steps < 1 || steps > 6) {
+        throw new Error('遥控命运骰必须选择 1~6 之间的整数步数');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      player.pendingRollModifier = undefined;
+
+      let actualSteps = steps;
+      let subtitle = `🎲 遥控命运骰 · 精准锁定走 ${steps} 步`;
+      if (player.tempSlowCurse) {
+        player.tempSlowCurse = false;
+        actualSteps = Math.min(steps, 2);
+        subtitle = `🧊 寒冰减速生效！遥控 ${steps} 步被限制为 ${actualSteps} 步`;
+      }
+
+      this.addLog(
+        state,
+        'chance',
+        `🎲 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】，精准操控前行 ${actualSteps} 步！`
+      );
+      return this.startMoveFromWaitRoll(state, player, actualSteps, steps, [steps], subtitle);
+    }
+
+    if (action.cardKind === 'slow_curse') {
+      if (!action.targetPlayerId) {
+        throw new Error('请选择寒冰拖步咒的目标对手');
+      }
+      const target = this.getPlayer(state, action.targetPlayerId);
+      if (target.id === player.id || target.bankrupt) {
+        throw new Error('无效的诅咒目标');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      target.tempSlowCurse = true;
+      this.addLog(
+        state,
+        'chance',
+        `🧊 ${player.avatarEmoji} ${player.name} 对 ${target.avatarEmoji} ${target.name} 施放【${meta.name}】：对方下一次移动最多走 2 步！`
+      );
+      this.setBroadcast(
+        player,
+        `🧊 ${meta.name} 命中！`,
+        `${player.name} 冻结了 ${target.name}，其下一次移动步数封顶最多 2 步！`,
+        'chance'
+      );
+      this.setFloatingNotice(state, `已冻结 ${target.name}（下次≤2步）`, 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'swap_position') {
+      if (!action.targetPlayerId) {
+        throw new Error('请选择移形换影的目标对手');
+      }
+      const target = this.getPlayer(state, action.targetPlayerId);
+      if (target.id === player.id || target.bankrupt || target.jailTurnsLeft > 0) {
+        throw new Error('请选择活跃且未处于监狱停赛中的对手互换位置');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      const myPos = player.position;
+      player.position = target.position;
+      target.position = myPos;
+      const newTileName = this.getStateNode(state, player.position).name;
+      this.addLog(
+        state,
+        'chance',
+        `🔄 ${player.avatarEmoji} ${player.name} 发动【${meta.name}】，与 ${target.avatarEmoji} ${target.name} 互换位置来到【${newTileName}】！`
+      );
+      this.setBroadcast(
+        player,
+        `🔄 ${meta.name}！`,
+        `${player.name} 与 ${target.name} 互换了位置（当前位于【${newTileName}】），准备继续投骰！`,
+        'chance'
+      );
+      this.setFloatingNotice(state, `已与 ${target.name} 互换位置！`, 'gold');
+      return state;
+    }
+
+    if (action.cardKind === 'duel_challenge') {
+      if (!player.ridingAnimalId) {
+        throw new Error('你当前没有骑行任何动物，无法发起擂台战帖决斗');
+      }
+      const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+      if (!myAnimal) {
+        throw new Error('你当前没有骑行任何动物，无法发起擂台战帖决斗');
+      }
+      if (!action.targetPlayerId) {
+        throw new Error('请选择擂台战帖的挑战目标');
+      }
+      const target = this.getPlayer(state, action.targetPlayerId);
+      if (target.id === player.id || target.bankrupt || !target.ridingAnimalId) {
+        throw new Error('请选择拥有骑行动物的活跃对手发起挑战');
+      }
+      const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
+      if (!targetAnimal) {
+        throw new Error('目标玩家当前没有有效骑行动物');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      this.addLog(
+        state,
+        'battle',
+        `⚔️ ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起擂台单挑！`
+      );
+      return this.initiateRedDuelBetween(state, player, myAnimal, target, targetAnimal, true);
+    }
+
+    throw new Error('暂不支持的策略卡类型');
+  }
+
   private handleRollDice(state: GameState, player: PlayerState): GameState {
     if (state.phase !== 'WAIT_ROLL') {
       throw new Error('当前阶段不可投骰子');
     }
 
-    const dice = this.rollD6();
-    this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${dice} 点`);
+    const mod = player.pendingRollModifier;
+    player.pendingRollModifier = undefined;
 
+    let diceDisplay = 1;
+    let diceValues: number[] | undefined;
+    let steps = 1;
+    const notes: string[] = [];
+
+    if (mod?.kind === 'double_dice') {
+      const d1 = this.rollD6();
+      const d2 = this.rollD6();
+      diceValues = [d1, d2];
+      steps = d1 + d2;
+      diceDisplay = steps;
+      notes.push(`🚀 双骰狂飙 ${d1}+${d2}=${steps}步`);
+      this.addLog(state, 'move', `🚀 ${player.avatarEmoji} ${player.name} 发动双骰狂飙投出 ${d1} + ${d2} = ${steps} 点！`);
+    } else {
+      const raw = this.rollD6();
+      diceValues = [raw];
+      diceDisplay = raw;
+      if (mod?.kind === 'nudge') {
+        steps = Math.max(1, raw + mod.delta);
+        const sign = mod.delta > 0 ? '+1' : '-1';
+        notes.push(`🎯 微调 ${raw}${sign}=${steps}步`);
+        this.addLog(
+          state,
+          'move',
+          `🎯 ${player.avatarEmoji} ${player.name} 投出 ${raw} 点，经精确微调（${sign}）前进 ${steps} 步`
+        );
+      } else {
+        steps = raw;
+        this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${raw} 点`);
+      }
+    }
+
+    if (player.tempSlowCurse) {
+      player.tempSlowCurse = false;
+      const before = steps;
+      steps = Math.min(steps, 2);
+      notes.push(`🧊 寒冰减速！限走 ${steps} 步（原 ${before}）`);
+      this.addLog(
+        state,
+        'move',
+        `🧊 ${player.avatarEmoji} ${player.name} 受【寒冰拖步咒】影响，本回合仅能移动 ${steps} 步！`
+      );
+    }
+
+    const subtitle = notes.length > 0 ? notes.join(' · ') : undefined;
+    return this.startMoveFromWaitRoll(state, player, steps, diceDisplay, diceValues, subtitle);
+  }
+
+  private startMoveFromWaitRoll(
+    state: GameState,
+    player: PlayerState,
+    steps: number,
+    diceValue: number,
+    diceValues?: number[],
+    diceSubtitle?: string
+  ): GameState {
     const currentNode = this.getStateNode(state, player.position);
     if (currentNode.type === 'fork' && currentNode.forkBranches && currentNode.forkBranches.length > 0) {
       // 刚好停在岔路口起步时，先投命运岔路骰
@@ -507,19 +820,31 @@ export class GameEngine {
         type: 'FORK_CHOICE',
         playerId: player.id,
         forkNodeId: currentNode.id,
-        remainingSteps: dice,
+        remainingSteps: steps,
         branches: currentNode.forkBranches,
       };
       state.lastStep = {
         actionSeq: this.nextSeq(),
         dicePlayerId: player.id,
-        diceValue: dice,
+        diceValue,
+        diceValues,
+        diceSubtitle,
         pathTaken: [player.position],
       };
       return state;
     }
 
-    return this.advanceSteps(state, player, dice, dice, [player.position]);
+    return this.advanceSteps(
+      state,
+      player,
+      steps,
+      diceValue,
+      [player.position],
+      undefined,
+      0,
+      diceValues,
+      diceSubtitle
+    );
   }
 
   private handleRollForkDice(state: GameState, player: PlayerState): GameState {
@@ -566,7 +891,9 @@ export class GameEngine {
     diceValue?: number,
     initialPath: string[] = [player.position],
     forkDiceValue?: number,
-    trapDepth = 0
+    trapDepth = 0,
+    diceValues?: number[],
+    diceSubtitle?: string
   ): GameState {
     let remaining = steps;
     const pathTaken = [...initialPath];
@@ -587,6 +914,8 @@ export class GameEngine {
           actionSeq: this.nextSeq(),
           dicePlayerId: player.id,
           diceValue,
+          diceValues,
+          diceSubtitle,
           forkDiceValue,
           pathTaken,
         };
@@ -601,6 +930,9 @@ export class GameEngine {
       player.position = nextNodeId;
       pathTaken.push(nextNodeId);
       remaining -= 1;
+      if (nextNodeId.startsWith('branch_c2_')) {
+        this.markEnteredDevilLoop(player);
+      }
 
       if (nextNodeId === player.homeCornerId) {
         if (remaining > 0) {
@@ -625,6 +957,8 @@ export class GameEngine {
       actionSeq: this.nextSeq(),
       dicePlayerId: player.id,
       diceValue,
+      diceValues,
+      diceSubtitle,
       forkDiceValue,
       pathTaken,
     };
@@ -862,15 +1196,16 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物：先按生态羁绊（若开启）计算总过路费；若持有免路费护身符，交由玩家自选
+      // 他人动物：先按生态羁绊（若开启）及临时领地暴击印计算总过路费；若持有免路费护身符，交由玩家自选
       const owner = this.getPlayer(state, tile.ownerId);
       const ownerBiomeCount = state.config.ecosystemSynergy
         ? getPlayerBiomeCounts(owner.animals)[animal.biome]
         : 0;
-      const { totalToll: toll, synergyExtra } = calcEffectiveAnimalToll(
+      const { totalToll: toll, synergyExtra, tollBoostExtra } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
-        state.config
+        state.config,
+        owner.tempTollBoostRate ?? 0
       );
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
@@ -883,6 +1218,7 @@ export class GameEngine {
           ownerId: owner.id,
           ownerName: owner.name,
           ownerEmoji: owner.avatarEmoji,
+          ownerAvatarImage: owner.avatarImage,
           toll,
           synergyExtra: synergyExtra > 0 ? synergyExtra : undefined,
           freeTollCount,
@@ -890,7 +1226,7 @@ export class GameEngine {
         };
         return state;
       }
-      return this.settleAnimalToll(state, player, owner, node, animal, toll, synergyExtra);
+      return this.settleAnimalToll(state, player, owner, node, animal, toll, synergyExtra, tollBoostExtra);
     }
 
     if (node.type === 'star' && node.starColor) {
@@ -920,10 +1256,13 @@ export class GameEngine {
     node: MapNode,
     animal: AnimalDef,
     toll: number,
-    synergyExtra = 0
+    synergyExtra = 0,
+    tollBoostExtra = 0
   ): GameState {
-    const synergyTag =
-      synergyExtra > 0 ? `（含${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}）` : '';
+    const extraParts: string[] = [];
+    if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
+    if (tollBoostExtra > 0) extraParts.push(`暴击印+${tollBoostExtra}`);
+    const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     if (player.cash >= toll) {
       this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
       this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`);
@@ -934,10 +1273,12 @@ export class GameEngine {
             payerId: player.id,
             payerName: player.name,
             payerEmoji: player.avatarEmoji,
+            payerAvatarImage: player.avatarImage,
             payerColor: player.color,
             ownerId: owner.id,
             ownerName: owner.name,
             ownerEmoji: owner.avatarEmoji,
+            ownerAvatarImage: owner.avatarImage,
             ownerColor: owner.color,
             animalId: animal.id,
             animalName: animal.name,
@@ -1151,7 +1492,7 @@ export class GameEngine {
               playerId: p.id,
               playerName: p.name,
               ridingAnimal: pRiding,
-              attack: this.getAnimalPower(pRiding),
+              attack: this.getEffectiveAnimalPower(pRiding, p),
             };
           });
 
@@ -1166,7 +1507,7 @@ export class GameEngine {
           type: 'STAR_RED_SELECT',
           playerId: player.id,
           myRidingAnimal: myRiding,
-          myAttack: this.getAnimalPower(myRiding),
+          myAttack: this.getEffectiveAnimalPower(myRiding, player),
           candidates,
         };
         return state;
@@ -1268,10 +1609,32 @@ export class GameEngine {
     }
 
     const targetPlayer = this.getPlayer(state, targetPlayerId);
-    const myAnimal = pending.myRidingAnimal;
-    const targetAnimal = candidate.ridingAnimal;
-    const myBasePower = pending.myAttack;
-    const targetBasePower = candidate.attack;
+    return this.initiateRedDuelBetween(
+      state,
+      player,
+      pending.myRidingAnimal,
+      targetPlayer,
+      candidate.ridingAnimal,
+      false,
+      pending.myAttack,
+      candidate.attack
+    );
+  }
+
+  /** 统一发起红星决斗（供红星选人与主动策略卡「擂台战帖」共用） */
+  private initiateRedDuelBetween(
+    state: GameState,
+    player: PlayerState,
+    myAnimal: OwnedAnimal,
+    targetPlayer: PlayerState,
+    targetAnimal: OwnedAnimal,
+    resumeWaitRollAfterDuel: boolean,
+    explicitMyPower?: number,
+    explicitTargetPower?: number
+  ): GameState {
+    const myBasePower = explicitMyPower ?? this.getEffectiveAnimalPower(myAnimal, player);
+    const targetBasePower =
+      explicitTargetPower ?? this.getEffectiveAnimalPower(targetAnimal, targetPlayer);
 
     // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
     if (state.config.redStarDuelDice) {
@@ -1281,16 +1644,19 @@ export class GameEngine {
         attackerId: player.id,
         attackerName: player.name,
         attackerEmoji: player.avatarEmoji,
+        attackerAvatarImage: player.avatarImage,
         attackerColor: player.color,
         attackerAnimal: myAnimal,
         attackerBasePower: myBasePower,
         defenderId: targetPlayer.id,
         defenderName: targetPlayer.name,
         defenderEmoji: targetPlayer.avatarEmoji,
+        defenderAvatarImage: targetPlayer.avatarImage,
         defenderColor: targetPlayer.color,
         defenderAnimal: targetAnimal,
         defenderBasePower: targetBasePower,
         turnRole: 'attacker',
+        resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
       };
       this.addLog(
         state,
@@ -1308,7 +1674,10 @@ export class GameEngine {
       myAnimal,
       targetAnimal,
       myBasePower,
-      targetBasePower
+      targetBasePower,
+      undefined,
+      undefined,
+      resumeWaitRollAfterDuel
     );
   }
 
@@ -1340,6 +1709,7 @@ export class GameEngine {
     const defenderDice = this.rollD6();
     const attacker = this.getPlayer(state, pending.attackerId);
     const attackerDice = pending.attackerDice ?? this.rollD6();
+    const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
     state.pendingAction = null;
 
     return this.resolveStarRedBattleOutcome(
@@ -1351,7 +1721,8 @@ export class GameEngine {
       pending.attackerBasePower,
       pending.defenderBasePower,
       attackerDice,
-      defenderDice
+      defenderDice,
+      resumeWaitRoll
     );
   }
 
@@ -1365,7 +1736,8 @@ export class GameEngine {
     myBasePower: number,
     targetBasePower: number,
     attackerDice?: number,
-    defenderDice?: number
+    defenderDice?: number,
+    resumeWaitRollAfterDuel = false
   ): GameState {
     const myDef = getAnimalDef(myAnimal.animalId);
     const targetDef = getAnimalDef(targetAnimal.animalId);
@@ -1412,6 +1784,11 @@ export class GameEngine {
         'battle',
         `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— 势均力敌平局，无事发生！`
       );
+      if (resumeWaitRollAfterDuel) {
+        state.phase = 'WAIT_ROLL';
+        state.pendingAction = null;
+        return state;
+      }
       return this.endTurn(state);
     }
 
@@ -1433,8 +1810,11 @@ export class GameEngine {
         if (winner.ridingAnimalId === null) {
           winner.ridingAnimalId = removed.instanceId;
         }
+        this.recordAcquiredAnimal(winner, removed.animalId);
       }
     }
+    winner.stats = winner.stats ?? {};
+    winner.stats.redDuelWins = (winner.stats.redDuelWins ?? 0) + 1;
 
     const summary = {
       attackerId: player.id,
@@ -1473,6 +1853,11 @@ export class GameEngine {
     );
 
     if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    if (resumeWaitRollAfterDuel) {
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
       return state;
     }
     return this.endTurn(state);
@@ -1635,7 +2020,11 @@ export class GameEngine {
 
   private resolveChanceTile(state: GameState, player: PlayerState): GameState {
     const mode = state.config.chanceCardMode ?? 'classic';
-    const card: ChanceCardDef = pickChanceCardByMode(mode, this.rng);
+    const card: ChanceCardDef = pickChanceCardByMode(
+      mode,
+      this.rng,
+      Boolean(state.config.strategyCards)
+    );
     let outcomeText = '';
     let cashDelta = 0;
     let collectedChar: string | undefined;
@@ -2350,6 +2739,23 @@ export class GameEngine {
         break;
       }
 
+      case 'debuff_opponent_riding_target': {
+        const candidates = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            !p.bankrupt &&
+            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        );
+        if (candidates.length === 0) {
+          outcomeText = '场上其他对手当前均未骑行动物，本次战术削弱未能命中。';
+        } else {
+          pendingTargetKind = 'debuff_riding';
+          pendingTargetAmount = eff.amount;
+          outcomeText = `🎯 战术削弱就绪！确认后亲自挑选一位有坐骑的对手，使其骑行动物攻击力永久 -${eff.amount}（保底 100）！`;
+        }
+        break;
+      }
+
       case 'send_opponent_loop': {
         const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
         if (others.length === 0) {
@@ -2361,6 +2767,7 @@ export class GameEngine {
             ? [...others].sort((a, b) => b.cash - a.cash)[0]
             : others[Math.floor(this.rng() * others.length)];
         target.position = 'branch_c2_1';
+        this.markEnteredDevilLoop(target);
         outcomeText = `😈 恶作剧命中！已把 ${target.name} 直接传送到【南境魔鬼转盘】入口处兜圈！`;
         break;
       }
@@ -2399,6 +2806,21 @@ export class GameEngine {
           outcomeText = `💀 噩耗传来！你的骑行动物【${deadDef.name}】不幸阵亡，对应格子已恢复为无主状态！`;
         } else {
           outcomeText = '😅 虚惊一场！你当前没有骑行动物，本次完全无事发生！';
+        }
+        break;
+      }
+
+      case 'gain_strategy_card': {
+        const meta = STRATEGY_CARD_META[eff.cardKind];
+        const hand = [...(player.strategyCards ?? [])];
+        if (hand.length >= STRATEGY_HAND_LIMIT) {
+          this.changeCash(player, STRATEGY_OVERFLOW_CASH, `策略手牌已满（${meta.name}）折算补贴`);
+          cashDelta = STRATEGY_OVERFLOW_CASH;
+          outcomeText = `🃏 策略手牌已达上限 ${STRATEGY_HAND_LIMIT} 张，【${meta.emoji} ${meta.name}】已自动折算发放 +${STRATEGY_OVERFLOW_CASH} 金币！`;
+        } else {
+          hand.push(eff.cardKind);
+          player.strategyCards = hand;
+          outcomeText = `🃏 获得策略卡【${meta.emoji} ${meta.name}】（当前手牌 ${hand.length}/${STRATEGY_HAND_LIMIT}）！轮到你投骰前可随时打开手牌栏使用！`;
         }
         break;
       }
@@ -2442,7 +2864,12 @@ export class GameEngine {
       matchedAnimalsInfo,
     };
 
-    this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
+    this.addLog(
+      state,
+      'chance',
+      `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`,
+      player.id
+    );
     this.setBroadcast(player, `🃏 抽中奇遇卡【${card.title}】`, outcomeText, 'chance', {
       animalId: pendingPowerUp?.animalId,
       powerUpSummary: pendingPowerUp,
@@ -2509,7 +2936,7 @@ export class GameEngine {
       const candidates = state.players
         .filter((p) => {
           if (p.id === player.id || p.bankrupt) return false;
-          if (targetKind === 'swap_riding') {
+          if (targetKind === 'swap_riding' || targetKind === 'debuff_riding') {
             return p.ridingAnimalId
               ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
               : p.animals.length > 0;
@@ -2525,6 +2952,7 @@ export class GameEngine {
             playerId: p.id,
             playerName: p.name,
             avatarEmoji: p.avatarEmoji,
+            avatarImage: p.avatarImage,
             color: p.color,
             cash: p.cash,
             animalCount: p.animals.length,
@@ -2551,6 +2979,7 @@ export class GameEngine {
     if (pending.pendingExtraTurn) {
       state.phase = 'WAIT_ROLL';
       state.pendingAction = null;
+      player.usedStrategyCardThisTurn = false;
       this.addLog(state, 'chance', `🎲 ${player.avatarEmoji} ${player.name} 发动额外回合卡，继续掷骰行动！`);
       this.setFloatingNotice(state, '额外回合！再掷一次！', 'gold');
       return state;
@@ -2590,6 +3019,8 @@ export class GameEngine {
     p2.ridingAnimalId = mount1.instanceId;
     if (state.board[mount1.tileId]) state.board[mount1.tileId].ownerId = p2.id;
     if (state.board[mount2.tileId]) state.board[mount2.tileId].ownerId = p1.id;
+    this.recordAcquiredAnimal(p1, mount2.animalId);
+    this.recordAcquiredAnimal(p2, mount1.animalId);
   }
 
   private handleChanceChooseTarget(
@@ -2638,6 +3069,7 @@ export class GameEngine {
       }
     } else if (pending.targetKind === 'send_loop') {
       target.position = 'branch_c2_1';
+      this.markEnteredDevilLoop(target);
       this.addLog(
         state,
         'chance',
@@ -2669,6 +3101,30 @@ export class GameEngine {
         'chance'
       );
       this.setFloatingNotice(state, `征收 ${target.name} +${taken} 金币！`, 'gold');
+    } else if (pending.targetKind === 'debuff_riding') {
+      const tgtMount = target.ridingAnimalId
+        ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
+        : target.animals[0];
+      if (tgtMount) {
+        const tgtDef = getAnimalDef(tgtMount.animalId);
+        const prevPow = this.getAnimalPower(tgtMount);
+        const actualDrop = Math.max(0, Math.min(pending.amount ?? 150, prevPow - 100));
+        tgtMount.bonusAttack -= actualDrop;
+        const nextPow = this.getAnimalPower(tgtMount);
+        this.addLog(
+          state,
+          'chance',
+          `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 发动【${pending.cardTitle}】，【${tgtDef.name}】攻击力 -${actualDrop}（当前 ${nextPow}）！`
+        );
+        this.setBroadcast(
+          player,
+          `🎯 ${pending.cardTitle}`,
+          `${player.name} 削弱了 ${target.name} 的【${tgtDef.name}】攻击力 -${actualDrop}（当前战力 ${nextPow}）！`,
+          'chance',
+          { animalId: tgtDef.id }
+        );
+        this.setFloatingNotice(state, `${target.name} 坐骑 -${actualDrop} 攻！`, 'gold');
+      }
     }
 
     return this.endTurn(state);
@@ -2816,12 +3272,32 @@ export class GameEngine {
     if (newOwner.ridingAnimalId === null) {
       newOwner.ridingAnimalId = newInstance.instanceId;
     }
+    this.recordAcquiredAnimal(newOwner, tile.animalId);
 
     return newInstance;
   }
 
+  private recordAcquiredAnimal(player: PlayerState, animalId: string): void {
+    player.stats = player.stats ?? {};
+    const list = player.stats.acquiredAnimalIds ?? [];
+    if (!list.includes(animalId)) {
+      list.push(animalId);
+    }
+    player.stats.acquiredAnimalIds = list;
+  }
+
+  private markEnteredDevilLoop(player: PlayerState): void {
+    player.stats = player.stats ?? {};
+    player.stats.enteredDevilLoop = true;
+  }
+
   public getAnimalPower(owned: OwnedAnimal): number {
     return getAnimalDef(owned.animalId).attack + owned.bonusAttack;
+  }
+
+  /** 获取动物在决斗中的即时有效战力（含玩家当前轮的临时狂暴药水加成） */
+  public getEffectiveAnimalPower(owned: OwnedAnimal, owner?: PlayerState): number {
+    return this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0);
   }
 
   private checkWinAndFinish(state: GameState): boolean {
@@ -2860,6 +3336,7 @@ export class GameEngine {
         playerId: p.id,
         playerName: p.name,
         avatarEmoji: p.avatarEmoji,
+        avatarImage: p.avatarImage,
         color: p.color,
         animalCount: p.animals.length,
         cash: p.cash,
@@ -2888,6 +3365,7 @@ export class GameEngine {
         playerId: e.playerId,
         playerName: e.playerName,
         avatarEmoji: e.avatarEmoji,
+        avatarImage: e.avatarImage,
         color: e.color,
         animalCount: e.animalCount,
         cash: e.cash,
@@ -2924,6 +3402,11 @@ export class GameEngine {
 
     state.currentPlayerIndex = nextIdx;
     const nextPlayer = state.players[nextIdx];
+    // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益
+    nextPlayer.usedStrategyCardThisTurn = false;
+    nextPlayer.pendingRollModifier = undefined;
+    nextPlayer.tempAttackBoost = 0;
+    nextPlayer.tempTollBoostRate = 0;
     if (nextPlayer.jailTurnsLeft > 0) {
       const cardPrice = state.config.jailCardPrice ?? 500;
       const sellers = state.players
@@ -2932,6 +3415,7 @@ export class GameEngine {
           playerId: p.id,
           playerName: p.name,
           avatarEmoji: p.avatarEmoji,
+          avatarImage: p.avatarImage,
           cardCount: p.jailFreeCards,
         }));
       state.phase = 'JAIL_TURN';
@@ -3021,9 +3505,11 @@ export class GameEngine {
         buyerId: player.id,
         buyerName: player.name,
         buyerEmoji: player.avatarEmoji,
+        buyerAvatarImage: player.avatarImage,
         sellerId: seller.id,
         sellerName: seller.name,
         sellerEmoji: seller.avatarEmoji,
+        sellerAvatarImage: seller.avatarImage,
         cardPrice: price,
         jailTurnsLeft: player.jailTurnsLeft,
         sellerCardCount: seller.jailFreeCards,
@@ -3116,6 +3602,7 @@ export class GameEngine {
         playerId: p.id,
         playerName: p.name,
         avatarEmoji: p.avatarEmoji,
+        avatarImage: p.avatarImage,
         cardCount: p.jailFreeCards,
       }));
 
@@ -3185,13 +3672,22 @@ export class GameEngine {
     return getMapNode(nodeId, state.mapNodes);
   }
 
-  private addLog(state: GameState, type: GameLogEntry['type'], message: string): void {
+  private addLog(
+    state: GameState,
+    type: GameLogEntry['type'],
+    message: string,
+    actorId?: string
+  ): void {
+    // 指定当事人时：战报对全场显示第三人称“他”，当事人本人视角保留第二人称“你”
+    const publicMessage = actorId ? this.toThirdPerson(message) : message;
+    const hasSelfVariant = Boolean(actorId) && publicMessage !== message;
     state.logs.unshift({
       id: uid('log'),
       round: state.round,
       timestamp: Date.now(),
       type,
-      message,
+      message: publicMessage,
+      ...(hasSelfVariant ? { actorId, selfMessage: message } : {}),
     });
     if (state.logs.length > 120) {
       state.logs.length = 120;

@@ -8,6 +8,7 @@ import {
 } from '@animal-monopoly/shared';
 import { Crown, Flame, Sparkles, Swords, Zap } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
+import { PlayerAvatar } from './PlayerAvatar';
 
 interface PublicBroadcastOverlayProps {
   broadcast: PublicBroadcast | null;
@@ -126,10 +127,16 @@ function BattleStage3D({
 
               <div className="flex items-center gap-1.5">
                 <span
-                  className="flex h-7 w-7 items-center justify-center rounded-full border-2 bg-slate-950 text-sm shadow-sm"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
                   style={{ borderColor: attacker?.color ?? '#F43F5E' }}
                 >
-                  {attacker?.avatarEmoji ?? broadcast.actorEmoji}
+                  <PlayerAvatar
+                    avatarEmoji={attacker?.avatarEmoji ?? broadcast.actorEmoji}
+                    avatarImage={attacker?.avatarImage ?? broadcast.actorAvatarImage}
+                    alt={attacker?.name ?? broadcast.actorName}
+                    className="h-full w-full"
+                    emojiClassName="text-sm"
+                  />
                 </span>
                 <span className="max-w-[82px] truncate text-xs font-black text-white">
                   {attacker?.name ?? broadcast.actorName}
@@ -184,10 +191,16 @@ function BattleStage3D({
 
               <div className="flex items-center gap-1.5">
                 <span
-                  className="flex h-7 w-7 items-center justify-center rounded-full border-2 bg-slate-950 text-sm shadow-sm"
+                  className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
                   style={{ borderColor: defender?.color ?? '#38BDF8' }}
                 >
-                  {defender?.avatarEmoji ?? '🐾'}
+                  <PlayerAvatar
+                    avatarEmoji={defender?.avatarEmoji ?? '🐾'}
+                    avatarImage={defender?.avatarImage}
+                    alt={defender?.name ?? '对手'}
+                    className="h-full w-full"
+                    emojiClassName="text-sm"
+                  />
                 </span>
                 <span className="max-w-[82px] truncate text-xs font-black text-white">
                   {defender?.name ?? '对手'}
@@ -267,10 +280,16 @@ function PowerUpStage3D({
         <div className="relative z-10 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <span
-              className="flex h-7 w-7 items-center justify-center rounded-full border-2 bg-slate-950 text-sm shadow-sm"
+              className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
               style={{ borderColor: broadcast.actorColor }}
             >
-              {broadcast.actorEmoji}
+              <PlayerAvatar
+                avatarEmoji={broadcast.actorEmoji}
+                avatarImage={broadcast.actorAvatarImage}
+                alt={broadcast.actorName}
+                className="h-full w-full"
+                emojiClassName="text-sm"
+              />
             </span>
             <span className="text-xs font-black text-emerald-100">{broadcast.actorName}</span>
           </div>
@@ -362,10 +381,16 @@ export function PublicBroadcastOverlay({ broadcast, players }: PublicBroadcastOv
       >
         <div className="flex min-w-0 items-center gap-3">
           <div
-            className="flex h-11 w-11 shrink-0 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-sm"
+            className="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white shadow-sm"
             style={{ borderColor: broadcast.actorColor }}
           >
-            {broadcast.actorEmoji}
+            <PlayerAvatar
+              avatarEmoji={broadcast.actorEmoji}
+              avatarImage={broadcast.actorAvatarImage}
+              alt={broadcast.actorName}
+              className="h-full w-full"
+              emojiClassName="text-xl"
+            />
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">

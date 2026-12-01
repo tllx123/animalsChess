@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  AI_PERSONALITY_META,
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
   CHANCE_MODE_LABELS,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   ROOM_EMOTES,
+  ROOM_QUICK_CHATS,
   STAR_LABELS,
   START_CORNER_MAP,
+  STRATEGY_CARD_META,
+  STRATEGY_HAND_LIMIT,
   WORD_SETS,
   calcEffectiveAnimalToll,
   getAnimalDef,
@@ -32,10 +36,13 @@ import {
   Coins,
   Compass,
   Dices,
+  Eye,
   History,
   LogOut,
   MapPin,
   PawPrint,
+  Send,
+  Sparkles,
   Swords,
   Users,
   Volume2,
@@ -47,9 +54,11 @@ import { BoardCanvas, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ActionModals, type DuelOutroState } from './ActionModals';
+import { StrategyCardModal } from './StrategyCardModal';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
+import { PlayerAvatar } from './PlayerAvatar';
 import { soundService } from '../services/sound';
 import { socketService } from '../services/socket';
 
@@ -57,6 +66,13 @@ interface GameViewProps {
   room: RoomState;
   game: GameState;
   mySlotId: string | null;
+  isSpectator?: boolean;
+  spectatorIdentity?: {
+    id: string;
+    name: string;
+    avatar: string;
+    avatarImage?: string | null;
+  } | null;
   muted: boolean;
   onToggleMute: () => void;
   onAction: (actorId: string, action: GameActionPayload) => Promise<boolean> | void;
@@ -72,6 +88,8 @@ export function GameView({
   room,
   game,
   mySlotId,
+  isSpectator = false,
+  spectatorIdentity = null,
   muted,
   onToggleMute,
   onAction,
@@ -91,8 +109,11 @@ export function GameView({
   const focusSeqRef = useRef(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeEmotes, setActiveEmotes] = useState<Record<string, { id: string; emote: string; label: string }>>({});
+  const [danmakuList, setDanmakuList] = useState<RoomEmoteEvent[]>([]);
+  const [chatInput, setChatInput] = useState('');
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
   const emoteTimersRef = useRef<Record<string, number>>({});
+  const danmakuTimersRef = useRef<number[]>([]);
 
   const handleLocateTile = (tileId: string, openInspect = true) => {
     if (!tileId) return;
@@ -109,30 +130,63 @@ export function GameView({
     const offEmote = socketService.onEmote((ev: RoomEmoteEvent) => {
       if (!ev.playerId) return;
       soundService.playCoin();
-      setActiveEmotes((prev) => ({
-        ...prev,
-        [ev.playerId]: { id: ev.id, emote: ev.emote, label: ev.label },
-      }));
-      if (emoteTimersRef.current[ev.playerId]) {
-        window.clearTimeout(emoteTimersRef.current[ev.playerId]);
+      const bubbleText = ev.text || ev.label;
+      if (!ev.isSpectator) {
+        setActiveEmotes((prev) => ({
+          ...prev,
+          [ev.playerId]: { id: ev.id, emote: ev.emote, label: bubbleText },
+        }));
+        if (emoteTimersRef.current[ev.playerId]) {
+          window.clearTimeout(emoteTimersRef.current[ev.playerId]);
+        }
+        emoteTimersRef.current[ev.playerId] = window.setTimeout(() => {
+          setActiveEmotes((prev) => {
+            const next = { ...prev };
+            delete next[ev.playerId];
+            return next;
+          });
+        }, 3600);
       }
-      emoteTimersRef.current[ev.playerId] = window.setTimeout(() => {
-        setActiveEmotes((prev) => {
-          const next = { ...prev };
-          delete next[ev.playerId];
-          return next;
-        });
-      }, 3400);
+
+      // 若是文字弹幕或观战席发言，同步进入棋盘顶部轻飘弹幕队列（最多保留 3 条，3.8 秒自动淡出）
+      if (ev.text || ev.isSpectator) {
+        setDanmakuList((prev) => [...prev.slice(-2), ev]);
+        const tid = window.setTimeout(() => {
+          setDanmakuList((prev) => prev.filter((item) => item.id !== ev.id));
+        }, 3800);
+        danmakuTimersRef.current.push(tid);
+      }
     });
     return () => {
       offEmote();
       for (const tid of Object.values(emoteTimersRef.current)) {
         window.clearTimeout(tid);
       }
+      for (const tid of danmakuTimersRef.current) {
+        window.clearTimeout(tid);
+      }
+      danmakuTimersRef.current = [];
     };
   }, []);
 
-  const handleSendEmote = (emote: string, label: string) => {
+  const handleSendEmote = (emote: string, label: string, customText?: string) => {
+    const cleanText = customText?.trim().slice(0, 24);
+    if (isSpectator && spectatorIdentity) {
+      socketService.sendEmote({
+        playerId: spectatorIdentity.id,
+        playerName: spectatorIdentity.name,
+        ...(spectatorIdentity.avatarImage
+          ? { avatarImage: spectatorIdentity.avatarImage }
+          : {}),
+        emote,
+        label: cleanText || label,
+        text: cleanText || label,
+        isSpectator: true,
+      });
+      setEmoteMenuOpen(false);
+      setChatInput('');
+      return;
+    }
     const me =
       (mySlotId ? game.players.find((p) => p.id === mySlotId) : null) ??
       game.players.find((p) => !p.isAI) ??
@@ -141,10 +195,14 @@ export function GameView({
     socketService.sendEmote({
       playerId: me.id,
       playerName: me.name,
+      ...(me.avatarImage ? { avatarImage: me.avatarImage } : {}),
       emote,
-      label,
+      label: cleanText || label,
+      text: cleanText,
+      isSpectator: false,
     });
     setEmoteMenuOpen(false);
+    setChatInput('');
   };
   const panelScrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -158,6 +216,14 @@ export function GameView({
   const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
   const [duelOutro, setDuelOutro] = useState<DuelOutroState | null>(null);
   const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [strategyModalOpen, setStrategyModalOpen] = useState(false);
+  const [enableCashEffectAnim, setEnableCashEffectAnim] = useState<boolean>(() =>
+    Boolean(game.config.enableCashEffectAnim)
+  );
+
+  useEffect(() => {
+    setEnableCashEffectAnim(Boolean(game.config.enableCashEffectAnim));
+  }, [game.roomId, game.config.enableCashEffectAnim]);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -264,8 +330,10 @@ export function GameView({
       actorId: string;
       actorName: string;
       actorEmoji: string;
+      actorAvatarImage?: string;
       actorColor: string;
       finalVal?: number;
+      diceValues?: number[];
       kind: DiceAnimPayload['kind'];
       subtitle?: string;
       path: string[];
@@ -294,7 +362,7 @@ export function GameView({
     }
     tollTimerRef.current = setTimeout(() => {
       setActiveTollEvent(null);
-    }, 4800);
+    }, 4200);
   };
 
   const showCashFeedback = (items: CashChangeItem[], hasToll = false) => {
@@ -304,7 +372,6 @@ export function GameView({
     const lossList = items.filter((i) => i.delta < 0);
     if (!hasToll) {
       if (lossList.length > 0) {
-        // 所有的非过路费扣钱（陷阱/买动物/罚金/买出狱券/发红包等）也弹出大张亏钱特效卡
         if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
         if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
@@ -314,9 +381,8 @@ export function GameView({
         soundService.playLoseCoins();
         lossOverlayTimerRef.current = setTimeout(() => {
           setLossOverlayItems([]);
-        }, 4800);
+        }, 4200);
       } else {
-        // 纯进账：展示金色明细条 4.5 秒
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         soundService.playCoin();
         setCashBannerItems(items);
@@ -371,6 +437,7 @@ export function GameView({
         attackerId: bs.attackerId,
         attackerName: atk?.name ?? b.actorName,
         attackerEmoji: atk?.avatarEmoji ?? b.actorEmoji,
+        attackerAvatarImage: atk?.avatarImage ?? b.actorAvatarImage,
         attackerColor: atk?.color ?? '#E11D48',
         attackerAnimalId: bs.attackerAnimalId,
         attackerBasePower: bs.attackerBasePower,
@@ -378,6 +445,7 @@ export function GameView({
         defenderId: bs.defenderId,
         defenderName: def?.name ?? '防守方',
         defenderEmoji: def?.avatarEmoji ?? '🐾',
+        defenderAvatarImage: def?.avatarImage,
         defenderColor: def?.color ?? '#2563EB',
         defenderAnimalId: bs.defenderAnimalId,
         defenderBasePower: bs.defenderBasePower,
@@ -534,6 +602,7 @@ export function GameView({
               refPlayerId: plan.refPlayerId,
               refPlayerName: plan.refPlayerName,
               refPlayerEmoji: plan.refPlayerEmoji,
+              refPlayerAvatarImage: plan.refPlayerAvatarImage,
               refPlayerPos: plan.refPlayerPos,
               litNodeIds: pPath.slice(0, idx + 1),
               headNodeId: nid,
@@ -566,6 +635,7 @@ export function GameView({
               refPlayerId: plan.refPlayerId,
               refPlayerName: plan.refPlayerName,
               refPlayerEmoji: plan.refPlayerEmoji,
+              refPlayerAvatarImage: plan.refPlayerAvatarImage,
               refPlayerPos: plan.refPlayerPos,
               litNodeIds: litSlice,
               headNodeId: nid,
@@ -590,6 +660,7 @@ export function GameView({
             refPlayerId: plan.refPlayerId,
             refPlayerName: plan.refPlayerName,
             refPlayerEmoji: plan.refPlayerEmoji,
+            refPlayerAvatarImage: plan.refPlayerAvatarImage,
             refPlayerPos: plan.refPlayerPos,
             litNodeIds: aPath,
             headNodeId: plan.targetTileId,
@@ -654,8 +725,10 @@ export function GameView({
       id: item.seq,
       playerName: item.actorName,
       playerEmoji: item.actorEmoji,
+      playerAvatarImage: item.actorAvatarImage,
       playerColor: item.actorColor,
       finalValue: item.finalVal,
+      diceValues: item.diceValues,
       kind: item.kind,
       stage: 'rolling',
       subtitle: item.subtitle,
@@ -744,11 +817,12 @@ export function GameView({
             : 'move';
 
         const subtitle =
-          kind === 'start'
+          step.diceSubtitle ??
+          (kind === 'start'
             ? step.chosenCornerId
               ? `降落【${START_CORNER_MAP[step.chosenCornerId]?.name ?? ''}】出发！`
               : '幸运高点！请自由挑选一个出发角'
-            : undefined;
+            : undefined);
 
         const startNode = kind === 'start' ? 'n_start' : path[0];
         if (isPlayingRef.current && startNode) {
@@ -760,8 +834,10 @@ export function GameView({
           actorId: actor.id,
           actorName: actor.name,
           actorEmoji: actor.avatarEmoji,
+          actorAvatarImage: actor.avatarImage,
           actorColor: actor.color,
           finalVal,
+          diceValues: step.diceValues,
           kind,
           subtitle,
           path,
@@ -819,6 +895,9 @@ export function GameView({
     const broadcast = game.publicBroadcast;
     if (broadcast && currentBroadcastSeq && currentBroadcastSeq !== lastBroadcastSeqRef.current) {
       lastBroadcastSeqRef.current = currentBroadcastSeq;
+      // 新播报到达时作废尚未展示的旧暂存播报（如抽卡阶段暂存的「🃏 抽中奇遇卡」），
+      // 否则确认绿星卡后旧播报会在随后的 flush 中覆盖掉刚弹出的 3D 加攻舞台
+      deferredBroadcastRef.current = null;
       const linkedSeq = broadcast.linkedActionSeq;
       const targetAnim =
         (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
@@ -883,19 +962,19 @@ export function GameView({
 
   // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
   const canOperateCurrent = useMemo(() => {
-    if (!currentPlayer || currentPlayer.isAI || currentPlayer.bankrupt) return false;
+    if (isSpectator || !currentPlayer || currentPlayer.isAI || currentPlayer.bankrupt) return false;
     if (currentPlayer.id === mySlotId) return true;
     if (currentPlayer.isLocalHuman && isHost) return true;
     return false;
-  }, [currentPlayer, mySlotId, isHost]);
+  }, [isSpectator, currentPlayer, mySlotId, isHost]);
 
   // 当前客户端是否可以响应当前决策弹窗（如 JAIL_PASS_OFFER 阶段需由被请求的卖家回应）
   const canOperatePendingActor = useMemo(() => {
-    if (!pendingActor || pendingActor.isAI || pendingActor.bankrupt) return false;
+    if (isSpectator || !pendingActor || pendingActor.isAI || pendingActor.bankrupt) return false;
     if (pendingActor.id === mySlotId) return true;
     if (pendingActor.isLocalHuman && isHost) return true;
     return false;
-  }, [pendingActor, mySlotId, isHost]);
+  }, [isSpectator, pendingActor, mySlotId, isHost]);
 
   // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
   useEffect(() => {
@@ -918,7 +997,7 @@ export function GameView({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (effectiveIsAnimating || isActionPending || Boolean(duelOutro)) {
+      if (effectiveIsAnimating || isActionPending || Boolean(duelOutro) || strategyModalOpen) {
         return;
       }
       if (game.phase === 'STAR_RED_DUEL_ROLL') {
@@ -958,9 +1037,16 @@ export function GameView({
     currentPlayer,
     pendingActor,
     duelOutro,
+    strategyModalOpen,
     game.phase,
     dispatchAction,
   ]);
+
+  useEffect(() => {
+    if (!canOperateCurrent || game.phase !== 'WAIT_ROLL') {
+      setStrategyModalOpen(false);
+    }
+  }, [canOperateCurrent, game.phase]);
 
   // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
   const deckTargetPlayer = useMemo(() => {
@@ -1023,7 +1109,13 @@ export function GameView({
 
         {/* 桌面端中间回合状态指示（手机端由底部操纵栏承担，避免撑高Header） */}
         <div className="hidden items-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-1.5 md:flex">
-          <span className="text-xl">{currentPlayer?.avatarEmoji}</span>
+          <PlayerAvatar
+            avatarEmoji={currentPlayer?.avatarEmoji}
+            avatarImage={currentPlayer?.avatarImage}
+            alt={currentPlayer?.name}
+            className="h-7 w-7 border bg-white"
+            emojiClassName="text-lg"
+          />
           <div className="text-xs">
             <span className="font-black text-slate-900">{currentPlayer?.name}</span>
             <span className="ml-1.5 text-slate-600">
@@ -1055,6 +1147,20 @@ export function GameView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* 观战状态 / 观战人数 */}
+          {(isSpectator || (room.spectators?.length ?? 0) > 0) && (
+            <span
+              className="inline-flex items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2 py-1 text-[11px] font-black text-indigo-700"
+              title={
+                room.spectators && room.spectators.length > 0
+                  ? `观战席：${room.spectators.map((s) => s.name).join('、')}`
+                  : '观战模式'
+              }
+            >
+              <Eye className="h-3.5 w-3.5" />
+              <span>{isSpectator ? `观战中 (${room.spectators?.length ?? 1})` : `观战 ${room.spectators?.length}`}</span>
+            </span>
+          )}
           {/* AI 倍速快捷切换 */}
           {onSetAISpeed && (
             <button
@@ -1104,6 +1210,17 @@ export function GameView({
             <span className="hidden sm:inline">图鉴</span>
           </button>
           <button
+            onClick={() => setEnableCashEffectAnim((v) => !v)}
+            title={enableCashEffectAnim ? '已开启落币特效（点击关闭）' : '已关闭落币特效（点击开启）'}
+            className={`rounded-xl border p-1.5 transition ${
+              enableCashEffectAnim
+                ? 'border-amber-300 bg-amber-50 text-amber-700 hover:bg-amber-100'
+                : 'border-slate-200 bg-white text-slate-400 hover:bg-slate-50'
+            }`}
+          >
+            <Sparkles className="h-4 w-4" />
+          </button>
+          <button
             onClick={onToggleMute}
             title={muted ? '开启音效' : '静音'}
             className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-slate-50"
@@ -1134,7 +1251,7 @@ export function GameView({
           )}
           <button
             onClick={onLeaveRoom}
-            title="退出对局"
+            title={isSpectator ? '退出观战返回大厅' : '退出对局'}
             className="rounded-xl border border-slate-200 bg-white p-1.5 text-slate-600 hover:bg-rose-50 hover:text-rose-600"
           >
             <LogOut className="h-4 w-4" />
@@ -1165,6 +1282,33 @@ export function GameView({
               }
               onSelectTile={(id) => setInspectTileId(id)}
             />
+            {/* 棋盘上方轻量文字气泡/观战弹幕飘带 */}
+            {danmakuList.length > 0 && (
+              <div className="pointer-events-none absolute top-11 left-2 z-20 flex max-w-[75%] flex-col gap-1 sm:top-14">
+                {danmakuList.map((dm) => (
+                  <div
+                    key={dm.id}
+                    className="inline-flex w-fit max-w-full items-center gap-1.5 rounded-full border border-amber-200/90 bg-white/90 px-2.5 py-1 text-[11px] font-bold text-slate-800 shadow-md backdrop-blur-sm"
+                  >
+                    {dm.avatarImage && (
+                      <PlayerAvatar
+                        avatarImage={dm.avatarImage}
+                        alt={dm.playerName}
+                        className="h-4 w-4 shrink-0 border border-amber-300 bg-white"
+                      />
+                    )}
+                    <span className="shrink-0 text-sm">{dm.emote}</span>
+                    {dm.isSpectator && (
+                      <span className="shrink-0 rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-black text-indigo-700">
+                        观战
+                      </span>
+                    )}
+                    <span className="shrink-0 font-black text-amber-800">{dm.playerName}：</span>
+                    <span className="truncate">{dm.text || dm.label}</span>
+                  </div>
+                ))}
+              </div>
+            )}
             {starScanUi && (
               <div className="pointer-events-none absolute inset-x-2 top-11 z-40 flex justify-center sm:top-14">
                 <div
@@ -1186,6 +1330,13 @@ export function GameView({
               event={activeTollEvent}
               lossItems={lossOverlayItems}
               mySlotId={mySlotId}
+              enableEffectAnim={enableCashEffectAnim}
+              onClose={() => {
+                if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+                if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+                setActiveTollEvent(null);
+                setLossOverlayItems([]);
+              }}
             />
             <PublicBroadcastOverlay
               broadcast={
@@ -1194,7 +1345,10 @@ export function GameView({
                 (activeBroadcast.battleSummary ||
                   activeBroadcast.powerUpSummary ||
                   (!activeTollEvent && lossOverlayItems.length === 0))
-                  ? activeBroadcast
+                  ? // 当事人本人视角展示第二人称“你”，其余玩家展示第三人称“他”
+                    activeBroadcast.actorId === mySlotId && activeBroadcast.selfDetail
+                    ? { ...activeBroadcast, detail: activeBroadcast.selfDetail }
+                    : activeBroadcast
                   : null
               }
               players={game.players}
@@ -1215,7 +1369,13 @@ export function GameView({
                     {cashBannerItems.map((item) => (
                       <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
                         <div className="flex min-w-0 items-center gap-1.5 font-bold text-slate-800">
-                          <span className="shrink-0">{item.playerEmoji}</span>
+                          <PlayerAvatar
+                            avatarEmoji={item.playerEmoji}
+                            avatarImage={item.playerAvatarImage}
+                            alt={item.playerName}
+                            className="h-4 w-4 shrink-0 border border-amber-200 bg-white"
+                            emojiClassName="text-xs"
+                          />
                           <span className="shrink-0">{item.playerName}</span>
                           <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
                         </div>
@@ -1255,7 +1415,8 @@ export function GameView({
                   const inspectToll = calcEffectiveAnimalToll(
                     inspectDef.defense,
                     ownerBiomeCnt,
-                    game.config
+                    game.config,
+                    inspectTileInfo.owner?.tempTollBoostRate ?? 0
                   );
                   return (
                     <AnimalCard
@@ -1314,10 +1475,16 @@ export function GameView({
           <div className="flex shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-white px-3 py-2 shadow-sm sm:gap-3 sm:px-4 sm:py-2.5">
             <div className="flex min-w-0 items-center gap-2 sm:gap-3">
               <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 bg-amber-50 text-lg sm:h-10 sm:w-10 sm:text-xl"
+                className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-amber-50 sm:h-10 sm:w-10"
                 style={{ borderColor: displayActor?.color }}
               >
-                {displayActor?.avatarEmoji}
+                <PlayerAvatar
+                  avatarEmoji={displayActor?.avatarEmoji}
+                  avatarImage={displayActor?.avatarImage}
+                  alt={displayActor?.name}
+                  className="h-full w-full"
+                  emojiClassName="text-lg sm:text-xl"
+                />
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
@@ -1362,21 +1529,70 @@ export function GameView({
                   <span className="hidden sm:inline">表情</span>
                 </button>
                 {emoteMenuOpen && (
-                  <div className="absolute right-0 bottom-12 z-40 grid w-52 grid-cols-2 gap-1.5 rounded-2xl border-2 border-amber-300 bg-white/95 p-2 shadow-2xl backdrop-blur-md">
-                    {ROOM_EMOTES.map((em) => (
+                  <div className="absolute right-0 bottom-12 z-40 w-64 space-y-2 rounded-2xl border-2 border-amber-300 bg-white/95 p-2.5 shadow-2xl backdrop-blur-md">
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {ROOM_EMOTES.map((em) => (
+                        <button
+                          key={em.label}
+                          type="button"
+                          onClick={() => handleSendEmote(em.emote, em.label)}
+                          className="flex items-center gap-1.5 rounded-xl bg-amber-50/70 px-2 py-1.5 text-left text-[11px] font-black text-slate-800 transition hover:bg-amber-100"
+                        >
+                          <span className="text-sm">{em.emote}</span>
+                          <span className="truncate">{em.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                    <div className="border-t border-slate-100 pt-1.5">
+                      <div className="mb-1 text-[10px] font-bold text-slate-400">快捷文字气泡：</div>
+                      <div className="flex flex-wrap gap-1">
+                        {ROOM_QUICK_CHATS.map((phrase) => (
+                          <button
+                            key={phrase}
+                            type="button"
+                            onClick={() => handleSendEmote('💬', phrase, phrase)}
+                            className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 transition hover:bg-amber-100 hover:text-amber-900"
+                          >
+                            {phrase}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const trimmed = chatInput.trim();
+                        if (!trimmed) return;
+                        handleSendEmote(isSpectator ? '👁️' : '💬', trimmed, trimmed);
+                      }}
+                      className="flex items-center gap-1.5 border-t border-slate-100 pt-1.5"
+                    >
+                      <input
+                        value={chatInput}
+                        onChange={(e) => setChatInput(e.target.value)}
+                        maxLength={24}
+                        placeholder="输入短气泡弹幕 (限24字)..."
+                        className="min-w-0 flex-1 rounded-xl border border-amber-200 bg-amber-50/40 px-2.5 py-1 text-[11px] font-bold outline-none focus:border-amber-500"
+                      />
                       <button
-                        key={em.label}
-                        type="button"
-                        onClick={() => handleSendEmote(em.emote, em.label)}
-                        className="flex items-center gap-1.5 rounded-xl bg-amber-50/70 px-2 py-1.5 text-left text-[11px] font-black text-slate-800 transition hover:bg-amber-100"
+                        type="submit"
+                        disabled={!chatInput.trim()}
+                        className="inline-flex shrink-0 items-center justify-center rounded-xl bg-amber-500 p-1.5 text-white hover:bg-amber-600 disabled:opacity-40"
+                        title="发送气泡"
                       >
-                        <span className="text-sm">{em.emote}</span>
-                        <span className="truncate">{em.label}</span>
+                        <Send className="h-3.5 w-3.5" />
                       </button>
-                    ))}
+                    </form>
                   </div>
                 )}
               </div>
+
+              {isSpectator ? (
+                <div className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-extrabold text-indigo-700 sm:px-4 sm:py-2 sm:text-xs">
+                  <Eye className="h-3.5 w-3.5" /> 观战旁观中 · 点右侧可查阵容/发气泡
+                </div>
+              ) : (
+                <>
 
               {turnRemainingSec !== null && game.phase !== 'GAME_OVER' && !currentPlayer?.autoManaged && (
                 <span
@@ -1416,17 +1632,66 @@ export function GameView({
                   <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
-                <button
-                  disabled={isActionPending}
-                  onClick={(e) => {
-                    e.currentTarget.blur();
-                    void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
-                  }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
-                >
-                  <Dices className="h-4 w-4 sm:h-5 sm:w-5" /> {isActionPending ? '投掷中...' : '投掷骰子！'}
-                  <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
-                </button>
+                <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+                  {game.config.strategyCards && (() => {
+                    const handCount = currentPlayer.strategyCards?.length ?? 0;
+                    const usedTurn = Boolean(currentPlayer.usedStrategyCardThisTurn);
+                    const mod = currentPlayer.pendingRollModifier;
+                    return (
+                      <>
+                        {(mod || currentPlayer.tempSlowCurse) && (
+                          <span className="hidden rounded-lg bg-violet-100 px-2 py-1 text-[11px] font-black text-violet-800 sm:inline">
+                            {mod?.kind === 'double_dice'
+                              ? '🚀 双骰待投'
+                              : mod?.kind === 'nudge'
+                                ? `🎯 骰子${mod.delta > 0 ? '+1' : '-1'}`
+                                : ''}
+                            {currentPlayer.tempSlowCurse ? ' 🧊限≤2步' : ''}
+                          </span>
+                        )}
+                        <button
+                          type="button"
+                          disabled={isActionPending}
+                          onClick={() => setStrategyModalOpen(true)}
+                          className={`inline-flex items-center gap-1 rounded-xl border-2 px-3 py-2 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-sm ${
+                            handCount > 0 && !usedTurn
+                              ? 'border-violet-400 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white hover:brightness-110'
+                              : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
+                          }`}
+                          title="查看与使用策略手牌（每回合投骰前限用1张）"
+                        >
+                          <Sparkles className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                          <span>策略手牌</span>
+                          <span
+                            className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
+                              handCount > 0 && !usedTurn
+                                ? 'bg-white/25 text-white'
+                                : 'bg-violet-200/80 text-violet-800'
+                            }`}
+                          >
+                            {handCount}/{STRATEGY_HAND_LIMIT}
+                          </span>
+                        </button>
+                      </>
+                    );
+                  })()}
+                  <button
+                    disabled={isActionPending}
+                    onClick={(e) => {
+                      e.currentTarget.blur();
+                      void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                  >
+                    <Dices className="h-4 w-4 sm:h-5 sm:w-5" />{' '}
+                    {isActionPending
+                      ? '投掷中...'
+                      : currentPlayer.pendingRollModifier?.kind === 'double_dice'
+                        ? '双骰投掷！'
+                        : '投掷骰子！'}
+                    <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
+                  </button>
+                </div>
               ) : (
                 <div className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600 sm:px-4 sm:py-2 sm:text-xs">
                   {game.phase === 'JAIL_PASS_OFFER'
@@ -1451,6 +1716,8 @@ export function GameView({
                                 ? `${currentPlayer?.name} 正在点击抽奖...`
                                 : `处理事件中...`}
                 </div>
+              )}
+                </>
               )}
             </div>
           </div>
@@ -1557,12 +1824,18 @@ export function GameView({
                       <div className="flex items-center justify-between">
                         <div className="flex items-center gap-2.5">
                           <div
-                            className={`flex h-9 w-9 items-center justify-center border-2 text-lg ${
+                            className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden border-2 ${
                               p.isAI ? 'rounded-xl bg-slate-200' : 'rounded-full bg-white'
                             }`}
                             style={{ borderColor: p.color }}
                           >
-                            {p.avatarEmoji}
+                            <PlayerAvatar
+                              avatarEmoji={p.avatarEmoji}
+                              avatarImage={p.avatarImage}
+                              alt={p.name}
+                              className={p.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
+                              emojiClassName="text-lg"
+                            />
                           </div>
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
@@ -1572,9 +1845,19 @@ export function GameView({
                                   我
                                 </span>
                               ) : p.isAI ? (
-                                <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
-                                  🤖 AI
-                                </span>
+                                <>
+                                  <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
+                                    🤖 AI
+                                  </span>
+                                  {p.aiPersonality && (
+                                    <span
+                                      className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800"
+                                      title={AI_PERSONALITY_META[p.aiPersonality].desc}
+                                    >
+                                      {AI_PERSONALITY_META[p.aiPersonality].badge}
+                                    </span>
+                                  )}
+                                </>
                               ) : (
                                 <span
                                   className="rounded px-1.5 py-0.5 text-[10px] text-white"
@@ -1607,6 +1890,35 @@ export function GameView({
                               {(p.halfPriceBuyCharges ?? 0) > 0 && (
                                 <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券（买无主动物自选5折）">
                                   🏷️半价×{p.halfPriceBuyCharges}
+                                </span>
+                              )}
+                              {game.config.strategyCards && (p.strategyCards?.length ?? 0) > 0 && (
+                                <span
+                                  className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
+                                  title={
+                                    p.id === mySlotId || p.isLocalHuman
+                                      ? `持有策略手牌：${(p.strategyCards ?? [])
+                                          .map((k) => STRATEGY_CARD_META[k]?.name ?? k)
+                                          .join('、')}`
+                                      : `持有 ${p.strategyCards?.length ?? 0} 张隐藏策略手牌`
+                                  }
+                                >
+                                  🃏手牌×{p.strategyCards?.length}
+                                </span>
+                              )}
+                              {(p.tempAttackBoost ?? 0) > 0 && (
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="临时狂暴药水生效中（下回合开始前决斗战力+300）">
+                                  🧪攻+{p.tempAttackBoost}
+                                </span>
+                              )}
+                              {(p.tempTollBoostRate ?? 0) > 0 && (
+                                <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-700" title="领地暴击印生效中（下回合开始前过路费+50%）">
+                                  💎路费+{Math.round((p.tempTollBoostRate ?? 0) * 100)}%
+                                </span>
+                              )}
+                              {p.tempSlowCurse && (
+                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="寒冰拖步咒：下次移动最多走2步">
+                                  🧊限≤2步
                                 </span>
                               )}
                               {notableBiomes.map(([biome, cnt]) => {
@@ -1721,7 +2033,8 @@ export function GameView({
                             const tollMeta = calcEffectiveAnimalToll(
                               def.defense,
                               biomeCountForP,
-                              game.config
+                              game.config,
+                              p.tempTollBoostRate ?? 0
                             );
                             return (
                               <button
@@ -1782,7 +2095,13 @@ export function GameView({
                           : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
                       }`}
                     >
-                      <span>{p.avatarEmoji}</span>
+                      <PlayerAvatar
+                        avatarEmoji={p.avatarEmoji}
+                        avatarImage={p.avatarImage}
+                        alt={p.name}
+                        className="h-4 w-4 shrink-0 border border-white/60 bg-white"
+                        emojiClassName="text-xs"
+                      />
                       <span>{p.id === mySlotId ? `${p.name}(我)` : p.name}</span>
                       <span className="opacity-80">{p.animals.length}</span>
                     </button>
@@ -1833,6 +2152,48 @@ export function GameView({
                     </div>
                   </div>
                 </div>
+
+                {game.config.strategyCards && (
+                  <div className="rounded-2xl border border-violet-200 bg-violet-50/70 p-3">
+                    <div className="flex items-center justify-between text-xs font-black text-violet-900">
+                      <span>
+                        🃏 策略手牌槽 ({deckTargetPlayer.strategyCards?.length ?? 0}/
+                        {STRATEGY_HAND_LIMIT})
+                      </span>
+                      <span className="text-[10px] font-bold text-violet-600">
+                        {deckTargetPlayer.usedStrategyCardThisTurn ? '本回合已使用' : '投骰前可用1张'}
+                      </span>
+                    </div>
+                    {(deckTargetPlayer.strategyCards?.length ?? 0) === 0 ? (
+                      <div className="mt-1.5 text-[11px] font-medium text-slate-400">
+                        暂无策略手牌
+                      </div>
+                    ) : deckTargetPlayer.id === mySlotId || deckTargetPlayer.isLocalHuman ? (
+                      <div className="mt-2 space-y-1.5">
+                        {(deckTargetPlayer.strategyCards ?? []).map((kind, i) => {
+                          const meta = STRATEGY_CARD_META[kind];
+                          return (
+                            <div
+                              key={`${kind}-${i}`}
+                              className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-xs ring-1 ring-violet-200/80"
+                            >
+                              <span className="font-black text-slate-800">
+                                {meta.emoji} {meta.name}
+                              </span>
+                              <span className="text-[10px] font-semibold text-violet-700">
+                                {meta.shortHint}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    ) : (
+                      <div className="mt-1.5 text-[11px] font-semibold text-violet-700">
+                        🔒 对手手牌保密（共持有 {deckTargetPlayer.strategyCards?.length} 张）
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {game.config.ecosystemSynergy && (() => {
                   const targetBiomes = getPlayerBiomeCounts(deckTargetPlayer.animals);
@@ -1925,7 +2286,8 @@ export function GameView({
                       const tollInfo = calcEffectiveAnimalToll(
                         def.defense,
                         ownerBiomeCnt,
-                        game.config
+                        game.config,
+                        deckTargetPlayer.tempTollBoostRate ?? 0
                       );
                       return (
                         <div
@@ -1961,7 +2323,10 @@ export function GameView({
                     <span className="mr-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-bold text-slate-600">
                       R{log.round}
                     </span>
-                    {log.message}
+                    {/* 当事人本人看“你”，其他玩家看“他” */}
+                    {log.actorId && log.actorId === mySlotId && log.selfMessage
+                      ? log.selfMessage
+                      : log.message}
                   </div>
                 ))}
               </div>
@@ -1980,6 +2345,18 @@ export function GameView({
         isHost={isHost}
         onRestartToLobby={onRestartToLobby}
       />
+
+      {/* 投骰前主动策略手牌使用弹窗 */}
+      {game.config.strategyCards && currentPlayer && (
+        <StrategyCardModal
+          open={strategyModalOpen && game.phase === 'WAIT_ROLL' && canOperateCurrent}
+          game={game}
+          player={currentPlayer}
+          disabled={isActionPending || effectiveIsAnimating}
+          onClose={() => setStrategyModalOpen(false)}
+          onUseCard={(act) => void dispatchAction(currentPlayer.id, act)}
+        />
+      )}
     </div>
   );
 }

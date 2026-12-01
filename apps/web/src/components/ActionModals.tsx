@@ -28,7 +28,7 @@ import {
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DiceFace } from './DiceOverlay';
-import { RankCrownBadge } from './RankCrownBadge';
+import { PlayerAvatar } from './PlayerAvatar';
 import { soundService } from '../services/sound';
 
 // 12 个外圈抽奖转盘格子（顺时针排列，覆盖现金/换位/送收礼/生肖/斗兽棋/星辰/罚金坐牢/劫富/加攻/出狱/集字）
@@ -99,6 +99,7 @@ export interface DuelOutroState {
   attackerId: string;
   attackerName: string;
   attackerEmoji: string;
+  attackerAvatarImage?: string;
   attackerColor: string;
   attackerAnimalId: string;
   attackerBasePower: number;
@@ -106,6 +107,7 @@ export interface DuelOutroState {
   defenderId: string;
   defenderName: string;
   defenderEmoji: string;
+  defenderAvatarImage?: string;
   defenderColor: string;
   defenderAnimalId: string;
   defenderBasePower: number;
@@ -352,96 +354,158 @@ export function ActionModals({
   // 终局结算弹窗
   if (game.phase === 'GAME_OVER' && game.rankings) {
     const winner = game.rankings[0];
+    // 名次徽章配色：金 / 银 / 铜 / 普通
+    const rankStyle = (rank: number) =>
+      rank === 1
+        ? { medal: 'from-yellow-300 via-amber-400 to-amber-600 text-white', ring: '#F59E0B', label: '🥇' }
+        : rank === 2
+          ? { medal: 'from-slate-200 via-slate-300 to-slate-500 text-white', ring: '#94A3B8', label: '🥈' }
+          : rank === 3
+            ? { medal: 'from-amber-200 via-orange-400 to-amber-700 text-white', ring: '#EA580C', label: '🥉' }
+            : { medal: 'from-slate-100 to-slate-200 text-slate-600', ring: '#CBD5E1', label: '' };
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-4 backdrop-blur-sm">
-        <div className="w-full max-w-2xl overflow-hidden rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl">
-          <div className="bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 p-6 text-center text-white">
-            <div className="mx-auto mb-2 flex h-16 w-16 items-center justify-center rounded-full bg-white/20 text-4xl shadow-inner">
-              {winner?.avatarEmoji ?? '🏆'}
-            </div>
-            <h2 className="flex items-center justify-center gap-2 text-2xl font-black">
-              <Trophy className="h-7 w-7" /> 动物大富翁 · 终局结算
-            </h2>
-            <p className="mt-1 text-sm font-semibold text-amber-100">
-              🎉 恭喜 {winner?.playerName} 率先集齐 {winner?.animalCount} 只动物夺得冠军！
-            </p>
-          </div>
-
-          <div className="max-h-[55vh] overflow-y-auto p-6">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-500">
-              <span>其余玩家按「现金 + 持有动物买入原价(攻击力)折算」总资产排名</span>
-              <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                名次积分：第1名 +10 · 第2名 +5 · 第3名 +2 · 第4名 +1
-              </span>
-            </div>
-            <div className="space-y-2.5">
-              {game.rankings.map((r) => (
-                <div
-                  key={r.playerId}
-                  className={`flex items-center justify-between gap-2 rounded-2xl border-2 p-3.5 ${
-                    r.isWinner
-                      ? 'border-amber-400 bg-amber-50'
-                      : r.bankrupt
-                        ? 'border-slate-200 bg-slate-100 opacity-70'
-                        : 'border-amber-200/70 bg-white'
-                  }`}
-                >
-                  <div className="flex min-w-0 items-center gap-3">
-                    <RankCrownBadge rank={r.rank} />
-                    <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-xl"
-                      style={{ borderColor: r.color }}
-                    >
-                      {r.avatarEmoji}
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5 font-extrabold text-slate-900">
-                        <span className="truncate">{r.playerName}</span>
-                        {r.isAI && (
-                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                            AI
-                          </span>
-                        )}
-                        {r.bankrupt && (
-                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] text-rose-700">
-                            破产
-                          </span>
-                        )}
-                        {(r.scoreEarned ?? 0) > 0 && (
-                          <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 text-[10px] font-black text-white shadow-2xs">
-                            +{r.scoreEarned} 积分
-                          </span>
-                        )}
-                      </div>
-                      <div className="text-xs text-slate-500">
-                        持有动物 {r.animalCount} 只（折算 {r.animalValue}） · 现金 {r.cash}
-                        {r.totalScore !== undefined && (
-                          <span className="ml-2 font-bold text-amber-700">
-                            · 历史总分 {r.totalScore}
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  <div className="shrink-0 text-right">
-                    <div className="text-xs font-semibold text-slate-400">总资产</div>
-                    <div className="text-lg font-black text-amber-700">{r.totalAssets}</div>
-                  </div>
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm sm:p-4">
+        <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl">
+          {/* 顶部冠军横幅：手机端压缩高度，头像与标题横排 */}
+          <div className="relative shrink-0 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-4 text-white sm:p-6">
+            <div className="flex items-center gap-3 sm:flex-col sm:gap-2 sm:text-center">
+              <div className="relative shrink-0">
+                <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full bg-white/25 shadow-inner ring-2 ring-white/60 sm:h-16 sm:w-16">
+                  <PlayerAvatar
+                    avatarEmoji={winner?.avatarEmoji ?? '🏆'}
+                    avatarImage={winner?.avatarImage}
+                    alt={winner?.playerName ?? '冠军'}
+                    className="h-full w-full"
+                    emojiClassName="text-3xl sm:text-4xl"
+                  />
                 </div>
-              ))}
+                <span className="absolute -right-1 -top-2 text-lg drop-shadow sm:text-xl">👑</span>
+              </div>
+              <div className="min-w-0 flex-1">
+                <h2 className="flex items-center gap-1.5 text-lg font-black sm:justify-center sm:text-2xl">
+                  <Trophy className="h-5 w-5 shrink-0 sm:h-7 sm:w-7" />
+                  <span className="truncate">动物大富翁 · 终局结算</span>
+                </h2>
+                <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
+                  🎉 恭喜 <b className="text-white">{winner?.playerName}</b> 率先集齐{' '}
+                  {winner?.animalCount} 只动物夺冠！
+                </p>
+              </div>
             </div>
           </div>
 
-          <div className="flex justify-end gap-3 border-t border-amber-200 bg-white/80 px-6 py-4">
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:p-6">
+            <div className="mb-3 space-y-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
+              <p className="leading-snug">其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名</p>
+              <div className="flex flex-wrap gap-1">
+                {[10, 5, 2, 1].map((s, i) => (
+                  <span
+                    key={s}
+                    className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                  >
+                    第{i + 1}名 +{s}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2.5">
+              {game.rankings.map((r) => {
+                const st = rankStyle(r.rank);
+                return (
+                  <div
+                    key={r.playerId}
+                    className={`rounded-2xl border-2 p-3 ${
+                      r.isWinner
+                        ? 'border-amber-400 bg-gradient-to-br from-amber-50 to-yellow-50 shadow-[0_4px_14px_rgba(245,158,11,0.18)]'
+                        : r.bankrupt
+                          ? 'border-slate-200 bg-slate-100 opacity-70'
+                          : 'border-amber-200/70 bg-white'
+                    }`}
+                  >
+                    {/* 第一行：头像（带名次角标） · 名称 · 总资产 */}
+                    <div className="flex items-center gap-3">
+                      <div className="relative shrink-0">
+                        <div
+                          className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white"
+                          style={{ borderColor: st.ring }}
+                        >
+                          <PlayerAvatar
+                            avatarEmoji={r.avatarEmoji}
+                            avatarImage={r.avatarImage}
+                            alt={r.playerName}
+                            className="h-full w-full"
+                            emojiClassName="text-2xl"
+                          />
+                        </div>
+                        <span
+                          className={`absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-br px-1 text-[10px] font-black shadow ring-2 ring-white ${st.medal}`}
+                        >
+                          {r.rank}
+                        </span>
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1 text-[11px] font-bold text-slate-400">
+                          {st.label && <span className="text-sm leading-none">{st.label}</span>}
+                          第 {r.rank} 名
+                        </div>
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-base font-black text-slate-900">{r.playerName}</span>
+                          {r.isAI && (
+                            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                              AI
+                            </span>
+                          )}
+                          {r.bankrupt && (
+                            <span className="shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                              破产
+                            </span>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div className="text-[10px] font-semibold text-slate-400">总资产</div>
+                        <div className="text-xl font-black leading-tight text-amber-700">{r.totalAssets}</div>
+                      </div>
+                    </div>
+
+                    {/* 第二行：资产明细与积分（铺满整行，避免手机端被挤成多行碎字） */}
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px] font-semibold">
+                      <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                        🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                      </span>
+                      <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">💰 现金 {r.cash}</span>
+                      {(r.scoreEarned ?? 0) > 0 && (
+                        <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
+                          +{r.scoreEarned} 积分
+                        </span>
+                      )}
+                      {r.totalScore !== undefined && (
+                        <span className="rounded-lg bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                          历史总分 {r.totalScore}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 justify-end gap-3 border-t border-amber-200 bg-white/80 px-3 py-3 sm:px-6 sm:py-4">
             {isHost && onRestartToLobby ? (
               <button
                 onClick={onRestartToLobby}
-                className="rounded-xl bg-amber-500 px-6 py-2.5 text-sm font-extrabold text-white shadow hover:bg-amber-600"
+                className="w-full rounded-xl bg-amber-500 px-6 py-3 text-sm font-extrabold text-white shadow hover:bg-amber-600 sm:w-auto sm:py-2.5"
               >
                 返回房间大厅再来一局
               </button>
             ) : (
-              <span className="text-xs font-semibold text-slate-500">等待房主开启下一局...</span>
+              <span className="w-full text-center text-xs font-semibold text-slate-500 sm:w-auto">
+                等待房主开启下一局...
+              </span>
             )}
           </div>
         </div>
@@ -475,11 +539,13 @@ export function ActionModals({
             ? {
                 attackerName: duelOutro.attackerName,
                 attackerEmoji: duelOutro.attackerEmoji,
+                attackerAvatarImage: duelOutro.attackerAvatarImage,
                 attackerAnimalId: duelOutro.attackerAnimalId,
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
                 defenderName: duelOutro.defenderName,
                 defenderEmoji: duelOutro.defenderEmoji,
+                defenderAvatarImage: duelOutro.defenderAvatarImage,
                 defenderAnimalId: duelOutro.defenderAnimalId,
                 defenderBasePower: duelOutro.defenderBasePower,
                 defenderDice: duelOutro.defenderDice as number | undefined,
@@ -489,11 +555,13 @@ export function ActionModals({
               ? {
                   attackerName: pending.attackerName,
                   attackerEmoji: pending.attackerEmoji,
+                  attackerAvatarImage: pending.attackerAvatarImage,
                   attackerAnimalId: pending.attackerAnimal.animalId,
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
                   defenderName: pending.defenderName,
                   defenderEmoji: pending.defenderEmoji,
+                  defenderAvatarImage: pending.defenderAvatarImage,
                   defenderAnimalId: pending.defenderAnimal.animalId,
                   defenderBasePower: pending.defenderBasePower,
                   defenderDice: undefined,
@@ -557,8 +625,14 @@ export function ActionModals({
                       : 'border-slate-200 bg-white'
                   }`}
                 >
-                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
-                    <span>{d.attackerEmoji}</span>
+                  <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+                    <PlayerAvatar
+                      avatarEmoji={d.attackerEmoji}
+                      avatarImage={d.attackerAvatarImage}
+                      alt={d.attackerName}
+                      className="h-5 w-5 border border-rose-300 bg-white"
+                      emojiClassName="text-xs"
+                    />
                     <span className="max-w-[75px] truncate">{d.attackerName}</span>
                   </div>
                   <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
@@ -603,8 +677,14 @@ export function ActionModals({
                       : 'border-slate-200 bg-white opacity-85'
                   }`}
                 >
-                  <div className="flex items-center gap-1 text-xs font-black text-slate-800">
-                    <span>{d.defenderEmoji}</span>
+                  <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+                    <PlayerAvatar
+                      avatarEmoji={d.defenderEmoji}
+                      avatarImage={d.defenderAvatarImage}
+                      alt={d.defenderName}
+                      className="h-5 w-5 border border-sky-300 bg-white"
+                      emojiClassName="text-xs"
+                    />
                     <span className="max-w-[75px] truncate">{d.defenderName}</span>
                   </div>
                   <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
@@ -1612,7 +1692,9 @@ export function ActionModals({
                 ? '挑选一名拥有坐骑的对手，强行把你的骑行动物（含领地）与对方互换！'
                 : pending.targetKind === 'send_loop'
                   ? '挑选一名场上对手，立即将他流放进【南境魔鬼转盘】内兜圈！'
-                  : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
+                  : pending.targetKind === 'debuff_riding'
+                    ? `挑选一名拥有坐骑的对手，使其当前骑行动物攻击力永久降低 ${pending.amount ?? 150}（保底 100）！`
+                    : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
             </p>
             <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto">
               {pending.candidates.map((c) => (
@@ -1625,10 +1707,16 @@ export function ActionModals({
                 >
                   <div className="flex min-w-0 items-center gap-3">
                     <div
-                      className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-amber-50 text-xl"
+                      className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-amber-50"
                       style={{ borderColor: c.color }}
                     >
-                      {c.avatarEmoji}
+                      <PlayerAvatar
+                        avatarEmoji={c.avatarEmoji}
+                        avatarImage={c.avatarImage}
+                        alt={c.playerName}
+                        className="h-full w-full"
+                        emojiClassName="text-xl"
+                      />
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-black text-slate-900">
@@ -1649,7 +1737,9 @@ export function ActionModals({
                       ? '互换！'
                       : pending.targetKind === 'send_loop'
                         ? '送入转盘'
-                        : '点名收税'}
+                        : pending.targetKind === 'debuff_riding'
+                          ? '削弱坐骑'
+                          : '点名收税'}
                   </span>
                 </button>
               ))}

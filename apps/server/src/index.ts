@@ -7,14 +7,14 @@ import fs from 'node:fs';
 import { Server } from 'socket.io';
 import type { GameActionPayload, GameConfig } from '@animal-monopoly/shared';
 import { RoomManager } from './rooms/RoomManager.js';
-import { ProfileStore, normalizeClientIp } from './storage/ProfileStore.js';
+import { ProfileStore, normalizeClientIp, sanitizeAvatarImage } from './storage/ProfileStore.js';
 
 const PORT = Number(process.env.PORT ?? 3011);
 
 const app = express();
 app.set('trust proxy', true);
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '200kb' }));
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -25,9 +25,15 @@ const io = new Server(httpServer, {
 });
 
 const profileStore = new ProfileStore();
-const roomManager = new RoomManager((room) => {
-  io.to(room.roomId).emit('room:state', room);
-}, profileStore);
+const roomManager = new RoomManager(
+  (room) => {
+    io.to(room.roomId).emit('room:state', room);
+  },
+  profileStore,
+  (roomId, ev) => {
+    io.to(roomId).emit('room:emote', ev);
+  }
+);
 
 function extractReqIp(req: express.Request): string {
   const fwd = req.headers['x-forwarded-for'];
@@ -56,10 +62,20 @@ app.get('/api/profile', (req, res) => {
 // 更新并持久化当前客户端 IP 的玩家昵称与头像
 app.post('/api/profile', (req, res) => {
   const ip = extractReqIp(req);
-  const body = (req.body ?? {}) as { nickname?: unknown; avatarEmoji?: unknown };
+  const body = (req.body ?? {}) as {
+    nickname?: unknown;
+    avatarEmoji?: unknown;
+    avatarImage?: unknown;
+  };
   const nickname = typeof body.nickname === 'string' ? body.nickname : '';
   const avatarEmoji = typeof body.avatarEmoji === 'string' ? body.avatarEmoji : undefined;
-  const profile = profileStore.saveNicknameForIp(ip, nickname, avatarEmoji);
+  const avatarImage =
+    body.avatarImage === null
+      ? null
+      : typeof body.avatarImage === 'string'
+        ? body.avatarImage
+        : undefined;
+  const profile = profileStore.saveNicknameForIp(ip, nickname, avatarEmoji, avatarImage);
   res.json({ profile });
 });
 
@@ -78,13 +94,19 @@ app.get('/api/matches', (req, res) => {
   res.json({ matches: profileStore.getMatchHistory(limit) });
 });
 
-// 查询指定玩家的所有历史对局列表
+// 查询指定玩家的所有历史对局列表及图鉴勋章进度
 app.get('/api/players/:name/matches', (req, res) => {
   const playerName = decodeURIComponent(req.params.name ?? '');
   const limitRaw = Number(req.query.limit ?? 50);
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
   const result = profileStore.getPlayerMatches(playerName, limit);
   res.json(result);
+});
+
+// 查询指定玩家的个人图鉴点亮进度与荣誉勋章
+app.get('/api/players/:name/dex', (req, res) => {
+  const playerName = decodeURIComponent(req.params.name ?? '');
+  res.json({ dex: profileStore.getPlayerDexProgress(playerName) });
 });
 
 // 查询单局完整详细数据（全员资产、动物清单与战报摘录）
@@ -132,12 +154,22 @@ io.on('connection', (socket) => {
 
   socket.on(
     'room:create',
-    (payload: { playerName: string; avatarEmoji?: string }, cb) => {
+    (payload: { playerName: string; avatarEmoji?: string; avatarImage?: string | null }, cb) => {
       safeAck(cb, () => {
         leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
-        profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
-        const { room, mySlotId } = roomManager.createRoom(socket.id, payload.playerName, payload.avatarEmoji);
+        profileStore.saveNicknameForIp(
+          clientIp,
+          payload.playerName,
+          payload.avatarEmoji,
+          payload.avatarImage
+        );
+        const { room, mySlotId } = roomManager.createRoom(
+          socket.id,
+          payload.playerName,
+          payload.avatarEmoji,
+          payload.avatarImage
+        );
         socket.join(room.roomId);
         io.to(room.roomId).emit('room:state', room);
         return { room, mySlotId };
@@ -147,22 +179,57 @@ io.on('connection', (socket) => {
 
   socket.on(
     'room:join',
-    (payload: { roomId: string; playerName: string; avatarEmoji?: string }, cb) => {
+    (payload: { roomId: string; playerName: string; avatarEmoji?: string; avatarImage?: string | null }, cb) => {
       safeAck(cb, () => {
         leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
-        profileStore.saveNicknameForIp(clientIp, payload.playerName, payload.avatarEmoji);
+        profileStore.saveNicknameForIp(
+          clientIp,
+          payload.playerName,
+          payload.avatarEmoji,
+          payload.avatarImage
+        );
         const { room, mySlotId } = roomManager.joinRoom(
           socket.id,
           payload.roomId,
           payload.playerName,
-          payload.avatarEmoji
+          payload.avatarEmoji,
+          payload.avatarImage
         );
         socket.join(room.roomId);
         return { room, mySlotId };
       });
     }
   );
+
+  socket.on(
+    'room:spectate',
+    (payload: { roomId: string; playerName: string; avatarEmoji?: string; avatarImage?: string | null }, cb) => {
+      safeAck(cb, () => {
+        leaveAllSocketRooms();
+        const clientIp = extractSocketIp(socket);
+        profileStore.saveNicknameForIp(
+          clientIp,
+          payload.playerName,
+          payload.avatarEmoji,
+          payload.avatarImage
+        );
+        const res = roomManager.spectateRoom(
+          socket.id,
+          payload.roomId,
+          payload.playerName,
+          payload.avatarEmoji,
+          payload.avatarImage
+        );
+        socket.join(res.room.roomId);
+        return res;
+      });
+    }
+  );
+
+  socket.on('room:cycle_ai_personality', (payload: { slotId: string }, cb) => {
+    safeAck(cb, () => roomManager.cycleAIPersonality(socket.id, payload.slotId));
+  });
 
   socket.on(
     'room:add_slot',
@@ -229,18 +296,35 @@ io.on('connection', (socket) => {
     }
   );
 
-  // 局内快捷互动表情气泡广播
+  // 局内快捷互动表情 & 简短文字弹幕气泡广播（玩家及观战席均支持）
   socket.on(
     'room:emote',
-    (payload: { playerId: string; playerName: string; emote: string; label: string }) => {
+    (payload: {
+      playerId: string;
+      playerName: string;
+      avatarImage?: string;
+      emote: string;
+      label: string;
+      text?: string;
+      isSpectator?: boolean;
+    }) => {
+      const cleanText =
+        typeof payload.text === 'string' ? payload.text.trim().slice(0, 24) : undefined;
+      const memberId = String(payload.playerId ?? '');
+      const resolvedAvatarImage =
+        roomManager.getMemberAvatarImage(socket.id, memberId) ??
+        sanitizeAvatarImage(payload.avatarImage);
       for (const r of socket.rooms) {
         if (r !== socket.id) {
           io.to(r).emit('room:emote', {
             id: `${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
-            playerId: String(payload.playerId ?? ''),
-            playerName: String(payload.playerName ?? ''),
-            emote: String(payload.emote ?? '👏').slice(0, 8),
-            label: String(payload.label ?? '').slice(0, 16),
+            playerId: memberId,
+            playerName: String(payload.playerName ?? '').slice(0, 16),
+            ...(resolvedAvatarImage ? { avatarImage: resolvedAvatarImage } : {}),
+            emote: String(payload.emote ?? '💬').slice(0, 8),
+            label: String(payload.label ?? '').slice(0, 24),
+            text: cleanText || undefined,
+            isSpectator: Boolean(payload.isSpectator),
             timestamp: Date.now(),
           });
         }
