@@ -76,7 +76,7 @@ function getZoneIndexByNode(nodeId: string): number {
   ) {
     return 3;
   }
-  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_')) return 4;
+  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_') || nodeId.startsWith('ext_b2a_')) return 4;
   return 5;
 }
 
@@ -286,6 +286,22 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
       };
     });
 
+    // 为东南右下大片扩展领土补一块专属大陆生态光斑，让右下角视觉同样丰满协调
+    const seNodes = nodes.filter((n) => n.id.startsWith('branch_b2_') || n.id.startsWith('ext_b2a_'));
+    if (seNodes.length > 0) {
+      const seCx = Math.round(seNodes.reduce((s, item) => s + item.x, 0) / seNodes.length);
+      const seCy = Math.round(seNodes.reduce((s, item) => s + item.y, 0) / seNodes.length);
+      const seBiome = seNodes[0]?.biome ?? zoneBiomes[4] ?? 'ocean';
+      blobs.push({
+        id: 'zone_blob_se',
+        biome: seBiome,
+        cx: seCx,
+        cy: seCy,
+        path: buildOrganicBlobPath(seCx, seCy, 440 + rng() * 110, 350 + rng() * 90, 10, rng),
+        innerPath: buildOrganicBlobPath(seCx, seCy, 270 + rng() * 70, 220 + rng() * 60, 8, rng),
+      });
+    }
+
     // 为中庭大腹地增加 1 条每局随机走向的手绘河川/山脊带，视觉丰富度大幅提升
     const riverStartY = 580 + rng() * 280;
     const riverMidY1 = 760 + rng() * 340;
@@ -311,14 +327,14 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
       }
     }
 
-    // 扫描棋盘可放置矢量地形小插画的空地，确保距离任意节点 >= 132px、离主徽章 >= 180px、且远离下方转盘
+    // 扫描棋盘全区域可放置矢量地形小插画的空地（含右下角新领土，避开左侧下角转盘外缘）
     const landmarks: LandmarkItem[] = [];
     const candidateCols = 11;
-    const candidateRows = 9;
+    const candidateRows = 12;
     const minX = 240;
     const maxX = boardW - 240;
     const minY = 230;
-    const maxY = 1720;
+    const maxY = boardH - 220;
     for (let r = 0; r < candidateRows; r++) {
       for (let c = 0; c < candidateCols; c++) {
         const baseX = minX + ((maxX - minX) * (c + 0.5)) / candidateCols;
@@ -326,6 +342,7 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
         const px = Math.round(baseX + (rng() - 0.5) * 120);
         const py = Math.round(baseY + (rng() - 0.5) * 100);
 
+        if (px < 1760 && py > 1680) continue;
         if (Math.hypot(px - 1220, py - 2120) < 525) continue;
         if (Math.hypot(px - bestHub.x, py - bestHub.y) < 195) continue;
 

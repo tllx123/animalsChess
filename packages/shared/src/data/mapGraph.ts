@@ -482,7 +482,7 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 B 分支 1（深海宝库支线，11 格，内含唯一蓝星，+2 动物格）
+  // 岔路 B 分支 1（深海中庭腹地支线，15 格，内含唯一蓝星，+3 动物格 +1 抽奖格）
   const branchB1 = assignCoords(
     [
       { type: 'animal', biome: 'ocean' },
@@ -496,28 +496,70 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'ocean', name: '深海珍珠盲盒' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
     ],
     'branch_b1',
-    sampleCurveUniform(
-      (t) => [
-        2665 + (2075 - 2665) * t - 210 * Math.sin(Math.PI * t),
-        960 + (1575 - 960) * t - 210 * Math.sin(Math.PI * t),
+    samplePolylineWithTurns(
+      [
+        [2700, 965],
+        [1860, 965],
+        [1630, 1220],
+        [2060, 1480],
+        [1980, 1590],
       ],
-      11
+      15
     )
   );
   specs.push(...branchB1);
 
-  // 岔路 B 分支 2（黄金海岸外环，16 格：第7格为东南出发角，+2 动物格）
-  const branchB2a = lerpPoints('branch_b2', 7, [2830, 1065], [2830, 1710], [
-    { type: 'animal', biome: 'ocean' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'chance', biome: 'ocean', name: '海浪奇遇' },
-    { type: 'animal', biome: 'ocean' },
-    { type: 'star', biome: 'ocean', starColor: 'red', name: '红星·海岸决斗' },
-    { type: 'boost', biome: 'ocean', name: '洋流推进(+3步)', stepDelta: 3 },
-    { type: 'start', biome: 'ocean', name: '东南·海岸起点' },
-  ]);
+  // 岔路 B 分支 2（东南底角与右下广袤海岸大环，25 格：branch_b2_1..6 -> ext_b2a_1..3 -> 东南角 branch_b2_7 -> branch_b2_8..22）
+  const eastDownPts = sampleCurveUniform(
+    (t) => [2820 - 65 * Math.sin(Math.PI * t), 1045 + (2320 - 1045) * t],
+    9
+  );
+  const branchB2a = assignCoords(
+    [
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'ocean', name: '海浪奇遇' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'star', biome: 'ocean', starColor: 'red', name: '红星·海岸决斗' },
+      { type: 'boost', biome: 'ocean', name: '洋流推进(+3步)', stepDelta: 3 },
+    ],
+    'branch_b2',
+    eastDownPts.slice(0, 6)
+  );
+  const extB2a = assignCoords(
+    [
+      { type: 'animal', biome: 'ocean' },
+      { type: 'chance', biome: 'ocean', name: '海湾秘宝抽卡' },
+      { type: 'animal', biome: 'wetland' },
+    ],
+    'ext_b2a',
+    eastDownPts.slice(6, 9)
+  );
+  const branchB2Corner7: SpecTile = {
+    id: 'branch_b2_7',
+    type: 'start',
+    biome: 'ocean',
+    name: '东南·海岸起点',
+    x: 2820,
+    y: 2460,
+  };
+  const seBottomPts = samplePolylineWithTurns(
+    [
+      [2700, 2475],
+      [1845, 2475],
+      [1845, 2210],
+      [2560, 2200],
+      [2560, 1900],
+      [2050, 1795],
+    ],
+    15
+  );
   const branchB2b = assignCoords(
     [
       { type: 'animal', biome: 'wetland' },
@@ -529,18 +571,20 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'wetland' },
       { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'boost', biome: 'wetland', name: '潮汐风帆(+3步)', stepDelta: 3 },
+      { type: 'animal', biome: 'wetland' },
+      { type: 'chance', biome: 'ocean', name: '黄金港湾抽卡' },
+      { type: 'animal', biome: 'ocean' },
+      { type: 'animal', biome: 'wetland' },
     ],
-    'branch_b2_b',
-    sampleCurveUniform(
-      (t) => [2735 + (2065 - 2735) * t, 1735 + 115 * Math.sin(Math.PI * t)],
-      9
-    )
-  );
-  const branchB2 = [...branchB2a, ...branchB2b].map((item, idx) => ({
+    'branch_b2_tail',
+    seBottomPts
+  ).map((item, idx) => ({
     ...item,
-    id: `branch_b2_${idx + 1}`,
+    id: `branch_b2_${idx + 8}`,
   }));
-  specs.push(...branchB2);
+  specs.push(...branchB2a, ...extB2a, branchB2Corner7, ...branchB2b);
 
   // 汇合点 B-C
   specs.push({
@@ -576,7 +620,7 @@ function buildMapNodes(): MapNode[] {
     ],
   });
 
-  // 岔路 C 分支 1（极地冰原内环，18 格，含唯一黄星 + 黑星 + 冰川奇遇回廊，+2 动物格）
+  // 岔路 C 分支 1（极地冰原内环，20 格，含唯一黄星 + 黑星 + 冰川奇遇回廊）
   const branchC1 = assignCoords(
     [
       { type: 'animal', biome: 'polar' },
@@ -597,14 +641,19 @@ function buildMapNodes(): MapNode[] {
       { type: 'chance', biome: 'polar', name: '极光祈福抽卡' },
       { type: 'animal', biome: 'polar' },
       { type: 'animal', biome: 'polar' },
+      { type: 'animal', biome: 'polar' },
+      { type: 'tax', biome: 'polar', name: '冰窟古宝(+400)', cashDelta: 400 },
     ],
     'branch_c1',
-    sampleCurveUniform(
-      (t) => [
-        1695 + (705 - 1695) * t - 340 * Math.sin(Math.PI * t),
-        1485 - 415 * Math.sin(Math.PI * t) + 75 * t,
+    samplePolylineWithTurns(
+      [
+        [1650, 1520],
+        [1350, 1025],
+        [790, 1025],
+        [490, 1345],
+        [700, 1560],
       ],
-      18
+      20
     )
   );
   specs.push(...branchC1);
@@ -678,7 +727,13 @@ function buildMapNodes(): MapNode[] {
   edges.push(['n_fork_b', 'branch_b1_1']);
   edges.push(['n_fork_b', 'branch_b2_1']);
   chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
-  chain([...branchB2.map((n) => n.id), 'n_hub_bc']);
+  chain([
+    ...branchB2a.map((n) => n.id),
+    ...extB2a.map((n) => n.id),
+    branchB2Corner7.id,
+    ...branchB2b.map((n) => n.id),
+    'n_hub_bc',
+  ]);
   chain(['n_hub_bc', 'n_fork_c']);
   edges.push(['n_fork_c', 'branch_c1_1']);
   // 先闭合转盘环路，再接入岔路入口，确保 branch_c2_1.prev[0] 落在转盘内部
@@ -759,7 +814,7 @@ function getZoneIndex(nodeId: string): number {
   ) {
     return 3;
   }
-  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_')) return 4;
+  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_') || nodeId.startsWith('ext_b2a_')) return 4;
   return 5; // n_hub_bc, n_fork_c, branch_c1_*, n_kill_mount, seg_return_*
 }
 
@@ -838,8 +893,15 @@ function mergeFrontTwoForksToSinglePaths(
   }
   relinkChainSegment(nodes, ['n_fork_a', ...singleAIds, JAIL_NODE_ID]);
 
-  const b1Ids = Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`);
-  const b2Ids = Array.from({ length: 16 }, (_, i) => `branch_b2_${i + 1}`);
+  const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
+  const b2Ids = [
+    ...Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
+    'ext_b2a_1',
+    'ext_b2a_2',
+    'ext_b2a_3',
+    'branch_b2_7',
+    ...Array.from({ length: 15 }, (_, i) => `branch_b2_${i + 8}`),
+  ];
   const bMode: 0 | 1 = rng() < 0.5 ? 0 : 1;
   const singleBIds = bMode === 0 ? [...b1Ids, ...b2Ids] : [...b2Ids, ...b1Ids];
 
@@ -855,7 +917,7 @@ function mergeFrontTwoForksToSinglePaths(
 }
 
 function clampAndProtectWheel(node: MapNode): void {
-  const maxY = node.x < 1920 ? 1715 : 1835;
+  const maxY = node.x >= 1795 ? 2515 : 1715;
   node.x = Math.max(105, Math.min(2870, node.x));
   node.y = Math.max(98, Math.min(maxY, node.y));
 
@@ -997,84 +1059,162 @@ function deformNonWheelGeometry(
     wetPts
   );
 
-  // 5. 东南单行合并大环道 B 区（11 格深海 B1 + 16 格海岸 B2，branch_b2_7 始终保持东南角）
+  // 5. 东南与中庭右侧合并大环道 B 区（15 格深海 B1 + 25 格东南大海岸 B2，彻底铺满中庭偏右及右下角大片区）
   const bWave = (rng() - 0.5) * 90;
+  const bInnerStyle = Math.floor(rng() * 3);
+  const bSeStyle = Math.floor(rng() * 3);
+  const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
+  const b2EastIds = [
+    ...Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
+    'ext_b2a_1',
+    'ext_b2a_2',
+    'ext_b2a_3',
+  ];
+  const b2SouthIds = Array.from({ length: 15 }, (_, i) => `branch_b2_${i + 8}`);
+
   if (bMode === 0) {
-    // 方式 0：先深入海湾 B1 (11格) -> 再沿东岸下东南角 B2_1..6 -> 南岸抵极光港 B2_8..16
+    // 方式 0：先深入中庭偏右腹地 B1 (15格) -> 再沿东岸下东南底角 (2820, 2460) -> 蛇形横扫右下角大片领土 -> 回极光港
     const b1Pts = samplePolylineWithTurns(
-      [
-        [2720, 985],
-        [2315, 995 + bWave * 0.4],
-        [2035, 1175],
-        [2165, 1395],
-        [2745, 1175],
-      ],
-      11
+      bInnerStyle === 0
+        ? [
+            [2700, 965],
+            [2120, 945 + bWave * 0.4],
+            [1640, 1085],
+            [1640, 1390],
+            [2180, 1485 + bWave * 0.3],
+            [2720, 1185],
+          ]
+        : bInnerStyle === 1
+          ? [
+              [2700, 975],
+              [2360, 1290],
+              [1720, 955],
+              [1640, 1275],
+              [2160, 1515],
+              [2710, 1190],
+            ]
+          : [
+              [2700, 965],
+              [1740, 960],
+              [1645, 1340],
+              [2070, 1500],
+              [2320, 1210],
+              [2715, 1185],
+            ],
+      15
     );
-    setPath(Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`), b1Pts);
+    setPath(b1Ids, b1Pts);
 
-    const b2PtsA = sampleCurveUniform((t) => {
-      const y = 1255 + (1605 - 1255) * t;
-      const x = 2825 - (55 + Math.abs(bWave * 0.5)) * Math.sin(Math.PI * t);
+    const b2PtsEast = sampleCurveUniform((t) => {
+      const y = 1315 + (2320 - 1315) * t;
+      const x = 2820 - (60 + Math.abs(bWave * 0.55)) * Math.sin(Math.PI * t);
       return [x, y];
-    }, 6);
-    setPath(Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`), b2PtsA);
-
-    const b2PtsB = sampleCurveUniform((t) => {
-      const x = 2725 + (2055 - 2725) * t;
-      const y = 1740 + 75 * Math.sin(Math.PI * t) + 35 * Math.sin(2 * Math.PI * t);
-      return [x, Math.max(1640, Math.min(1830, y))];
     }, 9);
-    setPath(Array.from({ length: 9 }, (_, i) => `branch_b2_${i + 8}`), b2PtsB);
-  } else {
-    // 方式 1：先东岸下东南角 B2_1..6 -> 南岸进内湾 B2_8..16 -> 大拱弧深海 B1 (11格) -> 极光港
-    const b2PtsA = sampleCurveUniform((t) => {
-      const y = 1045 + (1605 - 1045) * t;
-      const x = 2825 + bWave * 0.65 * Math.sin(Math.PI * t);
-      return [Math.max(2660, Math.min(2865, x)), y];
-    }, 6);
-    setPath(Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`), b2PtsA);
+    setPath(b2EastIds, b2PtsEast);
 
-    const b2PtsB = samplePolylineWithTurns(
-      [
-        [2725, 1745],
-        [2435, 1810],
-        [2180, 1735],
-        [2425, 1510],
-      ],
-      9
+    const b2PtsSouth = samplePolylineWithTurns(
+      bSeStyle === 0
+        ? [
+            [2695, 2475],
+            [1845, 2475],
+            [1845, 2195],
+            [2550, 2185],
+            [2555, 1895],
+            [2050, 1790],
+          ]
+        : bSeStyle === 1
+          ? [
+              [2695, 2470],
+              [2240, 2475],
+              [2240, 2135],
+              [1845, 2145],
+              [1850, 2445],
+              [2065, 1840],
+            ]
+          : [
+              [2700, 2465],
+              [2635, 1980],
+              [2330, 1985],
+              [2315, 2465],
+              [1845, 2465],
+              [1880, 1840],
+            ],
+      15
     );
-    setPath(Array.from({ length: 9 }, (_, i) => `branch_b2_${i + 8}`), b2PtsB);
+    setPath(b2SouthIds, b2PtsSouth);
+  } else {
+    // 方式 1：先东岸直下东南底角 -> 蛇形横扫右下角后从右腹上升 -> B1 (15格) 深探中庭红箭头腹地 -> 回极光港
+    const b2PtsEast = sampleCurveUniform((t) => {
+      const y = 1045 + (2325 - 1045) * t;
+      const x = 2820 + bWave * 0.6 * Math.sin(Math.PI * t);
+      return [Math.max(2660, Math.min(2865, x)), y];
+    }, 9);
+    setPath(b2EastIds, b2PtsEast);
+
+    const b2PtsSouth = samplePolylineWithTurns(
+      bSeStyle === 0
+        ? [
+            [2700, 2475],
+            [1845, 2475],
+            [1845, 2150],
+            [2490, 2145],
+            [2500, 1850],
+            [2250, 1795],
+            [2475, 1595],
+          ]
+        : [
+            [2700, 2470],
+            [2180, 2475],
+            [1850, 2295],
+            [2235, 1965],
+            [1870, 1870],
+            [2505, 1815],
+            [2490, 1585],
+          ],
+      15
+    );
+    setPath(b2SouthIds, b2PtsSouth);
 
     const b1Pts = samplePolylineWithTurns(
-      [
-        [2485, 1410],
-        [2620, 1145 + bWave * 0.3],
-        [2260, 975],
-        [1995, 1275],
-        [1955, 1575],
-      ],
-      11
+      bInnerStyle === 0
+        ? [
+            [2525, 1455],
+            [2580, 1085 + bWave * 0.3],
+            [2050, 940],
+            [1635, 1110],
+            [1685, 1445],
+            [1935, 1565],
+          ]
+        : [
+            [2495, 1455],
+            [2140, 1345],
+            [2525, 1030],
+            [1910, 945],
+            [1640, 1265],
+            [1930, 1560],
+          ],
+      15
     );
-    setPath(Array.from({ length: 11 }, (_, i) => `branch_b1_${i + 1}`), b1Pts);
+    setPath(b1Ids, b1Pts);
   }
 
-  // 6. 中下极地/山谷通道 branch_c1_1..18 + n_kill_mount (19 格) —— 利用中庭下半区 ([415..1735, 955..1560])
+  // 6. 中下极地/山谷通道 branch_c1_1..20 + n_kill_mount (21 格) —— 在左中庭 ([415..1545, 955..1560]) 自由盘旋，与右中庭 B1 留出宽裕通道
   const c1Style = Math.floor(rng() * 5);
-  const c1Peak = 375 + rng() * 145;
+  const c1Peak = 370 + rng() * 145;
   const c1Pts = sampleCurveUniform((t) => {
-    const x = 1695 + (785 - 1695) * t - 265 * Math.sin(Math.PI * t) * Math.sin(Math.PI * t * 0.7);
+    const xBase = 1660 + (775 - 1660) * t;
+    const x = xBase - 315 * Math.sin(Math.PI * t);
     const bell = Math.sin(Math.PI * t);
-    let y = 1480;
-    if (c1Style === 0) y = 1495 + 65 * t - c1Peak * Math.pow(bell, 0.8);
+    let y = 1495;
+    if (c1Style === 0) y = 1510 + 50 * t - c1Peak * Math.pow(bell, 0.8);
     else if (c1Style === 1) y = 1320 - 275 * bell + 210 * Math.sin(2.5 * Math.PI * t) * (0.35 + 0.65 * bell);
-    else if (c1Style === 2) y = 1505 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
-    else if (c1Style === 3) y = 1525 - c1Peak * 0.95 * Math.sin(Math.PI * Math.pow(t, 1.45));
+    else if (c1Style === 2) y = 1510 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
+    else if (c1Style === 3) y = 1530 - c1Peak * 0.95 * Math.sin(Math.PI * Math.pow(t, 1.45));
     else y = 1445 - c1Peak * 0.68 * bell - 155 * Math.cos(3 * Math.PI * t) * bell;
-    return [Math.max(415, Math.min(1735, x)), Math.max(955, Math.min(1560, y))];
-  }, 19);
+    return [Math.max(415, Math.min(1560, x)), Math.max(955, Math.min(1560, y))];
+  }, 21);
   setPath(
-    [...Array.from({ length: 18 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
+    [...Array.from({ length: 20 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
     c1Pts
   );
 

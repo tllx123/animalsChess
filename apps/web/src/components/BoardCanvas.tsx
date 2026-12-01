@@ -617,7 +617,7 @@ export function BoardCanvas({
               >
                 {isForkB
                   ? `🌊 岔路 B：${b1Label}宝库 (1-2·唯一蓝星) / ${b2Label}大道 (3-6)`
-                  : `🌀 东海盘龙单行道：${b1Label} 27格全必经（必经唯一蓝星）`}
+                  : `🌀 东海盘龙单行道：${b1Label} 40格全必经（必经唯一蓝星）`}
               </div>
               <div
                 className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-sky-300/70 bg-sky-50/92 px-5 py-1.5 text-sm font-extrabold text-sky-900 shadow-xs"
