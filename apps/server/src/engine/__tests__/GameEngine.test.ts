@@ -1316,8 +1316,8 @@ describe('GameEngine 核心规则引擎', () => {
     while (simState.phase !== 'GAME_OVER' && steps < 4000) {
       const action = ai.decideAction(simState);
       expect(action).not.toBeNull();
-      const actor = simState.players[simState.currentPlayerIndex];
-      simEngine.applyAction(simState, actor.id, action!);
+      const actorId = getPendingActorId(simState)!;
+      simEngine.applyAction(simState, actorId, action!);
       steps += 1;
     }
     expect(simState.phase).toBe('GAME_OVER');

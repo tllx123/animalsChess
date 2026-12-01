@@ -13,7 +13,9 @@ import {
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   WHEEL_RADIUS,
+  calcEffectiveAnimalToll,
   getAnimalDef,
+  getPlayerBiomeCounts,
   type BiomeType,
   type GameState,
   type MapNode,
@@ -395,6 +397,15 @@ export function BoardCanvas({
     for (const p of game.players) m[p.id] = p;
     return m;
   }, [game.players]);
+
+  const ownerBiomeLookup = useMemo(() => {
+    const m: Record<string, Record<BiomeType, number>> = {};
+    if (!game.config.ecosystemSynergy) return m;
+    for (const p of game.players) {
+      m[p.id] = getPlayerBiomeCounts(p.animals);
+    }
+    return m;
+  }, [game.players, game.config.ecosystemSynergy]);
 
   const highlightPathSet = useMemo(() => {
     return new Set(game.lastStep?.pathTaken ?? []);
@@ -1165,6 +1176,13 @@ export function BoardCanvas({
           const tileState = game.board[node.id];
           const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
           const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
+          const tollInfo = animal
+            ? calcEffectiveAnimalToll(
+                animal.defense,
+                owner ? (ownerBiomeLookup[owner.id]?.[animal.biome] ?? 0) : 0,
+                game.config
+              )
+            : null;
           const isOnPath = highlightPathSet.has(node.id);
 
           const isSpecialLarge =
@@ -1267,7 +1285,9 @@ export function BoardCanvas({
               }}
               title={
                 animal
-                  ? `${animal.name}（攻 ${animal.attack} / 防 ${animal.defense}）${owner ? ` - 归属：${owner.name}` : ' - 无主'}`
+                  ? `${animal.name}（攻 ${animal.attack} / 防 ${tollInfo?.totalToll ?? animal.defense}${
+                      tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
+                    }）${owner ? ` - 归属：${owner.name}` : ' - 无主'}`
                   : node.type === 'star' && node.starColor
                     ? `${STAR_LABELS[node.starColor].name}：${STAR_LABELS[node.starColor].desc}`
                     : `${node.name}（${BIOME_LABELS[node.biome]}）`
@@ -1319,7 +1339,10 @@ export function BoardCanvas({
                 <>
                   <div className="flex w-full items-center justify-between px-0.5 text-[10px] font-black">
                     <span className="text-rose-600">⚔{animal.attack}</span>
-                    <span className="text-sky-600">🛡{animal.defense}</span>
+                    <span className={tollInfo?.synergyActive ? 'font-black text-teal-700' : 'text-sky-600'}>
+                      🛡{tollInfo?.totalToll ?? animal.defense}
+                      {tollInfo?.synergyActive ? '↑' : ''}
+                    </span>
                   </div>
                   <div className="flex h-8 w-8 items-center justify-center">
                     <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />

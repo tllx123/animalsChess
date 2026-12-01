@@ -38,6 +38,8 @@ const BIOME_GRADIENT: Record<BiomeType, string> = {
 interface AnimalCardProps {
   animalId: string;
   bonusAttack?: number;
+  effectiveDefense?: number;
+  synergyExtra?: number;
   isRiding?: boolean;
   compact?: boolean;
   showBiomeBadge?: boolean;
@@ -49,6 +51,8 @@ interface AnimalCardProps {
 export function AnimalCard({
   animalId,
   bonusAttack = 0,
+  effectiveDefense,
+  synergyExtra = 0,
   isRiding = false,
   compact = false,
   showBiomeBadge = false,
@@ -58,6 +62,7 @@ export function AnimalCard({
 }: AnimalCardProps) {
   const animal = getAnimalDef(animalId);
   const totalAttack = animal.attack + bonusAttack;
+  const shownDefense = effectiveDefense ?? animal.defense;
 
   if (compact) {
     return (
@@ -98,7 +103,10 @@ export function AnimalCard({
             </span>
             <span className="inline-flex items-center gap-1 text-sky-700">
               <Shield className="h-3.5 w-3.5" />
-              {animal.defense}
+              {shownDefense}
+              {synergyExtra > 0 && (
+                <span className="text-[10px] font-bold text-teal-600">(+{synergyExtra})</span>
+              )}
             </span>
           </div>
           <div className="mt-1 flex flex-wrap gap-1">
@@ -205,7 +213,12 @@ export function AnimalCard({
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700">
             <Shield className="h-3.5 w-3.5" /> 防 / 过路
           </span>
-          <span className="text-sm font-extrabold text-sky-700">{animal.defense}</span>
+          <span className="text-sm font-extrabold text-sky-700">
+            {shownDefense}
+            {synergyExtra > 0 && (
+              <span className="ml-0.5 text-[10px] font-bold text-teal-600">(+{synergyExtra})</span>
+            )}
+          </span>
         </div>
       </div>
     </div>

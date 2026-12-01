@@ -3,6 +3,7 @@ import {
   ECOSYSTEM_SYNERGY_THRESHOLD,
   type AnimalDef,
   type BiomeType,
+  type GameConfig,
   type OwnedAnimal,
 } from '../../types.js';
 import { calcDefense } from './helper.js';
@@ -63,4 +64,29 @@ export function calcEcosystemExtraToll(
     return 0;
   }
   return Math.min(ECOSYSTEM_SYNERGY_MAX_EXTRA, Math.round(baseDefense * 0.2));
+}
+
+/** 计算单只动物在当前房间规则与主人同生态持有数下的实际生效过路费 */
+export function calcEffectiveAnimalToll(
+  baseDefense: number,
+  ownerBiomeCount: number,
+  config?: Pick<GameConfig, 'ecosystemSynergy' | 'tollMultiplier'>
+): {
+  totalToll: number;
+  synergyExtra: number;
+  synergyActive: boolean;
+} {
+  const synergyBaseExtra = calcEcosystemExtraToll(
+    baseDefense,
+    ownerBiomeCount,
+    config?.ecosystemSynergy
+  );
+  const mult = config?.tollMultiplier ?? 1;
+  const synergyExtra = Math.round(synergyBaseExtra * mult);
+  const totalToll = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult));
+  return {
+    totalToll,
+    synergyExtra,
+    synergyActive: synergyBaseExtra > 0,
+  };
 }

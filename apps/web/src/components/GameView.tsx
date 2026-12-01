@@ -9,6 +9,7 @@ import {
   STAR_LABELS,
   START_CORNER_MAP,
   WORD_SETS,
+  calcEffectiveAnimalToll,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
@@ -1186,16 +1187,31 @@ export function GameView({
                     <X className="h-4 w-4" />
                   </button>
                 </div>
-                {inspectTileInfo.node.type === 'animal' && inspectTileInfo.tile?.animalId ? (
-                  <AnimalCard
-                    animalId={inspectTileInfo.tile.animalId}
-                    ownerBadge={
-                      inspectTileInfo.owner
-                        ? { name: inspectTileInfo.owner.name, color: inspectTileInfo.owner.color }
-                        : undefined
-                    }
-                  />
-                ) : inspectTileInfo.node.type === 'star' && inspectTileInfo.node.starColor ? (
+                {inspectTileInfo.node.type === 'animal' && inspectTileInfo.tile?.animalId ? (() => {
+                  const inspectDef = getAnimalDef(inspectTileInfo.tile.animalId);
+                  const ownerBiomeCnt =
+                    inspectTileInfo.owner && game.config.ecosystemSynergy
+                      ? getPlayerBiomeCounts(inspectTileInfo.owner.animals)[inspectDef.biome]
+                      : 0;
+                  const inspectToll = calcEffectiveAnimalToll(
+                    inspectDef.defense,
+                    ownerBiomeCnt,
+                    game.config
+                  );
+                  return (
+                    <AnimalCard
+                      animalId={inspectTileInfo.tile.animalId}
+                      effectiveDefense={inspectToll.totalToll}
+                      synergyExtra={inspectToll.synergyExtra}
+                      showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+                      ownerBadge={
+                        inspectTileInfo.owner
+                          ? { name: inspectTileInfo.owner.name, color: inspectTileInfo.owner.color }
+                          : undefined
+                      }
+                    />
+                  );
+                })() : inspectTileInfo.node.type === 'star' && inspectTileInfo.node.starColor ? (
                   <div className="text-xs leading-relaxed text-slate-700">
                     <div className="font-extrabold text-slate-900">
                       {STAR_LABELS[inspectTileInfo.node.starColor].name}
@@ -1639,8 +1655,12 @@ export function GameView({
                           {p.animals.map((a) => {
                             const def = getAnimalDef(a.animalId);
                             const isR = a.instanceId === p.ridingAnimalId;
-                            const biomeSetActive = Boolean(
-                              biomeCounts && biomeCounts[def.biome] >= ECOSYSTEM_SYNERGY_THRESHOLD
+                            const biomeCountForP = biomeCounts ? biomeCounts[def.biome] : 0;
+                            const biomeSetActive = biomeCountForP >= ECOSYSTEM_SYNERGY_THRESHOLD;
+                            const tollMeta = calcEffectiveAnimalToll(
+                              def.defense,
+                              biomeCountForP,
+                              game.config
                             );
                             return (
                               <button
@@ -1652,7 +1672,9 @@ export function GameView({
                                 }}
                                 title={
                                   game.config.ecosystemSynergy
-                                    ? `${BIOME_SHORT_LABELS[def.biome]}生态${biomeSetActive ? '（套装+20%路费）' : ''} · 点击定位【${def.name}】`
+                                    ? `${BIOME_SHORT_LABELS[def.biome]}生态 · 过路费 ${tollMeta.totalToll}${
+                                        tollMeta.synergyExtra > 0 ? `（含套装+${tollMeta.synergyExtra}）` : ''
+                                      } · 点击定位【${def.name}】`
                                     : `点击在棋盘高亮定位【${def.name}】`
                                 }
                                 className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-bold transition hover:scale-105 hover:ring-fuchsia-400 ${
@@ -1834,22 +1856,35 @@ export function GameView({
                   </div>
                 ) : (
                   <div className="space-y-2">
-                    {deckTargetPlayer.animals.map((a) => (
-                      <div
-                        key={a.instanceId}
-                        onClick={() => handleLocateTile(a.tileId)}
-                        title="点击在棋盘高亮定位该动物位置"
-                        className="cursor-pointer rounded-2xl transition hover:ring-2 hover:ring-fuchsia-400"
-                      >
-                        <AnimalCard
-                          compact
-                          animalId={a.animalId}
-                          bonusAttack={a.bonusAttack}
-                          isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
-                          showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
-                        />
-                      </div>
-                    ))}
+                    {deckTargetPlayer.animals.map((a) => {
+                      const def = getAnimalDef(a.animalId);
+                      const ownerBiomeCnt = game.config.ecosystemSynergy
+                        ? getPlayerBiomeCounts(deckTargetPlayer.animals)[def.biome]
+                        : 0;
+                      const tollInfo = calcEffectiveAnimalToll(
+                        def.defense,
+                        ownerBiomeCnt,
+                        game.config
+                      );
+                      return (
+                        <div
+                          key={a.instanceId}
+                          onClick={() => handleLocateTile(a.tileId)}
+                          title="点击在棋盘高亮定位该动物位置"
+                          className="cursor-pointer rounded-2xl transition hover:ring-2 hover:ring-fuchsia-400"
+                        >
+                          <AnimalCard
+                            compact
+                            animalId={a.animalId}
+                            bonusAttack={a.bonusAttack}
+                            effectiveDefense={tollInfo.totalToll}
+                            synergyExtra={tollInfo.synergyExtra}
+                            isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
+                            showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+                          />
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
               </div>

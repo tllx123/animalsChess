@@ -7,6 +7,7 @@ import {
   ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
   WORD_SETS,
+  calcEffectiveAnimalToll,
   getAnimalDef,
   getPlayerBiomeCounts,
   type ChanceCardDef,
@@ -553,6 +554,12 @@ export function ActionModals({
                   getPlayerBiomeCounts(p.animals)[buyDef.biome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
               )
             : [];
+          const afterBuyBiomeCount = synergyEnabled ? myBiomeCount + 1 : 0;
+          const afterBuyTollInfo = calcEffectiveAnimalToll(
+            buyDef.defense,
+            afterBuyBiomeCount,
+            game.config
+          );
           const biomeTag = `${BIOME_ICONS[buyDef.biome]} ${BIOME_SHORT_LABELS[buyDef.biome]}`;
           return (
           <div className="p-6">
@@ -565,7 +572,12 @@ export function ActionModals({
               </span>
             </div>
 
-            <AnimalCard animalId={pending.animalId} showBiomeBadge={synergyEnabled} />
+            <AnimalCard
+              animalId={pending.animalId}
+              effectiveDefense={afterBuyTollInfo.totalToll}
+              synergyExtra={afterBuyTollInfo.synergyExtra}
+              showBiomeBadge={synergyEnabled}
+            />
 
             {synergyEnabled && (
               <div className="mt-3 space-y-1.5 rounded-2xl border border-teal-200 bg-teal-50/90 p-2.5 text-xs font-bold text-teal-900">
@@ -598,7 +610,11 @@ export function ActionModals({
               )}
               <div>
                 💡 原价 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
-                <b>{getAnimalDef(pending.animalId).defense} 金币</b>（防守价）。
+                <b>{afterBuyTollInfo.totalToll} 金币</b>
+                {afterBuyTollInfo.synergyExtra > 0
+                  ? `（含生态套装 +${afterBuyTollInfo.synergyExtra}）`
+                  : '（防守价）'}
+                。
               </div>
               {currentPlayer.ridingAnimalId === null && (
                 <div className="mt-1 font-bold text-emerald-700">
@@ -671,7 +687,12 @@ export function ActionModals({
               </span>
             </div>
 
-            <AnimalCard animalId={pending.animalId} showBiomeBadge={Boolean(game.config.ecosystemSynergy)} />
+            <AnimalCard
+              animalId={pending.animalId}
+              effectiveDefense={pending.toll}
+              synergyExtra={pending.synergyExtra ?? 0}
+              showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+            />
 
             <div className="mt-4 rounded-2xl border border-cyan-200 bg-cyan-50/80 p-3 text-xs leading-relaxed text-cyan-950">
               <div>

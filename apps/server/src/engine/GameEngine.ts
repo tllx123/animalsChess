@@ -10,7 +10,7 @@ import {
   TAG_LABELS,
   WORD_SET_MAP,
   buildMapNodes,
-  calcEcosystemExtraToll,
+  calcEffectiveAnimalToll,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
   getAnimalDef,
@@ -865,14 +865,11 @@ export class GameEngine {
       const ownerBiomeCount = state.config.ecosystemSynergy
         ? getPlayerBiomeCounts(owner.animals)[animal.biome]
         : 0;
-      const synergyBaseExtra = calcEcosystemExtraToll(
+      const { totalToll: toll, synergyExtra } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
-        state.config.ecosystemSynergy
+        state.config
       );
-      const tollMult = state.config.tollMultiplier ?? 1;
-      const synergyExtra = Math.round(synergyBaseExtra * tollMult);
-      const toll = Math.max(0, Math.round((animal.defense + synergyBaseExtra) * tollMult));
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
         state.phase = 'TOLL_CHOICE';
