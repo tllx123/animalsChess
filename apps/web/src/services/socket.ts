@@ -122,7 +122,7 @@ class SocketService {
     return this.emitAck<RoomState>('game:action', { actorPlayerId, action });
   }
 
-  public setAISpeed(aiSpeed: 1 | 2 | 3) {
+  public setAISpeed(aiSpeed: 1 | 1.5 | 2 | 3) {
     return this.emitAck<RoomState>('room:set_ai_speed', { aiSpeed });
   }
 

@@ -494,7 +494,7 @@ export interface GameConfig {
   startWithFreeAnimal?: boolean;// 开局赠送 1 只初级坐骑，默认 false
   crossStartLoop?: boolean;    // 默认 true：在西南起点前接入 4 格无事件「十字起点」小转盘
   homeTileBonus?: boolean;     // 默认 false：踩到自家动物领地是否获得微小正反馈（+100金币且该动物攻+25）
-  aiSpeed?: 1 | 2 | 3;         // 默认 1：AI 行动与动画倍速（1x / 2x / 3x）
+  aiSpeed?: 1 | 1.5 | 2 | 3;   // 默认 1：AI 行动与动画倍速（1x / 1.5x / 2x / 3x）
   turnTimeoutSeconds?: number; // 默认 0（不限时）：真人回合行动倒计时秒数（0 / 30 / 45 / 60）
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
 }

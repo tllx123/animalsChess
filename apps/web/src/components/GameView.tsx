@@ -27,6 +27,7 @@ import {
   Dices,
   History,
   LogOut,
+  MapPin,
   PawPrint,
   Swords,
   Users,
@@ -52,7 +53,7 @@ interface GameViewProps {
   muted: boolean;
   onToggleMute: () => void;
   onAction: (actorId: string, action: GameActionPayload) => void;
-  onSetAISpeed?: (aiSpeed: 1 | 2 | 3) => void;
+  onSetAISpeed?: (aiSpeed: 1 | 1.5 | 2 | 3) => void;
   onToggleAuto?: (playerId?: string, enabled?: boolean) => void;
   onRestartToLobby: () => void;
   onLeaveRoom: () => void;
@@ -86,11 +87,15 @@ export function GameView({
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
   const emoteTimersRef = useRef<Record<string, number>>({});
 
-  const handleLocateTile = (tileId: string) => {
+  const handleLocateTile = (tileId: string, openInspect = true) => {
     if (!tileId) return;
     focusSeqRef.current += 1;
     setFocusTarget({ nodeId: tileId, seq: focusSeqRef.current });
-    setInspectTileId(tileId);
+    if (openInspect) {
+      setInspectTileId(tileId);
+    } else {
+      setInspectTileId(null);
+    }
   };
 
   useEffect(() => {
@@ -162,6 +167,22 @@ export function GameView({
   const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPlayingRef = useRef<boolean>(false);
+  const phaseRef = useRef(game.phase);
+  phaseRef.current = game.phase;
+
+  const flushDeferredFeedback = () => {
+    setVisualCashMap({});
+    if (deferredCashRef.current.length > 0) {
+      const pendingItems = deferredCashRef.current;
+      deferredCashRef.current = [];
+      showCashFeedback(pendingItems);
+    }
+    if (deferredBroadcastRef.current) {
+      const pendingBroadcast = deferredBroadcastRef.current;
+      deferredBroadcastRef.current = null;
+      showPublicBroadcast(pendingBroadcast);
+    }
+  };
   const currentPlayingRef = useRef<{
     seq: number;
     cashItems?: CashChangeItem[];
@@ -290,21 +311,15 @@ export function GameView({
       currentPlayingRef.current = null;
       setDiceAnim(null);
       setVisualPositions({});
-      setVisualCashMap({});
       setActiveStepNodeId(null);
       setAnimActorId(null);
       setStepProgress(null);
       setStarScanUi(null);
       setIsAnimating(false);
-      if (deferredCashRef.current.length > 0) {
-        const pendingItems = deferredCashRef.current;
-        deferredCashRef.current = [];
-        showCashFeedback(pendingItems);
-      }
-      if (deferredBroadcastRef.current) {
-        const pendingBroadcast = deferredBroadcastRef.current;
-        deferredBroadcastRef.current = null;
-        showPublicBroadcast(pendingBroadcast);
+      const stillInChance =
+        phaseRef.current === 'CHANCE_DRAW' || phaseRef.current === 'CHANCE_DISPLAY';
+      if (!stillInChance) {
+        flushDeferredFeedback();
       }
       return;
     }
@@ -324,7 +339,9 @@ export function GameView({
           ? 0.34
           : aiSpeed === 2
             ? 0.58
-            : 1
+            : aiSpeed === 1.5
+              ? 0.72
+              : 1
         : 1;
     const scaleMs = (ms: number, floor = 60) => Math.max(floor, Math.round(ms * speedFactor));
 
@@ -631,6 +648,24 @@ export function GameView({
       }
     }
 
+    const inChanceModal = game.phase === 'CHANCE_DRAW' || game.phase === 'CHANCE_DISPLAY';
+    const lockVisualCash = (items: CashChangeItem[]) => {
+      const netByPlayer: Record<string, number> = {};
+      for (const it of items) {
+        netByPlayer[it.playerId] = (netByPlayer[it.playerId] ?? 0) + it.delta;
+      }
+      setVisualCashMap((prev) => {
+        const next = { ...prev };
+        for (const [pid, net] of Object.entries(netByPlayer)) {
+          if (next[pid] === undefined) {
+            const p = game.players.find((x) => x.id === pid);
+            if (p) next[pid] = p.cash - net;
+          }
+        }
+        return next;
+      });
+    };
+
     const cashChanges = game.recentCashChanges;
     if (cashChanges && currentCashSeq && currentCashSeq !== lastCashSeqRef.current) {
       lastCashSeqRef.current = currentCashSeq;
@@ -645,22 +680,11 @@ export function GameView({
         if (targetAnim) {
           // 绑定到走步动画上：走步过程中暂锁旧余额，落脚停稳后再同步余额与弹出明细
           targetAnim.cashItems = items;
-          const netByPlayer: Record<string, number> = {};
-          for (const it of items) {
-            netByPlayer[it.playerId] = (netByPlayer[it.playerId] ?? 0) + it.delta;
-          }
-          setVisualCashMap((prev) => {
-            const next = { ...prev };
-            for (const [pid, net] of Object.entries(netByPlayer)) {
-              if (next[pid] === undefined) {
-                const p = game.players.find((x) => x.id === pid);
-                if (p) next[pid] = p.cash - net;
-              }
-            }
-            return next;
-          });
-        } else if (isPlayingRef.current || animQueueRef.current.length > 0) {
+          lockVisualCash(items);
+        } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
+          // 若走步未完或下方抽奖卡片/转盘尚处于展示阶段，先暂存扣款/进账并锁旧余额，待抽卡确认收起后展示
           deferredCashRef.current.push(...items);
+          if (inChanceModal) lockVisualCash(items);
         } else {
           showCashFeedback(items);
         }
@@ -678,7 +702,7 @@ export function GameView({
 
       if (targetAnim) {
         targetAnim.broadcast = broadcast;
-      } else if (isPlayingRef.current || animQueueRef.current.length > 0) {
+      } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
         deferredBroadcastRef.current = broadcast;
       } else {
         showPublicBroadcast(broadcast);
@@ -687,9 +711,13 @@ export function GameView({
 
     if (newlyEnqueued && !isPlayingRef.current) {
       playNextInQueue();
+    } else if (!inChanceModal && !newlyEnqueued && !isPlayingRef.current && animQueueRef.current.length === 0) {
+      if (deferredCashRef.current.length > 0 || deferredBroadcastRef.current) {
+        flushDeferredFeedback();
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq]);
+  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq, game.phase]);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
   const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
@@ -849,10 +877,14 @@ export function GameView({
               disabled={!isHost}
               onClick={() => {
                 const cur = game.config.aiSpeed ?? 1;
-                const nxt = (cur === 1 ? 2 : cur === 2 ? 3 : 1) as 1 | 2 | 3;
+                const nxt = (cur === 1 ? 1.5 : cur === 1.5 ? 2 : cur === 2 ? 3 : 1) as
+                  | 1
+                  | 1.5
+                  | 2
+                  | 3;
                 onSetAISpeed(nxt);
               }}
-              title={isHost ? '点击切换 AI 行动倍速 (1x / 2x / 3x)' : '当前 AI 倍速'}
+              title={isHost ? '点击切换 AI 行动倍速 (1x / 1.5x / 2x / 3x)' : '当前 AI 倍速'}
               className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-black transition ${
                 (game.config.aiSpeed ?? 1) > 1
                   ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
@@ -1375,21 +1407,45 @@ export function GameView({
                           </div>
                         </div>
 
-                        {riding && ridingDef ? (
-                          <div className="rounded-xl bg-white px-2.5 py-1 text-right shadow-2xs">
-                            <div className="flex items-center justify-end gap-1 text-xs font-bold text-slate-800">
-                              <AnimalAvatar animalId={ridingDef.id} className="h-4 w-4" emojiClassName="text-xs" />
-                              <span>{ridingDef.name}</span>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {riding && ridingDef ? (
+                            <div className="rounded-xl bg-white px-2.5 py-1 text-right shadow-2xs">
+                              <div className="flex items-center justify-end gap-1 text-xs font-bold text-slate-800">
+                                <AnimalAvatar animalId={ridingDef.id} className="h-4 w-4" emojiClassName="text-xs" />
+                                <span>{ridingDef.name}</span>
+                              </div>
+                              <div className="inline-flex items-center gap-0.5 text-[11px] font-black text-rose-600">
+                                <Swords className="h-3 w-3" /> {ridingPower}
+                              </div>
                             </div>
-                            <div className="inline-flex items-center gap-0.5 text-[11px] font-black text-rose-600">
-                              <Swords className="h-3 w-3" /> {ridingPower}
+                          ) : (
+                            <div className="rounded-xl bg-slate-200/70 px-2 py-1 text-[11px] font-semibold text-slate-500">
+                              未骑行
                             </div>
-                          </div>
-                        ) : (
-                          <div className="rounded-xl bg-slate-200/70 px-2 py-1 text-[11px] font-semibold text-slate-500">
-                            未骑行
-                          </div>
-                        )}
+                          )}
+                          {!p.bankrupt && (
+                            <span
+                              role="button"
+                              tabIndex={0}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleLocateTile(visualPositions[p.id] ?? p.position, false);
+                              }}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault();
+                                  e.stopPropagation();
+                                  handleLocateTile(visualPositions[p.id] ?? p.position, false);
+                                }
+                              }}
+                              title={`在棋盘定位【${p.name}】当前位置`}
+                              aria-label={`定位 ${p.name} 位置`}
+                              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-amber-600 transition hover:scale-110 hover:bg-amber-100 hover:text-amber-800"
+                            >
+                              <MapPin className="h-4 w-4" />
+                            </span>
+                          )}
+                        </div>
                       </div>
 
                       {/* 直接展示拥有的动物小标签，点单个动物徽章可在棋盘一键高亮定位 */}

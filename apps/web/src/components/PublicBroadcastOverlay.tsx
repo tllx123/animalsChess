@@ -104,7 +104,7 @@ function BattleStage3D({
 
         {/* 3D 对撞主舞台 */}
         <div
-          className="preserve-3d relative z-10 mt-3.5 flex items-center justify-between gap-2 sm:gap-3"
+          className="preserve-3d relative z-10 mt-5 flex items-center justify-between gap-2 px-1.5 sm:mt-6 sm:gap-3 sm:px-2.5"
           style={{ perspective: '1100px' }}
         >
           {/* 进攻方 3D 立牌 */}
@@ -119,7 +119,7 @@ function BattleStage3D({
               }`}
             >
               {attackerWon && (
-                <div className="absolute -top-3.5 right-2 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow-lg">
+                <div className="absolute -top-2.5 right-2 z-20 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow-lg">
                   <Crown className="h-3 w-3" /> 胜者
                 </div>
               )}
@@ -138,7 +138,7 @@ function BattleStage3D({
 
               <div
                 className="mt-2 flex h-14 w-14 items-center justify-center rounded-2xl border border-amber-300/60 bg-gradient-to-b from-white to-amber-50 shadow-[0_10px_22px_rgba(0,0,0,0.45)] sm:h-16 sm:w-16"
-                style={{ transform: 'translateZ(20px)' }}
+                style={{ transform: 'translateZ(10px)' }}
               >
                 <AnimalAvatar animalId={atkDef.id} className="h-12 w-12 sm:h-13 sm:w-13" emojiClassName="text-3xl" />
               </div>
@@ -172,7 +172,7 @@ function BattleStage3D({
               }`}
             >
               {defenderWon && (
-                <div className="absolute -top-3.5 right-2 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow-lg">
+                <div className="absolute -top-2.5 right-2 z-20 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow-lg">
                   <Crown className="h-3 w-3" /> 胜者
                 </div>
               )}
@@ -191,7 +191,7 @@ function BattleStage3D({
 
               <div
                 className="mt-2 flex h-14 w-14 items-center justify-center rounded-2xl border border-sky-300/60 bg-gradient-to-b from-white to-sky-50 shadow-[0_10px_22px_rgba(0,0,0,0.45)] sm:h-16 sm:w-16"
-                style={{ transform: 'translateZ(20px)' }}
+                style={{ transform: 'translateZ(10px)' }}
               >
                 <AnimalAvatar animalId={defDef.id} className="h-12 w-12 sm:h-13 sm:w-13" emojiClassName="text-3xl" />
               </div>
@@ -205,7 +205,7 @@ function BattleStage3D({
         </div>
 
         {/* 底部战报摘要条 */}
-        <div className="relative z-10 mt-3 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">
+        <div className="relative z-10 mt-4 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">
           {broadcast.detail}
         </div>
       </div>

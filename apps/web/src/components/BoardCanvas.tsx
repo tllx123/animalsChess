@@ -103,11 +103,14 @@ export function BoardCanvas({
   onSelectTile,
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const boardLayerRef = useRef<HTMLDivElement | null>(null);
   const [viewMode, setViewMode] = useState<'3d' | '2d'>('3d');
   const [tiltDeg, setTiltDeg] = useState(44);
   const [yawDeg, setYawDeg] = useState(-6);
   const [scale, setScale] = useState(0.45);
   const [offset, setOffset] = useState({ x: 80, y: 40 });
+  const liveTransformRef = useRef({ scale: 0.45, x: 80, y: 40 });
+  const gestureRafRef = useRef<number | null>(null);
   const [followCurrent, setFollowCurrent] = useState(true);
   const [dragging, setDragging] = useState(false);
   const dragStartRef = useRef({ x: 0, y: 0, origX: 0, origY: 0 });
@@ -128,6 +131,53 @@ export function BoardCanvas({
     isAI: boolean;
   } | null>(null);
   const turnCueTimerRef = useRef<number | null>(null);
+
+  if (!dragging) {
+    liveTransformRef.current = { scale, x: offset.x, y: offset.y };
+  }
+
+  const getSafeMinScale = () => {
+    const cw = containerRef.current?.clientWidth ?? 800;
+    const ch = containerRef.current?.clientHeight ?? 600;
+    const fitBase = Math.min(cw / BOARD_W, ch / BOARD_H);
+    // 手机与桌面端安全最小缩放下限，避免缩小过度导致 178 个元素同帧堆入小视口压垮移动端 GPU 内存
+    return Math.max(0.11, Math.min(0.18, fitBase * 0.72));
+  };
+
+  const clampCameraOffset = (x: number, y: number, s: number) => {
+    const cw = containerRef.current?.clientWidth ?? 800;
+    const ch = containerRef.current?.clientHeight ?? 600;
+    const minX = -BOARD_W * s - 280;
+    const maxX = cw + 280;
+    const minY = -BOARD_H * s - 280;
+    const maxY = ch + 280;
+    const safeX = Number.isFinite(x) ? Math.max(minX, Math.min(maxX, x)) : 0;
+    const safeY = Number.isFinite(y) ? Math.max(minY, Math.min(maxY, y)) : 0;
+    return { x: safeX, y: safeY };
+  };
+
+  const scheduleDomTransform = (x: number, y: number, s: number) => {
+    const clamped = clampCameraOffset(x, y, s);
+    liveTransformRef.current = { x: clamped.x, y: clamped.y, scale: s };
+    if (gestureRafRef.current !== null) return;
+    gestureRafRef.current = window.requestAnimationFrame(() => {
+      gestureRafRef.current = null;
+      const el = boardLayerRef.current;
+      if (!el) return;
+      const t = liveTransformRef.current;
+      el.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.scale})`;
+    });
+  };
+
+  const commitLiveTransform = () => {
+    if (gestureRafRef.current !== null) {
+      window.cancelAnimationFrame(gestureRafRef.current);
+      gestureRafRef.current = null;
+    }
+    const t = liveTransformRef.current;
+    setScale(t.scale);
+    setOffset({ x: t.x, y: t.y });
+  };
 
   const activeMapNodes = game.mapNodes ?? MAP_NODES;
   const activeNodeMap = useMemo(
@@ -162,7 +212,8 @@ export function BoardCanvas({
     const aiSpeed = game.config.aiSpeed ?? 1;
     const actingAI = Boolean(focusPlayer?.isAI || focusPlayer?.autoManaged);
     if (actingAI && aiSpeed > 1) {
-      return Math.max(300, Math.round(baseMs * (aiSpeed === 3 ? 0.36 : 0.6)));
+      const factor = aiSpeed === 3 ? 0.36 : aiSpeed === 2 ? 0.6 : 0.78;
+      return Math.max(300, Math.round(baseMs * factor));
     }
     return baseMs;
   };
@@ -210,7 +261,7 @@ export function BoardCanvas({
     // 3D 透视下近大远小且带偏航旋转，需预留约 0.78 透视余量确保窄屏全图完整入镜
     const perspFactor = active3D ? 0.78 : 1;
     const nextScale = Math.max(
-      0.07,
+      getSafeMinScale(),
       Math.min(
         0.85,
         Math.min(availW / BOARD_W, availH / (BOARD_H * Math.max(0.72, cosTilt))) * perspFactor
@@ -311,6 +362,7 @@ export function BoardCanvas({
     return () => {
       if (pingTimerRef.current) window.clearTimeout(pingTimerRef.current);
       if (turnCueTimerRef.current) window.clearTimeout(turnCueTimerRef.current);
+      if (gestureRafRef.current !== null) window.cancelAnimationFrame(gestureRafRef.current);
     };
   }, []);
 
@@ -352,16 +404,19 @@ export function BoardCanvas({
     isOverviewRef.current = false;
     setCamTransitionMs(200);
     const container = containerRef.current;
-    const nextScale = Math.max(0.07, Math.min(1.25, scale * factor));
+    const minS = getSafeMinScale();
+    const nextScale = Math.max(minS, Math.min(1.25, scale * factor));
     const ratio = nextScale / Math.max(0.05, scale);
     setScale(nextScale);
     if (container) {
       const cx = container.clientWidth / 2;
       const cy = container.clientHeight / 2;
-      setOffset({
-        x: cx - (cx - offset.x) * ratio,
-        y: cy - (cy - offset.y) * ratio,
-      });
+      const clamped = clampCameraOffset(
+        cx - (cx - offset.x) * ratio,
+        cy - (cy - offset.y) * ratio,
+        nextScale
+      );
+      setOffset(clamped);
     }
   };
 
@@ -376,28 +431,47 @@ export function BoardCanvas({
 
     isOverviewRef.current = false;
     setCamTransitionMs(0);
+    const minS = getSafeMinScale();
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextScale = Math.max(0.07, Math.min(1.25, scale * factor));
-    const ratio = nextScale / scale;
+    const nextScale = Math.max(minS, Math.min(1.25, scale * factor));
+    const ratio = nextScale / Math.max(0.05, scale);
     setScale(nextScale);
-    setOffset({
-      x: mouseX - (mouseX - offset.x) * ratio,
-      y: mouseY - (mouseY - offset.y) * ratio,
-    });
+    setOffset(
+      clampCameraOffset(
+        mouseX - (mouseX - offset.x) * ratio,
+        mouseY - (mouseY - offset.y) * ratio,
+        nextScale
+      )
+    );
   };
 
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
     const onNativeWheel = (e: WheelEvent) => handleWheelRef.current(e);
+    const preventNativeGesture = (e: Event) => e.preventDefault();
     el.addEventListener('wheel', onNativeWheel, { passive: false });
-    return () => el.removeEventListener('wheel', onNativeWheel);
+    el.addEventListener('gesturestart', preventNativeGesture, { passive: false });
+    el.addEventListener('gesturechange', preventNativeGesture, { passive: false });
+    el.addEventListener('gestureend', preventNativeGesture, { passive: false });
+    return () => {
+      el.removeEventListener('wheel', onNativeWheel);
+      el.removeEventListener('gesturestart', preventNativeGesture);
+      el.removeEventListener('gesturechange', preventNativeGesture);
+      el.removeEventListener('gestureend', preventNativeGesture);
+    };
   }, []);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+      // 忽略部分合成事件不支持 capture 的情况
+    }
     pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
 
+    const cur = liveTransformRef.current;
     if (pointersRef.current.size === 2) {
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
@@ -405,12 +479,12 @@ export function BoardCanvas({
       const midX = (pts[0].x + pts[1].x) / 2 - (rect?.left ?? 0);
       const midY = (pts[0].y + pts[1].y) / 2 - (rect?.top ?? 0);
       pinchStartRef.current = {
-        dist,
-        scale,
+        dist: Math.max(12, dist),
+        scale: cur.scale,
         midX,
         midY,
-        origX: offset.x,
-        origY: offset.y,
+        origX: cur.x,
+        origY: cur.y,
       };
       setDragging(true);
       movedRef.current = true;
@@ -422,8 +496,8 @@ export function BoardCanvas({
     dragStartRef.current = {
       x: e.clientX,
       y: e.clientY,
-      origX: offset.x,
-      origY: offset.y,
+      origX: cur.x,
+      origY: cur.y,
     };
   };
 
@@ -433,21 +507,19 @@ export function BoardCanvas({
     }
     if (!dragging) return;
 
-    // 双指捏合缩放
-    if (pointersRef.current.size === 2 && pinchStartRef.current) {
+    // 双指捏合缩放：直接经 RAF 驱动 DOM transform，零 React 重渲染避免移动端 OOM 崩溃
+    if (pointersRef.current.size >= 2 && pinchStartRef.current) {
       const pts = Array.from(pointersRef.current.values());
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const pinch = pinchStartRef.current;
-      if (pinch.dist > 10) {
+      if (Number.isFinite(dist) && dist > 12 && pinch.dist > 12) {
         isOverviewRef.current = false;
-        setCamTransitionMs(0);
-        const nextScale = Math.max(0.07, Math.min(1.25, pinch.scale * (dist / pinch.dist)));
-        const ratio = nextScale / pinch.scale;
-        setScale(nextScale);
-        setOffset({
-          x: pinch.midX - (pinch.midX - pinch.origX) * ratio,
-          y: pinch.midY - (pinch.midY - pinch.origY) * ratio,
-        });
+        const minS = getSafeMinScale();
+        const nextScale = Math.max(minS, Math.min(1.25, pinch.scale * (dist / pinch.dist)));
+        const ratio = nextScale / Math.max(0.05, pinch.scale);
+        const nextX = pinch.midX - (pinch.midX - pinch.origX) * ratio;
+        const nextY = pinch.midY - (pinch.midY - pinch.origY) * ratio;
+        scheduleDomTransform(nextX, nextY, nextScale);
       }
       return;
     }
@@ -467,26 +539,36 @@ export function BoardCanvas({
       adjX = dx * Math.cos(rad) - sy * Math.sin(rad);
       adjY = dx * Math.sin(rad) + sy * Math.cos(rad);
     }
-    setOffset({
-      x: dragStartRef.current.origX + adjX,
-      y: dragStartRef.current.origY + adjY,
-    });
+    scheduleDomTransform(
+      dragStartRef.current.origX + adjX,
+      dragStartRef.current.origY + adjY,
+      liveTransformRef.current.scale
+    );
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
+    try {
+      if (e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+        e.currentTarget.releasePointerCapture(e.pointerId);
+      }
+    } catch {
+      // ignore
+    }
     pointersRef.current.delete(e.pointerId);
     if (pointersRef.current.size < 2) {
       pinchStartRef.current = null;
     }
     if (pointersRef.current.size === 0) {
+      commitLiveTransform();
       setDragging(false);
     } else if (pointersRef.current.size === 1) {
+      const cur = liveTransformRef.current;
       const [remain] = Array.from(pointersRef.current.values());
       dragStartRef.current = {
         x: remain.x,
         y: remain.y,
-        origX: offset.x,
-        origY: offset.y,
+        origX: cur.x,
+        origY: cur.y,
       };
     }
   };
@@ -538,8 +620,12 @@ export function BoardCanvas({
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
       onPointerCancel={handlePointerUp}
-      onPointerLeave={handlePointerUp}
-      className={`relative h-full w-full touch-none overflow-hidden rounded-2xl border-2 border-amber-200/90 select-none sm:rounded-3xl ${
+      onPointerLeave={(e) => {
+        if (!e.currentTarget.hasPointerCapture?.(e.pointerId)) {
+          handlePointerUp(e);
+        }
+      }}
+      className={`relative h-full w-full touch-none overscroll-contain overflow-hidden rounded-2xl border-2 border-amber-200/90 select-none sm:rounded-3xl ${
         dragging ? 'cursor-grabbing' : 'cursor-grab'
       }`}
       style={{
@@ -700,13 +786,15 @@ export function BoardCanvas({
           transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        {/* 内层 2D 棋盘画布（根据换人/走步/跨距动态选择过渡时长，实现从容平滑运镜） */}
+        {/* 内层 2D 棋盘画布（根据换人/走步/跨距动态选择过渡时长，并在捏合拖拽期间直接由 DOM 驱动） */}
         <div
+          ref={boardLayerRef}
           className="absolute top-0 left-0 origin-top-left"
           style={{
             width: BOARD_W,
             height: BOARD_H,
             transformStyle: is3D ? 'preserve-3d' : 'flat',
+            willChange: dragging ? 'transform' : 'auto',
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
             transition:
               dragging || camTransitionMs <= 0
@@ -799,11 +887,10 @@ export function BoardCanvas({
 
         {/* 南境魔鬼大转盘正圆内圈主看板（将“动物大富翁 · 百兽争霸”嵌入圆盘中央！） */}
         <div
-          className="pointer-events-none absolute flex h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-[6px] border-amber-400/80 bg-gradient-to-br from-[#FFFDF7]/95 via-[#FFF6E5]/95 to-[#FDEBD0]/90 px-10 text-center shadow-2xl backdrop-blur-xs"
+          className="pointer-events-none absolute flex h-[560px] w-[560px] -translate-x-1/2 -translate-y-1/2 flex-col items-center justify-center rounded-full border-[6px] border-amber-400/80 bg-gradient-to-br from-[#FFFDF7]/95 via-[#FFF6E5]/95 to-[#FDEBD0]/90 px-10 text-center shadow-2xl"
           style={{
             left: WHEEL_CENTER_X,
             top: WHEEL_CENTER_Y,
-            transform: is3D ? 'translateZ(8px)' : undefined,
             boxShadow: is3D
               ? '0 10px 0 rgba(217, 119, 6, 0.25), 0 22px 45px rgba(120, 53, 15, 0.2), inset 0 0 40px rgba(245, 158, 11, 0.14)'
               : '0 14px 36px rgba(120, 53, 15, 0.16), inset 0 0 36px rgba(245, 158, 11, 0.12)',
@@ -1175,13 +1262,11 @@ export function BoardCanvas({
                 height: h,
                 backgroundColor: bg,
                 borderColor,
-                transformStyle: is3D ? 'preserve-3d' : 'flat',
-                transform: is3D
-                  ? `translateZ(${isSpecialLarge ? 10 : 6}px)`
-                  : undefined,
+                // 仅对站有棋子的极少数格子开启 preserve-3d 供棋子立牌直立，避免 178 个格子在移动端全部生成 3D 纹理图层导致 OOM
+                transformStyle: is3D && occupants.length > 0 ? 'preserve-3d' : undefined,
                 boxShadow: is3D
-                  ? `0 6px 0 ${borderColor}, 0 10px 16px rgba(15, 23, 42, 0.18)`
-                  : '0 2px 6px rgba(15, 23, 42, 0.08)',
+                  ? `0 5px 0 ${borderColor}, 0 6px 10px rgba(15, 23, 42, 0.14)`
+                  : '0 2px 5px rgba(15, 23, 42, 0.08)',
               }}
               title={
                 animal

@@ -379,7 +379,11 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       const playerObj = room.game!.players.find((p) => p.id === firstId)!;
       expect(playerObj.autoManaged).toBe(true);
 
-      // 房主实时切换 AI 倍速至 3x
+      // 房主实时切换 AI 倍速至 1.5x 再到 3x
+      manager.setAISpeed('sock_host', 1.5);
+      expect(room.config.aiSpeed).toBe(1.5);
+      expect(room.game!.config.aiSpeed).toBe(1.5);
+
       manager.setAISpeed('sock_host', 3);
       expect(room.config.aiSpeed).toBe(3);
       expect(room.game!.config.aiSpeed).toBe(3);

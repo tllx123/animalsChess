@@ -845,8 +845,8 @@ export function LobbyView({
 
                     <div>
                       <div className="mb-1 text-[11px] font-bold text-slate-600">⚡ AI 倍速</div>
-                      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-0.5">
-                        {([1, 2, 3] as const).map((sp) => (
+                      <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-0.5">
+                        {([1, 1.5, 2, 3] as const).map((sp) => (
                           <button
                             key={sp}
                             type="button"

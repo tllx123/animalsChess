@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { memo, useMemo } from 'react';
 import {
   BIOME_LABELS,
   WHEEL_CENTER_X,
@@ -269,7 +269,11 @@ function TerrainMotif({ item }: { item: LandmarkItem }) {
 /**
  * 根据每局动态地图节点坐标与分区生态类型，实时生成富有绘本感的手绘矢量 SVG 地形景观层
  */
-export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLayerProps) {
+export const DynamicTerrainLayer = memo(function DynamicTerrainLayer({
+  nodes,
+  boardW,
+  boardH,
+}: DynamicTerrainLayerProps) {
   const terrain = useMemo(() => {
     // 基于全图当前坐标与 biome 生成确定性随机种子（同局稳定不变，换局立变风格）
     let hash = 2166136261;
@@ -499,4 +503,4 @@ export function DynamicTerrainLayer({ nodes, boardW, boardH }: DynamicTerrainLay
       </div>
     </>
   );
-}
+});

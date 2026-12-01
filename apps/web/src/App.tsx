@@ -167,7 +167,7 @@ export function App() {
     if (next) setRoom(next);
   };
 
-  const handleSetAISpeed = async (aiSpeed: 1 | 2 | 3) => {
+  const handleSetAISpeed = async (aiSpeed: 1 | 1.5 | 2 | 3) => {
     const next = await runSafe(() => socketService.setAISpeed(aiSpeed));
     if (next) setRoom(next);
   };

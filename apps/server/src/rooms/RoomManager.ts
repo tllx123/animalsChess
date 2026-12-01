@@ -241,7 +241,7 @@ export class RoomManager {
     }
     const validModes = new Set(['classic', 'hardcore', 'chaos', 'welfare']);
     const validMultipliers = new Set([0.5, 1, 1.5, 2]);
-    const validSpeeds = new Set([1, 2, 3]);
+    const validSpeeds = new Set([1, 1.5, 2, 3]);
     const validTimeouts = new Set([0, 30, 45, 60]);
     const nextTollMult = Number(patch.tollMultiplier ?? room.config.tollMultiplier ?? 1);
     const nextMode = patch.chanceCardMode ?? room.config.chanceCardMode ?? 'classic';
@@ -261,7 +261,7 @@ export class RoomManager {
       tollMultiplier: validMultipliers.has(nextTollMult) ? nextTollMult : 1,
       chanceCardMode: validModes.has(nextMode) ? nextMode : 'classic',
       homeTileBonus: Boolean(patch.homeTileBonus ?? room.config.homeTileBonus ?? false),
-      aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 2 | 3,
+      aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
       turnTimeoutSeconds: validTimeouts.has(nextTimeout) ? nextTimeout : 0,
     };
     this.onRoomUpdated(room);
@@ -303,13 +303,14 @@ export class RoomManager {
     return room;
   }
 
-  /** 对局中房主实时切换 AI 倍速（1x / 2x / 3x） */
+  /** 对局中房主实时切换 AI 倍速（1x / 1.5x / 2x / 3x） */
   public setAISpeed(socketId: string, aiSpeed: number): RoomState {
     const { room, slotId } = this.requireSocketRoom(socketId);
     if (room.hostSlotId !== slotId) {
       throw new Error('只有房主可以调整 AI 倍速');
     }
-    const valid = aiSpeed === 1 || aiSpeed === 2 || aiSpeed === 3 ? aiSpeed : 1;
+    const valid =
+      aiSpeed === 1 || aiSpeed === 1.5 || aiSpeed === 2 || aiSpeed === 3 ? aiSpeed : 1;
     room.config.aiSpeed = valid;
     if (room.game) {
       room.game.config.aiSpeed = valid;
@@ -604,14 +605,16 @@ export class RoomManager {
     const glideExtraMs = isActorChanged ? 950 : 0;
     const totalDelayMs = delayMs + glideExtraMs;
 
-    // AI 倍速缩放（1x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
+    // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
     const scaledDelayMs =
       speed === 3
         ? Math.max(420, Math.round(totalDelayMs * 0.34))
         : speed === 2
           ? Math.max(600, Math.round(totalDelayMs * 0.58))
-          : totalDelayMs;
+          : speed === 1.5
+            ? Math.max(720, Math.round(totalDelayMs * 0.72))
+            : totalDelayMs;
 
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;

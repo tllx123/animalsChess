@@ -163,67 +163,67 @@
 @keyframes battleLungeLeft3D {
   0% {
     opacity: 0;
-    transform: translate3d(-55px, 12px, -40px) rotateY(24deg) scale(0.86);
+    transform: translate3d(-36px, 8px, -24px) rotateY(18deg) scale(0.88);
   }
   22% {
     opacity: 1;
-    transform: translate3d(0px, 0px, 10px) rotateY(12deg) scale(1);
+    transform: translate3d(0px, 0px, 6px) rotateY(8deg) scale(1);
   }
   42% {
-    transform: translate3d(-10px, 2px, 0px) rotateY(18deg) rotateZ(-4deg) scale(0.98);
+    transform: translate3d(-8px, 2px, 0px) rotateY(12deg) rotateZ(-3deg) scale(0.98);
   }
   58% {
-    transform: translate3d(34px, -6px, 55px) rotateY(-12deg) rotateZ(8deg) scale(1.08);
+    transform: translate3d(22px, -4px, 28px) rotateY(-8deg) rotateZ(5deg) scale(1.04);
   }
   74% {
-    transform: translate3d(-6px, 2px, 18px) rotateY(8deg) scale(1);
+    transform: translate3d(-4px, 1px, 10px) rotateY(6deg) scale(1);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 22px) rotateY(8deg) scale(1);
+    transform: translate3d(0, 0, 8px) rotateY(5deg) scale(0.99);
   }
 }
 
 @keyframes battleLungeRight3D {
   0% {
     opacity: 0;
-    transform: translate3d(55px, 12px, -40px) rotateY(-24deg) scale(0.86);
+    transform: translate3d(36px, 8px, -24px) rotateY(-18deg) scale(0.88);
   }
   22% {
     opacity: 1;
-    transform: translate3d(0px, 0px, 10px) rotateY(-12deg) scale(1);
+    transform: translate3d(0px, 0px, 6px) rotateY(-8deg) scale(1);
   }
   42% {
-    transform: translate3d(10px, 2px, 0px) rotateY(-18deg) rotateZ(4deg) scale(0.98);
+    transform: translate3d(8px, 2px, 0px) rotateY(-12deg) rotateZ(3deg) scale(0.98);
   }
   58% {
-    transform: translate3d(-34px, -6px, 55px) rotateY(12deg) rotateZ(-8deg) scale(1.08);
+    transform: translate3d(-22px, -4px, 28px) rotateY(8deg) rotateZ(-5deg) scale(1.04);
   }
   74% {
-    transform: translate3d(6px, 2px, 18px) rotateY(-8deg) scale(1);
+    transform: translate3d(4px, 1px, 10px) rotateY(-6deg) scale(1);
   }
   100% {
     opacity: 1;
-    transform: translate3d(0, 0, 22px) rotateY(-8deg) scale(1);
+    transform: translate3d(0, 0, 8px) rotateY(-5deg) scale(0.99);
   }
 }
 
 @keyframes battleWinnerFloat3D {
   0%, 100% {
-    transform: translate3d(0, -4px, 38px) scale(1.05);
+    transform: translate3d(0, -2px, 14px) scale(1.02);
   }
   50% {
-    transform: translate3d(0, -10px, 52px) scale(1.08);
+    transform: translate3d(0, -5px, 20px) scale(1.03);
   }
 }
 
 @keyframes battleLoserKnock3D {
   0% {
-    transform: translate3d(0, 0, 12px) scale(1);
+    transform: translate3d(0, 0, 6px) scale(1);
     filter: saturate(1);
   }
   100% {
-    transform: translate3d(0, 8px, -28px) rotateX(-12deg) scale(0.92);
+    transform: translate3d(0, 6px, -18px) rotateX(-10deg) scale(0.92);
     filter: saturate(0.55) brightness(0.9);
   }
 }
@@ -231,19 +231,19 @@
 @keyframes battleClashBurst3D {
   0%, 48% {
     opacity: 0;
-    transform: scale(0.35) rotate(-20deg) translateZ(60px);
+    transform: scale(0.35) rotate(-20deg) translateZ(24px);
   }
   58% {
     opacity: 1;
-    transform: scale(1.42) rotate(12deg) translateZ(90px);
+    transform: scale(1.24) rotate(10deg) translateZ(40px);
   }
   78% {
-    opacity: 0.92;
-    transform: scale(1.05) rotate(0deg) translateZ(70px);
+    opacity: 0.94;
+    transform: scale(1.03) rotate(0deg) translateZ(30px);
   }
   100% {
     opacity: 1;
-    transform: scale(1) rotate(0deg) translateZ(55px);
+    transform: scale(1) rotate(0deg) translateZ(24px);
   }
 }
 
