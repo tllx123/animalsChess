@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
+  BIOME_ICONS,
+  BIOME_SHORT_LABELS,
   CHANCE_MODE_LABELS,
+  ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   ROOM_EMOTES,
   STAR_LABELS,
@@ -8,6 +11,8 @@ import {
   WORD_SETS,
   getAnimalDef,
   getPendingActorId,
+  getPlayerBiomeCounts,
+  type BiomeType,
   type CashChangeItem,
   type GameActionPayload,
   type GameState,
@@ -1446,6 +1451,14 @@ export function GameView({
                   const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
                   const ridingDef = riding ? getAnimalDef(riding.animalId) : null;
                   const ridingPower = riding && ridingDef ? ridingDef.attack + riding.bonusAttack : 0;
+                  const biomeCounts = game.config.ecosystemSynergy
+                    ? getPlayerBiomeCounts(p.animals)
+                    : null;
+                  const notableBiomes = biomeCounts
+                    ? (Object.entries(biomeCounts) as Array<[BiomeType, number]>).filter(
+                        ([, cnt]) => cnt >= ECOSYSTEM_SYNERGY_THRESHOLD - 1
+                      )
+                    : [];
 
                   return (
                     <div
@@ -1519,6 +1532,28 @@ export function GameView({
                                   🏷️半价×{p.halfPriceBuyCharges}
                                 </span>
                               )}
+                              {notableBiomes.map(([biome, cnt]) => {
+                                const active = cnt >= ECOSYSTEM_SYNERGY_THRESHOLD;
+                                return (
+                                  <span
+                                    key={biome}
+                                    title={
+                                      active
+                                        ? `${BIOME_SHORT_LABELS[biome]}套装已激活：该生态动物过路费 +20%（上限+200）`
+                                        : `${BIOME_SHORT_LABELS[biome]}生态差 ${ECOSYSTEM_SYNERGY_THRESHOLD - cnt} 只激活 +20% 路费`
+                                    }
+                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                      active
+                                        ? 'bg-teal-600 text-white shadow-2xs'
+                                        : 'bg-teal-50 text-teal-800 ring-1 ring-teal-200'
+                                    }`}
+                                  >
+                                    {BIOME_ICONS[biome]}
+                                    {BIOME_SHORT_LABELS[biome]} {cnt}/{ECOSYSTEM_SYNERGY_THRESHOLD}
+                                    {active ? ' (+20%)' : ''}
+                                  </span>
+                                );
+                              })}
                               {p.bankrupt && (
                                 <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
                                   破产
@@ -1604,6 +1639,9 @@ export function GameView({
                           {p.animals.map((a) => {
                             const def = getAnimalDef(a.animalId);
                             const isR = a.instanceId === p.ridingAnimalId;
+                            const biomeSetActive = Boolean(
+                              biomeCounts && biomeCounts[def.biome] >= ECOSYSTEM_SYNERGY_THRESHOLD
+                            );
                             return (
                               <button
                                 key={a.instanceId}
@@ -1612,14 +1650,25 @@ export function GameView({
                                   e.stopPropagation();
                                   handleLocateTile(a.tileId);
                                 }}
-                                title={`点击在棋盘高亮定位【${def.name}】`}
+                                title={
+                                  game.config.ecosystemSynergy
+                                    ? `${BIOME_SHORT_LABELS[def.biome]}生态${biomeSetActive ? '（套装+20%路费）' : ''} · 点击定位【${def.name}】`
+                                    : `点击在棋盘高亮定位【${def.name}】`
+                                }
                                 className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-bold transition hover:scale-105 hover:ring-fuchsia-400 ${
                                   isR
                                     ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
-                                    : 'bg-white text-slate-700 ring-1 ring-slate-200'
+                                    : biomeSetActive
+                                      ? 'bg-teal-50 text-teal-900 ring-1 ring-teal-400'
+                                      : 'bg-white text-slate-700 ring-1 ring-slate-200'
                                 }`}
                               >
                                 <AnimalAvatar animalId={def.id} className="h-3.5 w-3.5" emojiClassName="text-[11px]" />
+                                {game.config.ecosystemSynergy && (
+                                  <span className="text-[10px]" aria-label={BIOME_SHORT_LABELS[def.biome]}>
+                                    {BIOME_ICONS[def.biome]}
+                                  </span>
+                                )}
                                 {def.name}
                                 {a.bonusAttack > 0 && (
                                   <span className="text-[10px] text-emerald-600">+{a.bonusAttack}</span>
@@ -1702,6 +1751,47 @@ export function GameView({
                   </div>
                 </div>
 
+                {game.config.ecosystemSynergy && (() => {
+                  const targetBiomes = getPlayerBiomeCounts(deckTargetPlayer.animals);
+                  const biomeOrder: BiomeType[] = ['forest', 'savanna', 'ocean', 'polar', 'mountain', 'wetland'];
+                  return (
+                    <div className="rounded-2xl border border-teal-200 bg-teal-50/70 p-3">
+                      <div className="flex items-center justify-between text-xs font-black text-teal-900">
+                        <span>🌿 生态套装羁绊（凑齐 {ECOSYSTEM_SYNERGY_THRESHOLD} 只）</span>
+                        <span className="rounded bg-teal-600 px-1.5 py-0.5 text-[10px] text-white">
+                          路费 +20% (顶+200)
+                        </span>
+                      </div>
+                      <div className="mt-2 grid grid-cols-3 gap-1.5">
+                        {biomeOrder.map((b) => {
+                          const cnt = targetBiomes[b];
+                          const active = cnt >= ECOSYSTEM_SYNERGY_THRESHOLD;
+                          return (
+                            <div
+                              key={b}
+                              className={`rounded-xl px-2 py-1.5 text-center text-[11px] font-bold ring-1 ${
+                                active
+                                  ? 'bg-teal-600 text-white ring-teal-700 shadow-2xs'
+                                  : cnt > 0
+                                    ? 'bg-white text-teal-900 ring-teal-300'
+                                    : 'bg-white/60 text-slate-400 ring-slate-200/80'
+                              }`}
+                            >
+                              <div>
+                                {BIOME_ICONS[b]} {BIOME_SHORT_LABELS[b]}
+                              </div>
+                              <div className="mt-0.5 text-xs font-black">
+                                {cnt}/{ECOSYSTEM_SYNERGY_THRESHOLD}
+                                {active ? ' ✓' : ''}
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
+
                 <div className="rounded-2xl bg-amber-50 p-3">
                   <div className="text-xs font-black text-amber-900">
                     {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的集字进度
@@ -1756,6 +1846,7 @@ export function GameView({
                           animalId={a.animalId}
                           bonusAttack={a.bonusAttack}
                           isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
+                          showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
                         />
                       </div>
                     ))}

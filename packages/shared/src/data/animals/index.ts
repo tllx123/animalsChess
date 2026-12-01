@@ -1,4 +1,10 @@
-import type { AnimalDef } from '../../types.js';
+import {
+  ECOSYSTEM_SYNERGY_MAX_EXTRA,
+  ECOSYSTEM_SYNERGY_THRESHOLD,
+  type AnimalDef,
+  type BiomeType,
+  type OwnedAnimal,
+} from '../../types.js';
 import { calcDefense } from './helper.js';
 import { MAMMALS } from './mammals.js';
 import { BIRDS } from './birds.js';
@@ -26,4 +32,35 @@ export function getAnimalDef(animalId: string): AnimalDef {
     throw new Error(`Unknown animal id: ${animalId}`);
   }
   return found;
+}
+
+/** 统计玩家名下各生态地形拥有的动物数量 */
+export function getPlayerBiomeCounts(animals: OwnedAnimal[]): Record<BiomeType, number> {
+  const counts: Record<BiomeType, number> = {
+    forest: 0,
+    savanna: 0,
+    ocean: 0,
+    polar: 0,
+    mountain: 0,
+    wetland: 0,
+  };
+  for (const owned of animals) {
+    const def = ANIMAL_MAP[owned.animalId];
+    if (def) {
+      counts[def.biome] += 1;
+    }
+  }
+  return counts;
+}
+
+/** 计算单只动物因同生态 3 只套装带来的额外基础过路费（+20%，封顶 +200，跨标签不叠加） */
+export function calcEcosystemExtraToll(
+  baseDefense: number,
+  ownerBiomeCount: number,
+  enabled?: boolean
+): number {
+  if (!enabled || ownerBiomeCount < ECOSYSTEM_SYNERGY_THRESHOLD || baseDefense <= 0) {
+    return 0;
+  }
+  return Math.min(ECOSYSTEM_SYNERGY_MAX_EXTRA, Math.round(baseDefense * 0.2));
 }

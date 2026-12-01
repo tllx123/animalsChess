@@ -942,6 +942,28 @@ export function LobbyView({
                       />
                     </label>
 
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-teal-200 bg-teal-50/60 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🌿 生态套装羁绊（同生态凑3只路费+20%，上限+200）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.ecosystemSynergy)}
+                        onChange={(e) => onUpdateConfig({ ecosystemSynergy: e.target.checked })}
+                        className="h-4 w-4 accent-teal-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/60 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🎲 红星决斗拼点波动（双方各投D6×50战力）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.redStarDuelDice)}
+                        onChange={(e) => onUpdateConfig({ redStarDuelDice: e.target.checked })}
+                        className="h-4 w-4 accent-rose-600"
+                      />
+                    </label>
+
                     <div className="grid grid-cols-2 gap-1.5">
                       <label className="flex cursor-pointer items-center justify-between gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
                         <span>🎲 随机顺序</span>

@@ -1,10 +1,14 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BIOME_ICONS,
+  BIOME_SHORT_LABELS,
   CHANCE_CARDS,
   CHANCE_MODE_LABELS,
+  ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
   WORD_SETS,
   getAnimalDef,
+  getPlayerBiomeCounts,
   type ChanceCardDef,
   type GameActionPayload,
   type GameState,
@@ -534,8 +538,23 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 1. 购买动物询问（支持自选使用半价驯兽券或原价留券） */}
-        {pending.type === 'BUY_PROMPT' && (
+        {/* 1. 购买动物询问（支持自选使用半价驯兽券或原价留券；开启生态羁绊时给出凑套/截胡提醒） */}
+        {pending.type === 'BUY_PROMPT' && (() => {
+          const buyDef = getAnimalDef(pending.animalId);
+          const synergyEnabled = Boolean(game.config.ecosystemSynergy);
+          const myBiomeCount = synergyEnabled
+            ? getPlayerBiomeCounts(currentPlayer.animals)[buyDef.biome]
+            : 0;
+          const rivalNearlyRipe = synergyEnabled
+            ? game.players.filter(
+                (p) =>
+                  p.id !== currentPlayer.id &&
+                  !p.bankrupt &&
+                  getPlayerBiomeCounts(p.animals)[buyDef.biome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+              )
+            : [];
+          const biomeTag = `${BIOME_ICONS[buyDef.biome]} ${BIOME_SHORT_LABELS[buyDef.biome]}`;
+          return (
           <div className="p-6">
             <div className="mb-3 flex items-center justify-between">
               <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
@@ -546,7 +565,30 @@ export function ActionModals({
               </span>
             </div>
 
-            <AnimalCard animalId={pending.animalId} />
+            <AnimalCard animalId={pending.animalId} showBiomeBadge={synergyEnabled} />
+
+            {synergyEnabled && (
+              <div className="mt-3 space-y-1.5 rounded-2xl border border-teal-200 bg-teal-50/90 p-2.5 text-xs font-bold text-teal-900">
+                {myBiomeCount >= ECOSYSTEM_SYNERGY_THRESHOLD ? (
+                  <div>
+                    🔥 你已激活【{biomeTag} {ECOSYSTEM_SYNERGY_THRESHOLD}/{ECOSYSTEM_SYNERGY_THRESHOLD}】生态套装，收服后即享过路费 +20%（封顶+200）！
+                  </div>
+                ) : myBiomeCount === ECOSYSTEM_SYNERGY_THRESHOLD - 1 ? (
+                  <div className="text-emerald-700">
+                    ✨ 购入后即凑齐【{biomeTag} {ECOSYSTEM_SYNERGY_THRESHOLD}/{ECOSYSTEM_SYNERGY_THRESHOLD}】套装！名下该生态动物过路费 +20%（至多+200）！
+                  </div>
+                ) : (
+                  <div>
+                    🌿 【{biomeTag}】生态收集进度：{myBiomeCount}/{ECOSYSTEM_SYNERGY_THRESHOLD} → 购入后 {myBiomeCount + 1}/{ECOSYSTEM_SYNERGY_THRESHOLD}
+                  </div>
+                )}
+                {rivalNearlyRipe.length > 0 && (
+                  <div className="text-amber-800">
+                    🎯 截胡提示：{rivalNearlyRipe.map((r) => r.name).join('、')} 已有 {ECOSYSTEM_SYNERGY_THRESHOLD - 1} 只【{biomeTag}】，买下可卡断其套装！
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="mt-4 rounded-2xl bg-amber-100/70 p-3 text-xs leading-relaxed text-amber-950">
               {pending.hasHalfCoupon && pending.halfPrice !== undefined && (
@@ -614,7 +656,8 @@ export function ActionModals({
               </div>
             )}
           </div>
-        )}
+          );
+        })()}
 
         {/* 1.5 踩中他人动物格过路费决策（可自选使用免路费护身符或自己付钱留券） */}
         {pending.type === 'TOLL_CHOICE' && (
@@ -628,7 +671,7 @@ export function ActionModals({
               </span>
             </div>
 
-            <AnimalCard animalId={pending.animalId} />
+            <AnimalCard animalId={pending.animalId} showBiomeBadge={Boolean(game.config.ecosystemSynergy)} />
 
             <div className="mt-4 rounded-2xl border border-cyan-200 bg-cyan-50/80 p-3 text-xs leading-relaxed text-cyan-950">
               <div>
@@ -637,7 +680,13 @@ export function ActionModals({
                   {pending.ownerEmoji} {pending.ownerName}
                 </b>{' '}
                 的【{getAnimalDef(pending.animalId).name}】，需支付过路费{' '}
-                <b className="text-rose-600">{pending.toll} 金币</b>。
+                <b className="text-rose-600">{pending.toll} 金币</b>
+                {pending.synergyExtra && pending.synergyExtra > 0 ? (
+                  <span className="ml-1 font-bold text-teal-700">
+                    （含生态套装加成 +{pending.synergyExtra}）
+                  </span>
+                ) : null}
+                。
               </div>
               <div className="mt-1 font-bold text-cyan-800">
                 🛡️ 你持有 <b>{pending.freeTollCount} 张</b>【免路费护身符】，可自由决定是否本次使用（留着可防更高额巨兽）。
@@ -712,14 +761,25 @@ export function ActionModals({
             </div>
             <p className="mt-1 text-xs text-slate-600">
               我方出战骑行：<b>{getAnimalDef(pending.myRidingAnimal.animalId).name}</b>（总攻{' '}
-              <b className="text-rose-600">{pending.myAttack}</b>）。胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！
+              <b className="text-rose-600">{pending.myAttack}</b>）。
+              {game.config.redStarDuelDice
+                ? ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 ≤ 250 皆可爆冷！'
+                : ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'}
             </p>
 
             <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto pr-1">
               {pending.candidates.map((c) => {
                 const targetDef = getAnimalDef(c.ridingAnimal.animalId);
-                const status =
-                  pending.myAttack > c.attack
+                const diff = pending.myAttack - c.attack;
+                const status = game.config.redStarDuelDice
+                  ? diff >= 250
+                    ? { label: '稳操胜券', cls: 'bg-emerald-100 text-emerald-700' }
+                    : diff > 0
+                      ? { label: '优势可拼(防爆冷)', cls: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' }
+                      : diff >= -250
+                        ? { label: '🎲 可搏翻盘', cls: 'bg-amber-100 text-amber-800' }
+                        : { label: '劣势较大', cls: 'bg-rose-100 text-rose-700' }
+                  : pending.myAttack > c.attack
                     ? { label: '可碾压获胜', cls: 'bg-emerald-100 text-emerald-700' }
                     : pending.myAttack === c.attack
                       ? { label: '平局无事发生', cls: 'bg-slate-100 text-slate-600' }

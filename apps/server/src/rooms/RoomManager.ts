@@ -262,6 +262,8 @@ export class RoomManager {
       tollMultiplier: validMultipliers.has(nextTollMult) ? nextTollMult : 1,
       chanceCardMode: validModes.has(nextMode) ? nextMode : 'classic',
       homeTileBonus: Boolean(patch.homeTileBonus ?? room.config.homeTileBonus ?? false),
+      ecosystemSynergy: Boolean(patch.ecosystemSynergy ?? room.config.ecosystemSynergy ?? false),
+      redStarDuelDice: Boolean(patch.redStarDuelDice ?? room.config.redStarDuelDice ?? false),
       aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
       turnTimeoutSeconds: validTimeouts.has(nextTimeout) ? nextTimeout : 0,
     };

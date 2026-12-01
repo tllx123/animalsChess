@@ -1076,6 +1076,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].cash).toBe(p2CashBeforeUseToll);
 
     // 5c) 半价券：踩无主动物 seg_forest_5 放弃不扣券；踩 seg_forest_1 可原价买保留券；再踩 seg_forest_5 用半价券买
+    state.players[0].cash = 5000;
     state.board['seg_forest_5'].ownerId = null;
     state.board['seg_forest_1'].ownerId = null;
     const f5Def = getAnimalDef(state.board['seg_forest_5'].animalId!);
@@ -1734,5 +1735,152 @@ describe('GameEngine 核心规则引擎', () => {
       expect(s4.pendingAction.matchedAnimalsInfo?.tone).toBe('bad');
       expect(s4.pendingAction.matchedAnimalsInfo?.animalIds).toEqual([plainAnimal.id]);
     }
+  });
+
+  it('生态套装羁绊（可选开关）：默认关闭；开启后同生态满 3 只过路费 +20% 且单只封顶 +200', () => {
+    const oceanAnimals = ANIMALS.filter((a) => a.biome === 'ocean').sort((a, b) => a.defense - b.defense);
+    const smallOcean = oceanAnimals[0]; // 较低过路费，验证 +20%
+    const midOcean = oceanAnimals[1];
+    const giantOcean = oceanAnimals[oceanAnimals.length - 1]; // 高过路费（如蓝鲸 defense=1600 -> 20%=320，封顶 200）
+    expect(smallOcean).toBeDefined();
+    expect(giantOcean.defense * 0.2).toBeGreaterThan(200);
+
+    // 1) 开启 ecosystemSynergy，p2 先只有 2 只海洋动物 -> 过路费无加成
+    const eOn = new GameEngine(fixedRng([0.01]));
+    const sOn = eOn.createInitialGameState('SYNERGY_ON', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      ecosystemSynergy: true,
+    });
+    expect(sOn.config.ecosystemSynergy).toBe(true);
+    sOn.board['seg_forest_1'].animalId = smallOcean.id;
+    sOn.board['seg_forest_1'].ownerId = 'p2';
+    sOn.players[1].animals.push(
+      {
+        instanceId: 'oc_1',
+        animalId: smallOcean.id,
+        tileId: 'seg_forest_1',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      },
+      {
+        instanceId: 'oc_2',
+        animalId: midOcean.id,
+        tileId: 'seg_forest_2',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      },
+    );
+    sOn.players[0].position = 'n_start';
+    const cash2Before = sOn.players[0].cash;
+    eOn.applyAction(sOn, 'p1', { type: 'ROLL_DICE' });
+    expect(sOn.players[0].cash).toBe(cash2Before - smallOcean.defense);
+
+    // 2) p2 凑齐第 3 只海洋动物（巨型海洋生物），p1 分别踩小海洋与巨海洋验证 +20% 与封顶 +200
+    sOn.board['seg_forest_4'].animalId = giantOcean.id;
+    sOn.board['seg_forest_4'].ownerId = 'p2';
+    sOn.players[1].animals.push({
+      instanceId: 'oc_3',
+      animalId: giantOcean.id,
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+
+    sOn.currentPlayerIndex = 0;
+    sOn.phase = 'WAIT_ROLL';
+    sOn.players[0].position = 'n_start';
+    const cashSmallBefore = sOn.players[0].cash;
+    eOn.applyAction(sOn, 'p1', { type: 'ROLL_DICE' });
+    const expectedSmallToll = smallOcean.defense + Math.min(200, Math.round(smallOcean.defense * 0.2));
+    expect(sOn.players[0].cash).toBe(cashSmallBefore - expectedSmallToll);
+
+    sOn.currentPlayerIndex = 0;
+    sOn.phase = 'WAIT_ROLL';
+    sOn.players[0].position = 'seg_forest_3'; // +1 步进 seg_forest_4
+    const cashGiantBefore = sOn.players[0].cash;
+    eOn.applyAction(sOn, 'p1', { type: 'ROLL_DICE' });
+    expect(sOn.players[0].cash).toBe(cashGiantBefore - (giantOcean.defense + 200));
+
+    // 3) 关闭 ecosystemSynergy 时，即使满 3 只同生态也不加收
+    const eOff = new GameEngine(fixedRng([0.01]));
+    const sOff = eOff.createInitialGameState('SYNERGY_OFF', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      ecosystemSynergy: false,
+    });
+    sOff.board['seg_forest_1'].animalId = smallOcean.id;
+    sOff.board['seg_forest_1'].ownerId = 'p2';
+    sOff.players[1].animals.push(
+      { instanceId: 'o1', animalId: smallOcean.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'o2', animalId: midOcean.id, tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'o3', animalId: giantOcean.id, tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    );
+    sOff.players[0].position = 'n_start';
+    const cashOffBefore = sOff.players[0].cash;
+    eOff.applyAction(sOff, 'p1', { type: 'ROLL_DICE' });
+    expect(sOff.players[0].cash).toBe(cashOffBefore - smallOcean.defense);
+  });
+
+  it('红星决斗拼点波动（可选开关）：开启后双方各投 D6×50 加入战力，支持爆冷以弱胜强', () => {
+    const prevOfRed = MAP_NODES.find(
+      (n) =>
+        n.next.length === 1 &&
+        MAP_NODE_MAP[n.next[0]]?.type === 'star' &&
+        MAP_NODE_MAP[n.next[0]]?.starColor === 'red'
+    )!;
+    expect(prevOfRed).toBeDefined();
+    const weakAnimal = ANIMALS.find((a) => a.attack === 300) ?? ANIMALS[0];
+    const strongerAnimal = ANIMALS.find((a) => a.attack === weakAnimal.attack + 150) ?? ANIMALS[1];
+
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('RED_DICE', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      redStarDuelDice: true,
+    });
+    // 使用独立固定 RNG 执行本局红星投步与拼点：0.01(进红星投1步) -> 0.99(攻击方拼点6 => +300) -> 0.01(防守方拼点1 => +50)
+    const engine = new GameEngine(fixedRng([0.01, 0.99, 0.01]));
+
+    state.players[0].animals.push({
+      instanceId: 'p1_mount',
+      animalId: weakAnimal.id,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'p1_mount';
+    state.board['seg_forest_1'].animalId = weakAnimal.id;
+    state.board['seg_forest_1'].ownerId = 'p1';
+
+    state.players[1].animals.push({
+      instanceId: 'p2_mount',
+      animalId: strongerAnimal.id,
+      tileId: 'seg_forest_2',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[1].ridingAnimalId = 'p2_mount';
+    state.board['seg_forest_2'].animalId = strongerAnimal.id;
+    state.board['seg_forest_2'].ownerId = 'p2';
+
+    state.players[0].position = prevOfRed.id;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_SELECT');
+
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+
+    const expectedAtkPower = weakAnimal.attack + 300;
+    const expectedDefPower = strongerAnimal.attack + 50;
+    expect(expectedAtkPower).toBeGreaterThan(expectedDefPower);
+    expect(state.lastStep?.battleSummary?.winnerId).toBe('p1');
+    expect(state.lastStep?.battleSummary?.attackerDice).toBe(6);
+    expect(state.lastStep?.battleSummary?.defenderDice).toBe(1);
+    expect(state.lastStep?.battleSummary?.attackerBasePower).toBe(weakAnimal.attack);
+    expect(state.lastStep?.battleSummary?.defenderBasePower).toBe(strongerAnimal.attack);
+    expect(state.lastStep?.battleSummary?.attackerPower).toBe(expectedAtkPower);
+    expect(state.lastStep?.battleSummary?.defenderPower).toBe(expectedDefPower);
+    expect(state.players[0].animals).toHaveLength(2);
+    expect(state.players[1].ridingAnimalId).toBeNull();
   });
 });

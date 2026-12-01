@@ -1,5 +1,7 @@
 import {
+  BIOME_ICONS,
   BIOME_LABELS,
+  BIOME_SHORT_LABELS,
   CATEGORY_LABELS,
   RARITY_LABELS,
   TAG_LABELS,
@@ -38,6 +40,7 @@ interface AnimalCardProps {
   bonusAttack?: number;
   isRiding?: boolean;
   compact?: boolean;
+  showBiomeBadge?: boolean;
   ownerBadge?: { name: string; color: string };
   onClick?: () => void;
   selected?: boolean;
@@ -48,6 +51,7 @@ export function AnimalCard({
   bonusAttack = 0,
   isRiding = false,
   compact = false,
+  showBiomeBadge = false,
   ownerBadge,
   onClick,
   selected = false,
@@ -75,6 +79,11 @@ export function AnimalCard({
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
             <span className="truncate text-sm font-bold text-slate-900">{animal.name}</span>
+            {showBiomeBadge && (
+              <span className="shrink-0 rounded-md bg-teal-100 px-1.5 py-0.5 text-[10px] font-extrabold text-teal-900">
+                {BIOME_ICONS[animal.biome]} {BIOME_SHORT_LABELS[animal.biome]}
+              </span>
+            )}
             {isRiding && (
               <span className="shrink-0 rounded-full bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-white">
                 骑行中
@@ -119,7 +128,14 @@ export function AnimalCard({
       <div>
         {/* 头部生态与稀有度 */}
         <div className="flex items-center justify-between gap-2">
-          <span className="rounded-full bg-slate-900/5 px-2.5 py-0.5 text-[11px] font-semibold text-slate-600">
+          <span
+            className={`rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+              showBiomeBadge
+                ? 'bg-teal-100 font-extrabold text-teal-900 ring-1 ring-teal-300'
+                : 'bg-slate-900/5 text-slate-600'
+            }`}
+          >
+            {showBiomeBadge ? `${BIOME_ICONS[animal.biome]} ` : ''}
             {BIOME_LABELS[animal.biome]} · {CATEGORY_LABELS[animal.category]}
           </span>
           <span className={`rounded-full px-2 py-0.5 text-[11px] font-bold ${RARITY_BADGE[animal.rarity]}`}>

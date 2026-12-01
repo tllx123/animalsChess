@@ -220,6 +220,7 @@ export interface PendingTollChoice {
   ownerName: string;
   ownerEmoji: string;
   toll: number;
+  synergyExtra?: number;
   freeTollCount: number;
   canAffordPay: boolean;
 }
@@ -541,6 +542,8 @@ export interface GameConfig {
   aiSpeed?: 1 | 1.5 | 2 | 3;   // 默认 1：AI 行动与动画倍速（1x / 1.5x / 2x / 3x）
   turnTimeoutSeconds?: number; // 默认 0（不限时）：真人回合行动倒计时秒数（0 / 30 / 45 / 60）
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
+  ecosystemSynergy?: boolean;  // 默认 false：启用生态套装羁绊（同生态凑3只，过路费+20%上限+200）
+  redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
 }
 
 export const CHANCE_MODE_LABELS: Record<
@@ -670,6 +673,10 @@ export interface LastStepResult {
     attackerPower: number;
     defenderPower: number;
     winnerId: string | null; // null 表示平局无事发生
+    attackerBasePower?: number;
+    defenderBasePower?: number;
+    attackerDice?: number;
+    defenderDice?: number;
   };
   floatingNotice?: {
     id: string;
@@ -812,6 +819,27 @@ export const BIOME_LABELS: Record<BiomeType, string> = {
   mountain: '险峻山地',
   wetland: '秘境湿地',
 };
+
+export const BIOME_SHORT_LABELS: Record<BiomeType, string> = {
+  forest: '森林',
+  savanna: '草原',
+  ocean: '海洋',
+  polar: '极地',
+  mountain: '山地',
+  wetland: '湿地',
+};
+
+export const BIOME_ICONS: Record<BiomeType, string> = {
+  forest: '🌲',
+  savanna: '🌾',
+  ocean: '🌊',
+  polar: '❄️',
+  mountain: '⛰️',
+  wetland: '🪷',
+};
+
+export const ECOSYSTEM_SYNERGY_THRESHOLD = 3;
+export const ECOSYSTEM_SYNERGY_MAX_EXTRA = 200;
 
 export const RARITY_LABELS: Record<RarityType, string> = {
   common: '常见',

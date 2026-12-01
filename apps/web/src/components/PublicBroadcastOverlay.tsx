@@ -147,6 +147,11 @@ function BattleStage3D({
               <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-rose-500/25 px-2.5 py-0.5 text-[11px] font-black text-rose-200 ring-1 ring-rose-400/50">
                 <Flame className="h-3 w-3 text-amber-300" /> 攻 {battle.attackerPower}
               </div>
+              {battle.attackerDice !== undefined && battle.attackerBasePower !== undefined && (
+                <div className="mt-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                  {battle.attackerBasePower} + 🎲{battle.attackerDice}(+{battle.attackerDice * 50})
+                </div>
+              )}
             </div>
           </div>
 
@@ -200,6 +205,11 @@ function BattleStage3D({
               <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-sky-500/25 px-2.5 py-0.5 text-[11px] font-black text-sky-200 ring-1 ring-sky-400/50">
                 <Flame className="h-3 w-3 text-sky-300" /> 攻 {battle.defenderPower}
               </div>
+              {battle.defenderDice !== undefined && battle.defenderBasePower !== undefined && (
+                <div className="mt-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                  {battle.defenderBasePower} + 🎲{battle.defenderDice}(+{battle.defenderDice * 50})
+                </div>
+              )}
             </div>
           </div>
         </div>

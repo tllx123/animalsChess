@@ -1,7 +1,9 @@
 import {
+  ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
   getAnimalDef,
   getPendingActorId,
+  getPlayerBiomeCounts,
   type GameActionPayload,
   type GameState,
 } from '@animal-monopoly/shared';
@@ -85,6 +87,21 @@ export class AIController {
         const canHalf = Boolean(pending.hasHalfCoupon && pending.halfPrice !== undefined);
         const halfPrice = pending.halfPrice ?? Math.floor(pending.price * 0.5);
 
+        // 若开启生态羁绊，判断是否能凑齐 3 只套装或卡断对手即将成型的套装
+        let synergyStrategic = false;
+        if (state.config.ecosystemSynergy) {
+          const animalBiome = getAnimalDef(pending.animalId).biome;
+          const myCount = getPlayerBiomeCounts(currentPlayer.animals)[animalBiome];
+          const rivalNearlySet = state.players.some(
+            (p) =>
+              p.id !== currentPlayer.id &&
+              !p.bankrupt &&
+              getPlayerBiomeCounts(p.animals)[animalBiome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+          );
+          synergyStrategic = myCount >= ECOSYSTEM_SYNERGY_THRESHOLD - 1 || rivalNearlySet;
+        }
+        const cashFloor = synergyStrategic ? 90 : 180;
+
         // 若有半价券：动物原价 >= 600 或原价买不起但半价买得起，优先使用半价券；否则保留券原价买
         if (canHalf) {
           const canBuyFull = currentPlayer.cash >= pending.price;
@@ -98,20 +115,20 @@ export class AIController {
             (nearWin && currentPlayer.cash - pending.price < 200);
           if (worthUsingCoupon) {
             const shouldBuyHalf =
-              nearWin || currentPlayer.cash - halfPrice >= 150 || currentPlayer.animals.length === 0;
+              nearWin || currentPlayer.cash - halfPrice >= (synergyStrategic ? 80 : 150) || currentPlayer.animals.length === 0;
             return { type: 'BUY_DECISION', buy: shouldBuyHalf, useHalfCoupon: true };
           }
           const shouldBuyFull =
-            nearWin || currentPlayer.cash - pending.price >= 180 || currentPlayer.animals.length === 0;
+            nearWin || currentPlayer.cash - pending.price >= cashFloor || currentPlayer.animals.length === 0;
           return { type: 'BUY_DECISION', buy: shouldBuyFull, useHalfCoupon: false };
         }
 
         if (currentPlayer.cash < pending.price) {
           return { type: 'BUY_DECISION', buy: false };
         }
-        // AI 策略：只要买完还能留出 >= 180 缓冲（或只差 <=2 只就能赢）就果断买
+        // AI 策略：只要买完还能留出缓冲（或只差 <=2 只就能赢 / 凑生态套装）就果断买
         const remainAfterBuy = currentPlayer.cash - pending.price;
-        const shouldBuy = nearWin || remainAfterBuy >= 180 || currentPlayer.animals.length === 0;
+        const shouldBuy = nearWin || remainAfterBuy >= cashFloor || currentPlayer.animals.length === 0;
         return { type: 'BUY_DECISION', buy: shouldBuy };
       }
 
@@ -129,13 +146,22 @@ export class AIController {
       case 'STAR_RED_SELECT': {
         const pending = state.pendingAction;
         if (pending?.type !== 'STAR_RED_SELECT') return null;
-        // 优先挑自己能打赢且对方攻击力最高的对手；若都打不赢，挑攻击力最小的（或平局）
         const winnable = pending.candidates
           .filter((c) => pending.myAttack > c.attack)
           .sort((a, b) => b.attack - a.attack);
 
         if (winnable.length > 0) {
           return { type: 'STAR_RED_CHOOSE', targetPlayerId: winnable[0].playerId };
+        }
+
+        // 若启用拼点波动：没有稳赢对象时，敢于挑战差距 <= 150 的更高战力对手搏爆冷反杀
+        if (state.config.redStarDuelDice) {
+          const gambleTargets = pending.candidates
+            .filter((c) => c.attack - pending.myAttack <= 150)
+            .sort((a, b) => b.attack - a.attack);
+          if (gambleTargets.length > 0) {
+            return { type: 'STAR_RED_CHOOSE', targetPlayerId: gambleTargets[0].playerId };
+          }
         }
 
         const tie = pending.candidates.find((c) => pending.myAttack === c.attack);

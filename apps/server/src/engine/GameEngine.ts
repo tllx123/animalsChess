@@ -1,5 +1,6 @@
 import {
   ANIMALS,
+  BIOME_SHORT_LABELS,
   CATEGORY_LABELS,
   CHANCE_CARDS,
   JAIL_NODE_ID,
@@ -9,11 +10,13 @@ import {
   TAG_LABELS,
   WORD_SET_MAP,
   buildMapNodes,
+  calcEcosystemExtraToll,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
   getAnimalDef,
   getMapNode,
   getPendingActorId,
+  getPlayerBiomeCounts,
   pickChanceCardByMode,
   type AnimalDef,
   type BoardTileState,
@@ -53,6 +56,8 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   aiSpeed: 1,
   turnTimeoutSeconds: 0,
   chanceCardMode: 'classic',
+  ecosystemSynergy: false,
+  redStarDuelDice: false,
 };
 
 function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
@@ -855,9 +860,19 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物：若存在过路费且持有免路费护身符，让玩家自主选择抵扣或留券付费
+      // 他人动物：先按生态羁绊（若开启）计算总过路费；若持有免路费护身符，交由玩家自选
       const owner = this.getPlayer(state, tile.ownerId);
-      const toll = Math.max(0, Math.round(animal.defense * (state.config.tollMultiplier ?? 1)));
+      const ownerBiomeCount = state.config.ecosystemSynergy
+        ? getPlayerBiomeCounts(owner.animals)[animal.biome]
+        : 0;
+      const synergyBaseExtra = calcEcosystemExtraToll(
+        animal.defense,
+        ownerBiomeCount,
+        state.config.ecosystemSynergy
+      );
+      const tollMult = state.config.tollMultiplier ?? 1;
+      const synergyExtra = Math.round(synergyBaseExtra * tollMult);
+      const toll = Math.max(0, Math.round((animal.defense + synergyBaseExtra) * tollMult));
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
         state.phase = 'TOLL_CHOICE';
@@ -870,12 +885,13 @@ export class GameEngine {
           ownerName: owner.name,
           ownerEmoji: owner.avatarEmoji,
           toll,
+          synergyExtra: synergyExtra > 0 ? synergyExtra : undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
         };
         return state;
       }
-      return this.settleAnimalToll(state, player, owner, node, animal, toll);
+      return this.settleAnimalToll(state, player, owner, node, animal, toll, synergyExtra);
     }
 
     if (node.type === 'star' && node.starColor) {
@@ -904,11 +920,14 @@ export class GameEngine {
     owner: PlayerState,
     node: MapNode,
     animal: AnimalDef,
-    toll: number
+    toll: number,
+    synergyExtra = 0
   ): GameState {
+    const synergyTag =
+      synergyExtra > 0 ? `（含${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}）` : '';
     if (player.cash >= toll) {
-      this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
-      this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
+      this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
+      this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`);
       if (toll > 0) {
         state.lastStep = {
           ...state.lastStep,
@@ -931,7 +950,7 @@ export class GameEngine {
       this.addLog(
         state,
         'toll',
-        `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币。`
+        `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}。`
       );
       this.setFloatingNotice(state, `支付防守费 -${toll}`, 'bad');
       return this.endTurn(state);
@@ -943,12 +962,12 @@ export class GameEngine {
       playerId: player.id,
       amountOwed: toll,
       creditorId: owner.id,
-      reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币`,
+      reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币${synergyTag}`,
     };
     this.addLog(
       state,
       'debt',
-      `${player.avatarEmoji} ${player.name} 现金不足以支付 ${toll} 金币过路费，需变卖动物抵债！`
+      `${player.avatarEmoji} ${player.name} 现金不足以支付 ${toll} 金币过路费${synergyTag}，需变卖动物抵债！`
     );
     return state;
   }
@@ -990,7 +1009,15 @@ export class GameEngine {
     }
 
     // 保留护身符，自掏腰包支付本次过路费
-    return this.settleAnimalToll(state, player, owner, node, animal, pending.toll);
+    return this.settleAnimalToll(
+      state,
+      player,
+      owner,
+      node,
+      animal,
+      pending.toll,
+      pending.synergyExtra ?? 0
+    );
   }
 
   private handleBuyDecision(
@@ -1246,8 +1273,17 @@ export class GameEngine {
     const targetAnimal = candidate.ridingAnimal;
     const myDef = getAnimalDef(myAnimal.animalId);
     const targetDef = getAnimalDef(targetAnimal.animalId);
-    const myPower = pending.myAttack;
-    const targetPower = candidate.attack;
+    const myBasePower = pending.myAttack;
+    const targetBasePower = candidate.attack;
+
+    const useDuelDice = Boolean(state.config.redStarDuelDice);
+    const attackerDice = useDuelDice ? this.rollD6() : undefined;
+    const defenderDice = useDuelDice ? this.rollD6() : undefined;
+    const myPower = myBasePower + (attackerDice ? attackerDice * 50 : 0);
+    const targetPower = targetBasePower + (defenderDice ? defenderDice * 50 : 0);
+    const diceDetail = useDuelDice
+      ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice! * 50} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice! * 50}）`
+      : '';
 
     state.pendingAction = null;
 
@@ -1261,27 +1297,31 @@ export class GameEngine {
         attackerPower: myPower,
         defenderPower: targetPower,
         winnerId: null,
+        attackerBasePower: useDuelDice ? myBasePower : undefined,
+        defenderBasePower: useDuelDice ? targetBasePower : undefined,
+        attackerDice,
+        defenderDice,
       };
       state.lastStep = {
         ...state.lastStep,
         battleSummary: summary,
         floatingNotice: {
           id: uid('notice'),
-          text: `平局！双方攻防相等 (${myPower}) 无事发生`,
+          text: `平局！双方战力相等 (${myPower}) 无事发生`,
           tone: 'neutral',
         },
       };
       this.setBroadcast(
         player,
         '⚔️ 红星动物擂台决斗',
-        `${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】势均力敌打成平手！`,
+        `${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} 势均力敌打成平手！`,
         'battle',
         { battleSummary: summary }
       );
       this.addLog(
         state,
         'battle',
-        `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】—— 势均力敌平局，无事发生！`
+        `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— 势均力敌平局，无事发生！`
       );
       return this.endTurn(state);
     }
@@ -1315,6 +1355,10 @@ export class GameEngine {
       attackerPower: myPower,
       defenderPower: targetPower,
       winnerId: winner.id,
+      attackerBasePower: useDuelDice ? myBasePower : undefined,
+      defenderBasePower: useDuelDice ? targetBasePower : undefined,
+      attackerDice,
+      defenderDice,
     };
     state.lastStep = {
       ...state.lastStep,
@@ -1328,7 +1372,7 @@ export class GameEngine {
     this.setBroadcast(
       player,
       '⚔️ 红星动物擂台决斗',
-      `${winner.name} 胜出！从 ${loser.name} 手中夺走【${loserDef.name}】！`,
+      `${winner.name} 胜出${diceDetail}！从 ${loser.name} 手中夺走【${loserDef.name}】！`,
       'battle',
       { battleSummary: summary }
     );
@@ -1336,7 +1380,7 @@ export class GameEngine {
     this.addLog(
       state,
       'battle',
-      `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】—— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
+      `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
     );
 
     if (this.checkWinAndFinish(state)) {
