@@ -599,8 +599,9 @@ describe('GameEngine 核心规则引擎', () => {
     // 1) 从出口前一格投 3 点（rng 0.4 -> 3），路过出口格不出去，留在转盘内
     // 2) 从闭环最后一格投 2 点（rng 0.2 -> 2），绕过 branch_c2_1 闭环踩中 branch_c2_2(-300陷阱)
     // 3) 从出口前一格投 1 点（rng 0.01 -> 1），恰好停在出口格，脱离转盘抵达 seg_return_1
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST_LOOP', makeSlots(2), FIXED_START_CFG);
     const engine = new GameEngine(fixedRng([0.4, 0.2, 0.01]));
-    const state = engine.createInitialGameState('TEST_LOOP', makeSlots(2), FIXED_START_CFG);
 
     // 验证 20 格闭环拓扑
     expect(loopNodes).toHaveLength(20);
@@ -706,14 +707,15 @@ describe('GameEngine 核心规则引擎', () => {
   it('生肖剔除巨蜥、集字转化抽奖卡池、且扩展地图全图连通无碰撞', () => {
     const zodiacAnimals = ANIMALS.filter((a) => a.tags.includes('zodiac'));
     const zodiacIds = new Set(zodiacAnimals.map((a) => a.id));
-    // 已按要求剔除科莫多巨蜥，现有其余 11 生肖齐备（待图像模型配额恢复补入中国神龙）
+    // 12 生肖全齐：包含全新“东方神龙 r_dragon”，且排除科莫多巨蜥
     expect(zodiacIds.has('r_komodo')).toBe(false);
-    expect(zodiacAnimals.length).toBeGreaterThanOrEqual(11);
+    expect(zodiacAnimals).toHaveLength(12);
     for (const expectedId of [
       'm_mouse',
       'm_yak',
       'm_tiger',
       'm_rabbit',
+      'r_dragon',
       'r_king_cobra',
       'm_horse',
       'm_goat',
@@ -725,10 +727,10 @@ describe('GameEngine 核心规则引擎', () => {
       expect(zodiacIds.has(expectedId)).toBe(true);
     }
 
-    // 精选智能集字卡（两套各3单抽+1双抽共8张），绝大部分仍为直接抽奖/互动玩法
+    // 精选智能集字卡（两套各2单抽+1双抽共6张），绝大部分仍为直接抽奖/互动玩法
     const collectCards = CHANCE_CARDS.filter((c) => c.category === 'collect');
-    expect(collectCards).toHaveLength(8);
-    expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(90);
+    expect(collectCards).toHaveLength(6);
+    expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(105);
     // 互换位置、送钱、收钱等强互动卡占比充裕
     expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'swap_position_random').length).toBeGreaterThanOrEqual(3);
     expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'each_player_gives_you').length).toBeGreaterThanOrEqual(5);
@@ -892,5 +894,134 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].position).toBe(seTargetId);
     expect(state.players[0].cash).toBe(p1BeforeToll - seDef.defense);
     expect(state.players[1].cash).toBe(p2BeforeToll + seDef.defense);
+  });
+
+  it('高能趣味机制：均贫富、互换骑行动物、送进魔鬼转盘、直升机出圈、额外回合及免路费/半价券', () => {
+    const setup = new GameEngine();
+    const state = setup.createInitialGameState('TEST_FUN_CARDS', makeSlots(2), FIXED_START_CFG);
+
+    // 1) 均贫富洗牌：p1 1000、p2 3000 -> 平均每人 2000
+    state.players[0].cash = 1000;
+    state.players[1].cash = 3000;
+    const avgIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_wealth_avg');
+    const e1 = new GameEngine(fixedRng([0.01, (avgIdx + 0.5) / CHANCE_CARDS.length]));
+    state.players[0].position = 'seg_forest_2';
+    e1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    e1.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].cash).toBe(2000);
+    expect(state.players[1].cash).toBe(2000);
+    e1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 2) 互换骑行动物（含板面领地归属交换）
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'p1_m',
+      animalId: state.board['seg_forest_1'].animalId!,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'p1_m';
+    state.board['seg_forest_4'].ownerId = 'p2';
+    state.players[1].animals.push({
+      instanceId: 'p2_m',
+      animalId: state.board['seg_forest_4'].animalId!,
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[1].ridingAnimalId = 'p2_m';
+
+    const swapIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_swap_mount_1');
+    const e2 = new GameEngine(fixedRng([0.01, (swapIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    e2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    e2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].ridingAnimalId).toBe('p2_m');
+    expect(state.players[1].ridingAnimalId).toBe('p1_m');
+    expect(state.board['seg_forest_4'].ownerId).toBe('p1');
+    expect(state.board['seg_forest_1'].ownerId).toBe('p2');
+    e2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 3) 送首富进魔鬼转盘 + 直升机从转盘内直接脱困
+    state.players[1].cash = 5000;
+    state.players[0].cash = 1000;
+    const trapIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_trap_loop_richest');
+    const e3 = new GameEngine(fixedRng([0.01, (trapIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    e3.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    e3.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[1].position).toBe('branch_c2_1');
+    e3.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // p2 已经在 branch_c2_1，走到 branch_c2_3 (转盘抽奖) 若抽到直升机救援可直接空降出圈到 seg_return_1
+    const escapeIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_escape_loop_1');
+    const eEsc = new GameEngine(fixedRng([0.01, (escapeIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = 'branch_c2_2';
+    eEsc.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    eEsc.applyAction(state, 'p2', { type: 'CHANCE_DRAW' });
+    const afterEsc = eEsc.applyAction(state, 'p2', { type: 'CHANCE_CONFIRM' });
+    expect(afterEsc.players[1].position).toBe('seg_return_1');
+    if (afterEsc.phase === 'BUY_PROMPT') {
+      eEsc.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
+    }
+
+    // 4) 再来一回合（extra_turn）：p1 确认后不换手，继续处于 p1 的 WAIT_ROLL
+    const extraIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_extra_turn_1');
+    const eExtra = new GameEngine(fixedRng([0.01, (extraIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    eExtra.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    eExtra.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    eExtra.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(state.phase).toBe('WAIT_ROLL');
+
+    // 5) 免路费护身符与半价驯兽券
+    state.players[0].freeTollCharges = 1;
+    state.players[0].halfPriceBuyCharges = 1;
+    state.board['seg_forest_4'].ownerId = 'p2';
+    const p1CashBeforeFree = state.players[0].cash;
+    const p2CashBeforeFree = state.players[1].cash;
+    // p1 处于 seg_forest_3，投 1 步踩 seg_forest_4（p2 动物） -> 免路费生效不扣钱
+    const eToll = new GameEngine(fixedRng([0.01]));
+    state.players[0].position = 'seg_forest_3';
+    eToll.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].freeTollCharges).toBe(0);
+    expect(state.players[0].cash).toBe(p1CashBeforeFree);
+    expect(state.players[1].cash).toBe(p2CashBeforeFree);
+
+    // 半价券：踩无主动物 seg_forest_5 放弃不扣券；再踩 seg_forest_5 确认购买半价扣券
+    state.board['seg_forest_5'].ownerId = null;
+    const f5Def = getAnimalDef(state.board['seg_forest_5'].animalId!);
+    const halfPrice = Math.floor(f5Def.attack * 0.5);
+    const eBuy = new GameEngine(fixedRng([0.01, 0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_4';
+    eBuy.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    if (state.pendingAction?.type === 'BUY_PROMPT') {
+      expect(state.pendingAction.price).toBe(halfPrice);
+      expect(state.pendingAction.usedHalfPriceCoupon).toBe(true);
+    }
+    eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: false });
+    expect(state.players[0].halfPriceBuyCharges).toBe(1); // 放弃时不扣券
+
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_4';
+    const cashBeforeHalfBuy = state.players[0].cash;
+    eBuy.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    eBuy.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+    expect(state.players[0].halfPriceBuyCharges).toBe(0);
+    expect(state.players[0].cash).toBe(cashBeforeHalfBuy - halfPrice);
   });
 });

@@ -120,6 +120,8 @@ export class GameEngine {
       position: 'n_start',
       jailTurnsLeft: 0,
       jailFreeCards: 0,
+      freeTollCharges: 0,
+      halfPriceBuyCharges: 0,
       animals: [],
       ridingAnimalId: null,
       wordProgress: {},
@@ -647,13 +649,17 @@ export class GameEngine {
     if (node.type === 'animal' && tile.animalId) {
       const animal = getAnimalDef(tile.animalId);
       if (tile.ownerId === null) {
+        const hasHalfCoupon = (player.halfPriceBuyCharges ?? 0) > 0;
+        const actualPrice = hasHalfCoupon ? Math.floor(animal.attack * 0.5) : animal.attack;
         state.phase = 'BUY_PROMPT';
         state.pendingAction = {
           type: 'BUY_PROMPT',
           playerId: player.id,
           tileId: node.id,
           animalId: animal.id,
-          price: animal.attack,
+          price: actualPrice,
+          originalPrice: hasHalfCoupon ? animal.attack : undefined,
+          usedHalfPriceCoupon: hasHalfCoupon || undefined,
         };
         return state;
       }
@@ -664,9 +670,26 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物，支付防守过路费
+      // 他人动物，先检查免路费护身符
       const owner = this.getPlayer(state, tile.ownerId);
       const toll = animal.defense;
+      if (toll > 0 && (player.freeTollCharges ?? 0) > 0) {
+        player.freeTollCharges = (player.freeTollCharges ?? 1) - 1;
+        this.addLog(
+          state,
+          'chance',
+          `🛡️ ${player.avatarEmoji} ${player.name} 触发【免路费护身符】，踩中 ${owner.name} 的【${animal.name}】免缴 ${toll} 金币过路费！`
+        );
+        this.setBroadcast(
+          player,
+          '🛡️ 免路费护身符生效！',
+          `抵消了应付给 ${owner.name} 的 ${toll} 金币过路费！`,
+          'good',
+          { animalId: animal.id }
+        );
+        this.setFloatingNotice(state, `护身符免缴 ${toll} 过路费！`, 'good');
+        return this.endTurn(state);
+      }
       if (player.cash >= toll) {
         this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费`);
         this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}）`);
@@ -752,13 +775,16 @@ export class GameEngine {
       throw new Error('金币不足，无法购买该动物');
     }
 
-    this.changeCash(player, -pending.price, `收服【${animal.name}】`);
+    this.changeCash(player, -pending.price, `收服【${animal.name}】${pending.usedHalfPriceCoupon ? '(半价券)' : ''}`);
+    if (pending.usedHalfPriceCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
+      player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
+    }
     this.grantAnimalToPlayer(state, pending.tileId, player.id);
 
     this.addLog(
       state,
       'buy',
-      `${player.avatarEmoji} ${player.name} 花费 ${pending.price} 金币购得【${animal.name}】${
+      `${player.avatarEmoji} ${player.name} 花费 ${pending.price} 金币${pending.usedHalfPriceCoupon ? '（半价券五折！）' : ''}购得【${animal.name}】${
         player.animals.length === 1 ? '（默认设为骑行动物！）' : ''
       }`
     );
@@ -1169,6 +1195,8 @@ export class GameEngine {
     let needsDebtSettle = false;
     let splitCreditorIds: string[] | undefined;
     let pendingFlyToTileId: string | undefined;
+    let pendingExtraTurn: boolean | undefined;
+    let overrideMoveDelta: number | undefined;
 
     const eff = card.effect;
 
@@ -1541,6 +1569,136 @@ export class GameEngine {
         }
         break;
       }
+
+      case 'redistribute_wealth': {
+        const activePlayers = state.players.filter((p) => !p.bankrupt);
+        if (activePlayers.length <= 1) {
+          outcomeText = '场上仅余一名活跃玩家，无需重新分配现金。';
+          break;
+        }
+        if (eff.mode === 'average_all') {
+          const totalCash = activePlayers.reduce((sum, p) => sum + p.cash, 0);
+          const avg = Math.floor(totalCash / activePlayers.length);
+          const rem = totalCash - avg * activePlayers.length;
+          for (const p of activePlayers) {
+            const target = avg + (p.id === player.id ? rem : 0);
+            const diff = target - p.cash;
+            if (diff !== 0) {
+              this.changeCash(p, diff, `共同富裕洗牌（${card.title}）`);
+            }
+            if (p.id === player.id) cashDelta = diff;
+          }
+          outcomeText = `均贫富完成！全场 ${activePlayers.length} 位玩家现金重分，每人基础约 ${avg} 金币！`;
+        } else {
+          const sortedRich = [...activePlayers].sort((a, b) => b.cash - a.cash);
+          const richest = sortedRich[0];
+          const avg = activePlayers.reduce((s, p) => s + p.cash, 0) / activePlayers.length;
+          const poorList = activePlayers.filter((p) => p.id !== richest.id && p.cash < avg);
+          const targets = poorList.length > 0 ? poorList : activePlayers.filter((p) => p.id !== richest.id);
+          const shareRate = eff.shareRate ?? 0.3;
+          const takeTotal = Math.floor(richest.cash * shareRate);
+          if (takeTotal <= 0 || targets.length === 0) {
+            outcomeText = '首富囊中空空，未能触发慈善分红。';
+          } else {
+            const per = Math.floor(takeTotal / targets.length);
+            const actualOut = per * targets.length;
+            if (actualOut > 0) {
+              this.changeCash(richest, -actualOut, `首富慈善分红（${card.title}）`);
+              for (const t of targets) {
+                this.changeCash(t, per, `收到 ${richest.name} 慈善分红`);
+                if (t.id === player.id) cashDelta = per;
+              }
+              if (richest.id === player.id) cashDelta = -actualOut;
+              outcomeText = `首富 ${richest.name} 捐出 ${actualOut} 金币，${targets.length} 位玩家每人获分 +${per} 金币！`;
+            } else {
+              outcomeText = '捐款金额过小，未产生资金变动。';
+            }
+          }
+        }
+        break;
+      }
+
+      case 'swap_riding_random': {
+        const myMount = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : player.animals[0];
+        const candidates = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            !p.bankrupt &&
+            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        );
+        if (!myMount || candidates.length === 0) {
+          const bonus = 300;
+          this.changeCash(player, bonus, `坐骑互换补贴（${card.title}）`);
+          cashDelta = bonus;
+          outcomeText = !myMount
+            ? `你当前名下还没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
+            : `场上其他对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
+          break;
+        }
+        const target = candidates[Math.floor(this.rng() * candidates.length)];
+        const targetMount = target.ridingAnimalId
+          ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)!
+          : target.animals[0];
+
+        const myIdx = player.animals.findIndex((a) => a.instanceId === myMount.instanceId);
+        const tgtIdx = target.animals.findIndex((a) => a.instanceId === targetMount.instanceId);
+        player.animals.splice(myIdx, 1, targetMount);
+        target.animals.splice(tgtIdx, 1, myMount);
+        player.ridingAnimalId = targetMount.instanceId;
+        target.ridingAnimalId = myMount.instanceId;
+        state.board[myMount.tileId].ownerId = target.id;
+        state.board[targetMount.tileId].ownerId = player.id;
+
+        const myDef = getAnimalDef(myMount.animalId);
+        const tgtDef = getAnimalDef(targetMount.animalId);
+        outcomeText = `顺手牵羊成功！你用「${myDef.name}」换走了 ${target.name} 的「${tgtDef.name}」（含领地一并交换）！`;
+        break;
+      }
+
+      case 'send_opponent_loop': {
+        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        if (others.length === 0) {
+          outcomeText = '场上暂无其他活跃对手。';
+          break;
+        }
+        const target =
+          eff.targetMode === 'richest'
+            ? [...others].sort((a, b) => b.cash - a.cash)[0]
+            : others[Math.floor(this.rng() * others.length)];
+        target.position = 'branch_c2_1';
+        outcomeText = `😈 恶作剧命中！已把 ${target.name} 直接传送到【南境魔鬼转盘】入口处兜圈！`;
+        break;
+      }
+
+      case 'escape_loop_or_boost': {
+        if (player.position.startsWith('branch_c2_')) {
+          pendingFlyToTileId = 'seg_return_1';
+          outcomeText = '🚁 紧急直升机空降！确认后立即飞离【魔鬼转盘】并直落主线【seg_return_1】！';
+        } else {
+          overrideMoveDelta = eff.boostSteps;
+          outcomeText = `🚁 未在转盘受困，直升机顺风助推！确认后立即前进 ${eff.boostSteps} 步！`;
+        }
+        break;
+      }
+
+      case 'extra_turn': {
+        pendingExtraTurn = true;
+        outcomeText = '🎲 能量满满！确认后保留你的回合，立即额外再掷一次骰子行动！';
+        break;
+      }
+
+      case 'gain_buff_charge': {
+        if (eff.buff === 'free_toll') {
+          player.freeTollCharges = (player.freeTollCharges ?? 0) + eff.count;
+          outcomeText = `🛡️ 获得 ${eff.count} 次【免路费护身符】（当前 ${player.freeTollCharges} 次）！下次踩到别人动物自动免交过路费！`;
+        } else {
+          player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 0) + eff.count;
+          outcomeText = `🏷️ 获得 ${eff.count} 张【半价驯兽券】（当前 ${player.halfPriceBuyCharges} 张）！下次购买无主动物只需半价！`;
+        }
+        break;
+      }
     }
 
     // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
@@ -1554,7 +1712,8 @@ export class GameEngine {
     }
 
     const pendingGotoJail = card.effect.kind === 'goto_jail' ? true : undefined;
-    const pendingMoveDelta = card.effect.kind === 'move_steps' ? card.effect.delta : undefined;
+    const pendingMoveDelta =
+      overrideMoveDelta ?? (card.effect.kind === 'move_steps' ? card.effect.delta : undefined);
     const pendingStarColor = card.effect.kind === 'trigger_star' ? card.effect.starColor : undefined;
 
     state.phase = 'CHANCE_DISPLAY';
@@ -1573,6 +1732,7 @@ export class GameEngine {
       pendingMoveDelta,
       pendingStarColor,
       pendingFlyToTileId,
+      pendingExtraTurn,
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
@@ -1632,6 +1792,14 @@ export class GameEngine {
         },
       };
       return this.resolveLandingTile(state, player);
+    }
+
+    if (pending.pendingExtraTurn) {
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      this.addLog(state, 'chance', `🎲 ${player.avatarEmoji} ${player.name} 发动额外回合卡，继续掷骰行动！`);
+      this.setFloatingNotice(state, '额外回合！再掷一次！', 'gold');
+      return state;
     }
 
     return this.endTurn(state);

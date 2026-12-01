@@ -907,8 +907,18 @@ export function GameView({
                                 </span>
                               )}
                               {p.jailFreeCards > 0 && (
-                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800">
+                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券">
                                   🎫×{p.jailFreeCards}
+                                </span>
+                              )}
+                              {(p.freeTollCharges ?? 0) > 0 && (
+                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符">
+                                  🛡️免路费×{p.freeTollCharges}
+                                </span>
+                              )}
+                              {(p.halfPriceBuyCharges ?? 0) > 0 && (
+                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价购动物优惠券">
+                                  🏷️半价券×{p.halfPriceBuyCharges}
                                 </span>
                               )}
                               {p.bankrupt && (

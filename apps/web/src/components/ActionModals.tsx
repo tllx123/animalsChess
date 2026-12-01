@@ -28,14 +28,14 @@ const LOTTERY_WHEEL_SLOTS = [
   { icon: '💰', label: '现金大奖', tone: 'from-amber-400 to-yellow-300 border-amber-500 text-amber-950', gridPos: 'col-start-1 row-start-1' },
   { icon: '🔄', label: '互换位置', tone: 'from-indigo-400 to-violet-300 border-indigo-500 text-indigo-950', gridPos: 'col-start-2 row-start-1' },
   { icon: '🤑', label: '每人给你钱', tone: 'from-emerald-400 to-green-300 border-emerald-500 text-emerald-950', gridPos: 'col-start-3 row-start-1' },
-  { icon: '💸', label: '你给每人钱', tone: 'from-rose-400 to-pink-300 border-rose-500 text-rose-950', gridPos: 'col-start-4 row-start-1' },
+  { icon: '💸', label: '你给每人/均贫', tone: 'from-rose-400 to-pink-300 border-rose-500 text-rose-950', gridPos: 'col-start-4 row-start-1' },
   { icon: '🐉', label: '十二生肖', tone: 'from-orange-400 to-amber-300 border-orange-500 text-orange-950', gridPos: 'col-start-4 row-start-2' },
   { icon: '🦁', label: '斗兽棋', tone: 'from-teal-400 to-emerald-300 border-teal-500 text-teal-950', gridPos: 'col-start-4 row-start-3' },
-  { icon: '⭐', label: '五色星辰', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', gridPos: 'col-start-4 row-start-4' },
-  { icon: '⚡', label: '罚金/坐牢', tone: 'from-red-500 to-orange-400 border-red-600 text-white', gridPos: 'col-start-3 row-start-4' },
-  { icon: '🕵️', label: '征收首富', tone: 'from-yellow-400 to-lime-300 border-yellow-600 text-yellow-950', gridPos: 'col-start-2 row-start-4' },
-  { icon: '🛡️', label: '强化/出狱', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', gridPos: 'col-start-1 row-start-4' },
-  { icon: '✈️', label: '飞向动物', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', gridPos: 'col-start-1 row-start-3' },
+  { icon: '⭐', label: '星辰/再投', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', gridPos: 'col-start-4 row-start-4' },
+  { icon: '⚡', label: '罚金/送转盘', tone: 'from-red-500 to-orange-400 border-red-600 text-white', gridPos: 'col-start-3 row-start-4' },
+  { icon: '🕵️', label: '首富/换坐骑', tone: 'from-yellow-400 to-lime-300 border-yellow-600 text-yellow-950', gridPos: 'col-start-2 row-start-4' },
+  { icon: '🛡️', label: '护符/半价/攻', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', gridPos: 'col-start-1 row-start-4' },
+  { icon: '✈️', label: '飞向动物/救', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', gridPos: 'col-start-1 row-start-3' },
   { icon: '📜', label: '幸运集字', tone: 'from-purple-400 to-fuchsia-300 border-purple-500 text-purple-950', gridPos: 'col-start-1 row-start-2' },
 ];
 
@@ -47,20 +47,26 @@ function resolveWheelSlotByCard(card: ChanceCardDef): number {
     case 'each_player_gives_you':
       return 2;
     case 'you_give_each_player':
+    case 'redistribute_wealth':
       return 3;
     case 'trigger_star':
+    case 'extra_turn':
       return 6;
     case 'goto_jail':
     case 'penalty_flat':
     case 'penalty_per_animal':
     case 'penalty_if_missing_tag':
+    case 'send_opponent_loop':
       return 7;
     case 'steal_from_richest':
+    case 'swap_riding_random':
       return 8;
     case 'buff_riding_attack':
     case 'gain_jail_card':
+    case 'gain_buff_charge':
       return 9;
     case 'fly_to_animal':
+    case 'escape_loop_or_boost':
       return 10;
     case 'move_steps':
       return eff.delta < 0 ? 7 : 0;
@@ -458,8 +464,15 @@ export function ActionModals({
             <AnimalCard animalId={pending.animalId} />
 
             <div className="mt-4 rounded-2xl bg-amber-100/70 p-3 text-xs leading-relaxed text-amber-950">
-              💡 花费 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
-              <b>{getAnimalDef(pending.animalId).defense} 金币</b>（防守价）。
+              {pending.usedHalfPriceCoupon && pending.originalPrice && (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
+                  🏷️ 半价驯兽券生效！原价 {pending.originalPrice} → 仅需 {pending.price} 金币（放弃不扣券）
+                </div>
+              )}
+              <div>
+                💡 花费 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
+                <b>{getAnimalDef(pending.animalId).defense} 金币</b>（防守价）。
+              </div>
               {currentPlayer.ridingAnimalId === null && (
                 <div className="mt-1 font-bold text-emerald-700">
                   🐎 你当前没有骑行动物，购入后将自动骑行该动物！

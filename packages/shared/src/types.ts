@@ -114,6 +114,12 @@ export type ChanceEffect =
   | { kind: 'gain_jail_card' }
   | { kind: 'move_steps'; delta: number }
   | { kind: 'fly_to_animal'; cornerNodeId?: string; cornerLabel: string; maxPrice: number }
+  | { kind: 'redistribute_wealth'; mode: 'average_all' | 'tax_richest_to_poor'; shareRate?: number }
+  | { kind: 'swap_riding_random' }
+  | { kind: 'send_opponent_loop'; targetMode: 'richest' | 'random' }
+  | { kind: 'escape_loop_or_boost'; boostSteps: number }
+  | { kind: 'extra_turn' }
+  | { kind: 'gain_buff_charge'; buff: 'free_toll' | 'half_price_buy'; count: number }
   | { kind: 'trigger_star'; starColor: StarColor };
 
 export interface WordSetDef {
@@ -148,6 +154,8 @@ export interface PlayerState {
   completedWordSets: number;
   jailTurnsLeft: number;  // >0 表示坐牢中，剩余停止回合数（默认 3）
   jailFreeCards: number;  // 持有的出狱券数量
+  freeTollCharges?: number;     // 免过路费护身符次数
+  halfPriceBuyCharges?: number; // 半价购动物优惠券次数
   bankrupt: boolean;
   bankruptOrder: number | null; // 淘汰顺序（越晚淘汰越大）
   connected: boolean;
@@ -175,6 +183,8 @@ export interface PendingBuy {
   tileId: string;
   animalId: string;
   price: number;
+  originalPrice?: number;
+  usedHalfPriceCoupon?: boolean;
 }
 
 export interface PendingFork {
@@ -247,6 +257,7 @@ export interface PendingChance {
   pendingMoveDelta?: number;
   pendingStarColor?: StarColor;
   pendingFlyToTileId?: string;
+  pendingExtraTurn?: boolean;
 }
 
 export interface PendingDebt {
