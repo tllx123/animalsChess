@@ -70,7 +70,14 @@ function createSeededRng(seedNum: number): () => number {
 }
 
 function getZoneIndexByNode(nodeId: string): number {
-  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_') || nodeId.startsWith('ext_forest_')) return 0;
+  if (
+    nodeId === 'n_start' ||
+    nodeId === 'n_diamond_west' ||
+    nodeId.startsWith('seg_forest_') ||
+    nodeId.startsWith('ext_forest_')
+  ) {
+    return 0;
+  }
   if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
   if (nodeId.startsWith('branch_a2_')) return 2;
   if (
@@ -82,7 +89,15 @@ function getZoneIndexByNode(nodeId: string): number {
   ) {
     return 3;
   }
-  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_') || nodeId.startsWith('ext_b2a_')) return 4;
+  if (
+    nodeId === 'n_fork_b' ||
+    nodeId === 'n_diamond_east' ||
+    nodeId.startsWith('branch_b1_') ||
+    nodeId.startsWith('branch_b2_') ||
+    nodeId.startsWith('ext_b2a_')
+  ) {
+    return 4;
+  }
   return 5;
 }
 

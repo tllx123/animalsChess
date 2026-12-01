@@ -1106,12 +1106,24 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(sA.mapNodes).toBeDefined();
     expect(sB.mapNodes).toBeDefined();
-    expect(MAP_NODES).toHaveLength(170);
+    expect(MAP_NODES).toHaveLength(172);
     expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(85);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sA.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
     expect(sB.mapNodes!.filter((n) => n.type === 'animal')).toHaveLength(85);
+
+    // 校验东西两侧钻石格位置与价值(1000)在动态地图下稳定保留于左右两侧
+    for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
+      const westD = nodes.find((n) => n.id === 'n_diamond_west')!;
+      const eastD = nodes.find((n) => n.id === 'n_diamond_east')!;
+      expect(westD).toBeDefined();
+      expect(eastD).toBeDefined();
+      expect(westD.cashDelta).toBe(1000);
+      expect(eastD.cashDelta).toBe(1000);
+      expect(westD.x).toBeLessThan(600);
+      expect(eastD.x).toBeGreaterThan(2800);
+    }
 
     // 0) 动态每局在 A / B 中随机挑选 1 处改为全必经单行道，另 1 处保持二选一分岔（加 C 处共 2 处分岔）
     const forksA = sA.mapNodes!.filter((n) => n.type === 'fork').map((n) => n.id);
@@ -1223,5 +1235,44 @@ describe('GameEngine 核心规则引擎', () => {
       steps += 1;
     }
     expect(simState.phase).toBe('GAME_OVER');
+  });
+
+  it('地图两侧钻石格(+1000)与 2 张捡到钻石抽奖卡(+1000)均正常结算现金奖励', () => {
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST_DIAMOND', makeSlots(2), FIXED_START_CFG);
+
+    // 1) 踩中地图西侧、东侧钻石格均奖励 +1000
+    const westDiamond = MAP_NODE_MAP['n_diamond_west'];
+    const eastDiamond = MAP_NODE_MAP['n_diamond_east'];
+    expect(westDiamond.cashDelta).toBe(1000);
+    expect(eastDiamond.cashDelta).toBe(1000);
+
+    const p1Cash0 = state.players[0].cash;
+    state.players[0].position = westDiamond.prev[0];
+    new GameEngine(fixedRng([0.01])).applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('n_diamond_west');
+    expect(state.players[0].cash).toBe(p1Cash0 + 1000);
+
+    const p2Cash0 = state.players[1].cash;
+    state.players[1].position = eastDiamond.prev[0];
+    new GameEngine(fixedRng([0.01])).applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].position).toBe('n_diamond_east');
+    expect(state.players[1].cash).toBe(p2Cash0 + 1000);
+
+    // 2) 抽中两张钻石卡(c_diamond_1 / c_diamond_2) 均奖励 +1000
+    const diamondCards = CHANCE_CARDS.filter((c) => c.id.startsWith('c_diamond_'));
+    expect(diamondCards).toHaveLength(2);
+    for (const dCard of diamondCards) {
+      const cardIdx = CHANCE_CARDS.indexOf(dCard);
+      const eCard = new GameEngine(fixedRng([0.01, (cardIdx + 0.5) / CHANCE_CARDS.length]));
+      const before = state.players[0].cash;
+      state.currentPlayerIndex = 0;
+      state.phase = 'WAIT_ROLL';
+      state.players[0].position = 'seg_forest_2';
+      eCard.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+      eCard.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+      expect(state.players[0].cash).toBe(before + 1000);
+      eCard.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    }
   });
 });

@@ -906,9 +906,10 @@ export function BoardCanvas({
             bg = '#FFEDD5';
             borderColor = '#EA580C';
           } else if (node.type === 'tax') {
+            const isDiamond = node.name.includes('钻石');
             const isGain = (node.cashDelta ?? 0) >= 0;
-            bg = isGain ? '#FEF9C3' : '#FEE2E2';
-            borderColor = isGain ? '#CA8A04' : '#DC2626';
+            bg = isDiamond ? '#E0F2FE' : isGain ? '#FEF9C3' : '#FEE2E2';
+            borderColor = isDiamond ? '#0284C7' : isGain ? '#CA8A04' : '#DC2626';
           } else if (node.type === 'loop_exit') {
             bg = '#D1FAE5';
             borderColor = '#059669';
@@ -1133,18 +1134,23 @@ export function BoardCanvas({
               {node.type === 'tax' && (() => {
                 const delta = node.cashDelta ?? 0;
                 const isGain = delta >= 0;
+                const isDiamond = node.name.includes('钻石');
                 return (
                   <>
                     <div
                       className={`text-[10px] font-extrabold ${
-                        isGain ? 'text-amber-800' : 'text-rose-700'
+                        isDiamond ? 'text-sky-700' : isGain ? 'text-amber-800' : 'text-rose-700'
                       }`}
                     >
                       {isGain ? `+${delta}` : delta}
                     </div>
-                    <div className="text-2xl leading-none">{isGain ? '💰' : '💸'}</div>
-                    <div className="w-full truncate text-center text-[10px] font-bold text-slate-900">
-                      {node.name}
+                    <div className="text-2xl leading-none">{isDiamond ? '💎' : isGain ? '💰' : '💸'}</div>
+                    <div
+                      className={`w-full truncate text-center text-[10px] font-bold ${
+                        isDiamond ? 'text-sky-950' : 'text-slate-900'
+                      }`}
+                    >
+                      {isDiamond ? '钻石' : node.name}
                     </div>
                   </>
                 );

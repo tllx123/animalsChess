@@ -842,4 +842,19 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '坐骑误入迷雾走散阵亡（释放对应格子）；若身上没有骑行动物则完全无事发生！',
     effect: { kind: 'kill_riding_animal' },
   },
+  // ================= 捡到钻石奖励卡（2 张，每张奖励 +1000） =================
+  {
+    id: 'c_diamond_1',
+    title: '💎 意外惊喜 · 捡到璀璨钻石',
+    category: 'reward',
+    description: '运气爆棚！你在探险路上捡到一颗闪耀的璀璨钻石，立刻折现奖励 +1000 金币！',
+    effect: { kind: 'bonus_flat', amount: 1000 },
+  },
+  {
+    id: 'c_diamond_2',
+    title: '💎 天降横财 · 拾获天然大钻石',
+    category: 'reward',
+    description: '光芒万丈！你拾获一颗稀世罕见的天然大钻石，直接进账奖励 +1000 金币！',
+    effect: { kind: 'bonus_flat', amount: 1000 },
+  },
 ];

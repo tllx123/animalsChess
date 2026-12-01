@@ -259,7 +259,7 @@ function buildMapNodes(): MapNode[] {
     y: 2740,
   });
 
-  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..14)
+  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> n_diamond_west -> ext_forest_1..4 -> seg_forest_11..14)
   const forestArcPts = sampleCatmullRomUniform(
     [
       [185, 2600],
@@ -268,7 +268,7 @@ function buildMapNodes(): MapNode[] {
       [355, 580],
       [195, 325],
     ],
-    17
+    18
   );
   const segForestFirst10 = assignCoords(
     [
@@ -286,6 +286,15 @@ function buildMapNodes(): MapNode[] {
     'seg_forest',
     forestArcPts.slice(0, 10)
   );
+  const diamondWest: SpecTile = {
+    id: 'n_diamond_west',
+    type: 'tax',
+    biome: 'forest',
+    name: '西翼璀璨钻石',
+    cashDelta: 1000,
+    x: forestArcPts[10][0],
+    y: forestArcPts[10][1],
+  };
   const extForest = assignCoords(
     [
       { type: 'animal', biome: 'forest' },
@@ -294,7 +303,7 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'forest' },
     ],
     'ext_forest',
-    forestArcPts.slice(10, 14)
+    forestArcPts.slice(11, 15)
   );
   const segForest11To13 = assignCoords(
     [
@@ -303,7 +312,7 @@ function buildMapNodes(): MapNode[] {
       { type: 'chance', biome: 'forest', name: '林间风信' },
     ],
     'seg_forest_tail',
-    forestArcPts.slice(14, 17)
+    forestArcPts.slice(15, 18)
   ).map((item, idx) => ({ ...item, id: `seg_forest_${11 + idx}` }));
   const segForest14: SpecTile = {
     id: 'seg_forest_14',
@@ -313,7 +322,7 @@ function buildMapNodes(): MapNode[] {
     x: 185,
     y: 195,
   };
-  specs.push(...segForestFirst10, ...extForest, ...segForest11To13, segForest14);
+  specs.push(...segForestFirst10, diamondWest, ...extForest, ...segForest11To13, segForest14);
 
   // 3. 岔路口 A（静态图保持分岔；动态随机切换为单行或分岔）
   specs.push({
@@ -546,10 +555,10 @@ function buildMapNodes(): MapNode[] {
   );
   specs.push(...branchB1);
 
-  // 岔路 B 分支 2（东南底角与右下广袤海岸大环，25 格：branch_b2_1..6 -> ext_b2a_1..3 -> 东南角 branch_b2_7 -> branch_b2_8..22）
+  // 岔路 B 分支 2（东南底角与右下广袤海岸大环，26 格：含右侧钻石格 n_diamond_east）
   const eastDownPts = sampleCatmullRomUniform(
     [[3175, 1270], [3125, 1900], [3175, 2530]],
-    9
+    10
   );
   const branchB2a = assignCoords(
     [
@@ -563,6 +572,15 @@ function buildMapNodes(): MapNode[] {
     'branch_b2',
     eastDownPts.slice(0, 6)
   );
+  const diamondEast: SpecTile = {
+    id: 'n_diamond_east',
+    type: 'tax',
+    biome: 'ocean',
+    name: '东翼璀璨钻石',
+    cashDelta: 1000,
+    x: eastDownPts[6][0],
+    y: eastDownPts[6][1],
+  };
   const extB2a = assignCoords(
     [
       { type: 'animal', biome: 'ocean' },
@@ -570,7 +588,7 @@ function buildMapNodes(): MapNode[] {
       { type: 'animal', biome: 'wetland' },
     ],
     'ext_b2a',
-    eastDownPts.slice(6, 9)
+    eastDownPts.slice(7, 10)
   );
   const branchB2Corner7: SpecTile = {
     id: 'branch_b2_7',
@@ -615,7 +633,7 @@ function buildMapNodes(): MapNode[] {
     ...item,
     id: `branch_b2_${idx + 8}`,
   }));
-  specs.push(...branchB2a, ...extB2a, branchB2Corner7, ...branchB2b);
+  specs.push(...branchB2a, diamondEast, ...extB2a, branchB2Corner7, ...branchB2b);
 
   // 汇合点 B-C
   specs.push({
@@ -758,6 +776,7 @@ function buildMapNodes(): MapNode[] {
   chain([
     'n_start',
     ...segForestFirst10.map((n) => n.id),
+    diamondWest.id,
     ...extForest.map((n) => n.id),
     ...segForest11To13.map((n) => n.id),
     segForest14.id,
@@ -773,6 +792,7 @@ function buildMapNodes(): MapNode[] {
   chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
   chain([
     ...branchB2a.map((n) => n.id),
+    diamondEast.id,
     ...extB2a.map((n) => n.id),
     branchB2Corner7.id,
     ...branchB2b.map((n) => n.id),
@@ -846,7 +866,14 @@ const CHANCE_NAMES_BY_BIOME: Record<BiomeType, string[]> = {
 };
 
 function getZoneIndex(nodeId: string): number {
-  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_') || nodeId.startsWith('ext_forest_')) return 0;
+  if (
+    nodeId === 'n_start' ||
+    nodeId === 'n_diamond_west' ||
+    nodeId.startsWith('seg_forest_') ||
+    nodeId.startsWith('ext_forest_')
+  ) {
+    return 0;
+  }
   if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
   if (nodeId.startsWith('branch_a2_')) return 2;
   if (
@@ -858,7 +885,15 @@ function getZoneIndex(nodeId: string): number {
   ) {
     return 3;
   }
-  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_') || nodeId.startsWith('ext_b2a_')) return 4;
+  if (
+    nodeId === 'n_fork_b' ||
+    nodeId === 'n_diamond_east' ||
+    nodeId.startsWith('branch_b1_') ||
+    nodeId.startsWith('branch_b2_') ||
+    nodeId.startsWith('ext_b2a_')
+  ) {
+    return 4;
+  }
   return 5; // n_hub_bc, n_fork_c, branch_c1_*, n_kill_mount, seg_return_*
 }
 
@@ -990,6 +1025,7 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
   const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
   const b2Ids = [
     ...Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
+    'n_diamond_east',
     'ext_b2a_1',
     'ext_b2a_2',
     'ext_b2a_3',
@@ -1064,12 +1100,13 @@ function deformNonWheelGeometry(
   setPath(
     [
       ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
+      'n_diamond_west',
       ...Array.from({ length: 4 }, (_, i) => `ext_forest_${i + 1}`),
       'seg_forest_11',
       'seg_forest_12',
       'seg_forest_13',
     ],
-    sampleCatmullRomUniform(forestWaypoints, 17)
+    sampleCatmullRomUniform(forestWaypoints, 18)
   );
 
   // 2. 北境与上中庭 A 区（x: 455..2175, y: 125..915）
@@ -1175,6 +1212,7 @@ function deformNonWheelGeometry(
   const b1Ids = Array.from({ length: 15 }, (_, i) => `branch_b1_${i + 1}`);
   const b2EastIds = [
     ...Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
+    'n_diamond_east',
     'ext_b2a_1',
     'ext_b2a_2',
     'ext_b2a_3',
@@ -1194,7 +1232,7 @@ function deformNonWheelGeometry(
 
     const b2PtsEast = sampleCatmullRomUniform(
       [[3175, 1275], [3125 - Math.abs(bWave * 0.4), 1900], [3175, 2530]],
-      9
+      10
     );
     setPath(b2EastIds, b2PtsEast);
 
@@ -1218,7 +1256,7 @@ function deformNonWheelGeometry(
 
     const b2PtsEast = sampleCatmullRomUniform(
       [[3175, 1480], [3120 - Math.abs(bWave * 0.35), 2010], [3175, 2535]],
-      9
+      10
     );
     setPath(b2EastIds, b2PtsEast);
 
@@ -1232,7 +1270,7 @@ function deformNonWheelGeometry(
   } else {
     const b2PtsEast = sampleCatmullRomUniform(
       [[3175, 1275], [3125 + bWave * 0.4, 1900], [3175, 2530]],
-      9
+      10
     );
     setPath(b2EastIds, b2PtsEast);
 
@@ -1381,7 +1419,9 @@ export function generateDynamicMapNodes(rng: () => number = Math.random): MapNod
     n.type === 'fork' ||
     n.type === 'jail' ||
     n.type === 'star' ||
-    n.id === 'n_hub_bc';
+    n.id === 'n_hub_bc' ||
+    n.id === 'n_diamond_west' ||
+    n.id === 'n_diamond_east';
 
   const movableIndices: number[] = [];
   for (let i = 0; i < nodes.length; i++) {
