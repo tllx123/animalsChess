@@ -117,6 +117,17 @@ export function BoardCanvas({
   const isOverviewRef = useRef(false);
   const [pingNodeId, setPingNodeId] = useState<string | null>(null);
   const pingTimerRef = useRef<number | null>(null);
+  const [camTransitionMs, setCamTransitionMs] = useState(0);
+  const hasMountedCamRef = useRef(false);
+  const prevFocusPlayerIdRef = useRef<string | null>(null);
+  const [turnCue, setTurnCue] = useState<{
+    id: string;
+    name: string;
+    emoji: string;
+    color: string;
+    isAI: boolean;
+  } | null>(null);
+  const turnCueTimerRef = useRef<number | null>(null);
 
   const activeMapNodes = game.mapNodes ?? MAP_NODES;
   const activeNodeMap = useMemo(
@@ -134,7 +145,33 @@ export function BoardCanvas({
     starScanFollowPos ??
     (focusPlayer ? (visualPositions?.[focusPlayer.id] ?? focusPlayer.position) : undefined);
 
-  const centerOnNode = (nodeId: string, targetScale?: number) => {
+  const computeGlideDuration = (targetX: number, targetY: number, isActorSwitch: boolean): number => {
+    if (!hasMountedCamRef.current) return 0;
+    const container = containerRef.current;
+    const cw = container?.clientWidth ?? 800;
+    const ch = container?.clientHeight ?? 600;
+    const curX = (cw / 2 - offset.x) / Math.max(0.05, scale);
+    const curY = (ch / 2 - offset.y) / Math.max(0.05, scale);
+    const dist = Math.hypot(targetX - curX, targetY - curY);
+
+    // 同玩家邻格步进保持 300ms 轻快跟拍；换人或大跨度传送/定位采用 700~1250ms 缓慢滑行过渡
+    if (!isActorSwitch && dist < 420) {
+      return 300;
+    }
+    const baseMs = Math.min(1250, Math.max(700, Math.round(560 + dist * 0.28)));
+    const aiSpeed = game.config.aiSpeed ?? 1;
+    const actingAI = Boolean(focusPlayer?.isAI || focusPlayer?.autoManaged);
+    if (actingAI && aiSpeed > 1) {
+      return Math.max(300, Math.round(baseMs * (aiSpeed === 3 ? 0.36 : 0.6)));
+    }
+    return baseMs;
+  };
+
+  const centerOnNode = (
+    nodeId: string,
+    targetScale?: number,
+    options?: { transitionMs?: number; isActorSwitch?: boolean }
+  ) => {
     isOverviewRef.current = false;
     const container = containerRef.current;
     const node = activeNodeMap[nodeId];
@@ -143,6 +180,12 @@ export function BoardCanvas({
     const ch = container.clientHeight;
     const defaultMinScale = cw < 640 ? 0.36 : 0.44;
     const s = targetScale ?? Math.max(scale, defaultMinScale);
+    const dur =
+      options?.transitionMs !== undefined
+        ? options.transitionMs
+        : computeGlideDuration(node.x, node.y, Boolean(options?.isActorSwitch));
+    hasMountedCamRef.current = true;
+    setCamTransitionMs(dur);
     if (s !== scale) {
       setScale(s);
     }
@@ -152,7 +195,7 @@ export function BoardCanvas({
     });
   };
 
-  const fitAll = (modeOverride?: '2d' | '3d') => {
+  const fitAll = (modeOverride?: '2d' | '3d', transitionMs = 620) => {
     isOverviewRef.current = true;
     const container = containerRef.current;
     if (!container) return;
@@ -173,6 +216,8 @@ export function BoardCanvas({
         Math.min(availW / BOARD_W, availH / (BOARD_H * Math.max(0.72, cosTilt))) * perspFactor
       )
     );
+    setCamTransitionMs(hasMountedCamRef.current ? transitionMs : 0);
+    hasMountedCamRef.current = true;
     setScale(nextScale);
     setOffset({
       x: cw / 2 - (BOARD_W / 2) * nextScale,
@@ -180,23 +225,44 @@ export function BoardCanvas({
     });
   };
 
-  // 合并初始居中与自动跟随，避免首次挂载时 fitAll 与 centerOnNode 竞争覆盖
+  // 合并初始居中与自动跟随：换人切视角时使用平滑缓动飞掠 + 柔和轮次提示，避免瞬移眩晕
   useEffect(() => {
+    const actorId = focusPlayer?.id ?? null;
+    const isActorSwitch =
+      prevFocusPlayerIdRef.current !== null && actorId !== null && prevFocusPlayerIdRef.current !== actorId;
+    prevFocusPlayerIdRef.current = actorId;
+
+    if (isActorSwitch && focusPlayer && game.phase !== 'GAME_OVER') {
+      setTurnCue({
+        id: focusPlayer.id,
+        name: focusPlayer.name,
+        emoji: focusPlayer.avatarEmoji,
+        color: focusPlayer.color,
+        isAI: focusPlayer.isAI,
+      });
+      if (turnCueTimerRef.current) window.clearTimeout(turnCueTimerRef.current);
+      const cueDuration =
+        (focusPlayer.isAI || focusPlayer.autoManaged) && (game.config.aiSpeed ?? 1) === 3 ? 950 : 1750;
+      turnCueTimerRef.current = window.setTimeout(() => {
+        setTurnCue(null);
+      }, cueDuration);
+    }
+
     if (followCurrent && focusPlayer && currentVisualPos) {
       const cw = containerRef.current?.clientWidth ?? 800;
       const initScale = cw < 640 ? 0.36 : 0.48;
-      centerOnNode(currentVisualPos, Math.max(scale, initScale));
-    } else {
+      centerOnNode(currentVisualPos, Math.max(scale, initScale), { isActorSwitch });
+    } else if (!hasMountedCamRef.current) {
       fitAll();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusPlayer?.id, currentVisualPos, followCurrent]);
 
-  // 响应外部点击动物/领地的一键居中与高亮定位
+  // 响应外部点击动物/领地的一键居中与高亮定位（采用柔和滑行过去）
   useEffect(() => {
     if (!focusTarget) return;
     setFollowCurrent(false);
-    centerOnNode(focusTarget.nodeId, Math.max(scale, 0.5));
+    centerOnNode(focusTarget.nodeId, Math.max(scale, 0.5), { isActorSwitch: true });
     setPingNodeId(focusTarget.nodeId);
     if (pingTimerRef.current) window.clearTimeout(pingTimerRef.current);
     pingTimerRef.current = window.setTimeout(() => {
@@ -205,21 +271,48 @@ export function BoardCanvas({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusTarget?.seq]);
 
-  // 容器尺寸变化（如手机端展开/收起底部面板）时保持全图或焦点居中
+  const resizeHandlersRef = useRef({
+    fitAll,
+    centerOnNode,
+    followCurrent,
+    currentVisualPos,
+  });
+  resizeHandlersRef.current = {
+    fitAll,
+    centerOnNode,
+    followCurrent,
+    currentVisualPos,
+  };
+
+  // 仅当容器尺寸真正变化（如窗口缩放或手机端折叠面板切换）时自适应，避免缩放/拖拽误触发重置
   useEffect(() => {
     const el = containerRef.current;
     if (!el || typeof ResizeObserver === 'undefined') return;
+    let lastW = el.clientWidth;
+    let lastH = el.clientHeight;
     const ro = new ResizeObserver(() => {
+      const w = el.clientWidth;
+      const h = el.clientHeight;
+      if (w === lastW && h === lastH) return;
+      lastW = w;
+      lastH = h;
+      const latest = resizeHandlersRef.current;
       if (isOverviewRef.current) {
-        fitAll();
-      } else if (followCurrent && currentVisualPos) {
-        centerOnNode(currentVisualPos);
+        latest.fitAll(undefined, 200);
+      } else if (latest.followCurrent && latest.currentVisualPos) {
+        latest.centerOnNode(latest.currentVisualPos, undefined, { transitionMs: 200 });
       }
     });
     ro.observe(el);
     return () => ro.disconnect();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [followCurrent, currentVisualPos, scale, viewMode]);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (pingTimerRef.current) window.clearTimeout(pingTimerRef.current);
+      if (turnCueTimerRef.current) window.clearTimeout(turnCueTimerRef.current);
+    };
+  }, []);
 
   // 切换 2D/3D 时保持在合适视野
   const switchViewMode = (mode: '2d' | '3d') => {
@@ -229,7 +322,7 @@ export function BoardCanvas({
     }
     if (followCurrent && currentVisualPos) {
       centerOnNode(currentVisualPos, Math.max(scale, 0.44));
-    } else {
+    } else if (isOverviewRef.current) {
       fitAll(mode);
     }
   };
@@ -255,7 +348,25 @@ export function BoardCanvas({
     return new Set(game.lastStep?.pathTaken ?? []);
   }, [game.lastStep]);
 
-  const handleWheel = (e: React.WheelEvent) => {
+  const zoomAroundCenter = (factor: number) => {
+    isOverviewRef.current = false;
+    setCamTransitionMs(200);
+    const container = containerRef.current;
+    const nextScale = Math.max(0.07, Math.min(1.25, scale * factor));
+    const ratio = nextScale / Math.max(0.05, scale);
+    setScale(nextScale);
+    if (container) {
+      const cx = container.clientWidth / 2;
+      const cy = container.clientHeight / 2;
+      setOffset({
+        x: cx - (cx - offset.x) * ratio,
+        y: cy - (cy - offset.y) * ratio,
+      });
+    }
+  };
+
+  const handleWheelRef = useRef<(e: WheelEvent) => void>(() => {});
+  handleWheelRef.current = (e: WheelEvent) => {
     e.preventDefault();
     const container = containerRef.current;
     if (!container) return;
@@ -263,6 +374,8 @@ export function BoardCanvas({
     const mouseX = e.clientX - rect.left;
     const mouseY = e.clientY - rect.top;
 
+    isOverviewRef.current = false;
+    setCamTransitionMs(0);
     const factor = e.deltaY < 0 ? 1.12 : 0.89;
     const nextScale = Math.max(0.07, Math.min(1.25, scale * factor));
     const ratio = nextScale / scale;
@@ -272,6 +385,14 @@ export function BoardCanvas({
       y: mouseY - (mouseY - offset.y) * ratio,
     });
   };
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onNativeWheel = (e: WheelEvent) => handleWheelRef.current(e);
+    el.addEventListener('wheel', onNativeWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onNativeWheel);
+  }, []);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     if ((e.target as HTMLElement).closest('button')) return;
@@ -318,6 +439,8 @@ export function BoardCanvas({
       const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
       const pinch = pinchStartRef.current;
       if (pinch.dist > 10) {
+        isOverviewRef.current = false;
+        setCamTransitionMs(0);
         const nextScale = Math.max(0.07, Math.min(1.25, pinch.scale * (dist / pinch.dist)));
         const ratio = nextScale / pinch.scale;
         setScale(nextScale);
@@ -333,6 +456,7 @@ export function BoardCanvas({
     const dy = e.clientY - dragStartRef.current.y;
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
       movedRef.current = true;
+      isOverviewRef.current = false;
     }
     let adjX = dx;
     let adjY = dy;
@@ -410,7 +534,6 @@ export function BoardCanvas({
   return (
     <div
       ref={containerRef}
-      onWheel={handleWheel}
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
       onPointerUp={handlePointerUp}
@@ -426,6 +549,21 @@ export function BoardCanvas({
           : 'radial-gradient(circle at 20% 25%, rgba(16,185,129,0.10), transparent 38%), radial-gradient(circle at 80% 70%, rgba(14,165,233,0.10), transparent 40%), #EDE4D3',
       }}
     >
+      {/* 换人轮转时的柔和视角引导浮条 */}
+      {!suppressNotice && turnCue && (
+        <div
+          key={`cue_${turnCue.id}_${currentVisualPos ?? ''}`}
+          className="animate-float-up pointer-events-none absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 bg-white/95 px-4 py-1.5 text-xs font-black text-slate-800 shadow-lg backdrop-blur sm:top-16 sm:text-sm"
+          style={{ borderColor: turnCue.color }}
+        >
+          <span className="text-base sm:text-lg">{turnCue.emoji}</span>
+          <span>
+            镜头转向 · 轮到 <span style={{ color: turnCue.color }}>{turnCue.name}</span>
+            {turnCue.isAI ? ' (AI)' : ' 行动'}
+          </span>
+        </div>
+      )}
+
       {/* 顶部浮动操作提示 */}
       {!suppressNotice && game.lastStep?.floatingNotice && (
         <div
@@ -468,14 +606,14 @@ export function BoardCanvas({
           </div>
 
           <button
-            onClick={() => setScale((s) => Math.min(1.25, s * 1.15))}
+            onClick={() => zoomAroundCenter(1.15)}
             title="放大"
             className="rounded-lg p-1 text-slate-700 hover:bg-amber-50 sm:rounded-xl sm:p-1.5"
           >
             <ZoomIn className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
           </button>
           <button
-            onClick={() => setScale((s) => Math.max(0.07, s * 0.87))}
+            onClick={() => zoomAroundCenter(0.87)}
             title="缩小"
             className="rounded-lg p-1 text-slate-700 hover:bg-amber-50 sm:rounded-xl sm:p-1.5"
           >
@@ -494,7 +632,7 @@ export function BoardCanvas({
           <button
             onClick={() => {
               setFollowCurrent(true);
-              if (currentVisualPos) centerOnNode(currentVisualPos, Math.max(scale, 0.45));
+              if (currentVisualPos) centerOnNode(currentVisualPos, Math.max(scale, 0.45), { isActorSwitch: true });
             }}
             title="定位当前行动玩家"
             className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[11px] font-bold text-amber-800 hover:bg-amber-50 sm:rounded-xl sm:px-2 sm:py-1.5 sm:text-xs"
@@ -562,7 +700,7 @@ export function BoardCanvas({
           transition: 'transform 320ms cubic-bezier(0.22, 1, 0.36, 1)',
         }}
       >
-        {/* 内层 2D 棋盘画布（在平面内部执行纯粹的平移与缩放） */}
+        {/* 内层 2D 棋盘画布（根据换人/走步/跨距动态选择过渡时长，实现从容平滑运镜） */}
         <div
           className="absolute top-0 left-0 origin-top-left"
           style={{
@@ -570,7 +708,10 @@ export function BoardCanvas({
             height: BOARD_H,
             transformStyle: is3D ? 'preserve-3d' : 'flat',
             transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
-            transition: dragging ? 'none' : 'transform 260ms cubic-bezier(0.22, 1, 0.36, 1)',
+            transition:
+              dragging || camTransitionMs <= 0
+                ? 'none'
+                : `transform ${camTransitionMs}ms cubic-bezier(0.25, 0.9, 0.3, 1)`,
           }}
         >
         {/* 桌游立体木框生态大底板 */}
@@ -1304,10 +1445,17 @@ export function BoardCanvas({
                 >
                   {occupants.map((p) => {
                     const isTurn = currentPlayer?.id === p.id;
+                    const isTurnCueActive = turnCue?.id === p.id;
                     const isScanRefTarget = starScanUi?.refPlayerId === p.id;
                     const activeEmote = activeEmotes?.[p.id];
                     return (
                       <div key={p.id} className="relative flex flex-col items-center">
+                        {isTurnCueActive && (
+                          <span
+                            className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
+                            style={{ backgroundColor: p.color }}
+                          />
+                        )}
                         {activeEmote && (
                           <div
                             key={activeEmote.id}

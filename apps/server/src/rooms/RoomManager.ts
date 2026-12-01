@@ -28,6 +28,7 @@ export class RoomManager {
   private aiTimers = new Map<string, NodeJS.Timeout>();
   private turnTimeoutTimers = new Map<string, NodeJS.Timeout>();
   private lastPlayedSeqByRoom = new Map<string, number>();
+  private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
   private aiController = new AIController();
@@ -278,6 +279,8 @@ export class RoomManager {
 
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
+    this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
@@ -292,6 +295,7 @@ export class RoomManager {
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
@@ -509,6 +513,7 @@ export class RoomManager {
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
+    this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.rooms.delete(room.roomId);
 
@@ -529,6 +534,10 @@ export class RoomManager {
 
     const current = room.game.players[room.game.currentPlayerIndex];
     if (!current || current.bankrupt) return;
+
+    const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
+    const isActorChanged = prevActorId !== undefined && prevActorId !== current.id;
+    this.lastScheduledActorByRoom.set(room.roomId, current.id);
 
     if (!current.isAI && !current.autoManaged) {
       this.scheduleTurnTimeoutIfNeeded(room);
@@ -591,14 +600,18 @@ export class RoomManager {
         (hasBattle ? 2200 : hasCashLoss ? 1200 : 0);
     }
 
+    // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手
+    const glideExtraMs = isActorChanged ? 950 : 0;
+    const totalDelayMs = delayMs + glideExtraMs;
+
     // AI 倍速缩放（1x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
     const scaledDelayMs =
       speed === 3
-        ? Math.max(420, Math.round(delayMs * 0.32))
+        ? Math.max(420, Math.round(totalDelayMs * 0.34))
         : speed === 2
-          ? Math.max(600, Math.round(delayMs * 0.56))
-          : delayMs;
+          ? Math.max(600, Math.round(totalDelayMs * 0.58))
+          : totalDelayMs;
 
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
