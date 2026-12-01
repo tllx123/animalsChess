@@ -10,6 +10,7 @@ import {
   type GameState,
   type PublicBroadcast,
   type RoomState,
+  type StarScanPlan,
   type TollEvent,
 } from '@animal-monopoly/shared';
 import {
@@ -28,7 +29,7 @@ import {
   VolumeX,
   X,
 } from 'lucide-react';
-import { BoardCanvas } from './BoardCanvas';
+import { BoardCanvas, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ActionModals } from './ActionModals';
@@ -80,6 +81,7 @@ export function GameView({
   const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
   const [animActorId, setAnimActorId] = useState<string | null>(null);
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
+  const [starScanUi, setStarScanUi] = useState<StarScanUiState | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const lastSeqRef = useRef<number>(0);
   const lastCashSeqRef = useRef<number>(0);
@@ -111,6 +113,7 @@ export function GameView({
       subtitle?: string;
       path: string[];
       chosenCornerId?: string;
+      starScan?: StarScanPlan;
       cashItems?: CashChangeItem[];
       tollEvent?: TollEvent;
       broadcast?: PublicBroadcast;
@@ -221,6 +224,7 @@ export function GameView({
       setActiveStepNodeId(null);
       setAnimActorId(null);
       setStepProgress(null);
+      setStarScanUi(null);
       setIsAnimating(false);
       if (deferredCashRef.current.length > 0) {
         const pendingItems = deferredCashRef.current;
@@ -249,6 +253,7 @@ export function GameView({
       setDiceAnim(null);
       setActiveStepNodeId(null);
       setStepProgress(null);
+      setStarScanUi(null);
 
       if (finishedToll) {
         showTollEffect(finishedToll);
@@ -294,8 +299,110 @@ export function GameView({
       }
     };
 
-    // 抽卡/机关纯位移（无骰子点数）
+    const runStarScanThenFinish = (plan: StarScanPlan) => {
+      const dirLabel = plan.starColor === 'blue' ? '前方' : '后方';
+      const starBadge = plan.starColor === 'blue' ? '🔵 蓝星雷达' : '🟡 黄星雷达';
+      const totalAnimalSteps = Math.max(1, plan.animalSearchPath.length - 1);
+      const aDef = getAnimalDef(plan.animalId);
+      let elapsed = 0;
+
+      // 阶段 1：一格格亮光扫寻前面/后面的最近玩家，并高光锁定该玩家
+      const pPath = plan.playerSearchPath.length > 0 ? plan.playerSearchPath : [plan.refPlayerPos];
+      pPath.forEach((nid, idx) => {
+        timers.push(
+          setTimeout(() => {
+            const isFound = idx === pPath.length - 1;
+            if (isFound) soundService.playCoin();
+            setStarScanUi({
+              starColor: plan.starColor,
+              stage: 'find_player',
+              refPlayerId: plan.refPlayerId,
+              refPlayerName: plan.refPlayerName,
+              refPlayerEmoji: plan.refPlayerEmoji,
+              refPlayerPos: plan.refPlayerPos,
+              litNodeIds: pPath.slice(0, idx + 1),
+              headNodeId: nid,
+              targetTileId: plan.targetTileId,
+              animalId: plan.animalId,
+              stepIdx: 0,
+              totalAnimalSteps,
+              bannerText: isFound
+                ? `${starBadge}：已锁定你${dirLabel}的玩家【${plan.refPlayerEmoji} ${plan.refPlayerName}】！准备从他位置向${dirLabel}找动物...`
+                : `${starBadge}：正在搜寻你${dirLabel}的玩家...`,
+            });
+          }, elapsed)
+        );
+        elapsed += 140;
+      });
+      elapsed += 650;
+
+      // 阶段 2：从基准玩家当前格起，一格一格往前/后寻找动物
+      const aPath = plan.animalSearchPath;
+      for (let i = 1; i < aPath.length; i++) {
+        const nid = aPath[i];
+        const litSlice = aPath.slice(0, i + 1);
+        const stepNo = i;
+        timers.push(
+          setTimeout(() => {
+            soundService.playSpinTick(stepNo);
+            setStarScanUi({
+              starColor: plan.starColor,
+              stage: 'scan_animals',
+              refPlayerId: plan.refPlayerId,
+              refPlayerName: plan.refPlayerName,
+              refPlayerEmoji: plan.refPlayerEmoji,
+              refPlayerPos: plan.refPlayerPos,
+              litNodeIds: litSlice,
+              headNodeId: nid,
+              targetTileId: plan.targetTileId,
+              animalId: plan.animalId,
+              stepIdx: stepNo,
+              totalAnimalSteps,
+              bannerText: `🔍 从【${plan.refPlayerEmoji} ${plan.refPlayerName}】向${dirLabel}搜寻：第 ${stepNo} / ${totalAnimalSteps} 格`,
+            });
+          }, elapsed)
+        );
+        elapsed += 250;
+      }
+
+      // 阶段 3：扫中终点动物格，爆裂高亮锁定 950ms 再出互动弹窗
+      timers.push(
+        setTimeout(() => {
+          soundService.playStar();
+          setStarScanUi({
+            starColor: plan.starColor,
+            stage: 'locked',
+            refPlayerId: plan.refPlayerId,
+            refPlayerName: plan.refPlayerName,
+            refPlayerEmoji: plan.refPlayerEmoji,
+            refPlayerPos: plan.refPlayerPos,
+            litNodeIds: aPath,
+            headNodeId: plan.targetTileId,
+            targetTileId: plan.targetTileId,
+            animalId: plan.animalId,
+            stepIdx: totalAnimalSteps,
+            totalAnimalSteps,
+            bannerText: `🎯 第 ${totalAnimalSteps} 格锁定【${aDef.name}】（攻 ${aDef.attack}）！`,
+          });
+        }, elapsed)
+      );
+      timers.push(setTimeout(finishCurrentItem, elapsed + 950));
+    };
+
+    const completeMovementOrScan = () => {
+      if (item.starScan) {
+        runStarScanThenFinish(item.starScan);
+      } else {
+        finishCurrentItem();
+      }
+    };
+
+    // 抽卡/机关纯位移或仅星辰扫描（无骰子点数）
     if (!item.finalVal) {
+      if (item.path.length <= 1) {
+        completeMovementOrScan();
+        return;
+      }
       const startNode = item.path[0];
       if (startNode) {
         setVisualPositions((prev) => ({ ...prev, [item.actorId]: startNode }));
@@ -315,7 +422,7 @@ export function GameView({
         );
       }
       const endAt = 120 + (item.path.length - 1) * stepDelay + 650;
-      timers.push(setTimeout(finishCurrentItem, endAt));
+      timers.push(setTimeout(completeMovementOrScan, endAt));
       return;
     }
 
@@ -375,9 +482,9 @@ export function GameView({
       }
 
       const endAt = moveStart + (item.path.length - 1) * stepDelay + 750;
-      timers.push(setTimeout(finishCurrentItem, endAt));
+      timers.push(setTimeout(completeMovementOrScan, endAt));
     } else {
-      timers.push(setTimeout(finishCurrentItem, 1900));
+      timers.push(setTimeout(completeMovementOrScan, 1900));
     }
   };
 
@@ -401,7 +508,7 @@ export function GameView({
       const actor = game.players.find((p) => p.id === step.dicePlayerId);
       lastSeqRef.current = currentActionSeq;
 
-      if (actor && (finalVal || path.length > 1)) {
+      if (actor && (finalVal || path.length > 1 || step.starScan)) {
         const kind: DiceAnimPayload['kind'] = step.startCornerDiceValue
           ? 'start'
           : step.forkDiceValue
@@ -431,6 +538,7 @@ export function GameView({
           subtitle,
           path,
           chosenCornerId: step.chosenCornerId,
+          starScan: step.starScan,
           tollEvent: step.tollEvent,
         };
         animQueueRef.current.push(newlyEnqueued);
@@ -598,6 +706,7 @@ export function GameView({
               visualPositions={visualPositions}
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={animActorId}
+              starScanUi={starScanUi}
               suppressNotice={
                 isAnimating ||
                 cashBannerItems.length > 0 ||
@@ -607,6 +716,22 @@ export function GameView({
               }
               onSelectTile={(id) => setInspectTileId(id)}
             />
+            {starScanUi && (
+              <div className="pointer-events-none absolute inset-x-2 top-11 z-40 flex justify-center sm:top-14">
+                <div
+                  className={`flex items-center gap-2 rounded-2xl border-2 px-4 py-2 text-xs font-black text-white shadow-2xl backdrop-blur-md sm:text-sm ${
+                    starScanUi.starColor === 'blue'
+                      ? 'border-sky-300 bg-gradient-to-r from-blue-600/95 via-sky-600/95 to-indigo-600/95'
+                      : 'border-yellow-200 bg-gradient-to-r from-amber-500/95 via-orange-500/95 to-yellow-600/95'
+                  }`}
+                >
+                  <span className="animate-pulse text-base">
+                    {starScanUi.stage === 'locked' ? '🎯' : starScanUi.stage === 'find_player' ? '👤' : '🔍'}
+                  </span>
+                  <span>{starScanUi.bannerText}</span>
+                </div>
+              </div>
+            )}
             <DiceOverlay anim={diceAnim} />
             <TollEffectOverlay
               event={activeTollEvent}

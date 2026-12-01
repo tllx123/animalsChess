@@ -518,14 +518,14 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_star_blue_1',
     title: '星辰降临 · 传说蓝星（极稀有）',
     category: 'reward',
-    description: '万中无一的深海神谕！确认后立即免费收服或夺取前方最近的一只动物！',
+    description: '万中无一的深海神谕！先锁定你前方最近的一位玩家，再从他位置向前一格格搜寻最近动物免费收服/强夺！',
     effect: { kind: 'trigger_star', starColor: 'blue' },
   },
   {
     id: 'c_star_yellow_1',
     title: '星辰降临 · 传说黄星（极稀有）',
     category: 'reward',
-    description: '罕见的冰原秘约！确认后立即半价购入或夺取后方最近的一只动物！',
+    description: '罕见的冰原秘约！先锁定你后方最近的一位玩家，再从他位置向后一格格搜寻最近动物半价收服/强夺！',
     effect: { kind: 'trigger_star', starColor: 'yellow' },
   },
   {

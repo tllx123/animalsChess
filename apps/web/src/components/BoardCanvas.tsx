@@ -54,11 +54,28 @@ const STAR_STYLE: Record<StarColor, { bg: string; border: string; text: string }
   black: { bg: '#1E293B', border: '#0F172A', text: '黑星' },
 };
 
+export interface StarScanUiState {
+  starColor: 'blue' | 'yellow';
+  stage: 'find_player' | 'scan_animals' | 'locked';
+  refPlayerId: string;
+  refPlayerName: string;
+  refPlayerEmoji: string;
+  refPlayerPos: string;
+  litNodeIds: string[];
+  headNodeId: string | null;
+  targetTileId: string;
+  animalId: string;
+  stepIdx: number;
+  totalAnimalSteps: number;
+  bannerText: string;
+}
+
 interface BoardCanvasProps {
   game: GameState;
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
   focusPlayerId?: string | null;
+  starScanUi?: StarScanUiState | null;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
 }
@@ -68,6 +85,7 @@ export function BoardCanvas({
   visualPositions,
   activeStepNodeId,
   focusPlayerId,
+  starScanUi,
   suppressNotice = false,
   onSelectTile,
 }: BoardCanvasProps) {
@@ -88,9 +106,12 @@ export function BoardCanvas({
   const currentPlayer = game.players[game.currentPlayerIndex];
   const focusPlayer =
     (focusPlayerId ? game.players.find((p) => p.id === focusPlayerId) : null) ?? currentPlayer;
-  const currentVisualPos = focusPlayer
-    ? (visualPositions?.[focusPlayer.id] ?? focusPlayer.position)
+  const starScanFollowPos = starScanUi
+    ? starScanUi.headNodeId ?? starScanUi.refPlayerPos
     : undefined;
+  const currentVisualPos =
+    starScanFollowPos ??
+    (focusPlayer ? (visualPositions?.[focusPlayer.id] ?? focusPlayer.position) : undefined);
 
   const centerOnNode = (nodeId: string, targetScale?: number) => {
     isOverviewRef.current = false;
@@ -799,6 +820,29 @@ export function BoardCanvas({
             borderColor = '#059669';
           }
 
+          const isScanHead = starScanUi?.headNodeId === node.id;
+          const isScanLit = starScanUi ? starScanUi.litNodeIds.includes(node.id) : false;
+          const isScanLocked = starScanUi?.stage === 'locked' && starScanUi.targetTileId === node.id;
+          const isScanRefPlayer =
+            starScanUi?.stage === 'find_player' && starScanUi.refPlayerPos === node.id;
+          const scanRingCls = starScanUi
+            ? starScanUi.starColor === 'blue'
+              ? isScanLocked
+                ? 'z-30 scale-120 ring-4 ring-blue-500 shadow-[0_0_26px_rgba(37,99,235,0.85)]'
+                : isScanHead || isScanRefPlayer
+                  ? 'z-25 scale-112 ring-4 ring-sky-400 shadow-[0_0_18px_rgba(56,189,248,0.75)]'
+                  : isScanLit
+                    ? 'ring-4 ring-blue-300/90 brightness-105'
+                    : ''
+              : isScanLocked
+                ? 'z-30 scale-120 ring-4 ring-amber-500 shadow-[0_0_26px_rgba(245,158,11,0.9)]'
+                : isScanHead || isScanRefPlayer
+                  ? 'z-25 scale-112 ring-4 ring-yellow-400 shadow-[0_0_18px_rgba(250,204,21,0.8)]'
+                  : isScanLit
+                    ? 'ring-4 ring-amber-300/90 brightness-105'
+                    : ''
+            : '';
+
           return (
             <div
               key={node.id}
@@ -831,12 +875,26 @@ export function BoardCanvas({
                 isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
               } ${
                 activeStepNodeId === node.id ? 'z-20 scale-110' : ''
-              } ${
+              } ${scanRingCls} ${
                 node.type === 'star' && (node.starColor === 'blue' || node.starColor === 'yellow')
                   ? 'animate-pulse-ring'
                   : ''
               }`}
             >
+              {/* 蓝黄星三段式扫描提示浮标 */}
+              {starScanUi && (isScanLocked || isScanRefPlayer || isScanHead) && (
+                <div
+                  className={`pointer-events-none absolute -top-7 left-1/2 z-40 -translate-x-1/2 rounded-full px-2 py-0.5 text-[10px] font-black whitespace-nowrap text-white shadow-lg ${
+                    starScanUi.starColor === 'blue' ? 'bg-blue-600' : 'bg-amber-600'
+                  } ${isScanLocked ? 'animate-bounce' : ''}`}
+                >
+                  {isScanLocked
+                    ? `🎯 锁定目标`
+                    : isScanRefPlayer
+                      ? `👤 ${starScanUi.starColor === 'blue' ? '前方' : '后方'}玩家`
+                      : `🔍 第${starScanUi.stepIdx}格`}
+                </div>
+              )}
               {/* 顶部归属旗帜 */}
               {owner && (
                 <div
@@ -1002,9 +1060,9 @@ export function BoardCanvas({
                       : node.starColor === 'green'
                         ? '攻击+200'
                         : node.starColor === 'blue'
-                          ? '免费前1'
+                          ? '前家前1兽'
                           : node.starColor === 'yellow'
-                            ? '半价后1'
+                            ? '后家后1兽'
                             : '换乘坐骑'}
                   </div>
                 </>
@@ -1024,6 +1082,7 @@ export function BoardCanvas({
                 >
                   {occupants.map((p) => {
                     const isTurn = currentPlayer?.id === p.id;
+                    const isScanRefTarget = starScanUi?.refPlayerId === p.id;
                     return (
                       <div key={p.id} className="relative flex flex-col items-center">
                         <div
@@ -1032,7 +1091,11 @@ export function BoardCanvas({
                             p.isAI
                               ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
                               : 'rounded-full bg-white ring-2 ring-amber-300/60'
-                          } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''}`}
+                          } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''} ${
+                            isScanRefTarget
+                              ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
+                              : ''
+                          }`}
                         >
                           {p.avatarEmoji}
                           {p.isAI && (

@@ -384,7 +384,15 @@ export class RoomManager {
     const hasCashLoss = Boolean(
       room.game.recentCashChanges?.items.some((i) => i.delta < 0)
     );
-    const effectExtraMs = hasBattle ? 2600 : hasTollEvent || hasCashLoss ? 2000 : 0;
+    const scanPlan = room.game.lastStep?.starScan;
+    const starScanMs = scanPlan
+      ? 1000 +
+        (Math.max(0, scanPlan.playerSearchPath.length - 1) * 140 +
+          Math.max(1, scanPlan.animalSearchPath.length - 1) * 250 +
+          950)
+      : 0;
+    const effectExtraMs =
+      (hasBattle ? 2600 : hasTollEvent || hasCashLoss ? 2000 : 0) + starScanMs;
 
     let delayMs: number;
     if (isNewStep) {

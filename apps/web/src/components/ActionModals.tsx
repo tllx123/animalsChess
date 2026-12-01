@@ -594,12 +594,27 @@ export function ActionModals({
               <Sparkles className="h-6 w-6" />
               <h3 className="text-xl font-black">🔵 蓝星 · 疾风免费掠夺</h3>
             </div>
-            <p className="mt-1 mb-3 text-xs text-slate-600">
+            {pending.starScan && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-blue-200 bg-blue-50/90 px-3 py-2 text-xs font-bold text-blue-900">
+                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  ① 前方玩家：{pending.starScan.refPlayerEmoji} {pending.starScan.refPlayerName}
+                </span>
+                <span>➔</span>
+                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  ② 向前搜寻 {Math.max(1, pending.starScan.animalSearchPath.length - 1)} 格
+                </span>
+                <span>➔</span>
+                <span className="rounded-lg bg-blue-600 px-2 py-0.5 text-white shadow-sm">
+                  ③ 锁定【{getAnimalDef(pending.animalId).name}】
+                </span>
+              </div>
+            )}
+            <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
               {pending.isOwnAnimal
-                ? '前方最近一格的动物已经是你的了，本次无事发生。'
+                ? '目标格上的动物已经是你的领地了，本次无事发生。'
                 : pending.ownerId
-                  ? `前方最近动物属于对手，你可以免费将它直接夺为己有！`
-                  : '前方最近一格是无主动物，你可以直接免费收服！'}
+                  ? `该动物目前归属于对手，点击下方按钮即可霸气免费夺为己有！`
+                  : '该格是无主动物，点击下方按钮直接 0 元免费收服上车！'}
             </p>
             <AnimalCard
               animalId={pending.animalId}
@@ -613,10 +628,17 @@ export function ActionModals({
               }
             />
             <button
-              onClick={() => send({ type: 'STAR_BLUE_CONFIRM' })}
-              className="mt-4 w-full rounded-2xl bg-blue-600 py-3 text-sm font-extrabold text-white shadow hover:bg-blue-700"
+              onClick={() => {
+                soundService.playStar();
+                send({ type: 'STAR_BLUE_CONFIRM' });
+              }}
+              className="mt-4 w-full rounded-2xl bg-gradient-to-r from-blue-600 to-indigo-600 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-98"
             >
-              {pending.isOwnAnimal ? '确认跳过' : '免费收服 / 夺取！'}
+              {pending.isOwnAnimal
+                ? '👌 已是己方动物 · 确认跳过'
+                : pending.ownerId
+                  ? `⚡ 立即免费强夺【${getAnimalDef(pending.animalId).name}】！`
+                  : `🎁 立即免费收服【${getAnimalDef(pending.animalId).name}】！`}
             </button>
           </div>
         )}
@@ -628,12 +650,27 @@ export function ActionModals({
               <Coins className="h-6 w-6" />
               <h3 className="text-xl font-black">🟡 黄星 · 半价黄金契约</h3>
             </div>
-            <p className="mt-1 mb-3 text-xs text-slate-600">
+            {pending.starScan && (
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs font-bold text-amber-950">
+                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  ① 后方玩家：{pending.starScan.refPlayerEmoji} {pending.starScan.refPlayerName}
+                </span>
+                <span>➔</span>
+                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  ② 向后搜寻 {Math.max(1, pending.starScan.animalSearchPath.length - 1)} 格
+                </span>
+                <span>➔</span>
+                <span className="rounded-lg bg-amber-500 px-2 py-0.5 text-white shadow-sm">
+                  ③ 锁定【{getAnimalDef(pending.animalId).name}】
+                </span>
+              </div>
+            )}
+            <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
               {pending.isOwnAnimal
-                ? '后方最近一格的动物已归你所有，本次无事发生。'
+                ? '目标格上的动物已归你所有，本次无事发生。'
                 : pending.ownerId
                   ? `只需支付半价 ${pending.halfPrice} 金币给原主人，即可强制夺走该动物！`
-                  : `只需半价 ${pending.halfPrice} 金币即可买下后方最近动物！`}
+                  : `只需支付半价 ${pending.halfPrice} 金币即可收服这只无主动物！`}
             </p>
             <AnimalCard
               animalId={pending.animalId}
@@ -650,22 +687,23 @@ export function ActionModals({
               {!pending.isOwnAnimal && (
                 <button
                   onClick={() => send({ type: 'STAR_YELLOW_CONFIRM', accept: false })}
-                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700"
+                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-sm font-bold text-slate-700 hover:bg-slate-50"
                 >
                   放弃机会
                 </button>
               )}
               <button
                 disabled={!pending.isOwnAnimal && !pending.canAfford}
-                onClick={() =>
-                  send({ type: 'STAR_YELLOW_CONFIRM', accept: !pending.isOwnAnimal })
-                }
-                className="flex-[1.5] rounded-2xl bg-amber-500 py-3 text-sm font-extrabold text-white shadow hover:bg-amber-600 disabled:bg-slate-300"
+                onClick={() => {
+                  soundService.playCoin();
+                  send({ type: 'STAR_YELLOW_CONFIRM', accept: !pending.isOwnAnimal });
+                }}
+                className="flex-[1.5] rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-3 text-sm font-black text-white shadow-lg transition hover:brightness-110 disabled:bg-slate-300 disabled:shadow-none"
               >
                 {pending.isOwnAnimal
-                  ? '确认无事发生'
+                  ? '👌 已是己方动物 · 确认跳过'
                   : pending.canAfford
-                    ? `支付半价 ${pending.halfPrice} 夺取！`
+                    ? `💰 支付半价 ${pending.halfPrice} ${pending.ownerId ? '强夺' : '买下'}！`
                     : `金币不足 ${pending.halfPrice}`}
               </button>
             </div>

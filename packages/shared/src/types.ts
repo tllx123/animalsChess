@@ -208,6 +208,20 @@ export interface PendingStarRed {
   }>;
 }
 
+export interface StarScanPlan {
+  starColor: 'blue' | 'yellow';
+  refPlayerId: string;
+  refPlayerName: string;
+  refPlayerEmoji: string;
+  refPlayerColor: string;
+  refPlayerPos: string;
+  playerSearchPath: string[]; // 从己方格一格格扫向目标前/后方玩家的路径
+  animalSearchPath: string[]; // 从前/后方玩家格一格格往前/后找到目标动物的路径
+  targetTileId: string;
+  animalId: string;
+  ownerId: string | null;
+}
+
 export interface PendingStarBlue {
   type: 'STAR_BLUE_CONFIRM';
   playerId: string;
@@ -215,6 +229,7 @@ export interface PendingStarBlue {
   animalId: string;
   ownerId: string | null; // null=无主，自己=己方无事发生，别人=强夺
   isOwnAnimal: boolean;
+  starScan?: StarScanPlan;
 }
 
 export interface PendingStarYellow {
@@ -226,6 +241,7 @@ export interface PendingStarYellow {
   halfPrice: number;
   isOwnAnimal: boolean;
   canAfford: boolean;
+  starScan?: StarScanPlan;
 }
 
 export interface PendingStarBlack {
@@ -365,6 +381,7 @@ export interface LastStepResult {
   startCornerDiceValue?: number;
   chosenCornerId?: string;
   pathTaken?: string[];
+  starScan?: StarScanPlan;
   tollEvent?: TollEvent;
   battleSummary?: {
     attackerId: string;
@@ -512,8 +529,8 @@ export const RARITY_LABELS: Record<RarityType, string> = {
 export const STAR_LABELS: Record<StarColor, { name: string; desc: string }> = {
   red: { name: '红星 · 动物擂台', desc: '挑选一名玩家进行骑行动物攻击力比拼，胜者免费夺取对方骑行动物，平局则无事发生' },
   green: { name: '绿星 · 狂野强化', desc: '正在骑行的动物攻击力永久 +200' },
-  blue: { name: '蓝星 · 疾风掠夺', desc: '免费获取或强夺前方最近一格的动物（若该格已属于自己则无事发生）' },
-  yellow: { name: '黄星 · 黄金契约', desc: '半价购买或强夺后方最近一格的动物，资金付给原主人（若已属于自己则无事发生）' },
+  blue: { name: '蓝星 · 疾风掠夺', desc: '先锁定你前方最近的一位玩家，再从其位置向前一格格搜寻最近动物，免费收服或强夺！' },
+  yellow: { name: '黄星 · 黄金契约', desc: '先锁定你后方最近的一位玩家，再从其位置向后一格格搜寻最近动物，半价购买或强夺！' },
   black: { name: '黑星 · 更换坐骑', desc: '从已拥有的动物中更换一只作为当前骑行动物' },
 };
 

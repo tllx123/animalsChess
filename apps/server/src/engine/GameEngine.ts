@@ -7,7 +7,7 @@ import {
   START_CORNER_MAP,
   TAG_LABELS,
   WORD_SET_MAP,
-  findNearestAnimalTile,
+  findStarTargetFromNeighborPlayer,
   getAnimalDef,
   getMapNode,
   type BoardTileState,
@@ -885,41 +885,78 @@ export class GameEngine {
       }
 
       case 'blue': {
-        const nearestTileId = findNearestAnimalTile(state.board, player.position, 'forward');
-        if (!nearestTileId) {
+        const scanPlan = findStarTargetFromNeighborPlayer(
+          state.board,
+          state.players,
+          player.id,
+          'forward',
+          'blue'
+        );
+        if (!scanPlan) {
           return this.endTurn(state);
         }
-        const tile = state.board[nearestTileId];
+        const tile = state.board[scanPlan.targetTileId];
+        const animal = getAnimalDef(tile.animalId!);
+        state.lastStep = {
+          ...(state.lastStep ?? {}),
+          actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
+          dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
+          starScan: scanPlan,
+        };
+        this.addLog(
+          state,
+          'star',
+          `🔵 ${player.avatarEmoji} ${player.name} 触发蓝星：先锁定前方玩家【${scanPlan.refPlayerName}】，从其位置向前第 ${Math.max(1, scanPlan.animalSearchPath.length - 1)} 格发现【${animal.name}】！`
+        );
         state.phase = 'STAR_BLUE_CONFIRM';
         state.pendingAction = {
           type: 'STAR_BLUE_CONFIRM',
           playerId: player.id,
-          targetTileId: nearestTileId,
+          targetTileId: scanPlan.targetTileId,
           animalId: tile.animalId!,
           ownerId: tile.ownerId,
           isOwnAnimal: tile.ownerId === player.id,
+          starScan: scanPlan,
         };
         return state;
       }
 
       case 'yellow': {
-        const nearestTileId = findNearestAnimalTile(state.board, player.position, 'backward');
-        if (!nearestTileId) {
+        const scanPlan = findStarTargetFromNeighborPlayer(
+          state.board,
+          state.players,
+          player.id,
+          'backward',
+          'yellow'
+        );
+        if (!scanPlan) {
           return this.endTurn(state);
         }
-        const tile = state.board[nearestTileId];
+        const tile = state.board[scanPlan.targetTileId];
         const animal = getAnimalDef(tile.animalId!);
         const halfPrice = Math.floor(animal.attack / 2);
+        state.lastStep = {
+          ...(state.lastStep ?? {}),
+          actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
+          dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
+          starScan: scanPlan,
+        };
+        this.addLog(
+          state,
+          'star',
+          `🟡 ${player.avatarEmoji} ${player.name} 触发黄星：先锁定后方玩家【${scanPlan.refPlayerName}】，从其位置向后第 ${Math.max(1, scanPlan.animalSearchPath.length - 1)} 格发现【${animal.name}】！`
+        );
         state.phase = 'STAR_YELLOW_CONFIRM';
         state.pendingAction = {
           type: 'STAR_YELLOW_CONFIRM',
           playerId: player.id,
-          targetTileId: nearestTileId,
+          targetTileId: scanPlan.targetTileId,
           animalId: animal.id,
           ownerId: tile.ownerId,
           halfPrice,
           isOwnAnimal: tile.ownerId === player.id,
           canAfford: player.cash >= halfPrice,
+          starScan: scanPlan,
         };
         return state;
       }

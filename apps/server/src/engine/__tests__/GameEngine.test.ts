@@ -231,20 +231,20 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBe('a_p2_tiger');
   });
 
-  it('蓝星与黄星：严格取前/后最近一格动物（含己方），若最近格已是自己动物则无事发生', () => {
+  it('蓝星与黄星：先找前方/后方玩家，再从该玩家位置向前/后逐格找最近动物，已是己方则无事发生', () => {
     const engine = new GameEngine(fixedRng([0.01]));
     const state = engine.createInitialGameState('TEST3', makeSlots(2), FIXED_START_CFG);
 
-    // 找到蓝星（branch_b1_5）前方最近一格动物格
-    const blueNearest = findNearestAnimalTile(state.board, 'branch_b1_5', 'forward')!;
-    expect(blueNearest).toBe('branch_b1_6');
+    // 1) 蓝星测试：p1 踩 branch_b1_5，前方对手 p2 站在 branch_b1_8(chance)，从 p2 向前最近动物应为 branch_b1_9（而非 p1 自己面前的 branch_b1_6）
+    state.players[1].position = 'branch_b1_8';
+    const blueNearestFromP2 = findNearestAnimalTile(state.board, 'branch_b1_8', 'forward')!;
+    expect(blueNearestFromP2).toBe('branch_b1_9');
 
-    // 1) 蓝星最近格属于 p2：p1 免费夺取
-    state.board[blueNearest].ownerId = 'p2';
+    state.board[blueNearestFromP2].ownerId = 'p2';
     state.players[1].animals.push({
       instanceId: 'a_b2',
-      animalId: state.board[blueNearest].animalId!,
-      tileId: blueNearest,
+      animalId: state.board[blueNearestFromP2].animalId!,
+      tileId: blueNearestFromP2,
       bonusAttack: 0,
       acquiredRound: 1,
     });
@@ -253,13 +253,15 @@ describe('GameEngine 核心规则引擎', () => {
     state.players[0].position = 'branch_b1_4';
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走 1 步进 branch_b1_5 蓝星
     expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+    expect(state.lastStep?.starScan?.refPlayerId).toBe('p2');
+    expect(state.lastStep?.starScan?.targetTileId).toBe('branch_b1_9');
     expect(state.pendingAction?.type === 'STAR_BLUE_CONFIRM' && state.pendingAction.isOwnAnimal).toBe(false);
 
     engine.applyAction(state, 'p1', { type: 'STAR_BLUE_CONFIRM' });
-    expect(state.board[blueNearest].ownerId).toBe('p1');
+    expect(state.board[blueNearestFromP2].ownerId).toBe('p1');
     expect(state.players[1].ridingAnimalId).toBeNull();
 
-    // 2) 若再次踩蓝星且最近一格已属于自己（p1），则无事发生
+    // 2) 若再次踩蓝星且目标格已属于自己（p1），则无事发生
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'branch_b1_4';
@@ -269,17 +271,18 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'STAR_BLUE_CONFIRM' });
     expect(state.players[0].animals).toHaveLength(1);
 
-    // 3) 黄星（branch_c1_5）后方最近动物格（branch_c1_4），属于 p2，半价付款给 p2 强夺
-    const yellowNearest = findNearestAnimalTile(state.board, 'branch_c1_5', 'backward')!;
-    expect(yellowNearest).toBe('branch_c1_4');
-    const yAnimalDef = getAnimalDef(state.board[yellowNearest].animalId!);
+    // 3) 黄星测试：p1 踩 branch_c1_5，后方对手 p2 站在 branch_c1_3(chance)，从 p2 向后最近动物应为 branch_c1_2（而非 p1 身后的 branch_c1_4）
+    state.players[1].position = 'branch_c1_3';
+    const yellowNearestFromP2 = findNearestAnimalTile(state.board, 'branch_c1_3', 'backward')!;
+    expect(yellowNearestFromP2).toBe('branch_c1_2');
+    const yAnimalDef = getAnimalDef(state.board[yellowNearestFromP2].animalId!);
     const halfPrice = Math.floor(yAnimalDef.attack / 2);
 
-    state.board[yellowNearest].ownerId = 'p2';
+    state.board[yellowNearestFromP2].ownerId = 'p2';
     state.players[1].animals.push({
       instanceId: 'a_y2',
       animalId: yAnimalDef.id,
-      tileId: yellowNearest,
+      tileId: yellowNearestFromP2,
       bonusAttack: 0,
       acquiredRound: 1,
     });
@@ -289,11 +292,13 @@ describe('GameEngine 核心规则引擎', () => {
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'branch_c1_4';
-    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // 走 1 步进 branch_c1_5 黄星
     expect(state.phase).toBe('STAR_YELLOW_CONFIRM');
+    expect(state.lastStep?.starScan?.refPlayerId).toBe('p2');
+    expect(state.lastStep?.starScan?.targetTileId).toBe('branch_c1_2');
     engine.applyAction(state, 'p1', { type: 'STAR_YELLOW_CONFIRM', accept: true });
 
-    expect(state.board[yellowNearest].ownerId).toBe('p1');
+    expect(state.board[yellowNearestFromP2].ownerId).toBe('p1');
     expect(state.players[0].cash).toBe(p1CashBefore - halfPrice);
     expect(state.players[1].cash).toBe(p2CashBefore + halfPrice);
   });
@@ -707,9 +712,10 @@ describe('GameEngine 核心规则引擎', () => {
   it('生肖剔除巨蜥、集字转化抽奖卡池、且扩展地图全图连通无碰撞', () => {
     const zodiacAnimals = ANIMALS.filter((a) => a.tags.includes('zodiac'));
     const zodiacIds = new Set(zodiacAnimals.map((a) => a.id));
-    // 12 生肖全齐：包含全新“东方神龙 r_dragon”，且排除科莫多巨蜥
+    // 12 生肖全齐：包含全新“东方神龙 r_dragon”(1450 战力)，且排除科莫多巨蜥
     expect(zodiacIds.has('r_komodo')).toBe(false);
     expect(zodiacAnimals).toHaveLength(12);
+    expect(getAnimalDef('r_dragon').attack).toBe(1450);
     for (const expectedId of [
       'm_mouse',
       'm_yak',

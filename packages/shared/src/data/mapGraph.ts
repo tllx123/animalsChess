@@ -1,4 +1,4 @@
-import type { BiomeType, BoardTileState, ForkBranch, MapNode, StarColor, TileType } from '../types.js';
+import type { BiomeType, BoardTileState, ForkBranch, MapNode, PlayerState, StarColor, StarScanPlan, TileType } from '../types.js';
 
 export const JAIL_NODE_ID = 'n_hub_ab';
 
@@ -552,15 +552,15 @@ export function getMapNode(nodeId: string): MapNode {
 }
 
 /**
- * 沿地图方向进行 BFS，严格查找距离当前格最近的动物格（不论归属权，包括自己已拥有的）。
- * 若同一距离在岔路上有多个动物格，按图节点定义顺序确定性返回第一个。
+ * 沿地图方向进行 BFS，严格查找距离 startNodeId 最近的动物格，并返回从 startNodeId 到目标格的路径。
  */
-export function findNearestAnimalTile(
+export function findNearestAnimalWithPath(
   board: Record<string, BoardTileState>,
   startNodeId: string,
   direction: 'forward' | 'backward'
-): string | null {
+): { targetTileId: string; path: string[] } | null {
   const visited = new Set<string>([startNodeId]);
+  const parentMap: Record<string, string> = {};
   const queue: string[] = [];
 
   const startNode = getMapNode(startNodeId);
@@ -568,6 +568,7 @@ export function findNearestAnimalTile(
   for (const nextId of firstNeighbors) {
     if (!visited.has(nextId)) {
       visited.add(nextId);
+      parentMap[nextId] = startNodeId;
       queue.push(nextId);
     }
   }
@@ -577,16 +578,120 @@ export function findNearestAnimalTile(
     const tileState = board[currentId];
     const node = getMapNode(currentId);
     if (node.type === 'animal' && tileState?.animalId) {
-      return currentId;
+      const path: string[] = [];
+      let cur: string | undefined = currentId;
+      while (cur) {
+        path.unshift(cur);
+        cur = parentMap[cur];
+      }
+      return { targetTileId: currentId, path };
     }
     const neighbors = direction === 'forward' ? node.next : node.prev;
     for (const nextId of neighbors) {
       if (!visited.has(nextId)) {
         visited.add(nextId);
+        parentMap[nextId] = currentId;
         queue.push(nextId);
       }
     }
   }
 
   return null;
+}
+
+export function findNearestAnimalTile(
+  board: Record<string, BoardTileState>,
+  startNodeId: string,
+  direction: 'forward' | 'backward'
+): string | null {
+  return findNearestAnimalWithPath(board, startNodeId, direction)?.targetTileId ?? null;
+}
+
+/**
+ * 蓝星 / 黄星核心检索：
+ * 1) 先沿棋盘 direction 方向 BFS 锁定在你前方（蓝星）或后方（黄星）最近的一名未破产对手玩家；
+ * 2) 再从该玩家当前所站格子出发，沿同一 direction 一格一格搜寻最近的一格动物，返回完整的阶段扫描路径。
+ */
+export function findStarTargetFromNeighborPlayer(
+  board: Record<string, BoardTileState>,
+  players: PlayerState[],
+  actorPlayerId: string,
+  direction: 'forward' | 'backward',
+  starColor: 'blue' | 'yellow'
+): StarScanPlan | null {
+  const actor = players.find((p) => p.id === actorPlayerId);
+  if (!actor) return null;
+
+  const opponents = players.filter((p) => p.id !== actorPlayerId && !p.bankrupt);
+  let refPlayer: PlayerState | undefined;
+  let playerSearchPath: string[] = [actor.position];
+
+  if (opponents.length > 0) {
+    const visited = new Set<string>([actor.position]);
+    const parentMap: Record<string, string> = {};
+    const queue: string[] = [];
+    const startNode = getMapNode(actor.position);
+    const firstNeighbors = direction === 'forward' ? startNode.next : startNode.prev;
+
+    for (const nextId of firstNeighbors) {
+      if (!visited.has(nextId)) {
+        visited.add(nextId);
+        parentMap[nextId] = actor.position;
+        queue.push(nextId);
+      }
+    }
+
+    while (queue.length > 0) {
+      const currentId = queue.shift()!;
+      const matched = opponents.find((op) => op.position === currentId);
+      if (matched) {
+        refPlayer = matched;
+        const path: string[] = [];
+        let cur: string | undefined = currentId;
+        while (cur) {
+          path.unshift(cur);
+          cur = parentMap[cur];
+        }
+        playerSearchPath = path;
+        break;
+      }
+      const node = getMapNode(currentId);
+      const neighbors = direction === 'forward' ? node.next : node.prev;
+      for (const nextId of neighbors) {
+        if (!visited.has(nextId)) {
+          visited.add(nextId);
+          parentMap[nextId] = currentId;
+          queue.push(nextId);
+        }
+      }
+    }
+
+    // 若所有对手恰好与触发者同处一格，直接选用同格第一个对手
+    if (!refPlayer) {
+      refPlayer = opponents[0];
+      playerSearchPath = [actor.position];
+    }
+  } else {
+    refPlayer = actor;
+  }
+
+  const animalRes = findNearestAnimalWithPath(board, refPlayer.position, direction);
+  if (!animalRes) return null;
+
+  const tileState = board[animalRes.targetTileId];
+  if (!tileState?.animalId) return null;
+
+  return {
+    starColor,
+    refPlayerId: refPlayer.id,
+    refPlayerName: refPlayer.name,
+    refPlayerEmoji: refPlayer.avatarEmoji,
+    refPlayerColor: refPlayer.color,
+    refPlayerPos: refPlayer.position,
+    playerSearchPath,
+    animalSearchPath: animalRes.path,
+    targetTileId: animalRes.targetTileId,
+    animalId: tileState.animalId,
+    ownerId: tileState.ownerId,
+  };
 }
