@@ -678,4 +678,40 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '乘风破浪！立刻额外向前冲刺 4 步并触发终点格事件！',
     effect: { kind: 'move_steps', delta: 4 },
   },
+  // ================= 四角直飞动物主题抽奖卡（5 张，精选 ≤800 温和动物） =================
+  {
+    id: 'c_fly_sw',
+    title: '西南航班 · 直飞森林动物',
+    category: 'interact',
+    description: '搭乘森林专机直飞【西南·森林角】附近的亲民动物处（≤800 金币）！无主可买，有主需付过路费！',
+    effect: { kind: 'fly_to_animal', cornerNodeId: 'n_start', cornerLabel: '西南·森林角', maxPrice: 800 },
+  },
+  {
+    id: 'c_fly_nw',
+    title: '西北航班 · 直飞草原动物',
+    category: 'interact',
+    description: '乘热气球直飞【西北·草原角】附近的亲民动物处（≤800 金币）！可趁机收服或向主人缴费！',
+    effect: { kind: 'fly_to_animal', cornerNodeId: 'seg_forest_14', cornerLabel: '西北·草原角', maxPrice: 800 },
+  },
+  {
+    id: 'c_fly_ne',
+    title: '东北航班 · 直飞山海动物',
+    category: 'interact',
+    description: '御风飞往【东北·山海角】附近的亲民动物处（≤800 金币）！未买即可抄底，已售则付过路费！',
+    effect: { kind: 'fly_to_animal', cornerNodeId: 'seg_mount_6', cornerLabel: '东北·山海角', maxPrice: 800 },
+  },
+  {
+    id: 'c_fly_se',
+    title: '东南航班 · 直飞海岸动物',
+    category: 'interact',
+    description: '沿着海风空降【东南·海岸角】附近的亲民动物处（≤800 金币）！空地可买，他人领地付费！',
+    effect: { kind: 'fly_to_animal', cornerNodeId: 'branch_b2_7', cornerLabel: '东南·海岸角', maxPrice: 800 },
+  },
+  {
+    id: 'c_fly_rand',
+    title: '滑翔翼奇遇 · 空降幸运动物',
+    category: 'interact',
+    description: '随风随机空降全图任意一只亲民动物处（≤800 金币）！无主可现场收服，有主支付对应过路费！',
+    effect: { kind: 'fly_to_animal', cornerLabel: '全图任意角', maxPrice: 800 },
+  },
 ];

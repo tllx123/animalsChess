@@ -1168,6 +1168,7 @@ export class GameEngine {
     let completedSetReward: number | undefined;
     let needsDebtSettle = false;
     let splitCreditorIds: string[] | undefined;
+    let pendingFlyToTileId: string | undefined;
 
     const eff = card.effect;
 
@@ -1493,6 +1494,53 @@ export class GameEngine {
         outcomeText = `星辰之力降临！确认后立即触发【${starDescMap[eff.starColor] ?? eff.starColor}】！`;
         break;
       }
+
+      case 'fly_to_animal': {
+        const allAnimalTiles = MAP_NODES.filter(
+          (n) => n.type === 'animal' && state.board[n.id]?.animalId
+        );
+        const preferred = allAnimalTiles.filter((n) => {
+          const def = getAnimalDef(state.board[n.id].animalId!);
+          return def.attack <= eff.maxPrice && n.id !== player.position;
+        });
+        const candidates =
+          preferred.length > 0
+            ? preferred
+            : allAnimalTiles.filter((n) => n.id !== player.position);
+
+        let targetNode = candidates[0];
+        if (eff.cornerNodeId && candidates.length > 0) {
+          const corner = getMapNode(eff.cornerNodeId);
+          const sorted = [...candidates].sort((a, b) => {
+            const da = Math.hypot(a.x - corner.x, a.y - corner.y);
+            const db = Math.hypot(b.x - corner.x, b.y - corner.y);
+            return da - db;
+          });
+          const topPool = sorted.slice(0, Math.min(2, sorted.length));
+          targetNode = topPool[Math.floor(this.rng() * topPool.length)];
+        } else if (candidates.length > 0) {
+          targetNode = candidates[Math.floor(this.rng() * candidates.length)];
+        }
+
+        if (targetNode) {
+          pendingFlyToTileId = targetNode.id;
+          const tileState = state.board[targetNode.id];
+          const aDef = getAnimalDef(tileState.animalId!);
+          const owner = tileState.ownerId
+            ? state.players.find((p) => p.id === tileState.ownerId)
+            : null;
+          if (!owner) {
+            outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】的「${aDef.name}」（价格 ${aDef.attack} · 无主空地）！确认后直飞落地可立即购买！`;
+          } else if (owner.id === player.id) {
+            outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】自家「${aDef.name}」！确认后直飞回巢休息！`;
+          } else {
+            outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】的「${aDef.name}」（归属 ${owner.name} · 过路费 ${aDef.defense}）！确认后直飞落地并支付过路费！`;
+          }
+        } else {
+          outcomeText = '暂无可直飞的动物格，本轮平安度过。';
+        }
+        break;
+      }
     }
 
     // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
@@ -1524,6 +1572,7 @@ export class GameEngine {
       pendingGotoJail,
       pendingMoveDelta,
       pendingStarColor,
+      pendingFlyToTileId,
     };
 
     this.addLog(state, 'chance', `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`);
@@ -1567,6 +1616,22 @@ export class GameEngine {
 
     if (pending.pendingStarColor) {
       return this.resolveStarTile(state, player, pending.pendingStarColor);
+    }
+
+    if (pending.pendingFlyToTileId) {
+      const prevPos = player.position;
+      player.position = pending.pendingFlyToTileId;
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        pathTaken: [prevPos, pending.pendingFlyToTileId],
+        floatingNotice: {
+          id: uid('notice'),
+          text: `✈️ 直飞【${getMapNode(pending.pendingFlyToTileId).name}】！`,
+          tone: 'gold',
+        },
+      };
+      return this.resolveLandingTile(state, player);
     }
 
     return this.endTurn(state);

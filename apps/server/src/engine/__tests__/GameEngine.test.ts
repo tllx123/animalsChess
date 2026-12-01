@@ -825,4 +825,72 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].wordProgress['set_forest_king']).toHaveLength(2);
     engine4.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
   });
+
+  it('奇遇卡直飞四角动物：锁定 <=800 亲民动物，无主时可买，已被买则付过路费', () => {
+    const flyCards = CHANCE_CARDS.filter((c) => c.effect.kind === 'fly_to_animal');
+    expect(flyCards).toHaveLength(5);
+
+    const setupEngine = new GameEngine();
+    const state = setupEngine.createInitialGameState('TEST_FLY', makeSlots(2), FIXED_START_CFG);
+
+    // 1) 直飞东北角（无主状态 -> 落地进入 BUY_PROMPT 并可成功买入）
+    const flyNeIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_fly_ne');
+    const engineFly1 = new GameEngine(fixedRng([0.01, (flyNeIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    state.players[0].position = 'seg_forest_2';
+    engineFly1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engineFly1.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    const targetTileId =
+      state.pendingAction?.type === 'CHANCE_DISPLAY' ? state.pendingAction.pendingFlyToTileId : undefined;
+    expect(targetTileId).toBeDefined();
+    const targetAnimal = getAnimalDef(state.board[targetTileId!].animalId!);
+    expect(targetAnimal.attack).toBeLessThanOrEqual(800);
+
+    engineFly1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.players[0].position).toBe(targetTileId);
+    expect(state.phase).toBe('BUY_PROMPT');
+    const p1Cash0 = state.players[0].cash;
+    engineFly1.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+    expect(state.players[0].cash).toBe(p1Cash0 - targetAnimal.attack);
+    expect(state.board[targetTileId!].ownerId).toBe('p1');
+
+    // 2) 让东南角附近最近的 <=800 动物归属于 p2，验证 p1 抽中直飞东南角后支付对应过路费
+    const flySeIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_fly_se');
+    // 先把所有满足 <=800 且离东南角最近的动物预设给 p2 以便无论随机挑前2哪个都命中他人领地
+    const seCorner = MAP_NODE_MAP['branch_b2_7'];
+    const seNearTiles = MAP_NODES.filter(
+      (n) => n.type === 'animal' && getAnimalDef(state.board[n.id].animalId!).attack <= 800
+    ).sort(
+      (a, b) => Math.hypot(a.x - seCorner.x, a.y - seCorner.y) - Math.hypot(b.x - seCorner.x, b.y - seCorner.y)
+    );
+    for (const nt of seNearTiles.slice(0, 2)) {
+      state.board[nt.id].ownerId = 'p2';
+      state.players[1].animals.push({
+        instanceId: `p2_${nt.id}`,
+        animalId: state.board[nt.id].animalId!,
+        tileId: nt.id,
+        bonusAttack: 0,
+        acquiredRound: 1,
+      });
+    }
+
+    const engineFly2 = new GameEngine(fixedRng([0.01, (flySeIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const p1BeforeToll = state.players[0].cash;
+    const p2BeforeToll = state.players[1].cash;
+    engineFly2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engineFly2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    const seTargetId =
+      state.pendingAction?.type === 'CHANCE_DISPLAY' ? state.pendingAction.pendingFlyToTileId! : '';
+    const seDef = getAnimalDef(state.board[seTargetId].animalId!);
+    expect(seDef.attack).toBeLessThanOrEqual(800);
+
+    engineFly2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.players[0].position).toBe(seTargetId);
+    expect(state.players[0].cash).toBe(p1BeforeToll - seDef.defense);
+    expect(state.players[1].cash).toBe(p2BeforeToll + seDef.defense);
+  });
 });

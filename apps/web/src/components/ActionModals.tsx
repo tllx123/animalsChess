@@ -34,8 +34,8 @@ const LOTTERY_WHEEL_SLOTS = [
   { icon: '⭐', label: '五色星辰', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', gridPos: 'col-start-4 row-start-4' },
   { icon: '⚡', label: '罚金/坐牢', tone: 'from-red-500 to-orange-400 border-red-600 text-white', gridPos: 'col-start-3 row-start-4' },
   { icon: '🕵️', label: '征收首富', tone: 'from-yellow-400 to-lime-300 border-yellow-600 text-yellow-950', gridPos: 'col-start-2 row-start-4' },
-  { icon: '🛡️', label: '坐骑加攻', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', gridPos: 'col-start-1 row-start-4' },
-  { icon: '🎟️', label: '出狱/加速', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', gridPos: 'col-start-1 row-start-3' },
+  { icon: '🛡️', label: '强化/出狱', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', gridPos: 'col-start-1 row-start-4' },
+  { icon: '✈️', label: '飞向动物', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', gridPos: 'col-start-1 row-start-3' },
   { icon: '📜', label: '幸运集字', tone: 'from-purple-400 to-fuchsia-300 border-purple-500 text-purple-950', gridPos: 'col-start-1 row-start-2' },
 ];
 
@@ -58,11 +58,12 @@ function resolveWheelSlotByCard(card: ChanceCardDef): number {
     case 'steal_from_richest':
       return 8;
     case 'buff_riding_attack':
-      return 9;
     case 'gain_jail_card':
+      return 9;
+    case 'fly_to_animal':
       return 10;
     case 'move_steps':
-      return eff.delta < 0 ? 7 : 10;
+      return eff.delta < 0 ? 7 : 0;
     case 'collect_word':
     case 'collect_word_multi':
       return 11;
