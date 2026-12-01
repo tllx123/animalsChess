@@ -14,6 +14,7 @@ interface SpecTile {
   stepDelta?: number;
   cashDelta?: number;
   loopExitTargetId?: string;
+  flyTargetNodeId?: string;
 }
 
 /**
@@ -311,11 +312,11 @@ function buildMapNodes(): MapNode[] {
     { type: 'animal', biome: 'ocean' },
     { type: 'chance', biome: 'ocean', name: '海湾漂流瓶' },
   ]);
-  const segWetB = lerpPoints('seg_wet_b', 2, [2715, 710], [2585, 635], [
+  const segWetB = lerpPoints('seg_wet_b', 2, [2715, 705], [2580, 635], [
     { type: 'chance', biome: 'wetland', name: '海湾奇遇抽卡' },
     { type: 'animal', biome: 'wetland' },
   ]);
-  const segWetC = lerpPoints('seg_wet_c', 2, [2585, 770], [2705, 835], [
+  const segWetC = lerpPoints('seg_wet_c', 2, [2465, 735], [2565, 840], [
     { type: 'chance', biome: 'ocean', name: '珊瑚星运占卜' },
     { type: 'chance', biome: 'ocean', name: '潮汐宝库抽卡' },
   ]);
@@ -324,6 +325,17 @@ function buildMapNodes(): MapNode[] {
     id: `seg_wet_${idx + 1}`,
   }));
   specs.push(...segMountTop, ...segWetRight);
+
+  // 飞跃断魂陷阱格：踩中沿大箭头横跨地图直飞至「断魂兽崖(死骑行动物)」
+  specs.push({
+    id: 'n_trap_arrow',
+    type: 'trap_fly',
+    biome: 'ocean',
+    name: '断魂飞跃陷阱',
+    x: 2695,
+    y: 840,
+    flyTargetNodeId: 'n_kill_mount',
+  });
 
   // 5. 岔路口 B：深海或海岸
   specs.push({
@@ -440,7 +452,7 @@ function buildMapNodes(): MapNode[] {
     { type: 'chance', biome: 'polar', name: '极地生肖抽卡' },
     { type: 'animal', biome: 'polar' },
   ]);
-  const branchC1c = lerpPoints('branch_c1_c', 3, [495, 1585], [725, 1565], [
+  const branchC1c = lerpPoints('branch_c1_c', 3, [485, 1585], [705, 1555], [
     { type: 'chance', biome: 'polar', name: '冰川斗兽祝福' },
     { type: 'chance', biome: 'polar', name: '极夜寻宝抽卡' },
     { type: 'chance', biome: 'polar', name: '极光祈福抽卡' },
@@ -450,6 +462,16 @@ function buildMapNodes(): MapNode[] {
     id: `branch_c1_${idx + 1}`,
   }));
   specs.push(...branchC1);
+
+  // 死骑行动物格（断魂兽崖）：刚好踩中或被东侧陷阱箭头飞来此处时，当前骑行动物阵亡
+  specs.push({
+    id: 'n_kill_mount',
+    type: 'kill_mount',
+    biome: 'polar',
+    name: '断魂兽崖(死坐骑)',
+    x: 820,
+    y: 1575,
+  });
 
   // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道，停在出口格或踩中第 15 格逆流退回(-3步)方可出圈）
   const branchC2 = buildLoopPoints('branch_c2', 1220, 2120, 410, 410, [
@@ -499,7 +521,7 @@ function buildMapNodes(): MapNode[] {
   edges.push(['n_fork_a', 'branch_a2_1']);
   chain([...branchA1.map((n) => n.id), 'n_hub_ab']);
   chain([...branchA2.map((n) => n.id), 'n_hub_ab']);
-  chain(['n_hub_ab', ...segMountTop.map((n) => n.id), ...segWetRight.map((n) => n.id), 'n_fork_b']);
+  chain(['n_hub_ab', ...segMountTop.map((n) => n.id), ...segWetRight.map((n) => n.id), 'n_trap_arrow', 'n_fork_b']);
   edges.push(['n_fork_b', 'branch_b1_1']);
   edges.push(['n_fork_b', 'branch_b2_1']);
   chain([...branchB1.map((n) => n.id), 'n_hub_bc']);
@@ -509,7 +531,7 @@ function buildMapNodes(): MapNode[] {
   // 先闭合转盘环路，再接入岔路入口，确保 branch_c2_1.prev[0] 落在转盘内部
   chain([...branchC2.map((n) => n.id), 'branch_c2_1']);
   edges.push(['n_fork_c', 'branch_c2_1']);
-  chain([...branchC1.map((n) => n.id), segReturn[0].id]);
+  chain([...branchC1.map((n) => n.id), 'n_kill_mount', segReturn[0].id]);
   chain([...segReturn.map((n) => n.id), 'n_start']);
 
   const nodeMap: Record<string, MapNode> = {};

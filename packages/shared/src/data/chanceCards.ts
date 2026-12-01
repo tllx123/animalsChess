@@ -827,4 +827,19 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '集齐至少 6 只【十二生肖】神兽狂揽 3600 金币超级大奖；未集齐亦可领 500 金币祥瑞红包！',
     effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 6, amount: 3600, fallbackAmount: 500 },
   },
+  // ================= 不幸失去骑行动物卡（2 张，未骑行时平安无事） =================
+  {
+    id: 'c_kill_mount_1',
+    title: '意外陨落 · 坐骑阵亡',
+    category: 'penalty',
+    description: '坏消息！你当前的骑行动物遭遇意外不幸阵亡（领地恢复无主）；若暂未骑行则平安无事发生！',
+    effect: { kind: 'kill_riding_animal' },
+  },
+  {
+    id: 'c_kill_mount_2',
+    title: '绝境迷雾 · 坐骑失踪',
+    category: 'penalty',
+    description: '坐骑误入迷雾走散阵亡（释放对应格子）；若身上没有骑行动物则完全无事发生！',
+    effect: { kind: 'kill_riding_animal' },
+  },
 ];

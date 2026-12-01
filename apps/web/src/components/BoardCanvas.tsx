@@ -645,6 +645,9 @@ export function BoardCanvas({
             <marker id="arrowExit" markerWidth="10" markerHeight="10" refX="8" refY="5" orient="auto">
               <path d="M0,1 L8,5 L0,9 Z" fill="#059669" />
             </marker>
+            <marker id="arrowTrapFly" markerWidth="13" markerHeight="13" refX="10" refY="6.5" orient="auto">
+              <path d="M0,1 L11,6.5 L0,12 L3,6.5 Z" fill="#E11D48" />
+            </marker>
           </defs>
           {/* 转盘精美同心正圆底盘与扇区光环（不用折线连格子） */}
           <g>
@@ -765,6 +768,49 @@ export function BoardCanvas({
               </g>
             );
           })}
+          {/* 陷阱飞跃箭头：从【断魂飞跃陷阱】直接横跨棋盘飞抵【断魂兽崖(死骑行动物)】 */}
+          {MAP_NODES.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
+            const to = MAP_NODE_MAP[from.flyTargetNodeId!];
+            if (!to) return null;
+            const cx = (from.x + to.x) / 2 - 110;
+            const cy = (from.y + to.y) / 2 - 180;
+            const lx = 0.25 * from.x + 0.5 * cx + 0.25 * to.x;
+            const ly = 0.25 * from.y + 0.5 * cy + 0.25 * to.y;
+            const dx = to.x - cx;
+            const dy = to.y - cy;
+            const len = Math.max(1, Math.hypot(dx, dy));
+            const ex = to.x - (dx / len) * 52;
+            const ey = to.y - (dy / len) * 52;
+            const pathD = `M ${from.x} ${from.y} Q ${cx} ${cy} ${ex} ${ey}`;
+            return (
+              <g key={`trap_fly_${from.id}`}>
+                <path d={pathD} fill="none" stroke="rgba(225,29,72,0.18)" strokeWidth={18} strokeLinecap="round" />
+                <path
+                  d={pathD}
+                  fill="none"
+                  stroke="#E11D48"
+                  strokeWidth={6}
+                  strokeDasharray="16 10"
+                  markerEnd="url(#arrowTrapFly)"
+                />
+                <g transform={`translate(${lx}, ${ly})`}>
+                  <rect
+                    x="-92"
+                    y="-17"
+                    width="184"
+                    height="34"
+                    rx="17"
+                    fill="#BE123C"
+                    stroke="#FFFFFF"
+                    strokeWidth="3"
+                  />
+                  <text x="0" y="5" textAnchor="middle" fontSize="14" fontWeight="bold" fill="#FFFFFF">
+                    🌀 直飞 💀断魂兽崖(死坐骑)
+                  </text>
+                </g>
+              </g>
+            );
+          })}
         </svg>
 
         {/* 格子卡片层 */}
@@ -781,7 +827,9 @@ export function BoardCanvas({
             node.type === 'star' ||
             node.type === 'jail' ||
             node.type === 'goto_jail' ||
-            node.type === 'loop_exit';
+            node.type === 'loop_exit' ||
+            node.type === 'trap_fly' ||
+            node.type === 'kill_mount';
           const w = isSpecialLarge ? 90 : 82;
           const h = isSpecialLarge ? 84 : 76;
 
@@ -818,6 +866,12 @@ export function BoardCanvas({
           } else if (node.type === 'loop_exit') {
             bg = '#D1FAE5';
             borderColor = '#059669';
+          } else if (node.type === 'trap_fly') {
+            bg = '#FFE4E6';
+            borderColor = '#BE123C';
+          } else if (node.type === 'kill_mount') {
+            bg = '#F3E8FF';
+            borderColor = '#7E22CE';
           }
 
           const isScanHead = starScanUi?.headNodeId === node.id;
@@ -971,6 +1025,26 @@ export function BoardCanvas({
                   <div className="text-[10px] font-extrabold text-rose-700">直接坐牢</div>
                   <div className="text-2xl leading-none">🚨</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-rose-900">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'trap_fly' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-rose-700">箭头飞跃</div>
+                  <div className="text-2xl leading-none">🌀</div>
+                  <div className="w-full truncate text-center text-[10px] font-black text-rose-950">
+                    {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'kill_mount' && (
+                <>
+                  <div className="text-[10px] font-extrabold text-purple-800">死骑行兽</div>
+                  <div className="text-2xl leading-none">💀</div>
+                  <div className="w-full truncate text-center text-[10px] font-black text-purple-950">
                     {node.name}
                   </div>
                 </>
@@ -1156,6 +1230,22 @@ export function BoardCanvas({
               strokeWidth="14"
             />
           ))}
+          {MAP_NODES.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
+            const to = MAP_NODE_MAP[from.flyTargetNodeId!];
+            if (!to) return null;
+            return (
+              <line
+                key={`mini_fly_${from.id}`}
+                x1={from.x}
+                y1={from.y}
+                x2={to.x}
+                y2={to.y}
+                stroke="#E11D48"
+                strokeWidth="20"
+                strokeDasharray="36 22"
+              />
+            );
+          })}
           {MAP_NODES.map((n) => (
             <circle
               key={n.id}

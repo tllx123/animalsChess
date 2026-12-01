@@ -1030,4 +1030,69 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].halfPriceBuyCharges).toBe(0);
     expect(state.players[0].cash).toBe(cashBeforeHalfBuy - halfPrice);
   });
+
+  it('死骑行动物抽奖卡与棋盘飞跃陷阱箭头(n_trap_arrow -> n_kill_mount)：有骑行时阵亡释地，无骑行时无事发生', () => {
+    const killCards = CHANCE_CARDS.filter((c) => c.effect.kind === 'kill_riding_animal');
+    expect(killCards).toHaveLength(2);
+
+    const setup = new GameEngine();
+    const state = setup.createInitialGameState('TEST_KILL_MOUNT', makeSlots(2), FIXED_START_CFG);
+
+    // 1) 未骑行动物抽中死骑行卡 -> 平安无事发生
+    const killIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_kill_mount_1');
+    const e1 = new GameEngine(fixedRng([0.01, (killIdx + 0.5) / CHANCE_CARDS.length]));
+    state.players[0].position = 'seg_forest_2';
+    e1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    e1.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].ridingAnimalId).toBeNull();
+    e1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 2) 给 p1 加一只坐骑，抽中第 2 张死骑行卡 -> 骑行动物被移除且棋盘格恢复无主
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'p1_mount_die',
+      animalId: state.board['seg_forest_1'].animalId!,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'p1_mount_die';
+    const kill2Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_kill_mount_2');
+    const e2 = new GameEngine(fixedRng([0.01, (kill2Idx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    e2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    e2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].ridingAnimalId).toBeNull();
+    expect(state.players[0].animals).toHaveLength(0);
+    expect(state.board['seg_forest_1'].ownerId).toBeNull();
+    e2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 3) 棋盘踩 n_trap_arrow -> 沿着箭头飞到 n_kill_mount 并处死当前骑行动物
+    const trapNode = MAP_NODE_MAP['n_trap_arrow'];
+    expect(trapNode.type).toBe('trap_fly');
+    expect(trapNode.flyTargetNodeId).toBe('n_kill_mount');
+    expect(MAP_NODE_MAP['n_kill_mount'].type).toBe('kill_mount');
+
+    state.board['seg_forest_4'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'p1_mount_trap',
+      animalId: state.board['seg_forest_4'].animalId!,
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].ridingAnimalId = 'p1_mount_trap';
+    const eTrap = new GameEngine(fixedRng([0.01]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = trapNode.prev[0];
+    eTrap.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('n_kill_mount');
+    expect(state.lastStep?.pathTaken).toEqual([trapNode.prev[0], 'n_trap_arrow', 'n_kill_mount']);
+    expect(state.players[0].ridingAnimalId).toBeNull();
+    expect(state.players[0].animals).toHaveLength(0);
+    expect(state.board['seg_forest_4'].ownerId).toBeNull();
+  });
 });

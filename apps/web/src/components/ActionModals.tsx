@@ -57,6 +57,7 @@ function resolveWheelSlotByCard(card: ChanceCardDef): number {
     case 'penalty_per_animal':
     case 'penalty_if_missing_tag':
     case 'send_opponent_loop':
+    case 'kill_riding_animal':
       return 7;
     case 'steal_from_richest':
     case 'swap_riding_random':

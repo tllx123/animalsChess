@@ -10,6 +10,7 @@ import {
   findStarTargetFromNeighborPlayer,
   getAnimalDef,
   getMapNode,
+  type AnimalDef,
   type BoardTileState,
   type CashChangeItem,
   type ChanceCardDef,
@@ -616,6 +617,50 @@ export class GameEngine {
       );
       this.setBroadcast(player, '🚪 成功走出魔鬼转盘！', `恰好停在【${node.name}】，平安重返主线赛道！`, 'good');
       this.setFloatingNotice(state, '精准踩中出口！走出转盘！', 'gold');
+      return this.endTurn(state);
+    }
+
+    if (node.type === 'trap_fly' && node.flyTargetNodeId) {
+      if (trapDepth >= 2) {
+        return this.endTurn(state);
+      }
+      const targetNode = getMapNode(node.flyTargetNodeId);
+      player.position = node.flyTargetNodeId;
+      if (state.lastStep?.pathTaken) {
+        state.lastStep.pathTaken.push(node.flyTargetNodeId);
+      }
+      this.addLog(
+        state,
+        'chance',
+        `🌀 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，沿红色箭头凌空飞抵【${targetNode.name}】！`
+      );
+      return this.resolveLandingTile(state, player, trapDepth + 1);
+    }
+
+    if (node.type === 'kill_mount') {
+      const deadDef = this.killPlayerRidingAnimal(state, player);
+      if (deadDef) {
+        this.addLog(
+          state,
+          'chance',
+          `💀 ${player.avatarEmoji} ${player.name} 落入【${node.name}】，当前骑行动物【${deadDef.name}】不幸阵亡，领地恢复无主！`
+        );
+        this.setBroadcast(
+          player,
+          '💀 坐骑不幸阵亡！',
+          `踏入【${node.name}】，骑行动物【${deadDef.name}】阵亡（领地恢复无主）！`,
+          'bad',
+          { animalId: deadDef.id }
+        );
+        this.setFloatingNotice(state, `💀 坐骑 ${deadDef.name} 阵亡！`, 'bad');
+      } else {
+        this.addLog(
+          state,
+          'move',
+          `💀 ${player.avatarEmoji} ${player.name} 踏入【${node.name}】，因暂未骑行动物，平安逃过一劫！`
+        );
+        this.setFloatingNotice(state, '未骑行动物 · 逃过死劫', 'neutral');
+      }
       return this.endTurn(state);
     }
 
@@ -1736,6 +1781,16 @@ export class GameEngine {
         }
         break;
       }
+
+      case 'kill_riding_animal': {
+        const deadDef = this.killPlayerRidingAnimal(state, player);
+        if (deadDef) {
+          outcomeText = `💀 噩耗传来！你的骑行动物【${deadDef.name}】不幸阵亡，对应格子已恢复为无主状态！`;
+        } else {
+          outcomeText = '😅 虚惊一场！你当前没有骑行动物，本次完全无事发生！';
+        }
+        break;
+      }
     }
 
     // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
@@ -2229,6 +2284,24 @@ export class GameEngine {
         tone,
       },
     };
+  }
+
+  /**
+   * 处死玩家当前骑行动物（从兽栏移除、骑行位置空、对应棋盘领地恢复无主）；若未骑行则返回 null
+   */
+  private killPlayerRidingAnimal(state: GameState, player: PlayerState): AnimalDef | null {
+    if (!player.ridingAnimalId) return null;
+    const idx = player.animals.findIndex((a) => a.instanceId === player.ridingAnimalId);
+    if (idx === -1) {
+      player.ridingAnimalId = null;
+      return null;
+    }
+    const [removed] = player.animals.splice(idx, 1);
+    player.ridingAnimalId = null;
+    if (state.board[removed.tileId]?.ownerId === player.id) {
+      state.board[removed.tileId].ownerId = null;
+    }
+    return getAnimalDef(removed.animalId);
   }
 
   private addLog(state: GameState, type: GameLogEntry['type'], message: string): void {

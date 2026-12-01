@@ -57,7 +57,9 @@ export type TileType =
   | 'boost'      // 加速陷阱：强制前进 N 步
   | 'slip'       // 滑坡陷阱：强制后退 N 步
   | 'tax'        // 生态税收 / 意外宝箱格
-  | 'loop_exit'; // 转盘出口：仅当刚好停在此格时才能脱离转盘出去
+  | 'loop_exit'  // 转盘出口：仅当刚好停在此格时才能脱离转盘出去
+  | 'trap_fly'   // 断魂飞跃陷阱：踩中沿着地图箭头直飞指定格（如死动物格）
+  | 'kill_mount'; // 断魂兽崖：踩中直接导致当前骑行动物阵亡（未骑行无事发生）
 
 export interface ForkBranch {
   label: string;
@@ -81,6 +83,7 @@ export interface MapNode {
   stepDelta?: number; // boost/slip 格子的强制步数（正为前进，负为后退）
   cashDelta?: number; // tax/宝箱格的固定金币增减
   loopExitTargetId?: string; // loop_exit 格子出圈后落地的主线节点 ID
+  flyTargetNodeId?: string;  // trap_fly 陷阱格触发后飞跃直达的目标节点 ID
 }
 
 export interface BoardTileState {
@@ -120,6 +123,7 @@ export type ChanceEffect =
   | { kind: 'escape_loop_or_boost'; boostSteps: number }
   | { kind: 'extra_turn' }
   | { kind: 'gain_buff_charge'; buff: 'free_toll' | 'half_price_buy'; count: number }
+  | { kind: 'kill_riding_animal' }
   | { kind: 'trigger_star'; starColor: StarColor };
 
 export interface WordSetDef {
