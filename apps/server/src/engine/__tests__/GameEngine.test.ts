@@ -67,7 +67,9 @@ describe('动物图鉴与大地图基础校验', () => {
     const starCounts: Record<string, number> = { red: 0, green: 0, blue: 0, yellow: 0, black: 0 };
     for (const n of MAP_NODES) {
       expect(n.next.length).toBeGreaterThan(0);
-      expect(n.prev.length).toBeGreaterThan(0);
+      expect(
+        n.prev.length > 0 || MAP_NODES.some((src) => src.loopExitTargetId === n.id)
+      ).toBe(true);
       if (n.type === 'star' && n.starColor) {
         starCounts[n.starColor] += 1;
       }
@@ -1115,7 +1117,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(sA.mapNodes).toBeDefined();
     expect(sB.mapNodes).toBeDefined();
-    expect(MAP_NODES).toHaveLength(174);
+    expect(MAP_NODES).toHaveLength(178);
     expect(MAP_NODES.filter((n) => n.starColor === 'red')).toHaveLength(5);
     expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(90);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
@@ -1455,5 +1457,50 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 3) 测试困难卡扣百分比税 & 坐骑降攻不崩溃
     expect(HARDCORE_CHANCE_CARDS.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('十字起点小转盘(默认启用)：4格无任何事件，路过出口不出圈，唯有恰好踩停在出口才返回起点；关闭则直通起点', () => {
+    // 1) 启用十字起点（默认 true）：从 seg_return_6 步入 cross_loop_1，投 3 点路过出口停在 cross_loop_4
+    const engineLoop = new GameEngine(fixedRng([0.45])); // floor(0.45*6)+1 = 3 点
+    const stateLoop = engineLoop.createInitialGameState('CROSS_ON', makeSlots(2), {
+      ...FIXED_START_CFG,
+      crossStartLoop: true,
+    });
+    expect(stateLoop.players[0].cash).toBe(3000);
+    stateLoop.players[0].position = 'seg_return_6';
+    engineLoop.applyAction(stateLoop, 'p1', { type: 'ROLL_DICE' });
+    // 1步进 cross_loop_1 -> 2步 cross_loop_2 -> 3步 cross_loop_3(出口路过不出去!) -> 第3步落 cross_loop_4? 等等：seg_return_6 +1=cross_loop_1, +2=cross_loop_2, +3=cross_loop_3(出口)!
+    // 所以投 4 点(0.6)才路过出口落于 cross_loop_4！
+    expect(stateLoop.players[0].position).toBe('n_start');
+
+    // 再从 cross_loop_1 投 3 点路过出口停在 cross_loop_4，验证滞留转盘且无任何事件/资金变化
+    const engineStay = new GameEngine(fixedRng([0.55])); // floor(0.55*6)+1 = 4 点
+    stateLoop.currentPlayerIndex = 0;
+    stateLoop.phase = 'WAIT_ROLL';
+    stateLoop.players[0].position = 'cross_loop_1';
+    const cashBefore = stateLoop.players[0].cash;
+    engineStay.applyAction(stateLoop, 'p1', { type: 'ROLL_DICE' });
+    // 1->2->3(出口路过)->4->1：投 4 点正好在 4 格环转一圈回到 cross_loop_1（仍在十字转盘内部且资金零变动）
+    expect(stateLoop.players[0].position).toBe('cross_loop_1');
+    expect(stateLoop.players[0].cash).toBe(cashBefore);
+    expect(stateLoop.phase).toBe('WAIT_ROLL');
+
+    // 再投 2 点从 cross_loop_1 -> cross_loop_2 -> cross_loop_3(出口恰好停步) -> 出圈落至 n_start
+    const engineExit = new GameEngine(fixedRng([0.25])); // floor(0.25*6)+1 = 2 点
+    stateLoop.currentPlayerIndex = 0;
+    stateLoop.phase = 'WAIT_ROLL';
+    engineExit.applyAction(stateLoop, 'p1', { type: 'ROLL_DICE' });
+    expect(stateLoop.players[0].position).toBe('n_start');
+
+    // 2) 关闭十字起点：地图不含 cross_loop_* 节点，seg_return_6 直接连向 n_start
+    const engineOff = new GameEngine(fixedRng([0.01]));
+    const stateOff = engineOff.createInitialGameState('CROSS_OFF', makeSlots(2), {
+      ...FIXED_START_CFG,
+      crossStartLoop: false,
+    });
+    expect(stateOff.mapNodes?.some((n) => n.id.startsWith('cross_loop_'))).toBe(false);
+    stateOff.players[0].position = 'seg_return_6';
+    engineOff.applyAction(stateOff, 'p1', { type: 'ROLL_DICE' });
+    expect(stateOff.players[0].position).toBe('n_start');
   });
 });

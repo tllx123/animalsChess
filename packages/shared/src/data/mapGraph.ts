@@ -184,6 +184,10 @@ export const WHEEL_CENTER_X = 1480;
 export const WHEEL_CENTER_Y = 2360;
 export const WHEEL_RADIUS = 410;
 export const WHEEL_SAFE_RADIUS = 545;
+export const CROSS_CENTER_X = 480;
+export const CROSS_CENTER_Y = 2500;
+export const CROSS_ARM = 110;
+export const CROSS_SAFE_RADIUS = 225;
 export const MIN_NODE_SPACING = 100;
 
 /**
@@ -245,7 +249,8 @@ function assignCoords(
   }));
 }
 
-function buildMapNodes(): MapNode[] {
+export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[] {
+  const crossEnabled = options?.crossStartLoop !== false;
   const specs: SpecTile[] = [];
   const edges: Array<[string, string]> = [];
 
@@ -731,24 +736,24 @@ function buildMapNodes(): MapNode[] {
         [1915, 1685],
         [1635, 1210],
         [1080, 1135],
-        [585, 1380],
-        [530, 1935],
-        [660, 2385],
-        [855, 2495],
+        [635, 1380],
+        [655, 1980],
+        [775, 2245],
+        [910, 2415],
       ],
       20
     )
   );
   specs.push(...branchC1);
 
-  // 死骑行动物格（断魂兽崖）：位于左下角南端
+  // 死骑行动物格（断魂兽崖）：位于左下角偏右安全处
   specs.push({
     id: 'n_kill_mount',
     type: 'kill_mount',
     biome: 'polar',
     name: '断魂兽崖(死坐骑)',
-    x: 855,
-    y: 2625,
+    x: 935,
+    y: 2545,
   });
 
   // 岔路 C 分支 2（南境魔鬼大转盘：20 格正圆封闭跑道）
@@ -788,11 +793,18 @@ function buildMapNodes(): MapNode[] {
     ],
     'seg_return',
     sampleCatmullRomUniform(
-      [
-        [820, 2740],
-        [565, 2635],
-        [315, 2740],
-      ],
+      crossEnabled
+        ? [
+            [945, 2665],
+            [915, 2775],
+            [715, 2785],
+            [480, 2745],
+          ]
+        : [
+            [935, 2690],
+            [630, 2660],
+            [315, 2745],
+          ],
       6
     )
   );
@@ -848,7 +860,50 @@ function buildMapNodes(): MapNode[] {
   chain([...branchC2.map((n) => n.id), 'branch_c2_1']);
   edges.push(['n_fork_c', 'branch_c2_1']);
   chain([...branchC1.map((n) => n.id), 'n_kill_mount', segReturn[0].id]);
-  chain([...segReturn.map((n) => n.id), 'n_start']);
+
+  // 8. 西南「十字起点」4 格微型无事件小转盘（默认开启：必须恰好踩中十字出口才可脱离前往西南起点）
+  if (crossEnabled) {
+    specs.push(
+      {
+        id: 'cross_loop_1',
+        type: 'cross_blank',
+        biome: 'forest',
+        name: '十字起点 · 南(无事件)',
+        x: CROSS_CENTER_X,
+        y: CROSS_CENTER_Y + CROSS_ARM,
+      },
+      {
+        id: 'cross_loop_2',
+        type: 'cross_blank',
+        biome: 'forest',
+        name: '十字起点 · 西(无事件)',
+        x: CROSS_CENTER_X - CROSS_ARM,
+        y: CROSS_CENTER_Y,
+      },
+      {
+        id: 'cross_loop_3',
+        type: 'loop_exit',
+        biome: 'forest',
+        name: '十字起点 · 出口',
+        x: CROSS_CENTER_X,
+        y: CROSS_CENTER_Y - CROSS_ARM,
+        loopExitTargetId: 'n_start',
+      },
+      {
+        id: 'cross_loop_4',
+        type: 'cross_blank',
+        biome: 'forest',
+        name: '十字起点 · 东(无事件)',
+        x: CROSS_CENTER_X + CROSS_ARM,
+        y: CROSS_CENTER_Y,
+      }
+    );
+    // 先闭合十字 4 格环，再接入口，保证 cross_loop_1.prev[0] 落在环路内
+    chain(['cross_loop_1', 'cross_loop_2', 'cross_loop_3', 'cross_loop_4', 'cross_loop_1']);
+    chain([...segReturn.map((n) => n.id), 'cross_loop_1']);
+  } else {
+    chain([...segReturn.map((n) => n.id), 'n_start']);
+  }
 
   const nodeMap: Record<string, MapNode> = {};
   const nodes: MapNode[] = specs.map((s, index) => {
@@ -915,7 +970,8 @@ function getZoneIndex(nodeId: string): number {
     nodeId === 'n_diamond_west' ||
     nodeId === 'n_red_star_west' ||
     nodeId.startsWith('seg_forest_') ||
-    nodeId.startsWith('ext_forest_')
+    nodeId.startsWith('ext_forest_') ||
+    nodeId.startsWith('cross_loop_')
   ) {
     return 0;
   }
@@ -1092,8 +1148,8 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
   return { singleSide: 'B', bMode };
 }
 
-function clampAndProtectWheel(node: MapNode): void {
-  const maxY = node.x >= 920 && node.x <= 2040 ? 1850 : 2785;
+function clampAndProtectWheel(node: MapNode, crossEnabled: boolean): void {
+  const maxY = 2785;
   node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
   node.y = Math.max(110, Math.min(maxY, node.y));
 
@@ -1108,6 +1164,20 @@ function clampAndProtectWheel(node: MapNode): void {
     node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
     node.y = Math.max(110, Math.min(maxY, node.y));
   }
+
+  // 若启用左下「十字起点」，绝不允许其它非十字节点侵入十字盘区
+  if (crossEnabled && !node.id.startsWith('cross_loop_')) {
+    const cx = node.x - CROSS_CENTER_X;
+    const cy = node.y - CROSS_CENTER_Y;
+    const cdist = Math.hypot(cx, cy);
+    if (cdist < CROSS_SAFE_RADIUS) {
+      const scale = cdist > 0.001 ? CROSS_SAFE_RADIUS / cdist : 1;
+      node.x = Math.round(CROSS_CENTER_X + (cdist > 0.001 ? cx * scale : CROSS_SAFE_RADIUS));
+      node.y = Math.round(CROSS_CENTER_Y + (cdist > 0.001 ? cy * scale : 0));
+      node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
+      node.y = Math.max(110, Math.min(maxY, node.y));
+    }
+  }
 }
 
 /**
@@ -1117,7 +1187,8 @@ function clampAndProtectWheel(node: MapNode): void {
 function deformNonWheelGeometry(
   nodes: MapNode[],
   plan: DynamicTopologyPlan,
-  rng: () => number
+  rng: () => number,
+  crossEnabled: boolean
 ): void {
   const nodeById: Record<string, MapNode> = {};
   for (const n of nodes) nodeById[n.id] = n;
@@ -1352,23 +1423,30 @@ function deformNonWheelGeometry(
   const c1Offset = Math.round((rng() - 0.5) * 65);
   const c1Waypoints: Array<[number, number]> =
     c1Style === 0
-      ? [[1915, 1685], [1635, 1200 + c1Offset * 0.4], [1080, 1135 + c1Offset * 0.4], [585, 1380], [525, 1935], [660, 2385], [855, 2495]]
+      ? [[1915, 1685], [1635, 1200 + c1Offset * 0.4], [1080, 1135 + c1Offset * 0.4], [635, 1380], [655, 1980], [775, 2245], [910, 2415]]
       : c1Style === 1
-        ? [[1915, 1685], [1585, 1155], [1260, 1495 + c1Offset * 0.3], [860, 1140], [520, 1560], [540, 2145], [845, 2495]]
-        : [[1915, 1685], [1685, 1265], [1240, 1145], [815, 1455], [530, 1320], [525, 2020], [845, 2495]];
+        ? [[1915, 1685], [1585, 1155], [1260, 1495 + c1Offset * 0.3], [860, 1140], [595, 1560], [715, 2085], [910, 2415]]
+        : [[1915, 1685], [1685, 1265], [1240, 1145], [815, 1455], [595, 1320], [675, 1980], [910, 2415]];
   setPath(
     Array.from({ length: 20 }, (_, i) => `branch_c1_${i + 1}`),
     sampleCatmullRomUniform(c1Waypoints, 20)
   );
-  setPath(['n_kill_mount'], [[855, 2625]]);
+  setPath(['n_kill_mount'], [[935, 2545]]);
 
-  // 7. 归途大道 seg_return_1..6（在左下红框底部经柔和弧线回到左下大角 n_start (185, 2740)）
-  const retLift = Math.round(70 + rng() * 65);
-  const retWaypoints: Array<[number, number]> = [
-    [820, 2740],
-    [565, 2720 - retLift],
-    [315, 2740],
-  ];
+  // 7. 归途大道 seg_return_1..6（启用十字起点时接入 cross_loop_1，关闭时直接连向 n_start）
+  const retLift = Math.round(rng() * 25);
+  const retWaypoints: Array<[number, number]> = crossEnabled
+    ? [
+        [945, 2665],
+        [915, 2775],
+        [715, 2785 - retLift * 0.4],
+        [480, 2745],
+      ]
+    : [
+        [935, 2690],
+        [630, 2680 - retLift],
+        [315, 2745],
+      ];
   setPath(
     Array.from({ length: 6 }, (_, i) => `seg_return_${i + 1}`),
     sampleCatmullRomUniform(retWaypoints, 6)
@@ -1386,11 +1464,12 @@ function deformNonWheelGeometry(
     'n_hub_bc',
     'n_fork_c',
   ]);
-  const isFixed = (n: MapNode) => n.id.startsWith('branch_c2_') || fixedIds.has(n.id);
+  const isFixed = (n: MapNode) =>
+    n.id.startsWith('branch_c2_') || n.id.startsWith('cross_loop_') || fixedIds.has(n.id);
 
   for (const n of nodes) {
-    if (!n.id.startsWith('branch_c2_')) {
-      clampAndProtectWheel(n);
+    if (!n.id.startsWith('branch_c2_') && !n.id.startsWith('cross_loop_')) {
+      clampAndProtectWheel(n, crossEnabled);
     }
   }
 
@@ -1429,8 +1508,12 @@ function deformNonWheelGeometry(
             a.x = Math.round(a.x - ux * push * 1.8);
             a.y = Math.round(a.y - uy * push * 1.8);
           }
-          if (!a.id.startsWith('branch_c2_')) clampAndProtectWheel(a);
-          if (!b.id.startsWith('branch_c2_')) clampAndProtectWheel(b);
+          if (!a.id.startsWith('branch_c2_') && !a.id.startsWith('cross_loop_')) {
+            clampAndProtectWheel(a, crossEnabled);
+          }
+          if (!b.id.startsWith('branch_c2_') && !b.id.startsWith('cross_loop_')) {
+            clampAndProtectWheel(b, crossEnabled);
+          }
         }
       }
     }
@@ -1445,17 +1528,16 @@ function deformNonWheelGeometry(
  * - 全图使用 Catmull-Rom 平滑样条与弧长等距采样，确保格子步距匀称、美观无拥挤/疏稀；
  * - 随机轮转 6 大生态主题，打乱非锚点格并重置「飞跃陷阱 -> 死骑行动物」连线。
  */
-export function generateDynamicMapNodes(rng: () => number = Math.random): MapNode[] {
-  const nodes: MapNode[] = MAP_NODES.map((n) => ({
-    ...n,
-    next: [...n.next],
-    prev: [...n.prev],
-    forkBranches: n.forkBranches ? n.forkBranches.map((b) => ({ ...b, diceValues: [...b.diceValues] })) : undefined,
-  }));
+export function generateDynamicMapNodes(
+  rng: () => number = Math.random,
+  options?: { crossStartLoop?: boolean }
+): MapNode[] {
+  const crossEnabled = options?.crossStartLoop !== false;
+  const nodes: MapNode[] = buildMapNodes({ crossStartLoop: crossEnabled });
 
   // 0. 每局随机将 A/B 之一串联为单行、另一维持二选一分岔，并应用全图 Catmull-Rom 匀距曲线
   const plan = configureRandomSingleAndFork(nodes, rng);
-  deformNonWheelGeometry(nodes, plan, rng);
+  deformNonWheelGeometry(nodes, plan, rng, crossEnabled);
 
   // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
   const allBiomes: BiomeType[] = shuffleWithRng(
@@ -1467,9 +1549,10 @@ export function generateDynamicMapNodes(rng: () => number = Math.random): MapNod
     node.biome = allBiomes[getZoneIndex(node.id)];
   }
 
-  // 2. 收集除转盘与固定锚点外的所有可重排节点索引
+  // 2. 收集除转盘、十字起点与固定锚点外的所有可重排节点索引
   const isAnchor = (n: MapNode) =>
     n.id.startsWith('branch_c2_') ||
+    n.id.startsWith('cross_loop_') ||
     n.type === 'start' ||
     n.type === 'fork' ||
     n.type === 'jail' ||

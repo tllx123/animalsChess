@@ -58,6 +58,7 @@ export type TileType =
   | 'slip'       // 滑坡陷阱：强制后退 N 步
   | 'tax'        // 生态税收 / 意外宝箱格
   | 'loop_exit'  // 转盘出口：仅当刚好停在此格时才能脱离转盘出去
+  | 'cross_blank'// 十字起点无事件空地：需踩中十字出口才能离开
   | 'trap_fly'   // 断魂飞跃陷阱：踩中沿着地图箭头直飞指定格（如死动物格）
   | 'kill_mount'; // 断魂兽崖：踩中直接导致当前骑行动物阵亡（未骑行无事发生）
 
@@ -490,6 +491,7 @@ export interface GameConfig {
   boardAnimalCount?: number;   // 场上投放的动物数量（30 ~ 90），默认 90
   tollMultiplier?: number;     // 过路费倍率（0.5 / 1 / 1.5 / 2），默认 1
   startWithFreeAnimal?: boolean;// 开局赠送 1 只初级坐骑，默认 false
+  crossStartLoop?: boolean;    // 默认 true：在西南起点前接入 4 格无事件「十字起点」小转盘
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
 }
 

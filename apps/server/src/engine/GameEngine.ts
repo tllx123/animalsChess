@@ -7,6 +7,7 @@ import {
   START_CORNER_MAP,
   TAG_LABELS,
   WORD_SET_MAP,
+  buildMapNodes,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
   getAnimalDef,
@@ -44,6 +45,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   boardAnimalCount: 90,
   tollMultiplier: 1,
   startWithFreeAnimal: false,
+  crossStartLoop: true,
   chanceCardMode: 'classic',
 };
 
@@ -121,7 +123,12 @@ export class GameEngine {
     config: GameConfig = DEFAULT_GAME_CONFIG
   ): GameState {
     const useDynamicMap = config.dynamicMap !== false;
-    let mapNodes: MapNode[] | undefined = useDynamicMap ? generateDynamicMapNodes(this.rng) : undefined;
+    const useCrossLoop = config.crossStartLoop !== false;
+    let mapNodes: MapNode[] | undefined = useDynamicMap
+      ? generateDynamicMapNodes(this.rng, { crossStartLoop: useCrossLoop })
+      : useCrossLoop
+        ? undefined
+        : buildMapNodes({ crossStartLoop: false });
 
     // 按局内配置的投放动物数（30 ~ 90）裁剪多余动物格为趣味事件格
     const rawAnimalTarget = config.boardAnimalCount ?? 90;
@@ -688,7 +695,19 @@ export class GameEngine {
       return this.retreatSteps(state, player, backSteps, currentPath, trapDepth + 1);
     }
 
+    if (node.type === 'cross_blank') {
+      this.addLog(
+        state,
+        'move',
+        `➕ ${player.avatarEmoji} ${player.name} 停在【${node.name}】（空白安全格无事发生，需恰好踩中十字出口才可脱离）！`
+      );
+      this.setFloatingNotice(state, '受困十字起点：需踩中出口！', 'neutral');
+      return this.endTurn(state);
+    }
+
     if (node.type === 'loop_exit' && node.loopExitTargetId) {
+      const isCrossExit = node.id.startsWith('cross_loop_');
+      const loopLabel = isCrossExit ? '十字起点' : '魔鬼转盘';
       player.position = node.loopExitTargetId;
       if (state.lastStep?.pathTaken) {
         const last = state.lastStep.pathTaken[state.lastStep.pathTaken.length - 1];
@@ -699,10 +718,10 @@ export class GameEngine {
       this.addLog(
         state,
         'move',
-        `🚪 ${player.avatarEmoji} ${player.name} 恰好踩中【${node.name}】，成功脱离魔鬼转盘回到主线！`
+        `🚪 ${player.avatarEmoji} ${player.name} 恰好踩中【${node.name}】，成功脱离${loopLabel}回到主线！`
       );
-      this.setBroadcast(player, '🚪 成功走出魔鬼转盘！', `恰好停在【${node.name}】，平安重返主线赛道！`, 'good');
-      this.setFloatingNotice(state, '精准踩中出口！走出转盘！', 'gold');
+      this.setBroadcast(player, `🚪 成功走出${loopLabel}！`, `恰好停在【${node.name}】，平安重返主线赛道！`, 'good');
+      this.setFloatingNotice(state, `精准踩中出口！走出${loopLabel}！`, 'gold');
       return this.endTurn(state);
     }
 

@@ -3,6 +3,9 @@ import {
   BIOME_LABELS,
   BOARD_HEIGHT,
   BOARD_WIDTH,
+  CROSS_ARM,
+  CROSS_CENTER_X,
+  CROSS_CENTER_Y,
   MAP_NODES,
   MAP_NODE_MAP,
   STAR_LABELS,
@@ -762,6 +765,57 @@ export function BoardCanvas({
               );
             })}
           </g>
+
+          {/* 左下「十字起点」4 格微型小转盘底座装饰（启用十字起点时显示） */}
+          {activeMapNodes.some((n) => n.id.startsWith('cross_loop_')) && (
+            <g>
+              <circle
+                cx={CROSS_CENTER_X}
+                cy={CROSS_CENTER_Y}
+                r={CROSS_ARM}
+                fill="rgba(248, 250, 252, 0.72)"
+                stroke="#64748B"
+                strokeOpacity={0.35}
+                strokeWidth={3}
+                strokeDasharray="8 6"
+              />
+              {/* 十字交叉中心轴 */}
+              <line
+                x1={CROSS_CENTER_X - CROSS_ARM + 20}
+                y1={CROSS_CENTER_Y}
+                x2={CROSS_CENTER_X + CROSS_ARM - 20}
+                y2={CROSS_CENTER_Y}
+                stroke="#94A3B8"
+                strokeOpacity={0.5}
+                strokeWidth={5}
+                strokeLinecap="round"
+              />
+              <line
+                x1={CROSS_CENTER_X}
+                y1={CROSS_CENTER_Y - CROSS_ARM + 20}
+                x2={CROSS_CENTER_X}
+                y2={CROSS_CENTER_Y + CROSS_ARM - 20}
+                stroke="#94A3B8"
+                strokeOpacity={0.5}
+                strokeWidth={5}
+                strokeLinecap="round"
+              />
+              <circle
+                cx={CROSS_CENTER_X}
+                cy={CROSS_CENTER_Y}
+                r={40}
+                fill="#FFFFFF"
+                stroke="#CBD5E1"
+                strokeWidth={2}
+              />
+              <text x={CROSS_CENTER_X} y={CROSS_CENTER_Y - 4} textAnchor="middle" fontSize="13" fontWeight="900" fill="#334155">
+                ➕ 十字起点
+              </text>
+              <text x={CROSS_CENTER_X} y={CROSS_CENTER_Y + 14} textAnchor="middle" fontSize="10" fontWeight="bold" fill="#64748B">
+                踩出口方出
+              </text>
+            </g>
+          )}
           {edges.map((e, idx) => {
             const mx = (e.from.x + e.to.x) / 2;
             const my = (e.from.y + e.to.y) / 2;
@@ -915,6 +969,9 @@ export function BoardCanvas({
           } else if (node.type === 'loop_exit') {
             bg = '#D1FAE5';
             borderColor = '#059669';
+          } else if (node.type === 'cross_blank') {
+            bg = '#F8FAFC';
+            borderColor = '#64748B';
           } else if (node.type === 'trap_fly') {
             bg = '#FFE4E6';
             borderColor = '#BE123C';
@@ -1129,6 +1186,16 @@ export function BoardCanvas({
                   <div className="text-2xl leading-none">🚪</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-emerald-950">
                     {node.name}
+                  </div>
+                </>
+              )}
+
+              {node.type === 'cross_blank' && (
+                <>
+                  <div className="text-[9px] font-extrabold text-slate-500">无事件</div>
+                  <div className="text-xl leading-none">➕</div>
+                  <div className="w-full truncate text-center text-[9px] font-bold text-slate-700">
+                    十字空地
                   </div>
                 </>
               )}

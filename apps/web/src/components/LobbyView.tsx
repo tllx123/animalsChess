@@ -852,6 +852,17 @@ export function LobbyView({
                       />
                     </label>
 
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>➕ 启用十字起点（4格无事件小转盘）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={room.config.crossStartLoop !== false}
+                        onChange={(e) => onUpdateConfig({ crossStartLoop: e.target.checked })}
+                        className="h-4 w-4 accent-slate-700"
+                      />
+                    </label>
+
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-amber-200 bg-amber-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
                       <span>🗺️ 每局随机地形与飞跃陷阱</span>
                       <input

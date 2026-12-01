@@ -75,7 +75,8 @@ function getZoneIndexByNode(nodeId: string): number {
     nodeId === 'n_diamond_west' ||
     nodeId === 'n_red_star_west' ||
     nodeId.startsWith('seg_forest_') ||
-    nodeId.startsWith('ext_forest_')
+    nodeId.startsWith('ext_forest_') ||
+    nodeId.startsWith('cross_loop_')
   ) {
     return 0;
   }

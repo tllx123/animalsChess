@@ -926,7 +926,9 @@ export function GameView({
                                 ? `沼泽陷阱：踩中后滑倒后退 ${Math.abs(inspectTileInfo.node.stepDelta ?? -2)} 格！`
                                   : inspectTileInfo.node.type === 'loop_exit'
                                     ? '转盘唯一出口！只有恰好停在此格时才能脱离转盘回到主线；若路过未停下则需继续留在转盘中绕圈。'
-                                    : inspectTileInfo.node.type === 'trap_fly'
+                                    : inspectTileInfo.node.type === 'cross_blank'
+                                      ? '十字起点空白安全格：内部 4 格均无任何事件，必须掷出恰好停在【十字起点 · 出口】的点数才能脱离！'
+                                      : inspectTileInfo.node.type === 'trap_fly'
                                       ? '致命飞跃陷阱！踩中此格将沿着地图红色虚线箭头直接飞往【断魂兽崖(死坐骑)】！'
                                       : inspectTileInfo.node.type === 'kill_mount'
                                         ? '断魂兽崖：踩中此格时当前骑行的动物将不幸阵亡并恢复无主（未骑行则平安无事）。'
