@@ -46,6 +46,9 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   tollMultiplier: 1,
   startWithFreeAnimal: false,
   crossStartLoop: true,
+  homeTileBonus: false,
+  aiSpeed: 1,
+  turnTimeoutSeconds: 0,
   chanceCardMode: 'classic',
 };
 
@@ -815,6 +818,29 @@ export class GameEngine {
       }
 
       if (tile.ownerId === player.id) {
+        if (state.config.homeTileBonus === true) {
+          this.changeCash(player, 100, `巡视自家领地【${animal.name}】补贴`);
+          const owned = player.animals.find((a) => a.tileId === node.id);
+          let mountedNotice = '';
+          if (owned) {
+            owned.bonusAttack += 25;
+            if (!player.ridingAnimalId) {
+              player.ridingAnimalId = owned.instanceId;
+              mountedNotice = '（已自动骑乘）';
+            }
+          }
+          this.addLog(
+            state,
+            'move',
+            `🏠 ${player.avatarEmoji} ${player.name} 巡视自家领地【${animal.name}】，领取巡游补贴 +100 金币，且该动物攻击 +25${mountedNotice}！`
+          );
+          this.setFloatingNotice(
+            state,
+            `🏠 ${animal.name} 巡游 +100 金币 · 攻+25`,
+            'gold'
+          );
+          return this.endTurn(state);
+        }
         this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 来到了自家领地【${animal.name}】，安心休憩。`);
         this.setFloatingNotice(state, `自家领地：${animal.name}`, 'neutral');
         return this.endTurn(state);

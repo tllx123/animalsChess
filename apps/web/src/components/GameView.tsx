@@ -18,8 +18,10 @@ import {
 } from '@animal-monopoly/shared';
 import {
   BookOpen,
+  Bot,
   ChevronDown,
   ChevronUp,
+  Clock,
   Coins,
   Compass,
   Dices,
@@ -31,6 +33,7 @@ import {
   Volume2,
   VolumeX,
   X,
+  Zap,
 } from 'lucide-react';
 import { BoardCanvas, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
@@ -49,6 +52,8 @@ interface GameViewProps {
   muted: boolean;
   onToggleMute: () => void;
   onAction: (actorId: string, action: GameActionPayload) => void;
+  onSetAISpeed?: (aiSpeed: 1 | 2 | 3) => void;
+  onToggleAuto?: (playerId?: string, enabled?: boolean) => void;
   onRestartToLobby: () => void;
   onLeaveRoom: () => void;
   onDisbandRoom?: () => void;
@@ -62,6 +67,8 @@ export function GameView({
   muted,
   onToggleMute,
   onAction,
+  onSetAISpeed,
+  onToggleAuto,
   onRestartToLobby,
   onLeaveRoom,
   onDisbandRoom,
@@ -72,9 +79,19 @@ export function GameView({
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
+  const [focusTarget, setFocusTarget] = useState<{ nodeId: string; seq: number } | null>(null);
+  const focusSeqRef = useRef(1);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const [activeEmotes, setActiveEmotes] = useState<Record<string, { id: string; emote: string; label: string }>>({});
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
   const emoteTimersRef = useRef<Record<string, number>>({});
+
+  const handleLocateTile = (tileId: string) => {
+    if (!tileId) return;
+    focusSeqRef.current += 1;
+    setFocusTarget({ nodeId: tileId, seq: focusSeqRef.current });
+    setInspectTileId(tileId);
+  };
 
   useEffect(() => {
     const offEmote = socketService.onEmote((ev: RoomEmoteEvent) => {
@@ -298,6 +315,19 @@ export function GameView({
     setAnimActorId(item.actorId);
     const timers = animTimersRef.current;
 
+    // 当正在演出 AI / 托管玩家动作时，同步按房主设定的 AI 倍速缩减步进延时
+    const actorObj = game.players.find((p) => p.id === item.actorId);
+    const aiSpeed = game.config.aiSpeed ?? 1;
+    const speedFactor =
+      actorObj && (actorObj.isAI || actorObj.autoManaged)
+        ? aiSpeed === 3
+          ? 0.34
+          : aiSpeed === 2
+            ? 0.58
+            : 1
+        : 1;
+    const scaleMs = (ms: number, floor = 60) => Math.max(floor, Math.round(ms * speedFactor));
+
     const finishCurrentItem = () => {
       const finishedCash = item.cashItems ?? currentPlayingRef.current?.cashItems;
       const finishedToll = item.tollEvent ?? currentPlayingRef.current?.tollEvent;
@@ -346,7 +376,7 @@ export function GameView({
         return copy;
       });
       if (animQueueRef.current.length > 0) {
-        timers.push(setTimeout(() => playNextInQueue(), 450));
+        timers.push(setTimeout(() => playNextInQueue(), scaleMs(450, 120)));
       } else {
         playNextInQueue();
       }
@@ -462,7 +492,8 @@ export function GameView({
         setActiveStepNodeId(startNode);
       }
       setStepProgress({ current: 0, total: item.path.length - 1 });
-      const stepDelay = 340;
+      const stepDelay = scaleMs(340, 80);
+      const stepOffset = scaleMs(120, 40);
       for (let i = 1; i < item.path.length; i++) {
         const nodeId = item.path[i];
         timers.push(
@@ -471,15 +502,15 @@ export function GameView({
             setActiveStepNodeId(nodeId);
             setStepProgress({ current: i, total: item.path.length - 1 });
             soundService.playDice();
-          }, 120 + (i - 1) * stepDelay)
+          }, stepOffset + (i - 1) * stepDelay)
         );
       }
-      const endAt = 120 + (item.path.length - 1) * stepDelay + 650;
+      const endAt = stepOffset + (item.path.length - 1) * stepDelay + scaleMs(650, 180);
       timers.push(setTimeout(completeMovementOrScan, endAt));
       return;
     }
 
-    // 掷骰流程：滚骰(680ms) -> 清晰定格(620ms) -> 隐藏骰子 -> 明快走步(360ms/格) -> 落脚停稳(750ms)
+    // 掷骰流程：滚骰 -> 清晰定格 -> 隐藏骰子 -> 明快走步 -> 落脚停稳（随 AI 倍速自适应缩放）
     const initNode = item.kind === 'start' ? 'n_start' : item.path[0];
     if (initNode) {
       setVisualPositions((prev) => ({ ...prev, [item.actorId]: initNode }));
@@ -499,7 +530,8 @@ export function GameView({
     });
     soundService.playDice();
 
-    // 680ms：骰子定格亮出最终点数
+    const rollResultAt = scaleMs(680, 220);
+    // 骰子定格亮出最终点数
     timers.push(
       setTimeout(() => {
         setDiceAnim((prev) => (prev && prev.id === item.seq ? { ...prev, stage: 'result' } : prev));
@@ -508,18 +540,19 @@ export function GameView({
           setVisualPositions((prev) => ({ ...prev, [item.actorId]: cid }));
           setActiveStepNodeId(cid);
         }
-      }, 680)
+      }, rollResultAt)
     );
 
     if (item.path.length > 1) {
-      // 1300ms：开始走步之前收起骰子弹窗，手机端完全不遮棋盘
-      const moveStart = 1340;
-      const stepDelay = 360;
+      // 开始走步之前收起骰子弹窗，手机端完全不遮棋盘
+      const hideDiceAt = scaleMs(1300, 420);
+      const moveStart = scaleMs(1340, 440);
+      const stepDelay = scaleMs(360, 85);
       timers.push(
         setTimeout(() => {
           setDiceAnim(null);
           setStepProgress({ current: 0, total: item.path.length - 1 });
-        }, 1300)
+        }, hideDiceAt)
       );
 
       for (let i = 1; i < item.path.length; i++) {
@@ -534,10 +567,10 @@ export function GameView({
         );
       }
 
-      const endAt = moveStart + (item.path.length - 1) * stepDelay + 750;
+      const endAt = moveStart + (item.path.length - 1) * stepDelay + scaleMs(750, 200);
       timers.push(setTimeout(completeMovementOrScan, endAt));
     } else {
-      timers.push(setTimeout(completeMovementOrScan, 1900));
+      timers.push(setTimeout(completeMovementOrScan, scaleMs(1900, 520)));
     }
   };
 
@@ -661,6 +694,7 @@ export function GameView({
   const currentPlayer = game.players[game.currentPlayerIndex];
   const displayActor = (animActorId ? game.players.find((p) => p.id === animActorId) : null) ?? currentPlayer;
   const isHost = mySlotId === room.hostSlotId;
+  const myPlayer = mySlotId ? game.players.find((p) => p.id === mySlotId) : null;
 
   // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
   const canOperateCurrent = useMemo(() => {
@@ -669,6 +703,51 @@ export function GameView({
     if (currentPlayer.isLocalHuman && isHost) return true;
     return false;
   }, [currentPlayer, mySlotId, isHost]);
+
+  // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
+  useEffect(() => {
+    if (!game.turnDeadlineAt) return;
+    setNowMs(Date.now());
+    const id = window.setInterval(() => setNowMs(Date.now()), 500);
+    return () => window.clearInterval(id);
+  }, [game.turnDeadlineAt]);
+
+  const turnRemainingSec = game.turnDeadlineAt
+    ? Math.max(0, Math.ceil((game.turnDeadlineAt - nowMs) / 1000))
+    : null;
+
+  // 空格键快捷操作主回合按钮（避免误买或误挑决斗目标，仅触发投骰 / 确认类低风险主动作）
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.repeat) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName?.toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
+        return;
+      }
+      if (isAnimating || !canOperateCurrent || !currentPlayer || currentPlayer.autoManaged) {
+        return;
+      }
+      if (game.phase === 'WAIT_ROLL') {
+        e.preventDefault();
+        onAction(currentPlayer.id, { type: 'ROLL_DICE' });
+      } else if (game.phase === 'START_CORNER_ROLL') {
+        e.preventDefault();
+        onAction(currentPlayer.id, { type: 'ROLL_START_CORNER' });
+      } else if (game.phase === 'FORK_CHOICE') {
+        e.preventDefault();
+        onAction(currentPlayer.id, { type: 'ROLL_FORK_DICE' });
+      } else if (game.phase === 'STAR_BLUE_CONFIRM') {
+        e.preventDefault();
+        onAction(currentPlayer.id, { type: 'STAR_BLUE_CONFIRM' });
+      } else if (game.phase === 'CHANCE_DISPLAY') {
+        e.preventDefault();
+        onAction(currentPlayer.id, { type: 'CHANCE_CONFIRM' });
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isAnimating, canOperateCurrent, currentPlayer, game.phase, onAction]);
 
   // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
   const deckTargetPlayer = useMemo(() => {
@@ -735,9 +814,26 @@ export function GameView({
           <div className="text-xs">
             <span className="font-black text-slate-900">{currentPlayer?.name}</span>
             <span className="ml-1.5 text-slate-600">
-              {currentPlayer?.isAI ? '（AI 思考中...）' : canOperateCurrent ? '（轮到你行动！）' : '（行动中）'}
+              {currentPlayer?.isAI
+                ? '（AI 思考中...）'
+                : currentPlayer?.autoManaged
+                  ? '（AI 托管代打中）'
+                  : canOperateCurrent
+                    ? '（轮到你行动！）'
+                    : '（行动中）'}
             </span>
           </div>
+          {turnRemainingSec !== null && game.phase !== 'GAME_OVER' && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-xs font-black ${
+                turnRemainingSec <= 10
+                  ? 'animate-pulse bg-rose-600 text-white'
+                  : 'bg-amber-200/80 text-amber-900'
+              }`}
+            >
+              <Clock className="h-3 w-3" /> {turnRemainingSec}s
+            </span>
+          )}
           {game.lastStep?.diceValue && (
             <span className="ml-1 rounded-lg bg-amber-500 px-2 py-0.5 text-xs font-black text-white">
               🎲 {game.lastStep.diceValue}
@@ -746,6 +842,43 @@ export function GameView({
         </div>
 
         <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+          {/* AI 倍速快捷切换 */}
+          {onSetAISpeed && (
+            <button
+              type="button"
+              disabled={!isHost}
+              onClick={() => {
+                const cur = game.config.aiSpeed ?? 1;
+                const nxt = (cur === 1 ? 2 : cur === 2 ? 3 : 1) as 1 | 2 | 3;
+                onSetAISpeed(nxt);
+              }}
+              title={isHost ? '点击切换 AI 行动倍速 (1x / 2x / 3x)' : '当前 AI 倍速'}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-black transition ${
+                (game.config.aiSpeed ?? 1) > 1
+                  ? 'border-indigo-300 bg-indigo-50 text-indigo-700 hover:bg-indigo-100'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              } ${!isHost ? 'cursor-default opacity-80' : ''}`}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              <span>AI {game.config.aiSpeed ?? 1}x</span>
+            </button>
+          )}
+          {/* 本人开启/取消 AI 托管 */}
+          {onToggleAuto && myPlayer && !myPlayer.isAI && !myPlayer.bankrupt && (
+            <button
+              type="button"
+              onClick={() => onToggleAuto(myPlayer.id)}
+              title="切换当前角色 AI 自动托管"
+              className={`inline-flex items-center gap-1 rounded-xl border px-2 py-1.5 text-xs font-black transition ${
+                myPlayer.autoManaged
+                  ? 'border-blue-500 bg-blue-600 text-white shadow-xs hover:bg-blue-700'
+                  : 'border-slate-200 bg-white text-slate-600 hover:bg-slate-50'
+              }`}
+            >
+              <Bot className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{myPlayer.autoManaged ? '托管中' : '托管'}</span>
+            </button>
+          )}
           <button
             onClick={onOpenDex}
             className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 sm:px-3"
@@ -802,6 +935,7 @@ export function GameView({
               visualPositions={visualPositions}
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={animActorId}
+              focusTarget={focusTarget}
               starScanUi={starScanUi}
               activeEmotes={activeEmotes}
               suppressNotice={
@@ -996,17 +1130,38 @@ export function GameView({
                 )}
               </div>
 
+              {turnRemainingSec !== null && game.phase !== 'GAME_OVER' && !currentPlayer?.autoManaged && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-black md:hidden ${
+                    turnRemainingSec <= 10
+                      ? 'animate-pulse bg-rose-600 text-white'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                >
+                  <Clock className="h-3 w-3" /> {turnRemainingSec}s
+                </span>
+              )}
+
               {isAnimating ? (
                 <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
                   <Dices className="h-4 w-4 animate-spin" />{' '}
                   {stepProgress ? `走步 ${stepProgress.current}/${stepProgress.total}` : '掷骰中...'}
                 </div>
+              ) : currentPlayer?.autoManaged && canOperateCurrent && onToggleAuto ? (
+                <button
+                  type="button"
+                  onClick={() => onToggleAuto(currentPlayer.id, false)}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:bg-blue-700 sm:rounded-2xl sm:px-5 sm:py-2.5 sm:text-sm"
+                >
+                  <Bot className="h-4 w-4" /> 托管中 · 点此恢复手动
+                </button>
               ) : game.phase === 'START_CORNER_ROLL' && canOperateCurrent && currentPlayer ? (
                 <button
                   onClick={() => onAction(currentPlayer.id, { type: 'ROLL_START_CORNER' })}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                 >
                   <Compass className="h-4 w-4 sm:h-5 sm:w-5" /> 投骰选出发角！
+                  <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
                 <button
@@ -1014,12 +1169,15 @@ export function GameView({
                   className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                 >
                   <Dices className="h-4 w-4 sm:h-5 sm:w-5" /> 投掷骰子！
+                  <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : (
                 <div className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600 sm:px-4 sm:py-2 sm:text-xs">
                   {currentPlayer?.isAI
                     ? 'AI 思考中...'
-                    : game.phase === 'START_CORNER_ROLL'
+                    : currentPlayer?.autoManaged
+                      ? `${currentPlayer.name} 托管代打中...`
+                      : game.phase === 'START_CORNER_ROLL'
                       ? `等待 ${currentPlayer?.name} 选角`
                       : game.phase === 'JAIL_TURN'
                         ? `${currentPlayer?.name} 狱中抉择...`
@@ -1184,6 +1342,11 @@ export function GameView({
                                   破产
                                 </span>
                               )}
+                              {!p.isAI && p.autoManaged && !p.bankrupt && (
+                                <span className="rounded bg-blue-600 px-1.5 py-0.5 text-[10px] text-white">
+                                  🤖托管
+                                </span>
+                              )}
                             </div>
                             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
                               <span className="inline-flex items-center gap-0.5 font-bold text-amber-700">
@@ -1229,16 +1392,22 @@ export function GameView({
                         )}
                       </div>
 
-                      {/* 直接展示拥有的动物小标签，点卡片可进详细卡组 */}
+                      {/* 直接展示拥有的动物小标签，点单个动物徽章可在棋盘一键高亮定位 */}
                       {p.animals.length > 0 && (
                         <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-slate-200/60 pt-2">
                           {p.animals.map((a) => {
                             const def = getAnimalDef(a.animalId);
                             const isR = a.instanceId === p.ridingAnimalId;
                             return (
-                              <span
+                              <button
                                 key={a.instanceId}
-                                className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-bold ${
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleLocateTile(a.tileId);
+                                }}
+                                title={`点击在棋盘高亮定位【${def.name}】`}
+                                className={`inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 text-[11px] font-bold transition hover:scale-105 hover:ring-fuchsia-400 ${
                                   isR
                                     ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-400'
                                     : 'bg-white text-slate-700 ring-1 ring-slate-200'
@@ -1249,7 +1418,7 @@ export function GameView({
                                 {a.bonusAttack > 0 && (
                                   <span className="text-[10px] text-emerald-600">+{a.bonusAttack}</span>
                                 )}
-                              </span>
+                              </button>
                             );
                           })}
                           <span className="ml-auto text-[10px] font-bold text-amber-700">详情 ›</span>
@@ -1324,13 +1493,19 @@ export function GameView({
                 ) : (
                   <div className="space-y-2">
                     {deckTargetPlayer.animals.map((a) => (
-                      <AnimalCard
+                      <div
                         key={a.instanceId}
-                        compact
-                        animalId={a.animalId}
-                        bonusAttack={a.bonusAttack}
-                        isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
-                      />
+                        onClick={() => handleLocateTile(a.tileId)}
+                        title="点击在棋盘高亮定位该动物位置"
+                        className="cursor-pointer rounded-2xl transition hover:ring-2 hover:ring-fuchsia-400"
+                      >
+                        <AnimalCard
+                          compact
+                          animalId={a.animalId}
+                          bonusAttack={a.bonusAttack}
+                          isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
+                        />
+                      </div>
                     ))}
                   </div>
                 )}

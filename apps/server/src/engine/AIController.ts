@@ -8,7 +8,7 @@ export class AIController {
     if (state.phase === 'GAME_OVER') return null;
 
     const currentPlayer = state.players[state.currentPlayerIndex];
-    if (!currentPlayer || !currentPlayer.isAI || currentPlayer.bankrupt) {
+    if (!currentPlayer || (!currentPlayer.isAI && !currentPlayer.autoManaged) || currentPlayer.bankrupt) {
       return null;
     }
 

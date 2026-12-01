@@ -1503,4 +1503,57 @@ describe('GameEngine 核心规则引擎', () => {
     engineOff.applyAction(stateOff, 'p1', { type: 'ROLL_DICE' });
     expect(stateOff.players[0].position).toBe('n_start');
   });
+
+  it('自家领地补贴默认关闭（无事发生），开启后踩自家动物获得 +100 金币与 +25 攻击', () => {
+    const firstAnimalNode = MAP_NODES.find((n) => n.type === 'animal' && n.id === 'seg_forest_1')!;
+    expect(firstAnimalNode).toBeDefined();
+
+    // 默认 homeTileBonus=false：踩自家动物格现金与 bonusAttack 均不变
+    const engineDefault = new GameEngine(fixedRng([0.01]));
+    const stateDefault = engineDefault.createInitialGameState('HOME_OFF', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+    });
+    expect(stateDefault.config.homeTileBonus).toBe(false);
+    const tileDefId = stateDefault.board['seg_forest_1'].animalId!;
+    stateDefault.board['seg_forest_1'].ownerId = 'p1';
+    stateDefault.players[0].animals.push({
+      instanceId: 'owned_test_1',
+      animalId: tileDefId,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    stateDefault.players[0].position = 'n_start';
+    const cashOffBefore = stateDefault.players[0].cash;
+    engineDefault.applyAction(stateDefault, 'p1', { type: 'ROLL_DICE' });
+    expect(stateDefault.players[0].position).toBe('seg_forest_1');
+    expect(stateDefault.players[0].cash).toBe(cashOffBefore);
+    expect(stateDefault.players[0].animals[0].bonusAttack).toBe(0);
+    expect(stateDefault.players[0].ridingAnimalId).toBeNull();
+
+    // 开启 homeTileBonus=true：踩自家动物格 +100 金币、bonusAttack +25，若未骑行则自动骑乘
+    const engineOn = new GameEngine(fixedRng([0.01]));
+    const stateOn = engineOn.createInitialGameState('HOME_ON', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      homeTileBonus: true,
+    });
+    const tileOnAnimalId = stateOn.board['seg_forest_1'].animalId!;
+    stateOn.board['seg_forest_1'].ownerId = 'p1';
+    stateOn.players[0].animals.push({
+      instanceId: 'owned_test_2',
+      animalId: tileOnAnimalId,
+      tileId: 'seg_forest_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    stateOn.players[0].position = 'n_start';
+    const cashOnBefore = stateOn.players[0].cash;
+    engineOn.applyAction(stateOn, 'p1', { type: 'ROLL_DICE' });
+    expect(stateOn.players[0].position).toBe('seg_forest_1');
+    expect(stateOn.players[0].cash).toBe(cashOnBefore + 100);
+    expect(stateOn.players[0].animals[0].bonusAttack).toBe(25);
+    expect(stateOn.players[0].ridingAnimalId).toBe('owned_test_2');
+  });
 });

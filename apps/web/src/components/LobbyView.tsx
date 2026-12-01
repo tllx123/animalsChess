@@ -808,6 +808,51 @@ export function LobbyView({
                     </div>
                   </div>
 
+                  {/* 回合倒计时 & AI 演出倍速 */}
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <div>
+                      <div className="mb-1 text-[11px] font-bold text-slate-600">⏱️ 回合限时</div>
+                      <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-0.5">
+                        {[0, 30, 45, 60].map((sec) => (
+                          <button
+                            key={sec}
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ turnTimeoutSeconds: sec })}
+                            className={`rounded-lg py-1 text-[10px] font-black transition ${
+                              (room.config.turnTimeoutSeconds ?? 0) === sec
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {sec === 0 ? '不限' : `${sec}s`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="mb-1 text-[11px] font-bold text-slate-600">⚡ AI 倍速</div>
+                      <div className="grid grid-cols-3 gap-1 rounded-xl bg-slate-100 p-0.5">
+                        {([1, 2, 3] as const).map((sp) => (
+                          <button
+                            key={sp}
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ aiSpeed: sp })}
+                            className={`rounded-lg py-1 text-[10px] font-black transition ${
+                              (room.config.aiSpeed ?? 1) === sp
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-600 hover:text-slate-900'
+                            }`}
+                          >
+                            {sp}x
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  </div>
+
                   {/* 抽奖卡模式选择 */}
                   <div>
                     <div className="mb-1 text-[11px] font-bold text-slate-600">🃏 抽奖卡模式</div>
@@ -860,6 +905,17 @@ export function LobbyView({
                         checked={room.config.crossStartLoop !== false}
                         onChange={(e) => onUpdateConfig({ crossStartLoop: e.target.checked })}
                         className="h-4 w-4 accent-slate-700"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🏠 自家领地补贴（踩自家格+100金币且攻+25）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.homeTileBonus)}
+                        onChange={(e) => onUpdateConfig({ homeTileBonus: e.target.checked })}
+                        className="h-4 w-4 accent-sky-600"
                       />
                     </label>
 

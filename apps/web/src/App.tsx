@@ -15,9 +15,37 @@ export function App() {
   const [muted, setMuted] = useState(soundService.muted);
   const lastLogIdRef = useRef<string | null>(null);
   const activeRoomIdRef = useRef<string | null>(null);
+  const sessionIdentityRef = useRef<{ name: string; avatar: string } | null>(null);
+  const hadDisconnectedRef = useRef(false);
 
   useEffect(() => {
-    const offConn = socketService.onConnectChange(setConnected);
+    const offConn = socketService.onConnectChange((isConn) => {
+      setConnected(isConn);
+      if (!isConn) {
+        if (activeRoomIdRef.current) hadDisconnectedRef.current = true;
+        return;
+      }
+      // Socket 断线重连后若此前仍在房间内，自动重新绑定槽位恢复连接
+      if (hadDisconnectedRef.current && activeRoomIdRef.current && sessionIdentityRef.current) {
+        hadDisconnectedRef.current = false;
+        const { name, avatar } = sessionIdentityRef.current;
+        const rid = activeRoomIdRef.current;
+        socketService
+          .joinRoom(rid, name, avatar)
+          .then((res) => {
+            if (activeRoomIdRef.current === res.room.roomId) {
+              setRoom(res.room);
+              setMySlotId(res.mySlotId);
+              setErrorMsg(null);
+            }
+          })
+          .catch(() => {
+            activeRoomIdRef.current = null;
+            setRoom(null);
+            setMySlotId(null);
+          });
+      }
+    });
     const offRoom = socketService.onRoomState((nextRoom) => {
       // 忽略已主动退房/解散后的残留房间广播，防止在大厅被拉回旧房
       if (activeRoomIdRef.current !== nextRoom.roomId) return;
@@ -66,6 +94,8 @@ export function App() {
     const res = await runSafe(() => socketService.createRoom(name, avatar));
     if (res) {
       activeRoomIdRef.current = res.room.roomId;
+      sessionIdentityRef.current = { name, avatar };
+      hadDisconnectedRef.current = false;
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
@@ -75,6 +105,8 @@ export function App() {
     const res = await runSafe(() => socketService.joinRoom(roomId, name, avatar));
     if (res) {
       activeRoomIdRef.current = res.room.roomId;
+      sessionIdentityRef.current = { name, avatar };
+      hadDisconnectedRef.current = false;
       setRoom(res.room);
       setMySlotId(res.mySlotId);
     }
@@ -113,16 +145,35 @@ export function App() {
   };
 
   const handleDisbandRoom = async () => {
-    const res = await runSafe(() => socketService.disbandRoom());
-    if (res) {
+    setErrorMsg(null);
+    try {
+      await socketService.disbandRoom();
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : '操作失败';
+      if (msg.includes('不在任何房间') || msg.includes('房间已关闭')) {
+        activeRoomIdRef.current = null;
+        setRoom(null);
+        setMySlotId(null);
+      }
+      setErrorMsg(msg);
     }
   };
 
   const handleAction = async (actorId: string, action: GameActionPayload) => {
     const next = await runSafe(() => socketService.sendAction(actorId, action));
+    if (next) setRoom(next);
+  };
+
+  const handleSetAISpeed = async (aiSpeed: 1 | 2 | 3) => {
+    const next = await runSafe(() => socketService.setAISpeed(aiSpeed));
+    if (next) setRoom(next);
+  };
+
+  const handleToggleAuto = async (playerId?: string, enabled?: boolean) => {
+    const next = await runSafe(() => socketService.toggleAutoManaged(playerId, enabled));
     if (next) setRoom(next);
   };
 
@@ -142,6 +193,8 @@ export function App() {
             muted={muted}
             onToggleMute={toggleMute}
             onAction={handleAction}
+            onSetAISpeed={handleSetAISpeed}
+            onToggleAuto={handleToggleAuto}
             onRestartToLobby={handleRestartToLobby}
             onLeaveRoom={handleLeaveRoom}
             onDisbandRoom={handleDisbandRoom}

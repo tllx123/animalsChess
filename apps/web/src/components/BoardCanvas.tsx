@@ -84,6 +84,7 @@ interface BoardCanvasProps {
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
   focusPlayerId?: string | null;
+  focusTarget?: { nodeId: string; seq: number } | null;
   starScanUi?: StarScanUiState | null;
   activeEmotes?: Record<string, { id: string; emote: string; label: string }>;
   suppressNotice?: boolean;
@@ -95,6 +96,7 @@ export function BoardCanvas({
   visualPositions,
   activeStepNodeId,
   focusPlayerId,
+  focusTarget,
   starScanUi,
   activeEmotes,
   suppressNotice = false,
@@ -113,6 +115,8 @@ export function BoardCanvas({
   const pinchStartRef = useRef<{ dist: number; scale: number; midX: number; midY: number; origX: number; origY: number } | null>(null);
   const movedRef = useRef(false);
   const isOverviewRef = useRef(false);
+  const [pingNodeId, setPingNodeId] = useState<string | null>(null);
+  const pingTimerRef = useRef<number | null>(null);
 
   const activeMapNodes = game.mapNodes ?? MAP_NODES;
   const activeNodeMap = useMemo(
@@ -187,6 +191,19 @@ export function BoardCanvas({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [focusPlayer?.id, currentVisualPos, followCurrent]);
+
+  // 响应外部点击动物/领地的一键居中与高亮定位
+  useEffect(() => {
+    if (!focusTarget) return;
+    setFollowCurrent(false);
+    centerOnNode(focusTarget.nodeId, Math.max(scale, 0.5));
+    setPingNodeId(focusTarget.nodeId);
+    if (pingTimerRef.current) window.clearTimeout(pingTimerRef.current);
+    pingTimerRef.current = window.setTimeout(() => {
+      setPingNodeId(null);
+    }, 2800);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusTarget?.seq]);
 
   // 容器尺寸变化（如手机端展开/收起底部面板）时保持全图或焦点居中
   useEffect(() => {
@@ -1003,6 +1020,7 @@ export function BoardCanvas({
                     : ''
             : '';
 
+          const isPingTarget = pingNodeId === node.id;
           return (
             <div
               key={node.id}
@@ -1035,12 +1053,21 @@ export function BoardCanvas({
                 isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
               } ${
                 activeStepNodeId === node.id ? 'z-20 scale-110' : ''
+              } ${
+                isPingTarget
+                  ? 'z-30 scale-115 ring-4 ring-fuchsia-500 shadow-[0_0_24px_rgba(217,70,239,0.85)]'
+                  : ''
               } ${scanRingCls} ${
                 node.type === 'star' && (node.starColor === 'blue' || node.starColor === 'yellow')
                   ? 'animate-pulse-ring'
                   : ''
               }`}
             >
+              {isPingTarget && (
+                <div className="pointer-events-none absolute -top-7 left-1/2 z-40 -translate-x-1/2 animate-bounce rounded-full bg-fuchsia-600 px-2 py-0.5 text-[10px] font-black whitespace-nowrap text-white shadow-lg">
+                  📍 已定位
+                </div>
+              )}
               {/* 蓝黄星三段式扫描提示浮标 */}
               {starScanUi && (isScanLocked || isScanRefPlayer || isScanHead) && (
                 <div

@@ -214,6 +214,21 @@ io.on('connection', (socket) => {
     }
   );
 
+  // 对局中房主切换 AI 行动倍速
+  socket.on('room:set_ai_speed', (payload: { aiSpeed: number }, cb) => {
+    safeAck(cb, () => roomManager.setAISpeed(socket.id, Number(payload?.aiSpeed ?? 1)));
+  });
+
+  // 真人玩家开启或关闭 AI 自动托管
+  socket.on(
+    'room:toggle_auto',
+    (payload: { playerId?: string; enabled?: boolean }, cb) => {
+      safeAck(cb, () =>
+        roomManager.toggleAutoManaged(socket.id, payload?.playerId, payload?.enabled)
+      );
+    }
+  );
+
   // 局内快捷互动表情气泡广播
   socket.on(
     'room:emote',

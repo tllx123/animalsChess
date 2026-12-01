@@ -352,4 +352,54 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.cleanup();
     }
   });
+
+  it('支持回合超时自动 AI 托管、手动开关托管及对局中实时切换 AI 倍速', () => {
+    const tmp = createTempStore();
+    vi.useFakeTimers();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room, mySlotId: hostId } = manager.createRoom('sock_host', '房主大象');
+      const { mySlotId: guestId } = manager.joinRoom('sock_guest', room.roomId, '客座老虎');
+
+      manager.updateConfig('sock_host', {
+        turnTimeoutSeconds: 30,
+        aiSpeed: 2,
+        randomTurnOrder: false,
+      });
+      manager.startGame('sock_host');
+      expect(room.game).toBeTruthy();
+
+      const firstPlayer = room.game!.players[room.game!.currentPlayerIndex];
+      expect(room.game!.turnDeadlineAt).toBeGreaterThan(Date.now());
+      expect(firstPlayer.autoManaged).toBeFalsy();
+
+      // 推进 30.1 秒触发超时：应自动开启 autoManaged 并代打推进至下一位或下一阶段
+      const firstId = firstPlayer.id;
+      vi.advanceTimersByTime(30100);
+      const playerObj = room.game!.players.find((p) => p.id === firstId)!;
+      expect(playerObj.autoManaged).toBe(true);
+
+      // 房主实时切换 AI 倍速至 3x
+      manager.setAISpeed('sock_host', 3);
+      expect(room.config.aiSpeed).toBe(3);
+      expect(room.game!.config.aiSpeed).toBe(3);
+
+      // 非房主不可修改倍速
+      expect(() => manager.setAISpeed('sock_guest', 1)).toThrow('只有房主');
+
+      // 玩家亲自关闭自己的托管状态
+      const sockOfFirst = firstId === hostId ? 'sock_host' : 'sock_guest';
+      manager.toggleAutoManaged(sockOfFirst, firstId, false);
+      expect(playerObj.autoManaged).toBe(false);
+
+      // 玩家也可主动开启自己的托管状态，但不允许跨端开关别人的托管
+      const otherId = firstId === hostId ? guestId : hostId;
+      expect(() => manager.toggleAutoManaged(sockOfFirst, otherId, true)).toThrow();
+      manager.toggleAutoManaged(sockOfFirst, firstId, true);
+      expect(playerObj.autoManaged).toBe(true);
+    } finally {
+      vi.useRealTimers();
+      tmp.cleanup();
+    }
+  });
 });

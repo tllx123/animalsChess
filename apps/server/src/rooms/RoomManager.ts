@@ -26,6 +26,7 @@ export class RoomManager {
   private rooms = new Map<string, RoomState>();
   private socketToRoom = new Map<string, { roomId: string; slotId: string }>();
   private aiTimers = new Map<string, NodeJS.Timeout>();
+  private turnTimeoutTimers = new Map<string, NodeJS.Timeout>();
   private lastPlayedSeqByRoom = new Map<string, number>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
@@ -239,8 +240,12 @@ export class RoomManager {
     }
     const validModes = new Set(['classic', 'hardcore', 'chaos', 'welfare']);
     const validMultipliers = new Set([0.5, 1, 1.5, 2]);
+    const validSpeeds = new Set([1, 2, 3]);
+    const validTimeouts = new Set([0, 30, 45, 60]);
     const nextTollMult = Number(patch.tollMultiplier ?? room.config.tollMultiplier ?? 1);
     const nextMode = patch.chanceCardMode ?? room.config.chanceCardMode ?? 'classic';
+    const nextSpeed = Number(patch.aiSpeed ?? room.config.aiSpeed ?? 1);
+    const nextTimeout = Number(patch.turnTimeoutSeconds ?? room.config.turnTimeoutSeconds ?? 0);
 
     room.config = {
       ...room.config,
@@ -254,6 +259,9 @@ export class RoomManager {
       jailTurns: Math.max(1, Math.min(5, Math.round(Number(patch.jailTurns ?? room.config.jailTurns ?? 3)))),
       tollMultiplier: validMultipliers.has(nextTollMult) ? nextTollMult : 1,
       chanceCardMode: validModes.has(nextMode) ? nextMode : 'classic',
+      homeTileBonus: Boolean(patch.homeTileBonus ?? room.config.homeTileBonus ?? false),
+      aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 2 | 3,
+      turnTimeoutSeconds: validTimeouts.has(nextTimeout) ? nextTimeout : 0,
     };
     this.onRoomUpdated(room);
     return room;
@@ -271,8 +279,8 @@ export class RoomManager {
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
     this.recordedFinishedRooms.delete(room.roomId);
-    this.onRoomUpdated(room);
     this.scheduleAIIfNeeded(room);
+    this.onRoomUpdated(room);
     return room;
   }
 
@@ -282,10 +290,71 @@ export class RoomManager {
       throw new Error('只有房主可以重置房间');
     }
     this.clearAITimer(room.roomId);
+    this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 对局中房主实时切换 AI 倍速（1x / 2x / 3x） */
+  public setAISpeed(socketId: string, aiSpeed: number): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以调整 AI 倍速');
+    }
+    const valid = aiSpeed === 1 || aiSpeed === 2 || aiSpeed === 3 ? aiSpeed : 1;
+    room.config.aiSpeed = valid;
+    if (room.game) {
+      room.game.config.aiSpeed = valid;
+    }
+    if (room.game && room.game.phase !== 'GAME_OVER') {
+      this.scheduleAIIfNeeded(room);
+    }
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 真人玩家开启/关闭个人 AI 托管（支持本地热座由房主代切） */
+  public toggleAutoManaged(
+    socketId: string,
+    targetPlayerId?: string,
+    enabled?: boolean
+  ): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (!room.game) {
+      throw new Error('对局尚未开始');
+    }
+    const resolvedId = targetPlayerId || slotId;
+    const slot = room.slots.find((s) => s.id === resolvedId);
+    const gp = room.game.players.find((p) => p.id === resolvedId);
+    if (!slot || !gp || slot.isAI) {
+      throw new Error('只能为真人玩家切换 AI 托管');
+    }
+    if (slot.isLocalHuman) {
+      if (room.hostSlotId !== slotId) {
+        throw new Error('只能由房主切换本地玩家托管状态');
+      }
+    } else if (slot.id !== slotId) {
+      throw new Error('你只能切换自己的 AI 托管状态');
+    }
+
+    const nextAuto = enabled !== undefined ? Boolean(enabled) : !Boolean(gp.autoManaged);
+    gp.autoManaged = nextAuto;
+    room.game.logs.unshift({
+      id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+      round: room.game.round,
+      type: 'system',
+      message: nextAuto
+        ? `🤖 ${gp.avatarEmoji} ${gp.name} 已开启 AI 托管代打`
+        : `🎮 ${gp.avatarEmoji} ${gp.name} 已取消托管，恢复手动操作`,
+      timestamp: Date.now(),
+    });
+    if (room.game.logs.length > 80) room.game.logs.length = 80;
+
+    this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
     return room;
   }
@@ -317,14 +386,22 @@ export class RoomManager {
       throw new Error('你不能替其他在线玩家操作');
     }
 
+    // 人类玩家亲自点击操作时自动解除其超时托管状态并重置当前超时计时器
+    currentPlayer.autoManaged = false;
+    this.clearTurnTimeoutTimer(room.roomId);
+    room.game.turnDeadlineAt = null;
+
     this.engine.applyAction(room.game, actorPlayerId, action);
     if (room.game.phase === 'GAME_OVER') {
       this.finalizeGameIfNeeded(room);
       this.clearAITimer(room.roomId);
+      this.clearTurnTimeoutTimer(room.roomId);
+      room.game.turnDeadlineAt = null;
+    } else {
+      this.scheduleAIIfNeeded(room);
     }
 
     this.onRoomUpdated(room);
-    this.scheduleAIIfNeeded(room);
     return room;
   }
 
@@ -349,6 +426,7 @@ export class RoomManager {
     const hasOnlineHuman = room.slots.some((s) => !s.isAI && !s.isLocalHuman && s.connected);
     if (!hasOnlineHuman && room.status === 'lobby' && room.slots.length <= 1) {
       this.clearAITimer(room.roomId);
+      this.clearTurnTimeoutTimer(room.roomId);
       this.rooms.delete(room.roomId);
       return;
     }
@@ -380,6 +458,7 @@ export class RoomManager {
       } else if (room.slots.length <= 1) {
         // 仅房主一人空房（无 AI 也无同屏玩家）退出时直接清理
         this.clearAITimer(room.roomId);
+        this.clearTurnTimeoutTimer(room.roomId);
         this.rooms.delete(room.roomId);
       } else {
         // 仅剩最后一位房主但房间已配置了 AI 或本地同屏玩家：保留房主离线席位以便回到大厅后一键重返（彻底清理请使用「解散房间」）
@@ -398,6 +477,7 @@ export class RoomManager {
       const hasOnlineHuman = room.slots.some((s) => !s.isAI && !s.isLocalHuman && s.connected);
       if (!hasOnlineHuman && room.status === 'finished') {
         this.clearAITimer(room.roomId);
+        this.clearTurnTimeoutTimer(room.roomId);
         this.rooms.delete(room.roomId);
         return;
       }
@@ -427,6 +507,7 @@ export class RoomManager {
     }
 
     this.clearAITimer(room.roomId);
+    this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.rooms.delete(room.roomId);
@@ -440,10 +521,23 @@ export class RoomManager {
 
   private scheduleAIIfNeeded(room: RoomState): void {
     this.clearAITimer(room.roomId);
-    if (!room.game || room.game.phase === 'GAME_OVER') return;
+    if (!room.game || room.game.phase === 'GAME_OVER') {
+      this.clearTurnTimeoutTimer(room.roomId);
+      if (room.game) room.game.turnDeadlineAt = null;
+      return;
+    }
 
     const current = room.game.players[room.game.currentPlayerIndex];
-    if (!current || !current.isAI || current.bankrupt) return;
+    if (!current || current.bankrupt) return;
+
+    if (!current.isAI && !current.autoManaged) {
+      this.scheduleTurnTimeoutIfNeeded(room);
+      return;
+    }
+
+    // AI / 托管回合不需要人类行动倒计时
+    this.clearTurnTimeoutTimer(room.roomId);
+    room.game.turnDeadlineAt = null;
 
     // 留出足够的视觉动画播放时间：确保前一位玩家完全走完棋子并停稳后，再轮到下一个 AI 行动
     const currentSeq = room.game.lastStep?.actionSeq ?? 0;
@@ -496,6 +590,16 @@ export class RoomManager {
             : 1400) +
         (hasBattle ? 2200 : hasCashLoss ? 1200 : 0);
     }
+
+    // AI 倍速缩放（1x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
+    const speed = room.game.config.aiSpeed ?? 1;
+    const scaledDelayMs =
+      speed === 3
+        ? Math.max(420, Math.round(delayMs * 0.32))
+        : speed === 2
+          ? Math.max(600, Math.round(delayMs * 0.56))
+          : delayMs;
+
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
       const action = this.aiController.decideAction(room.game);
@@ -504,12 +608,66 @@ export class RoomManager {
       const updated = this.engine.applyAction(room.game, activePlayer.id, action);
       if (updated.phase === 'GAME_OVER') {
         this.finalizeGameIfNeeded(room);
+        this.clearTurnTimeoutTimer(room.roomId);
+        updated.turnDeadlineAt = null;
+      } else {
+        this.scheduleAIIfNeeded(room);
       }
       this.onRoomUpdated(room);
-      this.scheduleAIIfNeeded(room);
-    }, delayMs);
+    }, scaledDelayMs);
 
     this.aiTimers.set(room.roomId, timer);
+  }
+
+  /** 为正常人类行动回合配置操作超时定时器，超时后自动切入 AI 托管代打避免卡死全房 */
+  private scheduleTurnTimeoutIfNeeded(room: RoomState): void {
+    this.clearTurnTimeoutTimer(room.roomId);
+    if (!room.game || room.game.phase === 'GAME_OVER') {
+      if (room.game) room.game.turnDeadlineAt = null;
+      return;
+    }
+
+    const current = room.game.players[room.game.currentPlayerIndex];
+    const timeoutSec = room.game.config.turnTimeoutSeconds ?? 0;
+    if (!current || current.isAI || current.autoManaged || current.bankrupt || timeoutSec <= 0) {
+      room.game.turnDeadlineAt = null;
+      return;
+    }
+
+    const timeoutMs = timeoutSec * 1000;
+    room.game.turnDeadlineAt = Date.now() + timeoutMs;
+
+    const timer = setTimeout(() => {
+      if (!room.game || room.game.phase === 'GAME_OVER') return;
+      const actor = room.game.players[room.game.currentPlayerIndex];
+      if (!actor || actor.id !== current.id || actor.isAI || actor.bankrupt) return;
+
+      actor.autoManaged = true;
+      room.game.turnDeadlineAt = null;
+      room.game.logs.unshift({
+        id: `log_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        round: room.game.round,
+        type: 'system',
+        message: `⏰ ${actor.avatarEmoji} ${actor.name} 操作超时，已自动切换为 AI 托管代打！`,
+        timestamp: Date.now(),
+      });
+      if (room.game.logs.length > 80) room.game.logs.length = 80;
+
+      const action = this.aiController.decideAction(room.game);
+      if (action) {
+        const updated = this.engine.applyAction(room.game, actor.id, action);
+        if (updated.phase === 'GAME_OVER') {
+          this.finalizeGameIfNeeded(room);
+          this.clearTurnTimeoutTimer(room.roomId);
+          updated.turnDeadlineAt = null;
+        } else {
+          this.scheduleAIIfNeeded(room);
+        }
+      }
+      this.onRoomUpdated(room);
+    }, timeoutMs);
+
+    this.turnTimeoutTimers.set(room.roomId, timer);
   }
 
   /** 结算终局并按名次写入历史积分榜（每局仅结算一次，防重入） */
@@ -526,6 +684,14 @@ export class RoomManager {
     if (existing) {
       clearTimeout(existing);
       this.aiTimers.delete(roomId);
+    }
+  }
+
+  private clearTurnTimeoutTimer(roomId: string): void {
+    const existing = this.turnTimeoutTimers.get(roomId);
+    if (existing) {
+      clearTimeout(existing);
+      this.turnTimeoutTimers.delete(roomId);
     }
   }
 

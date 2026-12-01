@@ -121,6 +121,14 @@ class SocketService {
   public sendAction(actorPlayerId: string, action: GameActionPayload) {
     return this.emitAck<RoomState>('game:action', { actorPlayerId, action });
   }
+
+  public setAISpeed(aiSpeed: 1 | 2 | 3) {
+    return this.emitAck<RoomState>('room:set_ai_speed', { aiSpeed });
+  }
+
+  public toggleAutoManaged(playerId?: string, enabled?: boolean) {
+    return this.emitAck<RoomState>('room:toggle_auto', { playerId, enabled });
+  }
 }
 
 export const socketService = new SocketService();
