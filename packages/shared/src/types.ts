@@ -163,6 +163,7 @@ export type TurnPhase =
   | 'STAR_BLUE_CONFIRM'  // 蓝星：确认免费夺取前方最近动物
   | 'STAR_YELLOW_CONFIRM'// 黄星：确认半价购买/夺取后方最近动物
   | 'STAR_BLACK_SELECT'  // 黑星：选择更换骑行动物
+  | 'CHANCE_DRAW'        // 踩到抽奖格，等待玩家亲自点击抽奖并触发开奖动画
   | 'CHANCE_DISPLAY'     // 展示抽奖卡结果，等待确认继续
   | 'DEBT_SETTLE'        // 资金不足，卖动物抵债或宣布破产
   | 'GAME_OVER';         // 游戏结束
@@ -221,6 +222,13 @@ export interface PendingStarBlack {
   playerId: string;
   animals: OwnedAnimal[];
   currentRidingId: string | null;
+}
+
+export interface PendingChanceDraw {
+  type: 'CHANCE_DRAW';
+  playerId: string;
+  tileId: string;
+  tileName: string;
 }
 
 export interface PendingChance {
@@ -284,6 +292,7 @@ export type PendingAction =
   | PendingStarBlue
   | PendingStarYellow
   | PendingStarBlack
+  | PendingChanceDraw
   | PendingChance
   | PendingDebt;
 
@@ -440,6 +449,7 @@ export type GameActionPayload =
   | { type: 'STAR_BLUE_CONFIRM' }
   | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }
   | { type: 'STAR_BLACK_CHOOSE'; animalInstanceId: string | null }
+  | { type: 'CHANCE_DRAW' }
   | { type: 'CHANCE_CONFIRM' }
   | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
   | { type: 'DEBT_DECLARE_BANKRUPT' };

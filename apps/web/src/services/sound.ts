@@ -41,6 +41,11 @@ class SoundService {
     this.playTone(620, 0.09, 'triangle', 0.08, 0.12);
   }
 
+  public playSpinTick(step = 0) {
+    const freq = 580 + (step % 8) * 55;
+    this.playTone(freq, 0.045, 'triangle', 0.06, 0);
+  }
+
   public playCoin() {
     this.playTone(987, 0.09, 'sine', 0.08, 0);
     this.playTone(1318, 0.2, 'sine', 0.09, 0.08);

@@ -616,7 +616,7 @@ export function GameView({
             <PublicBroadcastOverlay
               broadcast={
                 activeBroadcast &&
-                !(canOperateCurrent && game.phase === 'CHANCE_DISPLAY') &&
+                !(canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) &&
                 (activeBroadcast.battleSummary || (!activeTollEvent && lossOverlayItems.length === 0))
                   ? activeBroadcast
                   : null
@@ -693,7 +693,7 @@ export function GameView({
                       : inspectTileInfo.node.type === 'chance'
                         ? '踩到此格抽取一张幸运抽奖卡（现金大奖 / 生肖斗兽棋赏金 / 惩罚 / 出狱券 / 步数机关 / 极稀有集字）。'
                         : inspectTileInfo.node.type === 'jail'
-                          ? '生态监狱：路过此格平安探监；被抓入狱则需在此停赛 3 回合（可使用或 500 金币购买出狱券）。'
+                          ? '生态监狱：正常路过此格平安无事；若刚好踩停在此格，将直接入狱停赛 3 回合（可使用或 500 金币购买出狱券）。'
                           : inspectTileInfo.node.type === 'goto_jail'
                             ? '警报！踩到此格立即被押送进生态监狱停赛 3 回合！'
                             : inspectTileInfo.node.type === 'boost'
@@ -767,7 +767,9 @@ export function GameView({
                         ? `${currentPlayer?.name} 狱中抉择...`
                         : game.phase === 'WAIT_ROLL'
                           ? `等待 ${currentPlayer?.name}`
-                          : `处理事件中...`}
+                          : game.phase === 'CHANCE_DRAW'
+                            ? `${currentPlayer?.name} 正在点击抽奖...`
+                            : `处理事件中...`}
                 </div>
               )}
             </div>

@@ -478,6 +478,8 @@ describe('GameEngine 核心规则引擎', () => {
     const engine2 = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
     state.players[0].position = 'seg_forest_2'; // 下一步是 seg_forest_3 (chance)
     engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
     expect(state.pendingAction?.type === 'CHANCE_DISPLAY' && state.pendingAction.completedSetName).toBe('森林之王');
     expect(state.players[0].cash).toBe(cashBefore + 1000);
@@ -539,6 +541,28 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].cash).toBe(p2CashBefore + 500);
     expect(state.players[1].jailFreeCards).toBe(0);
     expect(state.phase).toBe('WAIT_ROLL');
+
+    // 验证“路过监狱格安全，刚好踩中监狱格直接入狱”
+    const jailNode = MAP_NODE_MAP[JAIL_NODE_ID];
+    const jailPrev = jailNode.prev[0];
+    // 投出 2 点路过监狱停在 seg_mount_1 -> 不入狱
+    const passEngine = new GameEngine(fixedRng([0.2])); // floor(0.2*6)+1 = 2
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = jailPrev;
+    state.players[0].jailTurnsLeft = 0;
+    passEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe(jailNode.next[0]);
+    expect(state.players[0].jailTurnsLeft).toBe(0);
+
+    // 投出 1 点刚好踩中停在监狱格 -> 直接抓进去坐牢 3 回合
+    const landEngine = new GameEngine(fixedRng([0.01])); // floor(0.01*6)+1 = 1
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = jailPrev;
+    landEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe(JAIL_NODE_ID);
+    expect(state.players[0].jailTurnsLeft).toBe(3);
   });
 
   it('加速格与滑倒陷阱应连贯向前/向后位移，并写入 pathTaken', () => {
@@ -657,6 +681,8 @@ describe('GameEngine 核心规则引擎', () => {
 
     state.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
     engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(state.phase).toBe('STAR_BLACK_SELECT');
@@ -670,6 +696,8 @@ describe('GameEngine 核心规则引擎', () => {
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_2';
     engineBlue.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engineBlue.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
     engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(state.phase).toBe('STAR_BLUE_CONFIRM');
@@ -750,6 +778,8 @@ describe('GameEngine 核心规则引擎', () => {
     const cash0 = state.players[0].cash;
     state.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
     engine1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine1.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
     expect(state.players[0].cash).toBe(cash0 + 1500);
     engine1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
@@ -762,6 +792,8 @@ describe('GameEngine 核心规则引擎', () => {
     state.players[0].position = 'seg_forest_2';
     const cash1 = state.players[0].cash;
     engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.players[0].cash).toBe(cash1 + 350);
     engine2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
 
@@ -772,6 +804,8 @@ describe('GameEngine 核心规则引擎', () => {
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_2';
     engine3.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine3.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.players[0].animals[0].bonusAttack).toBe(300);
     engine3.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
 
@@ -782,6 +816,8 @@ describe('GameEngine 核心规则引擎', () => {
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_2';
     engine4.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    engine4.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.players[0].wordProgress['set_forest_king']).toHaveLength(2);
     engine4.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
   });

@@ -264,8 +264,8 @@ export function LobbyView({
                   </div>
                 </li>
                 <li className="rounded-2xl bg-violet-50/80 p-3">
-                  <strong className="text-violet-900">🎴 抽奖与集字系统：</strong>
-                  拥有「斗兽棋 / 会爬树 / 会游水 / 会飞」等标签可触发奖励或免除惩罚；集齐「动物大富翁」或「森林之王」字牌爆奖 1500/1000！
+                  <strong className="text-violet-900">🎴 点击抽奖与生肖/斗兽棋：</strong>
+                  踩中紫色抽奖格可亲手点击转盘抽奖！包含十二生肖、斗兽棋赏金、坐骑永强、五色星辰与极稀有集字奖励；注意路过监狱安全，但刚好踩停在监狱格将直接坐牢 3 回合！
                 </li>
                 <li className="rounded-2xl bg-sky-50/80 p-3">
                   <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>

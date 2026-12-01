@@ -84,8 +84,55 @@
   animation: coinFallDown 1.6s ease-in infinite;
 }
 
+@keyframes chanceCardFloat {
+  0%, 100% {
+    transform: translateY(0px) rotate(-0.8deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(0.8deg);
+  }
+}
+
+@keyframes chanceRevealPop {
+  0% {
+    opacity: 0;
+    transform: scale(0.68) rotateY(70deg);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.06) rotateY(-6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotateY(0deg);
+  }
+}
+
+@keyframes chanceSparkleBurst {
+  0% {
+    opacity: 0.95;
+    transform: scale(0.5);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.45);
+  }
+}
+
 .animate-coin-fly {
   animation: coinFlyRight 1.1s ease-in-out infinite;
+}
+
+.animate-chance-float {
+  animation: chanceCardFloat 2.1s ease-in-out infinite;
+}
+
+.animate-chance-reveal {
+  animation: chanceRevealPop 0.52s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-chance-burst {
+  animation: chanceSparkleBurst 0.85s ease-out forwards;
 }
 
 /* 自定义细滚动条 */

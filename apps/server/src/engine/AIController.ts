@@ -117,6 +117,9 @@ export class AIController {
         return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: best.instanceId };
       }
 
+      case 'CHANCE_DRAW':
+        return { type: 'CHANCE_DRAW' };
+
       case 'CHANCE_DISPLAY':
         return { type: 'CHANCE_CONFIRM' };
 

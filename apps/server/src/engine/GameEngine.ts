@@ -251,6 +251,8 @@ export class GameEngine {
         return this.handleStarYellowConfirm(state, currentPlayer, action.accept);
       case 'STAR_BLACK_CHOOSE':
         return this.handleStarBlackChoose(state, currentPlayer, action.animalInstanceId);
+      case 'CHANCE_DRAW':
+        return this.handleChanceDraw(state, currentPlayer);
       case 'CHANCE_CONFIRM':
         return this.handleChanceConfirm(state, currentPlayer);
       case 'DEBT_SELL_ANIMAL':
@@ -563,14 +565,10 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
-    if (node.type === 'jail') {
-      this.addLog(state, 'move', `⛓️ ${player.avatarEmoji} ${player.name} 路过【${node.name}】探监参观，平安离开。`);
-      this.setFloatingNotice(state, '路过监狱（探监）', 'neutral');
-      return this.endTurn(state);
-    }
-
-    if (node.type === 'goto_jail') {
-      this.sendPlayerToJail(state, player, `踩到【${node.name}】`);
+    // 路过监狱格时在移动循环中不会触发落地，平安无事；但刚好踩中停在监狱格则直接入狱坐牢
+    if (node.type === 'jail' || node.type === 'goto_jail') {
+      const reason = node.type === 'jail' ? `刚好踩中【${node.name}】` : `踩到【${node.name}】`;
+      this.sendPlayerToJail(state, player, reason);
       return this.endTurn(state);
     }
 
@@ -722,7 +720,15 @@ export class GameEngine {
     }
 
     if (node.type === 'chance') {
-      return this.resolveChanceTile(state, player);
+      state.phase = 'CHANCE_DRAW';
+      state.pendingAction = {
+        type: 'CHANCE_DRAW',
+        playerId: player.id,
+        tileId: node.id,
+        tileName: node.name,
+      };
+      this.addLog(state, 'chance', `🎴 ${player.avatarEmoji} ${player.name} 来到了【${node.name}】，等待点击抽奖！`);
+      return state;
     }
 
     return this.endTurn(state);
@@ -1143,6 +1149,14 @@ export class GameEngine {
     );
     this.setFloatingNotice(state, `改骑 ${def.name}！`, 'good');
     return this.endTurn(state);
+  }
+
+  private handleChanceDraw(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'CHANCE_DRAW' || state.pendingAction?.type !== 'CHANCE_DRAW') {
+      throw new Error('当前不在点击抽奖阶段');
+    }
+    state.pendingAction = null;
+    return this.resolveChanceTile(state, player);
   }
 
   private resolveChanceTile(state: GameState, player: PlayerState): GameState {

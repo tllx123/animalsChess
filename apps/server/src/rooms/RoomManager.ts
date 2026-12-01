@@ -398,7 +398,11 @@ export class RoomManager {
       }
     } else {
       delayMs =
-        (room.game.phase === 'CHANCE_DISPLAY' ? 1900 : 1400) +
+        (room.game.phase === 'CHANCE_DISPLAY'
+          ? 1900
+          : room.game.phase === 'CHANCE_DRAW'
+            ? 950
+            : 1400) +
         (hasBattle ? 2200 : hasCashLoss ? 1200 : 0);
     }
     const timer = setTimeout(() => {
