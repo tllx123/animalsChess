@@ -8,6 +8,7 @@ import {
   TAG_LABELS,
   WORD_SET_MAP,
   findStarTargetFromNeighborPlayer,
+  generateDynamicMapNodes,
   getAnimalDef,
   getMapNode,
   type AnimalDef,
@@ -20,6 +21,7 @@ import {
   type GameState,
   type LastStepResult,
   type LobbyPlayerSlot,
+  type MapNode,
   type OwnedAnimal,
   type PlayerState,
   type PublicBroadcast,
@@ -33,6 +35,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   landStartBonus: 800,
   sellRefundRate: 0.6,
   randomStartCorner: true,
+  dynamicMap: true,
   jailTurns: 3,
   jailCardPrice: 500,
 };
@@ -105,7 +108,9 @@ export class GameEngine {
     slots: LobbyPlayerSlot[],
     config: GameConfig = DEFAULT_GAME_CONFIG
   ): GameState {
-    const board = this.generateBoardTiles();
+    const useDynamicMap = config.dynamicMap !== false;
+    const mapNodes = useDynamicMap ? generateDynamicMapNodes(this.rng) : undefined;
+    const board = this.generateBoardTiles(mapNodes);
     const useCornerRoll = config.randomStartCorner !== false;
 
     const players: PlayerState[] = slots.map((slot) => ({
@@ -139,6 +144,7 @@ export class GameEngine {
       phase: useCornerRoll ? 'START_CORNER_ROLL' : 'WAIT_ROLL',
       config: { ...config },
       players,
+      mapNodes,
       board,
       pendingAction: useCornerRoll
         ? { type: 'START_CORNER_ROLL', playerId: players[0].id }
@@ -165,12 +171,12 @@ export class GameEngine {
   /**
    * 按地图生态区域从 229 种动物池中不重复抽取铺设动物格
    */
-  private generateBoardTiles(): Record<string, BoardTileState> {
+  private generateBoardTiles(mapNodes?: MapNode[]): Record<string, BoardTileState> {
     const board: Record<string, BoardTileState> = {};
     const usedAnimalIds = new Set<string>();
     const shuffledPool = shuffle(ANIMALS, this.rng);
 
-    for (const node of MAP_NODES) {
+    for (const node of mapNodes ?? MAP_NODES) {
       if (node.type !== 'animal') {
         board[node.id] = { nodeId: node.id, ownerId: null };
         continue;
@@ -388,7 +394,7 @@ export class GameEngine {
     const dice = this.rollD6();
     this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${dice} 点`);
 
-    const currentNode = getMapNode(player.position);
+    const currentNode = this.getStateNode(state, player.position);
     if (currentNode.type === 'fork' && currentNode.forkBranches && currentNode.forkBranches.length > 0) {
       // 刚好停在岔路口起步时，先投命运岔路骰
       state.phase = 'FORK_CHOICE';
@@ -461,7 +467,7 @@ export class GameEngine {
     const pathTaken = [...initialPath];
 
     while (remaining > 0) {
-      const currNode = getMapNode(player.position);
+      const currNode = this.getStateNode(state, player.position);
       if (currNode.type === 'fork' && currNode.forkBranches && currNode.forkBranches.length > 0) {
         // 途中遇到岔路口，暂停并请求玩家投岔路骰子
         state.phase = 'FORK_CHOICE';
@@ -535,7 +541,7 @@ export class GameEngine {
     const pathTaken = [...initialPath];
 
     while (remaining > 0) {
-      const currNode = getMapNode(player.position);
+      const currNode = this.getStateNode(state, player.position);
       const prevNodeId = currNode.prev[0];
       if (!prevNodeId) {
         break;
@@ -557,7 +563,7 @@ export class GameEngine {
   }
 
   private resolveLandingTile(state: GameState, player: PlayerState, trapDepth = 0): GameState {
-    const node = getMapNode(player.position);
+    const node = this.getStateNode(state, player.position);
     const tile = state.board[node.id];
 
     if (node.type === 'start' || node.type === 'fork') {
@@ -624,7 +630,7 @@ export class GameEngine {
       if (trapDepth >= 2) {
         return this.endTurn(state);
       }
-      const targetNode = getMapNode(node.flyTargetNodeId);
+      const targetNode = this.getStateNode(state, node.flyTargetNodeId);
       player.position = node.flyTargetNodeId;
       if (state.lastStep?.pathTaken) {
         state.lastStep.pathTaken.push(node.flyTargetNodeId);
@@ -935,7 +941,8 @@ export class GameEngine {
           state.players,
           player.id,
           'forward',
-          'blue'
+          'blue',
+          state.mapNodes
         );
         if (!scanPlan) {
           return this.endTurn(state);
@@ -972,7 +979,8 @@ export class GameEngine {
           state.players,
           player.id,
           'backward',
-          'yellow'
+          'yellow',
+          state.mapNodes
         );
         if (!scanPlan) {
           return this.endTurn(state);
@@ -1567,7 +1575,7 @@ export class GameEngine {
           const tempPos = player.position;
           player.position = target.position;
           target.position = tempPos;
-          const newTileName = getMapNode(player.position).name;
+          const newTileName = this.getStateNode(state, player.position).name;
           outcomeText = `时空置换！你与 ${target.name} 互换了位置，你来到了【${newTileName}】！`;
         }
         break;
@@ -1606,7 +1614,7 @@ export class GameEngine {
       }
 
       case 'fly_to_animal': {
-        const allAnimalTiles = MAP_NODES.filter(
+        const allAnimalTiles = (state.mapNodes ?? MAP_NODES).filter(
           (n) => n.type === 'animal' && state.board[n.id]?.animalId
         );
         const preferred = allAnimalTiles.filter((n) => {
@@ -1620,7 +1628,7 @@ export class GameEngine {
 
         let targetNode = candidates[0];
         if (eff.cornerNodeId && candidates.length > 0) {
-          const corner = getMapNode(eff.cornerNodeId);
+          const corner = this.getStateNode(state, eff.cornerNodeId);
           const sorted = [...candidates].sort((a, b) => {
             const da = Math.hypot(a.x - corner.x, a.y - corner.y);
             const db = Math.hypot(b.x - corner.x, b.y - corner.y);
@@ -1879,7 +1887,7 @@ export class GameEngine {
         pathTaken: [prevPos, pending.pendingFlyToTileId],
         floatingNotice: {
           id: uid('notice'),
-          text: `✈️ 直飞【${getMapNode(pending.pendingFlyToTileId).name}】！`,
+          text: `✈️ 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`,
           tone: 'gold',
         },
       };
@@ -2302,6 +2310,10 @@ export class GameEngine {
       state.board[removed.tileId].ownerId = null;
     }
     return getAnimalDef(removed.animalId);
+  }
+
+  private getStateNode(state: GameState, nodeId: string): MapNode {
+    return getMapNode(nodeId, state.mapNodes);
   }
 
   private addLog(state: GameState, type: GameLogEntry['type'], message: string): void {

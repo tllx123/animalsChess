@@ -627,14 +627,19 @@ export function GameView({
     return game.players.find((p) => p.id === mySlotId) ?? currentPlayer;
   }, [inspectPlayerId, canOperateCurrent, currentPlayer, game.players, mySlotId]);
 
+  const activeNodeMap = useMemo(
+    () => (game.mapNodes ? Object.fromEntries(game.mapNodes.map((n) => [n.id, n])) : MAP_NODE_MAP),
+    [game.mapNodes]
+  );
+
   const inspectTileInfo = useMemo(() => {
     if (!inspectTileId) return null;
-    const node = MAP_NODE_MAP[inspectTileId];
+    const node = activeNodeMap[inspectTileId];
     const tile = game.board[inspectTileId];
     if (!node) return null;
     const owner = tile?.ownerId ? game.players.find((p) => p.id === tile.ownerId) : null;
     return { node, tile, owner };
-  }, [inspectTileId, game.board, game.players]);
+  }, [inspectTileId, activeNodeMap, game.board, game.players]);
 
   return (
     <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#F6F1E6]">
@@ -861,7 +866,7 @@ export function GameView({
                   )}
                 </div>
                 <div className="truncate text-[11px] text-slate-500 sm:text-xs">
-                  {MAP_NODE_MAP[(displayActor ? visualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
+                  {activeNodeMap[(displayActor ? visualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
                 </div>
               </div>
             </div>

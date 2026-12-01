@@ -565,12 +565,153 @@ export const MAP_NODE_MAP: Record<string, MapNode> = Object.fromEntries(
   MAP_NODES.map((n) => [n.id, n])
 );
 
-export function getMapNode(nodeId: string): MapNode {
-  const node = MAP_NODE_MAP[nodeId];
+export function getMapNode(nodeId: string, mapNodes?: MapNode[]): MapNode {
+  const node = mapNodes
+    ? mapNodes.find((n) => n.id === nodeId)
+    : MAP_NODE_MAP[nodeId];
   if (!node) {
     throw new Error(`Unknown map node: ${nodeId}`);
   }
   return node;
+}
+
+function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
+  const copy = [...arr];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
+const CHANCE_NAMES_BY_BIOME: Record<BiomeType, string[]> = {
+  forest: ['林间幸运抽奖', '树冠奇遇盲盒', '森林百兽礼包', '藤蔓惊喜抽卡'],
+  savanna: ['草原狂欢抽奖', '大迁徙幸运盒', '猎豹驿站抽卡', '草原黄金盲盒'],
+  ocean: ['深海漂流抽奖', '珊瑚神谕盲盒', '海湾潮汐抽卡', '沉船宝藏抽奖'],
+  polar: ['极光许愿抽奖', '冰晶百宝盲盒', '雪原幸运抽卡', '冰川祈福礼盒'],
+  mountain: ['山巅奇遇抽奖', '云海秘宝盲盒', '险峰补给抽卡', '峡谷神秘礼盒'],
+  wetland: ['湿地潮汐抽奖', '芦苇幸运盲盒', '水乡奇遇抽卡', '秘境精灵礼盒'],
+};
+
+function getZoneIndex(nodeId: string): number {
+  if (nodeId === 'n_start' || nodeId.startsWith('seg_forest_')) return 0;
+  if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
+  if (nodeId.startsWith('branch_a2_')) return 2;
+  if (nodeId === JAIL_NODE_ID || nodeId.startsWith('seg_mount_') || nodeId.startsWith('seg_wet_') || nodeId === 'n_trap_arrow') return 3;
+  if (nodeId === 'n_fork_b' || nodeId.startsWith('branch_b1_') || nodeId.startsWith('branch_b2_')) return 4;
+  return 5; // n_hub_bc, n_fork_c, branch_c1_*, n_kill_mount, seg_return_*
+}
+
+/**
+ * 为新开的一局生成动态地形：
+ * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】、4个出发角、3处岔路、监狱与五色星星格锚点不变；
+ * - 对其余 6 大生态分区的地形主题(biome)进行每局随机轮转；
+ * - 将非锚点格子（动物格/抽奖格/加减速/宝箱/入狱）及「飞跃陷阱 -> 死骑行动物」随机打乱重排与连线飞跃方向。
+ */
+export function generateDynamicMapNodes(rng: () => number = Math.random): MapNode[] {
+  const nodes: MapNode[] = MAP_NODES.map((n) => ({
+    ...n,
+    next: [...n.next],
+    prev: [...n.prev],
+    forkBranches: n.forkBranches ? n.forkBranches.map((b) => ({ ...b, diceValues: [...b.diceValues] })) : undefined,
+  }));
+
+  // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
+  const allBiomes: BiomeType[] = shuffleWithRng(
+    ['forest', 'savanna', 'ocean', 'mountain', 'wetland', 'polar'],
+    rng
+  );
+  for (const node of nodes) {
+    if (node.id.startsWith('branch_c2_')) continue;
+    node.biome = allBiomes[getZoneIndex(node.id)];
+  }
+
+  // 2. 收集除转盘与固定锚点外的所有可重排节点索引
+  const isAnchor = (n: MapNode) =>
+    n.id.startsWith('branch_c2_') ||
+    n.type === 'start' ||
+    n.type === 'fork' ||
+    n.type === 'jail' ||
+    n.type === 'star' ||
+    n.id === 'n_hub_bc';
+
+  const movableIndices: number[] = [];
+  for (let i = 0; i < nodes.length; i++) {
+    if (!isAnchor(nodes[i])) {
+      movableIndices.push(i);
+    }
+  }
+
+  interface TilePayload {
+    type: TileType;
+    name: string;
+    stepDelta?: number;
+    cashDelta?: number;
+  }
+
+  const normalPayloads: TilePayload[] = [];
+  let killMountPayload: TilePayload | null = null;
+  let trapFlyPayload: TilePayload | null = null;
+
+  for (const idx of movableIndices) {
+    const n = nodes[idx];
+    const payload: TilePayload = {
+      type: n.type,
+      name: n.name,
+      stepDelta: n.stepDelta,
+      cashDelta: n.cashDelta,
+    };
+    if (n.type === 'kill_mount' && !killMountPayload) {
+      killMountPayload = payload;
+    } else if (n.type === 'trap_fly' && !trapFlyPayload) {
+      trapFlyPayload = payload;
+    } else {
+      normalPayloads.push(payload);
+    }
+  }
+
+  // 3. 随机设置本局「断魂兽崖(死坐骑)」与「飞跃陷阱(箭头直飞过去)」的位置，优先拉开跨度 >= 950px
+  const shuffledSlotIndices = shuffleWithRng(movableIndices, rng);
+  const killSlotIdx = shuffledSlotIndices.shift()!;
+  const killNode = nodes[killSlotIdx];
+
+  const farSlotChoices = shuffledSlotIndices.filter((idx) => {
+    const candidate = nodes[idx];
+    return Math.hypot(candidate.x - killNode.x, candidate.y - killNode.y) >= 950;
+  });
+  const trapPool = farSlotChoices.length > 0 ? farSlotChoices : shuffledSlotIndices;
+  const trapSlotIdx = trapPool[Math.floor(rng() * trapPool.length)];
+  const remainingSlotIndices = shuffledSlotIndices.filter((idx) => idx !== trapSlotIdx);
+
+  const applyPayload = (node: MapNode, p: TilePayload, flyTargetId?: string) => {
+    node.type = p.type;
+    node.stepDelta = p.stepDelta;
+    node.cashDelta = p.cashDelta;
+    node.flyTargetNodeId = flyTargetId;
+    if (p.type === 'animal') {
+      node.name = '动物栖息地';
+    } else if (p.type === 'chance') {
+      const pool = CHANCE_NAMES_BY_BIOME[node.biome];
+      node.name = pool[Math.floor(rng() * pool.length)];
+    } else {
+      node.name = p.name;
+    }
+  };
+
+  applyPayload(nodes[killSlotIdx], killMountPayload ?? { type: 'kill_mount', name: '断魂兽崖(死坐骑)' });
+  applyPayload(
+    nodes[trapSlotIdx],
+    trapFlyPayload ?? { type: 'trap_fly', name: '断魂飞跃陷阱' },
+    nodes[killSlotIdx].id
+  );
+
+  // 4. 其余非锚点格全部打乱重铺
+  const shuffledPayloads = shuffleWithRng(normalPayloads, rng);
+  for (let i = 0; i < remainingSlotIndices.length; i++) {
+    applyPayload(nodes[remainingSlotIndices[i]], shuffledPayloads[i]);
+  }
+
+  return nodes;
 }
 
 /**
@@ -579,13 +720,14 @@ export function getMapNode(nodeId: string): MapNode {
 export function findNearestAnimalWithPath(
   board: Record<string, BoardTileState>,
   startNodeId: string,
-  direction: 'forward' | 'backward'
+  direction: 'forward' | 'backward',
+  mapNodes?: MapNode[]
 ): { targetTileId: string; path: string[] } | null {
   const visited = new Set<string>([startNodeId]);
   const parentMap: Record<string, string> = {};
   const queue: string[] = [];
 
-  const startNode = getMapNode(startNodeId);
+  const startNode = getMapNode(startNodeId, mapNodes);
   const firstNeighbors = direction === 'forward' ? startNode.next : startNode.prev;
   for (const nextId of firstNeighbors) {
     if (!visited.has(nextId)) {
@@ -598,7 +740,7 @@ export function findNearestAnimalWithPath(
   while (queue.length > 0) {
     const currentId = queue.shift()!;
     const tileState = board[currentId];
-    const node = getMapNode(currentId);
+    const node = getMapNode(currentId, mapNodes);
     if (node.type === 'animal' && tileState?.animalId) {
       const path: string[] = [];
       let cur: string | undefined = currentId;
@@ -624,9 +766,10 @@ export function findNearestAnimalWithPath(
 export function findNearestAnimalTile(
   board: Record<string, BoardTileState>,
   startNodeId: string,
-  direction: 'forward' | 'backward'
+  direction: 'forward' | 'backward',
+  mapNodes?: MapNode[]
 ): string | null {
-  return findNearestAnimalWithPath(board, startNodeId, direction)?.targetTileId ?? null;
+  return findNearestAnimalWithPath(board, startNodeId, direction, mapNodes)?.targetTileId ?? null;
 }
 
 /**
@@ -639,7 +782,8 @@ export function findStarTargetFromNeighborPlayer(
   players: PlayerState[],
   actorPlayerId: string,
   direction: 'forward' | 'backward',
-  starColor: 'blue' | 'yellow'
+  starColor: 'blue' | 'yellow',
+  mapNodes?: MapNode[]
 ): StarScanPlan | null {
   const actor = players.find((p) => p.id === actorPlayerId);
   if (!actor) return null;
@@ -652,7 +796,7 @@ export function findStarTargetFromNeighborPlayer(
     const visited = new Set<string>([actor.position]);
     const parentMap: Record<string, string> = {};
     const queue: string[] = [];
-    const startNode = getMapNode(actor.position);
+    const startNode = getMapNode(actor.position, mapNodes);
     const firstNeighbors = direction === 'forward' ? startNode.next : startNode.prev;
 
     for (const nextId of firstNeighbors) {
@@ -677,7 +821,7 @@ export function findStarTargetFromNeighborPlayer(
         playerSearchPath = path;
         break;
       }
-      const node = getMapNode(currentId);
+      const node = getMapNode(currentId, mapNodes);
       const neighbors = direction === 'forward' ? node.next : node.prev;
       for (const nextId of neighbors) {
         if (!visited.has(nextId)) {
@@ -697,7 +841,7 @@ export function findStarTargetFromNeighborPlayer(
     refPlayer = actor;
   }
 
-  const animalRes = findNearestAnimalWithPath(board, refPlayer.position, direction);
+  const animalRes = findNearestAnimalWithPath(board, refPlayer.position, direction, mapNodes);
   if (!animalRes) return null;
 
   const tileState = board[animalRes.targetTileId];

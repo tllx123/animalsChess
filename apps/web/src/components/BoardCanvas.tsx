@@ -103,6 +103,12 @@ export function BoardCanvas({
   const movedRef = useRef(false);
   const isOverviewRef = useRef(false);
 
+  const activeMapNodes = game.mapNodes ?? MAP_NODES;
+  const activeNodeMap = useMemo(
+    () => (game.mapNodes ? Object.fromEntries(game.mapNodes.map((n) => [n.id, n])) : MAP_NODE_MAP),
+    [game.mapNodes]
+  );
+
   const currentPlayer = game.players[game.currentPlayerIndex];
   const focusPlayer =
     (focusPlayerId ? game.players.find((p) => p.id === focusPlayerId) : null) ?? currentPlayer;
@@ -116,7 +122,7 @@ export function BoardCanvas({
   const centerOnNode = (nodeId: string, targetScale?: number) => {
     isOverviewRef.current = false;
     const container = containerRef.current;
-    const node = MAP_NODE_MAP[nodeId];
+    const node = activeNodeMap[nodeId];
     if (!container || !node) return;
     const cw = container.clientWidth;
     const ch = container.clientHeight;
@@ -341,11 +347,11 @@ export function BoardCanvas({
       isExitEdge?: boolean;
       label?: string;
     }> = [];
-    for (const node of MAP_NODES) {
+    for (const node of activeMapNodes) {
       for (const nxtId of node.next) {
         // 转盘内部格子沿圆形轨道自然环绕，不画折线连线
         if (node.id.startsWith('branch_c2_') && nxtId.startsWith('branch_c2_')) continue;
-        const to = MAP_NODE_MAP[nxtId];
+        const to = activeNodeMap[nxtId];
         if (!to) continue;
         const forkMatch = node.forkBranches?.find((b) => b.targetNodeId === nxtId);
         list.push({
@@ -356,7 +362,7 @@ export function BoardCanvas({
         });
       }
       if (node.type === 'loop_exit' && node.loopExitTargetId) {
-        const exitTo = MAP_NODE_MAP[node.loopExitTargetId];
+        const exitTo = activeNodeMap[node.loopExitTargetId];
         if (exitTo) {
           list.push({
             from: node,
@@ -369,7 +375,7 @@ export function BoardCanvas({
       }
     }
     return list;
-  }, []);
+  }, [activeMapNodes, activeNodeMap]);
 
   const is3D = viewMode === '3d';
 
@@ -612,7 +618,7 @@ export function BoardCanvas({
             动物大富翁 · 百兽争霸
           </div>
           <div className="mt-2 rounded-full bg-amber-200/80 px-4 py-1 text-xs font-extrabold text-amber-950">
-            全图 {MAP_NODES.length} 格 · 3 处命运岔路 · 集齐 {game.config.winAnimalCount} 只获胜
+            全图 {activeMapNodes.length} 格 · 3 处命运岔路 · 集齐 {game.config.winAnimalCount} 只获胜
           </div>
           <div className="mt-3 flex flex-wrap justify-center gap-2 text-[11px] font-bold text-slate-700">
             <span className="rounded-xl bg-white/85 px-2.5 py-1 text-emerald-800 ring-1 ring-emerald-200">
@@ -768,12 +774,14 @@ export function BoardCanvas({
               </g>
             );
           })}
-          {/* 陷阱飞跃箭头：从【断魂飞跃陷阱】直接横跨棋盘飞抵【断魂兽崖(死骑行动物)】 */}
-          {MAP_NODES.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
-            const to = MAP_NODE_MAP[from.flyTargetNodeId!];
+          {/* 陷阱飞跃箭头：每局随动态地图从【断魂飞跃陷阱】直接横跨棋盘飞抵【断魂兽崖(死骑行动物)】 */}
+          {activeMapNodes.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
+            const to = activeNodeMap[from.flyTargetNodeId!];
             if (!to) return null;
-            const cx = (from.x + to.x) / 2 - 110;
-            const cy = (from.y + to.y) / 2 - 180;
+            const mx = (from.x + to.x) / 2;
+            const my = (from.y + to.y) / 2;
+            const cx = mx + (1490 - mx) * 0.28;
+            const cy = my + (1100 - my) * 0.28 - 90;
             const lx = 0.25 * from.x + 0.5 * cx + 0.25 * to.x;
             const ly = 0.25 * from.y + 0.5 * cy + 0.25 * to.y;
             const dx = to.x - cx;
@@ -814,7 +822,7 @@ export function BoardCanvas({
         </svg>
 
         {/* 格子卡片层 */}
-        {MAP_NODES.map((node) => {
+        {activeMapNodes.map((node) => {
           const tileState = game.board[node.id];
           const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
           const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
@@ -1230,8 +1238,8 @@ export function BoardCanvas({
               strokeWidth="14"
             />
           ))}
-          {MAP_NODES.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
-            const to = MAP_NODE_MAP[from.flyTargetNodeId!];
+          {activeMapNodes.filter((n) => n.type === 'trap_fly' && n.flyTargetNodeId).map((from) => {
+            const to = activeNodeMap[from.flyTargetNodeId!];
             if (!to) return null;
             return (
               <line
@@ -1246,7 +1254,7 @@ export function BoardCanvas({
               />
             );
           })}
-          {MAP_NODES.map((n) => (
+          {activeMapNodes.map((n) => (
             <circle
               key={n.id}
               cx={n.x}
@@ -1266,7 +1274,7 @@ export function BoardCanvas({
           {game.players
             .filter((p) => !p.bankrupt)
             .map((p) => {
-              const n = MAP_NODE_MAP[p.position];
+              const n = activeNodeMap[p.position];
               if (!n) return null;
               return (
                 <circle

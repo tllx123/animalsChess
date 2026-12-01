@@ -358,6 +358,7 @@ export interface GameConfig {
   landStartBonus: number;
   sellRefundRate: number; // 默认 0.6
   randomStartCorner?: boolean; // 默认 true：开局掷骰选四个出发角
+  dynamicMap?: boolean;        // 默认 true：除南境转盘外，每局随机打乱地形生态与飞跃陷阱位置
   jailTurns?: number;          // 默认 3 回合
   jailCardPrice?: number;      // 向玩家购买出狱券价格，默认 500
 }
@@ -441,6 +442,7 @@ export interface GameState {
   phase: TurnPhase;
   config: GameConfig;
   players: PlayerState[];
+  mapNodes?: MapNode[]; // 每局动态生成的棋盘节点拓扑（为空时兜底使用全局 MAP_NODES）
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;
   lastStep: LastStepResult | null;

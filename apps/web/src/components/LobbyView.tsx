@@ -403,6 +403,22 @@ export function LobbyView({
                     />
                   </div>
 
+                  <label className="flex cursor-pointer items-center justify-between gap-3 rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-2.5 text-xs font-bold text-slate-700">
+                    <div>
+                      <div className="text-slate-900">🗺️ 每局随机地形与飞跃陷阱</div>
+                      <div className="text-[11px] font-medium text-slate-500">
+                        除南境魔鬼转盘外，每局自动重排生态与陷阱飞线
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      disabled={!isHost}
+                      checked={room.config.dynamicMap !== false}
+                      onChange={(e) => onUpdateConfig({ dynamicMap: e.target.checked })}
+                      className="h-4 w-4 accent-amber-600"
+                    />
+                  </label>
+
                   <div className="rounded-2xl bg-amber-50 p-3 text-xs text-amber-900">
                     💡 提示：支持 1 人单独游玩（或添加 1-7 个 AI/本地玩家随时凑成 2-8 人激战）！
                   </div>

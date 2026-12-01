@@ -83,7 +83,7 @@ describe('动物图鉴与大地图基础校验', () => {
   });
 });
 
-const FIXED_START_CFG = { ...DEFAULT_GAME_CONFIG, randomStartCorner: false };
+const FIXED_START_CFG = { ...DEFAULT_GAME_CONFIG, randomStartCorner: false, dynamicMap: false };
 
 describe('GameEngine 核心规则引擎', () => {
   it('开局四角掷骰选角：1-4点直接分配对应角，5-6点自由自选，全员落位后进入第1回合', () => {
@@ -1094,5 +1094,59 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].ridingAnimalId).toBeNull();
     expect(state.players[0].animals).toHaveLength(0);
     expect(state.board['seg_forest_4'].ownerId).toBeNull();
+  });
+
+  it('每局动态随机地形与随机飞跃陷阱：除南境魔鬼转盘保持固定外，全图生态与陷阱箭头每局重排且全AI稳定完赛', () => {
+    const engineA = new GameEngine(fixedRng([0.13, 0.77, 0.31, 0.59, 0.89, 0.07]));
+    const engineB = new GameEngine(fixedRng([0.91, 0.23, 0.67, 0.11, 0.43, 0.83]));
+    const sA = engineA.createInitialGameState('DYN_A', makeSlots(2), DEFAULT_GAME_CONFIG);
+    const sB = engineB.createInitialGameState('DYN_B', makeSlots(2), DEFAULT_GAME_CONFIG);
+
+    expect(sA.mapNodes).toBeDefined();
+    expect(sB.mapNodes).toBeDefined();
+    expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
+    expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
+
+    // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间必须 100% 固定不变
+    const loopA = sA.mapNodes!.filter((n) => n.id.startsWith('branch_c2_'));
+    const loopB = sB.mapNodes!.filter((n) => n.id.startsWith('branch_c2_'));
+    expect(loopA).toEqual(loopB);
+
+    // 2) 非转盘区的生态主题与功能格排布应发生变化
+    const nonLoopDiffs = sA.mapNodes!.filter((n, idx) => {
+      if (n.id.startsWith('branch_c2_')) return false;
+      const nb = sB.mapNodes![idx];
+      return n.biome !== nb.biome || n.type !== nb.type;
+    });
+    expect(nonLoopDiffs.length).toBeGreaterThan(20);
+
+    // 3) 每局各有 1 个随机飞跃陷阱直连 1 个死坐骑格，且位置随局变化
+    const trapA = sA.mapNodes!.find((n) => n.type === 'trap_fly')!;
+    const killA = sA.mapNodes!.find((n) => n.type === 'kill_mount')!;
+    const trapB = sB.mapNodes!.find((n) => n.type === 'trap_fly')!;
+    const killB = sB.mapNodes!.find((n) => n.type === 'kill_mount')!;
+    expect(trapA).toBeDefined();
+    expect(killA).toBeDefined();
+    expect(trapA.flyTargetNodeId).toBe(killA.id);
+    expect(trapB.flyTargetNodeId).toBe(killB.id);
+    expect(trapA.id !== trapB.id || killA.id !== killB.id).toBe(true);
+
+    // 4) 开启动态随机地形下，跑完一整局 8 人 AI 对局直到 GAME_OVER 不报错
+    const simEngine = new GameEngine();
+    const simState = simEngine.createInitialGameState('DYN_SIM', makeSlots(8), {
+      ...DEFAULT_GAME_CONFIG,
+      dynamicMap: true,
+      winAnimalCount: 5,
+    });
+    const ai = new AIController();
+    let steps = 0;
+    while (simState.phase !== 'GAME_OVER' && steps < 4000) {
+      const action = ai.decideAction(simState);
+      expect(action).not.toBeNull();
+      const actor = simState.players[simState.currentPlayerIndex];
+      simEngine.applyAction(simState, actor.id, action!);
+      steps += 1;
+    }
+    expect(simState.phase).toBe('GAME_OVER');
   });
 });
