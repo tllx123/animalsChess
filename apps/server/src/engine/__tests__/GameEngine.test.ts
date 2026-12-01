@@ -1107,18 +1107,42 @@ describe('GameEngine 核心规则引擎', () => {
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
 
-    // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间必须 100% 固定不变
+    // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间及与默认静态图必须 100% 固定不变
+    const loopBase = MAP_NODES.filter((n) => n.id.startsWith('branch_c2_'));
     const loopA = sA.mapNodes!.filter((n) => n.id.startsWith('branch_c2_'));
     const loopB = sB.mapNodes!.filter((n) => n.id.startsWith('branch_c2_'));
+    expect(loopA).toEqual(loopBase);
     expect(loopA).toEqual(loopB);
 
-    // 2) 非转盘区的生态主题与功能格排布应发生变化
+    // 2) 非转盘区的生态主题、功能格排布以及赛道几何坐标(x, y)应每局显著变化
     const nonLoopDiffs = sA.mapNodes!.filter((n, idx) => {
       if (n.id.startsWith('branch_c2_')) return false;
       const nb = sB.mapNodes![idx];
       return n.biome !== nb.biome || n.type !== nb.type;
     });
     expect(nonLoopDiffs.length).toBeGreaterThan(20);
+
+    const changedCoords = sA.mapNodes!.filter((n, idx) => {
+      if (n.id.startsWith('branch_c2_')) return false;
+      const nb = sB.mapNodes![idx];
+      return Math.hypot(n.x - nb.x, n.y - nb.y) > 25;
+    });
+    expect(changedCoords.length).toBeGreaterThan(40);
+
+    // 2.5) 校验两局动态地图的任意两节点安全间距均 >= 80px，且非转盘格远离转盘核心圆
+    for (const nodes of [sA.mapNodes!, sB.mapNodes!]) {
+      let minDist = Infinity;
+      for (let i = 0; i < nodes.length; i++) {
+        for (let j = i + 1; j < nodes.length; j++) {
+          const d = Math.hypot(nodes[i].x - nodes[j].x, nodes[i].y - nodes[j].y);
+          if (d < minDist) minDist = d;
+        }
+        if (!nodes[i].id.startsWith('branch_c2_')) {
+          expect(Math.hypot(nodes[i].x - 1220, nodes[i].y - 2120)).toBeGreaterThanOrEqual(520);
+        }
+      }
+      expect(minDist).toBeGreaterThanOrEqual(80);
+    }
 
     // 3) 每局各有 1 个随机飞跃陷阱直连 1 个死坐骑格，且位置随局变化
     const trapA = sA.mapNodes!.find((n) => n.type === 'trap_fly')!;

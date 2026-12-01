@@ -24,6 +24,7 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
+import { DynamicTerrainLayer } from './DynamicTerrainLayer';
 
 const BOARD_W = 2980;
 const BOARD_H = 2660;
@@ -552,13 +553,6 @@ export function BoardCanvas({
             boxShadow: is3D
               ? '0 26px 0 #9D7A4B, 0 42px 70px rgba(30, 20, 10, 0.35), inset 0 0 80px rgba(180, 140, 80, 0.14)'
               : '0 14px 36px rgba(30, 20, 10, 0.12), inset 0 0 60px rgba(180, 140, 80, 0.1)',
-            backgroundImage: `
-              radial-gradient(circle at 12% 45%, rgba(16, 185, 129, 0.14), transparent 28%),
-              radial-gradient(circle at 42% 14%, rgba(245, 158, 11, 0.13), transparent 28%),
-              radial-gradient(circle at 86% 24%, rgba(120, 113, 108, 0.12), transparent 24%),
-              radial-gradient(circle at 84% 72%, rgba(6, 182, 212, 0.15), transparent 28%),
-              radial-gradient(circle at 42% 76%, rgba(56, 189, 248, 0.14), transparent 28%)
-            `,
           }}
         >
           {/* 生态地形矢量网格点缀 */}
@@ -571,30 +565,60 @@ export function BoardCanvas({
           />
         </div>
 
-        {/* 地貌装饰区标注 */}
-        <div className="pointer-events-none absolute top-[620px] left-[400px] text-6xl opacity-20">🌲🌳🌿</div>
-        <div className="pointer-events-none absolute top-[540px] left-[1920px] text-6xl opacity-20">⛰️🏔️🦅</div>
-        <div className="pointer-events-none absolute top-[1180px] left-[2200px] text-6xl opacity-20">🌊🐠🪸</div>
-        <div className="pointer-events-none absolute top-[1100px] left-[760px] text-6xl opacity-20">❄️🧊🐧</div>
-
-        {/* 中庭淡雅生态大陆水印（主看板已移入下方大转盘正圆内圈） */}
-        <div className="pointer-events-none absolute top-[820px] left-[1360px] flex -translate-x-1/2 -translate-y-1/2 flex-col items-center opacity-25 select-none">
-          <div className="text-6xl tracking-[0.4em]">🌲⛰️🌊❄️</div>
-          <div className="mt-2 text-2xl font-black tracking-[0.5em] text-amber-900">
-            生态百兽大世界
+        {/* 动态手绘生态大陆板块、等高线与 SVG 地形景观点缀层（精确裁切在木框内圆角范围内） */}
+        <div className="pointer-events-none absolute inset-[26px] overflow-hidden rounded-[46px]">
+          <div className="relative -left-[26px] -top-[26px]" style={{ width: BOARD_W, height: BOARD_H }}>
+            <DynamicTerrainLayer nodes={activeMapNodes} boardW={BOARD_W} boardH={BOARD_H} />
           </div>
         </div>
 
-        {/* 三处岔路路标徽章 */}
-        <div className="pointer-events-none absolute top-[248px] left-[880px] rounded-full border border-emerald-300/70 bg-emerald-50/90 px-5 py-1.5 text-sm font-extrabold text-emerald-800 shadow-xs">
-          🌴 岔路 A：草原大道 (1-3) / 雨林秘径 (4-6)
-        </div>
-        <div className="pointer-events-none absolute top-[1180px] left-[1920px] rounded-full border border-cyan-300/70 bg-cyan-50/90 px-5 py-1.5 text-sm font-extrabold text-cyan-800 shadow-xs">
-          🌊 岔路 B：深海宝库 (1-2·唯一蓝星) / 黄金海岸 (3-6)
-        </div>
-        <div className="pointer-events-none absolute top-[1530px] left-[920px] rounded-full border border-sky-300/70 bg-sky-50/90 px-5 py-1.5 text-sm font-extrabold text-sky-900 shadow-xs">
-          ❄️ 岔路 C：极地冰原 (奇数·唯一黄星) / 南境魔鬼大转盘 (偶数)
-        </div>
+        {/* 三处岔路动态跟随路标徽章（位置与生态主题随每局随机地形实时更新） */}
+        {(() => {
+          const forkA = activeNodeMap['n_fork_a'];
+          const a1 = activeNodeMap['branch_a1_4'];
+          const a2 = activeNodeMap['branch_a2_4'];
+          const forkB = activeNodeMap['n_fork_b'];
+          const b1 = activeNodeMap['branch_b1_3'];
+          const b2 = activeNodeMap['branch_b2_3'];
+          const forkC = activeNodeMap['n_fork_c'];
+          const c1 = activeNodeMap['branch_c1_4'];
+
+          const forkAX = forkA ? Math.min(1200, forkA.x + 280) : 880;
+          const forkAY = forkA ? Math.max(210, forkA.y + 115) : 248;
+          const forkBX = forkB ? Math.max(1680, forkB.x - 740) : 1920;
+          const forkBY = forkB ? Math.min(1380, forkB.y + 185) : 1180;
+          const forkCX = forkC ? Math.max(780, forkC.x - 840) : 920;
+          const forkCY = forkC ? Math.min(1610, forkC.y - 125) : 1530;
+
+          const a1Label = a1 ? BIOME_LABELS[a1.biome] : '草原';
+          const a2Label = a2 ? BIOME_LABELS[a2.biome] : '雨林';
+          const b1Label = b1 ? BIOME_LABELS[b1.biome] : '深海';
+          const b2Label = b2 ? BIOME_LABELS[b2.biome] : '海岸';
+          const c1Label = c1 ? BIOME_LABELS[c1.biome] : '极地';
+
+          return (
+            <>
+              <div
+                className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-emerald-300/70 bg-emerald-50/92 px-5 py-1.5 text-sm font-extrabold text-emerald-800 shadow-xs"
+                style={{ left: forkAX, top: forkAY }}
+              >
+                🧭 岔路 A：{a1Label}外环 (1-3) / {a2Label}秘径 (4-6)
+              </div>
+              <div
+                className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-cyan-300/70 bg-cyan-50/92 px-5 py-1.5 text-sm font-extrabold text-cyan-800 shadow-xs"
+                style={{ left: forkBX, top: forkBY }}
+              >
+                🌊 岔路 B：{b1Label}宝库 (1-2·唯一蓝星) / {b2Label}大道 (3-6)
+              </div>
+              <div
+                className="pointer-events-none absolute -translate-y-1/2 rounded-full border border-sky-300/70 bg-sky-50/92 px-5 py-1.5 text-sm font-extrabold text-sky-900 shadow-xs"
+                style={{ left: forkCX, top: forkCY }}
+              >
+                🎡 岔路 C：{c1Label}秘道 (奇数·唯一黄星) / 南境魔鬼大转盘 (偶数)
+              </div>
+            </>
+          );
+        })()}
 
         {/* 南境魔鬼大转盘正圆内圈主看板（将“动物大富翁 · 百兽争霸”嵌入圆盘中央！） */}
         <div

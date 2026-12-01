@@ -602,9 +602,372 @@ function getZoneIndex(nodeId: string): number {
   return 5; // n_hub_bc, n_fork_c, branch_c1_*, n_kill_mount, seg_return_*
 }
 
+const WHEEL_CENTER_X = 1220;
+const WHEEL_CENTER_Y = 2120;
+const WHEEL_SAFE_RADIUS = 535;
+const MIN_NODE_SPACING = 90;
+
+/**
+ * 沿参数曲线按弧长均匀重采样 count 个点，保证相邻格子在任意曲线弯度下都分布匀称。
+ */
+function sampleCurveUniform(
+  evalFn: (t: number) => [number, number],
+  count: number,
+  fineSteps = 140
+): Array<[number, number]> {
+  if (count <= 0) return [];
+  if (count === 1) {
+    const [x, y] = evalFn(0.5);
+    return [[Math.round(x), Math.round(y)]];
+  }
+  const samples: Array<[number, number]> = [];
+  const cumLen: number[] = [0];
+  let prev = evalFn(0);
+  samples.push(prev);
+  for (let i = 1; i <= fineSteps; i++) {
+    const cur = evalFn(i / fineSteps);
+    samples.push(cur);
+    cumLen.push(cumLen[i - 1] + Math.hypot(cur[0] - prev[0], cur[1] - prev[1]));
+    prev = cur;
+  }
+  const totalLen = cumLen[cumLen.length - 1] || 1;
+  const result: Array<[number, number]> = [];
+  for (let k = 0; k < count; k++) {
+    const target = (k / (count - 1)) * totalLen;
+    let idx = 0;
+    while (idx < cumLen.length - 2 && cumLen[idx + 1] < target) {
+      idx++;
+    }
+    const segLen = cumLen[idx + 1] - cumLen[idx] || 1;
+    const ratio = Math.max(0, Math.min(1, (target - cumLen[idx]) / segLen));
+    const x = samples[idx][0] + (samples[idx + 1][0] - samples[idx][0]) * ratio;
+    const y = samples[idx][1] + (samples[idx + 1][1] - samples[idx][1]) * ratio;
+    result.push([Math.round(x), Math.round(y)]);
+  }
+  return result;
+}
+
+function clampAndProtectWheel(node: MapNode): void {
+  const maxY = node.x < 1920 ? 1715 : 1835;
+  node.x = Math.max(105, Math.min(2870, node.x));
+  node.y = Math.max(98, Math.min(maxY, node.y));
+
+  // 绝不允许任何非转盘节点侵入下方【南境魔鬼转盘】安全圆环
+  const dx = node.x - WHEEL_CENTER_X;
+  const dy = node.y - WHEEL_CENTER_Y;
+  const dist = Math.hypot(dx, dy);
+  if (dist < WHEEL_SAFE_RADIUS) {
+    const scale = dist > 0.001 ? WHEEL_SAFE_RADIUS / dist : 1;
+    node.x = Math.round(WHEEL_CENTER_X + (dist > 0.001 ? dx * scale : 0));
+    node.y = Math.round(WHEEL_CENTER_Y + (dist > 0.001 ? dy * scale : -WHEEL_SAFE_RADIUS));
+    node.x = Math.max(105, Math.min(2870, node.x));
+    node.y = Math.max(98, Math.min(maxY, node.y));
+  }
+}
+
+/**
+ * 为除【南境魔鬼转盘 (branch_c2_*)】外的其余赛道生成每局随机变化的几何路线，
+ * 利用中庭大片空地形成每局差异鲜明的蛇形、深谷、拱门、阶梯等路线形态，并通过松弛确保任意两格不重叠。
+ */
+function deformNonWheelGeometry(nodes: MapNode[], rng: () => number): void {
+  const nodeById: Record<string, MapNode> = {};
+  for (const n of nodes) nodeById[n.id] = n;
+
+  const setPath = (ids: string[], pts: Array<[number, number]>) => {
+    for (let i = 0; i < ids.length && i < pts.length; i++) {
+      const n = nodeById[ids[i]];
+      if (n) {
+        n.x = pts[i][0];
+        n.y = pts[i][1];
+      }
+    }
+  };
+
+  // 1. 左侧纵道 seg_forest_1..13 (seg_forest_14 保持西北出发角位置)
+  const forestStyle = Math.floor(rng() * 5);
+  const forestAmp = 180 + rng() * 155;
+  const forestPts = sampleCurveUniform((t) => {
+    const y = 1560 + (295 - 1560) * t;
+    const bell = Math.sin(Math.PI * t);
+    let dx = 0;
+    if (forestStyle === 0) dx = forestAmp * Math.pow(bell, 0.85);
+    else if (forestStyle === 1) dx = 135 * bell + 125 * Math.sin(2 * Math.PI * t) * bell;
+    else if (forestStyle === 2) dx = forestAmp * (0.45 + 0.55 * Math.sin(3 * Math.PI * t)) * bell;
+    else if (forestStyle === 3) dx = forestAmp * Math.min(1, Math.sin(Math.PI * t) * 1.45);
+    else dx = 90 + forestAmp * 0.7 * Math.sin(Math.PI * t * 1.5) * bell;
+    return [150 + Math.max(-25, dx), y];
+  }, 13);
+  setPath(
+    Array.from({ length: 13 }, (_, i) => `seg_forest_${i + 1}`),
+    forestPts
+  );
+
+  // 2. 北侧外环 branch_a1_1..16 (y 在 [98, 255] 安全走廊内起伏)
+  const a1Style = Math.floor(rng() * 5);
+  const a1Amp = 48 + rng() * 34;
+  const a1Phase = rng() * Math.PI * 2;
+  const a1Pts = sampleCurveUniform((t) => {
+    const x = 445 + (1895 - 445) * t;
+    const env = Math.sin(Math.PI * t);
+    let y = 152;
+    if (a1Style === 0) y = 115 + 118 * Math.sin(Math.PI * t);
+    else if (a1Style === 1) y = 165 - 66 * Math.sin(Math.PI * t) + 40 * Math.sin(3 * Math.PI * t) * env;
+    else if (a1Style === 2) y = 158 + a1Amp * Math.sin(2 * Math.PI * t + a1Phase * 0.3) * (0.35 + 0.65 * env);
+    else if (a1Style === 3) y = 118 + 110 * Math.abs(Math.sin(2 * Math.PI * t)) * env;
+    else y = 175 + a1Amp * Math.cos(3 * Math.PI * t) * env;
+    return [x, Math.max(98, Math.min(252, y))];
+  }, 16);
+  setPath(
+    Array.from({ length: 16 }, (_, i) => `branch_a1_${i + 1}`),
+    a1Pts
+  );
+
+  // 3. 北侧内环 branch_a2_1..16 —— 深入中庭上半片空地 ([470..1950, 335..835])
+  const a2Style = Math.floor(rng() * 5);
+  const a2Depth = 295 + rng() * 140; // 最深下探到 ~820
+  const a2Shift = (rng() - 0.5) * 160;
+  const a2Pts = sampleCurveUniform((t) => {
+    const xBase = 475 + (1955 - 475) * t;
+    const x = xBase + a2Shift * Math.sin(Math.PI * t) * Math.sin(2 * Math.PI * t);
+    const bell = Math.sin(Math.PI * t);
+    let y = 395;
+    if (a2Style === 0) {
+      // 深U峡谷深入中庭
+      y = 385 - 40 * t + a2Depth * Math.pow(bell, 0.85);
+    } else if (a2Style === 1) {
+      // 巨龙双峰大波浪
+      y = 420 + (a2Depth * 0.68) * bell + 145 * Math.sin(3 * Math.PI * t) * bell;
+    } else if (a2Style === 2) {
+      // 梯田深谷：快降后中庭平走再陡升
+      y = 385 + a2Depth * Math.min(1, Math.sin(Math.PI * t) * 1.45) - 35 * Math.sin(2 * Math.PI * t) * bell;
+    } else if (a2Style === 3) {
+      // 驼峰 S 型曲线
+      y = 530 + 245 * Math.sin(2 * Math.PI * t) * (0.3 + 0.7 * bell) - 110 * (1 - bell);
+    } else {
+      // 非对称深湾斜谷
+      y = 390 + (a2Depth * 0.92) * Math.sin(Math.PI * Math.pow(t, 0.72));
+    }
+    return [x, Math.max(330, Math.min(835, y))];
+  }, 16);
+  setPath(
+    Array.from({ length: 16 }, (_, i) => `branch_a2_${i + 1}`),
+    a2Pts
+  );
+
+  // 4. 东北山地横向走廊 seg_mount_1..5 (seg_mount_6 保持东北起点)
+  const mountStyle = Math.floor(rng() * 4);
+  const mountAmp = 45 + rng() * 42;
+  const mountPts = sampleCurveUniform((t) => {
+    const x = 2145 + (2645 - 2145) * t;
+    const env = Math.sin(Math.PI * t);
+    let y = 155;
+    if (mountStyle === 0) y = 145 + mountAmp * Math.sin(Math.PI * t);
+    else if (mountStyle === 1) y = 175 - mountAmp * Math.sin(Math.PI * t);
+    else if (mountStyle === 2) y = 165 + mountAmp * Math.sin(2 * Math.PI * t) * (0.4 + 0.6 * env);
+    else y = 155 + mountAmp * Math.cos(2.5 * Math.PI * t) * env;
+    return [x, Math.max(100, Math.min(265, y))];
+  }, 5);
+  setPath(
+    Array.from({ length: 5 }, (_, i) => `seg_mount_${i + 1}`),
+    mountPts
+  );
+
+  // 5. 东侧湿地/海湾走廊 seg_wet_1..10 + n_trap_arrow (11 格，在中庭东腹地 [2150..2855, 275..890] 变换)
+  const wetStyle = Math.floor(rng() * 5);
+  const wetSwing = 330 + rng() * 260;
+  const wetPts = sampleCurveUniform((t) => {
+    const y = 275 + (855 - 275) * t;
+    const bell = Math.sin(Math.PI * t);
+    let x = 2820;
+    if (wetStyle === 0) {
+      // 向中庭大腹地大幅左凸弯弧
+      x = 2825 - wetSwing * Math.pow(bell, 0.85);
+    } else if (wetStyle === 1) {
+      // 大 S 形海岸河曲
+      x = 2560 + 275 * Math.cos(1.85 * Math.PI * t);
+    } else if (wetStyle === 2) {
+      // 双海湾凹谷
+      x = 2820 - wetSwing * (0.5 + 0.5 * Math.sin(3 * Math.PI * t)) * bell;
+    } else if (wetStyle === 3) {
+      // 斜切中庭内角折弯
+      x = 2825 - wetSwing * Math.sin(Math.PI * Math.pow(t, 1.35));
+    } else {
+      // 梯田曲流
+      x = 2720 - (wetSwing * 0.65) * Math.sin(Math.PI * t) + 125 * Math.sin(3 * Math.PI * t) * bell;
+    }
+    return [Math.max(2135, Math.min(2860, x)), y];
+  }, 11);
+  setPath(
+    [...Array.from({ length: 10 }, (_, i) => `seg_wet_${i + 1}`), 'n_trap_arrow'],
+    wetPts
+  );
+
+  // 6. 东南深海宝库支线 branch_b1_1..9 ([2660, 955] -> [2075, 1565])
+  const b1Style = Math.floor(rng() * 4);
+  const b1Offset = (b1Style % 2 === 0 ? -1 : 1) * (150 + rng() * 115);
+  const b1Pts = sampleCurveUniform((t) => {
+    const xBase = 2660 + (2075 - 2660) * t;
+    const yBase = 955 + (1565 - 955) * t;
+    const bell = Math.sin(Math.PI * t);
+    // 法向向量约为 (-0.71, -0.71)
+    let normalShift = 0;
+    if (b1Style < 2) {
+      normalShift = b1Offset * bell;
+    } else if (b1Style === 2) {
+      normalShift = 185 * Math.sin(2 * Math.PI * t) * (0.35 + 0.65 * bell);
+    } else {
+      normalShift = -220 * Math.pow(bell, 0.75);
+    }
+    const nx = xBase + normalShift * 0.7;
+    const ny = yBase + normalShift * 0.7;
+    return [Math.max(1980, Math.min(2690, nx)), Math.max(915, Math.min(1620, ny))];
+  }, 9);
+  setPath(
+    Array.from({ length: 9 }, (_, i) => `branch_b1_${i + 1}`),
+    b1Pts
+  );
+
+  // 7. 东南海岸大道 branch_b2_1..6 & 8..14 (branch_b2_7 保持东南角起点)
+  const b2Amp1 = (rng() > 0.5 ? -1 : 1) * (40 + rng() * 65);
+  const b2PtsA = sampleCurveUniform((t) => {
+    const y = 1060 + (1600 - 1060) * t;
+    const x = 2825 + b2Amp1 * Math.sin(Math.PI * t) - 55 * Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t);
+    return [Math.max(2640, Math.min(2865, x)), y];
+  }, 6);
+  setPath(
+    Array.from({ length: 6 }, (_, i) => `branch_b2_${i + 1}`),
+    b2PtsA
+  );
+
+  const b2Amp2 = 45 + rng() * 55;
+  const b2Dir2 = rng() > 0.45 ? 1 : -1;
+  const b2PtsB = sampleCurveUniform((t) => {
+    const x = 2705 + (2070 - 2705) * t;
+    const y = 1735 + b2Dir2 * b2Amp2 * Math.sin(Math.PI * t) + 35 * Math.sin(2 * Math.PI * t) * Math.sin(Math.PI * t);
+    return [x, Math.max(1635, Math.min(1830, y))];
+  }, 7);
+  setPath(
+    Array.from({ length: 7 }, (_, i) => `branch_b2_${i + 8}`),
+    b2PtsB
+  );
+
+  // 8. 中下极地/山谷通道 branch_c1_1..16 + n_kill_mount (17 格) —— 利用中庭中下半区 ([430..1720, 955..1560])
+  const c1Style = Math.floor(rng() * 5);
+  const c1Peak = 370 + rng() * 145; // 向上冲起高度，最高 y ≈ 960（与 branch_a2 的 <=835 留足 >125px 空隙）
+  const c1Pts = sampleCurveUniform((t) => {
+    const x = 1695 + (785 - 1695) * t - 260 * Math.sin(Math.PI * t) * Math.sin(Math.PI * t * 0.7);
+    const bell = Math.sin(Math.PI * t);
+    let y = 1480;
+    if (c1Style === 0) {
+      // 高耸雪山大拱门：一路高冲入中庭中心再滑向西侧
+      y = 1495 + 65 * t - c1Peak * Math.pow(bell, 0.8);
+    } else if (c1Style === 1) {
+      // 双峰大河曲 S 弯
+      y = 1320 - 280 * bell + 210 * Math.sin(2.5 * Math.PI * t) * (0.35 + 0.65 * bell);
+    } else if (c1Style === 2) {
+      // 深盆地平走走廊
+      y = 1505 - c1Peak * Math.min(1, Math.sin(Math.PI * t) * 1.55);
+    } else if (c1Style === 3) {
+      // 左高右低大瀑布斜折线
+      y = 1525 - (c1Peak * 0.95) * Math.sin(Math.PI * Math.pow(t, 1.45));
+    } else {
+      // 极地冰峰三折线
+      y = 1445 - c1Peak * 0.68 * bell - 155 * Math.cos(3 * Math.PI * t) * bell;
+    }
+    return [Math.max(415, Math.min(1735, x)), Math.max(955, Math.min(1560, y))];
+  }, 17);
+  setPath(
+    [...Array.from({ length: 16 }, (_, i) => `branch_c1_${i + 1}`), 'n_kill_mount'],
+    c1Pts
+  );
+
+  // 9. 归途大道 seg_return_1..6 ([700..255], 远离转盘保持安全曲线)
+  const retStyle = Math.floor(rng() * 3);
+  const retAmp = 45 + rng() * 45;
+  const retPts = sampleCurveUniform((t) => {
+    const x = 695 + (255 - 695) * t;
+    const bell = Math.sin(Math.PI * t);
+    const y =
+      retStyle === 0
+        ? 1665 - retAmp * bell
+        : retStyle === 1
+          ? 1660 + (rng() > 0.5 ? 1 : -1) * 40 * Math.sin(2 * Math.PI * t) * bell
+          : 1645 - retAmp * 0.7 * Math.pow(bell, 0.7);
+    return [x, Math.max(1585, Math.min(1705, y))];
+  }, 6);
+  setPath(
+    Array.from({ length: 6 }, (_, i) => `seg_return_${i + 1}`),
+    retPts
+  );
+
+  // 10. 防重叠松弛与边界/转盘保护（确保任意节点两两距离 >= MIN_NODE_SPACING）
+  const fixedIds = new Set<string>([
+    'n_start',
+    'seg_forest_14',
+    'seg_mount_6',
+    'branch_b2_7',
+    'n_fork_a',
+    'n_hub_ab',
+    'n_fork_b',
+    'n_hub_bc',
+    'n_fork_c',
+  ]);
+  const isFixed = (n: MapNode) => n.id.startsWith('branch_c2_') || fixedIds.has(n.id);
+
+  for (const n of nodes) {
+    if (!n.id.startsWith('branch_c2_')) {
+      clampAndProtectWheel(n);
+    }
+  }
+
+  for (let iter = 0; iter < 18; iter++) {
+    let moved = false;
+    for (let i = 0; i < nodes.length; i++) {
+      const a = nodes[i];
+      for (let j = i + 1; j < nodes.length; j++) {
+        const b = nodes[j];
+        const aFixed = isFixed(a);
+        const bFixed = isFixed(b);
+        if (aFixed && bFixed) continue;
+
+        let dx = b.x - a.x;
+        let dy = b.y - a.y;
+        let dist = Math.hypot(dx, dy);
+        if (dist < MIN_NODE_SPACING) {
+          moved = true;
+          if (dist < 0.5) {
+            dx = 1;
+            dy = 0.5;
+            dist = Math.hypot(dx, dy);
+          }
+          const push = (MIN_NODE_SPACING - dist) * 0.55;
+          const ux = dx / dist;
+          const uy = dy / dist;
+          if (!aFixed && !bFixed) {
+            a.x = Math.round(a.x - ux * push);
+            a.y = Math.round(a.y - uy * push);
+            b.x = Math.round(b.x + ux * push);
+            b.y = Math.round(b.y + uy * push);
+          } else if (aFixed && !bFixed) {
+            b.x = Math.round(b.x + ux * push * 1.8);
+            b.y = Math.round(b.y + uy * push * 1.8);
+          } else if (!aFixed && bFixed) {
+            a.x = Math.round(a.x - ux * push * 1.8);
+            a.y = Math.round(a.y - uy * push * 1.8);
+          }
+          if (!a.id.startsWith('branch_c2_')) clampAndProtectWheel(a);
+          if (!b.id.startsWith('branch_c2_')) clampAndProtectWheel(b);
+        }
+      }
+    }
+    if (!moved) break;
+  }
+}
+
 /**
  * 为新开的一局生成动态地形：
- * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】、4个出发角、3处岔路、监狱与五色星星格锚点不变；
+ * - 严格保留下方【南境魔鬼大转盘 (branch_c2_*)】、4个出发角坐标不变；
+ * - 对除转盘外的 7 条主要道路应用程序化几何曲线变形，使每局地图走廊轮廓、弯道形状截然不同；
  * - 对其余 6 大生态分区的地形主题(biome)进行每局随机轮转；
  * - 将非锚点格子（动物格/抽奖格/加减速/宝箱/入狱）及「飞跃陷阱 -> 死骑行动物」随机打乱重排与连线飞跃方向。
  */
@@ -615,6 +978,9 @@ export function generateDynamicMapNodes(rng: () => number = Math.random): MapNod
     prev: [...n.prev],
     forkBranches: n.forkBranches ? n.forkBranches.map((b) => ({ ...b, diceValues: [...b.diceValues] })) : undefined,
   }));
+
+  // 0. 每局随机变换非转盘赛道的几何走势，打破直板方框重复感
+  deformNonWheelGeometry(nodes, rng);
 
   // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
   const allBiomes: BiomeType[] = shuffleWithRng(
