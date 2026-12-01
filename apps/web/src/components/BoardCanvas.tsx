@@ -165,7 +165,7 @@ export function BoardCanvas({
       const el = boardLayerRef.current;
       if (!el) return;
       const t = liveTransformRef.current;
-      el.style.transform = `translate(${t.x}px, ${t.y}px) scale(${t.scale})`;
+      el.style.transform = `translate3d(${t.x}px, ${t.y}px, 0) scale3d(${t.scale}, ${t.scale}, ${t.scale})`;
     });
   };
 
@@ -794,8 +794,8 @@ export function BoardCanvas({
             width: BOARD_W,
             height: BOARD_H,
             transformStyle: is3D ? 'preserve-3d' : 'flat',
-            willChange: dragging ? 'transform' : 'auto',
-            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+            willChange: is3D || dragging ? 'transform' : 'auto',
+            transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale3d(${scale}, ${scale}, ${scale})`,
             transition:
               dragging || camTransitionMs <= 0
                 ? 'none'
@@ -1166,7 +1166,6 @@ export function BoardCanvas({
           const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
           const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
           const isOnPath = highlightPathSet.has(node.id);
-          const occupants = playersAtNode[node.id] ?? [];
 
           const isSpecialLarge =
             node.type === 'start' ||
@@ -1262,8 +1261,6 @@ export function BoardCanvas({
                 height: h,
                 backgroundColor: bg,
                 borderColor,
-                // 仅对站有棋子的极少数格子开启 preserve-3d 供棋子立牌直立，避免 178 个格子在移动端全部生成 3D 纹理图层导致 OOM
-                transformStyle: is3D && occupants.length > 0 ? 'preserve-3d' : undefined,
                 boxShadow: is3D
                   ? `0 5px 0 ${borderColor}, 0 6px 10px rgba(15, 23, 42, 0.14)`
                   : '0 2px 5px rgba(15, 23, 42, 0.08)',
@@ -1515,91 +1512,118 @@ export function BoardCanvas({
                   </div>
                 </>
               )}
+            </div>
+          );
+        })}
 
-              {/* 棋子立牌（3D模式下自动竖立在格子上方！） */}
-              {occupants.length > 0 && (
-                <div
-                  className="pointer-events-none absolute -bottom-2 left-1/2 z-30 flex items-end -space-x-2"
-                  style={{
-                    transformStyle: is3D ? 'preserve-3d' : 'flat',
-                    transform: is3D
-                      ? `translate(-50%, 0) translateZ(18px) rotateZ(${-yawDeg}deg) rotateX(${-tiltDeg}deg)`
-                      : 'translate(-50%, 10px)',
-                    transformOrigin: 'bottom center',
-                  }}
-                >
-                  {occupants.map((p) => {
-                    const isTurn = currentPlayer?.id === p.id;
-                    const isTurnCueActive = turnCue?.id === p.id;
-                    const isScanRefTarget = starScanUi?.refPlayerId === p.id;
-                    const activeEmote = activeEmotes?.[p.id];
-                    return (
-                      <div key={p.id} className="relative flex flex-col items-center">
-                        {isTurnCueActive && (
-                          <span
-                            className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
-                            style={{ backgroundColor: p.color }}
-                          />
-                        )}
-                        {activeEmote && (
-                          <div
-                            key={activeEmote.id}
-                            className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
-                          >
-                            <span className="text-sm">{activeEmote.emote}</span>
-                            <span>{activeEmote.label}</span>
-                          </div>
-                        )}
+        {/* 独立棋子立牌层：直接挂于 3D 画布之下，绕开格子 hover filter 与动态扁平化，确保移动端/iOS Safari 始终挺拔竖立 */}
+        {Object.entries(playersAtNode).map(([nodeId, occupants]) => {
+          const node = activeNodeMap[nodeId];
+          if (!node || occupants.length === 0) return null;
+          const isSpecialLarge =
+            node.type === 'start' ||
+            node.type === 'fork' ||
+            node.type === 'star' ||
+            node.type === 'jail' ||
+            node.type === 'goto_jail' ||
+            node.type === 'loop_exit' ||
+            node.type === 'trap_fly' ||
+            node.type === 'kill_mount';
+          const h = isSpecialLarge ? 84 : 76;
+          return (
+            <div
+              key={`pieces_${nodeId}`}
+              className="pointer-events-none absolute z-30"
+              style={{
+                left: node.x,
+                top: node.y + h / 2 + 8,
+                width: 0,
+                height: 0,
+                transformStyle: is3D ? 'preserve-3d' : 'flat',
+              }}
+            >
+              <div
+                className="pointer-events-none absolute bottom-0 left-0 flex items-end -space-x-2"
+                style={{
+                  transformStyle: is3D ? 'preserve-3d' : 'flat',
+                  willChange: is3D ? 'transform' : 'auto',
+                  transform: is3D
+                    ? `translate3d(-50%, 0, 20px) rotateZ(${-yawDeg}deg) rotateX(${-tiltDeg}deg)`
+                    : 'translate(-50%, 10px)',
+                  transformOrigin: 'bottom center',
+                }}
+              >
+                {occupants.map((p) => {
+                  const isTurn = currentPlayer?.id === p.id;
+                  const isTurnCueActive = turnCue?.id === p.id;
+                  const isScanRefTarget = starScanUi?.refPlayerId === p.id;
+                  const activeEmote = activeEmotes?.[p.id];
+                  return (
+                    <div key={p.id} className="relative flex flex-col items-center">
+                      {isTurnCueActive && (
+                        <span
+                          className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
+                          style={{ backgroundColor: p.color }}
+                        />
+                      )}
+                      {activeEmote && (
                         <div
-                          style={{ borderColor: p.color }}
-                          className={`relative flex h-9 w-9 items-center justify-center border-[3px] text-lg shadow-lg ${
-                            p.isAI
-                              ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
-                              : 'rounded-full bg-white ring-2 ring-amber-300/60'
-                          } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''} ${
-                            isScanRefTarget
-                              ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
-                              : ''
-                          }`}
+                          key={activeEmote.id}
+                          className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
                         >
-                          {p.avatarEmoji}
-                          {p.isAI && (
-                            <span
-                              title="AI 电脑玩家"
-                              className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
-                            >
-                              🤖
-                            </span>
-                          )}
-                          {!p.isAI && (
-                            <span
-                              title="真人玩家"
-                              className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow"
-                              style={{ backgroundColor: p.color }}
-                            >
-                              人
-                            </span>
-                          )}
-                          {p.jailTurnsLeft > 0 && (
-                            <span
-                              title={`坐牢余 ${p.jailTurnsLeft} 回合`}
-                              className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white shadow"
-                            >
-                              ⛓️
-                            </span>
-                          )}
+                          <span className="text-sm">{activeEmote.emote}</span>
+                          <span>{activeEmote.label}</span>
                         </div>
-                        {is3D && (
-                          <div
-                            className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
+                      )}
+                      <div
+                        style={{ borderColor: p.color }}
+                        className={`relative flex h-9 w-9 items-center justify-center border-[3px] text-lg shadow-lg ${
+                          p.isAI
+                            ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
+                            : 'rounded-full bg-white ring-2 ring-amber-300/60'
+                        } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''} ${
+                          isScanRefTarget
+                            ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
+                            : ''
+                        }`}
+                      >
+                        {p.avatarEmoji}
+                        {p.isAI && (
+                          <span
+                            title="AI 电脑玩家"
+                            className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
+                          >
+                            🤖
+                          </span>
+                        )}
+                        {!p.isAI && (
+                          <span
+                            title="真人玩家"
+                            className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow"
                             style={{ backgroundColor: p.color }}
-                          />
+                          >
+                            人
+                          </span>
+                        )}
+                        {p.jailTurnsLeft > 0 && (
+                          <span
+                            title={`坐牢余 ${p.jailTurnsLeft} 回合`}
+                            className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white shadow"
+                          >
+                            ⛓️
+                          </span>
                         )}
                       </div>
-                    );
-                  })}
-                </div>
-              )}
+                      {is3D && (
+                        <div
+                          className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
+                          style={{ backgroundColor: p.color }}
+                        />
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
             </div>
           );
         })}
