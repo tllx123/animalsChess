@@ -8,8 +8,21 @@ import type { GameState } from '@animal-monopoly/shared';
 
 function createTempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'animal-monopoly-profile-'));
-  const filePath = path.join(dir, 'profiles.json');
-  return { filePath, store: new ProfileStore(filePath), cleanup: () => fs.rmSync(dir, { recursive: true, force: true }) };
+  const filePath = path.join(dir, 'animals-chess.db');
+  const store = new ProfileStore(filePath);
+  return {
+    dir,
+    filePath,
+    store,
+    cleanup: () => {
+      try {
+        store.close();
+      } catch {
+        // ignore if already closed
+      }
+      fs.rmSync(dir, { recursive: true, force: true });
+    },
+  };
 }
 
 describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
@@ -128,18 +141,25 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
         round: 5,
         currentPlayerIndex: 0,
         phase: 'GAME_OVER',
-        config: {} as GameState['config'],
+        config: { winAnimalCount: 10 } as GameState['config'],
         players: [
-          { id: 'p1', name: '霸气虎王', isAI: false },
-          { id: 'p2', name: '机灵狐狸AI', isAI: true },
-          { id: 'p3', name: '雪域狼王', isAI: false },
-          { id: 'p4', name: '闪电兔', isAI: false },
-          { id: 'p5', name: '迟到龟', isAI: false },
+          {
+            id: 'p1',
+            name: '霸气虎王',
+            isAI: false,
+            ridingAnimalId: 'a1',
+            completedWordSets: 1,
+            animals: [{ instanceId: 'a1', animalId: 'm_tiger', tileId: 't1', bonusAttack: 200, acquiredRound: 1 }],
+          },
+          { id: 'p2', name: '机灵狐狸AI', isAI: true, animals: [] },
+          { id: 'p3', name: '雪域狼王', isAI: false, animals: [] },
+          { id: 'p4', name: '闪电兔', isAI: false, animals: [] },
+          { id: 'p5', name: '迟到龟', isAI: false, animals: [] },
         ] as GameState['players'],
         board: {},
         pendingAction: null,
         lastStep: null,
-        logs: [],
+        logs: [{ id: 'l1', round: 5, timestamp: 1, type: 'win', message: '霸气虎王率先集齐 10 只动物获胜！' }],
         winnerId: 'p1',
         rankings: [
           { rank: 1, playerId: 'p1', playerName: '霸气虎王', avatarEmoji: '🐯', color: '#E11D48', animalCount: 10, cash: 500, animalValue: 3000, totalAssets: 3500, isWinner: true, bankrupt: false },
@@ -193,8 +213,69 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(lbHuman.find((x) => x.name === '雪域狼王')?.totalScore).toBe(2);
       expect(lbHuman.find((x) => x.name === '闪电兔')?.totalScore).toBe(1);
       expect(lbHuman.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
+      expect(storeAfter.getMatchHistory()).toHaveLength(2);
+
+      // 校验单玩家每局历史与单局详情查询
+      const tigerMatches = storeAfter.getPlayerMatches('霸气虎王');
+      expect(tigerMatches.history?.totalScore).toBe(15);
+      expect(tigerMatches.matches).toHaveLength(2);
+      expect(tigerMatches.matches.map((m) => m.roomId)).toEqual(['RANK2', 'RANK1']);
+
+      const rank1MatchId = tigerMatches.matches[1].matchId;
+      const detail = storeAfter.getMatchDetail(rank1MatchId);
+      expect(detail).not.toBeNull();
+      expect(detail?.roomId).toBe('RANK1');
+      expect(detail?.players).toHaveLength(5);
+      expect(detail?.players[0].animals?.[0]).toEqual(
+        expect.objectContaining({ animalId: 'm_tiger', bonusAttack: 200 })
+      );
+      expect(detail?.players[0].ridingAnimalName).toBeDefined();
+      expect(detail?.highlights[0]).toContain('霸气虎王率先集齐');
+
+      reloaded.close();
+      storeAfter.close();
     } finally {
       tmp.cleanup();
+    }
+  });
+
+  it('支持将旧版 JSON 档案与积分数据平滑迁移导入 SQLite', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'animal-monopoly-migrate-'));
+    const legacyJson = path.join(dir, 'player-profiles.json');
+    const dbPath = path.join(dir, 'animals-chess.db');
+    fs.writeFileSync(
+      legacyJson,
+      JSON.stringify({
+        ipProfiles: {
+          '10.0.0.8': { ip: '10.0.0.8', nickname: '老牌冠军', avatarEmoji: '🦁', updatedAt: 1000 },
+        },
+        leaderboard: {
+          老牌冠军: {
+            name: '老牌冠军',
+            isAI: false,
+            totalScore: 25,
+            gamesPlayed: 3,
+            firstCount: 2,
+            secondCount: 1,
+            thirdCount: 0,
+            fourthCount: 0,
+            lastScoreGain: 10,
+            updatedAt: 1000,
+          },
+        },
+      }),
+      'utf-8'
+    );
+
+    const store = new ProfileStore(dbPath, legacyJson);
+    try {
+      const profile = store.getProfileByIp('10.0.0.8');
+      expect(profile.nickname).toBe('老牌冠军');
+      expect(profile.history?.totalScore).toBe(25);
+      expect(fs.existsSync(`${legacyJson}.migrated.bak`)).toBe(true);
+    } finally {
+      store.close();
+      fs.rmSync(dir, { recursive: true, force: true });
     }
   });
 });

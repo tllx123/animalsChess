@@ -11,6 +11,7 @@ import {
 import {
   BookOpen,
   Bot,
+  ChevronRight,
   Copy,
   Crown,
   Dices,
@@ -24,6 +25,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { RankCrownBadge } from './RankCrownBadge';
+import { PlayerStatsModal } from './PlayerStatsModal';
 
 interface PublicRoomSummary {
   roomId: string;
@@ -70,6 +72,7 @@ export function LobbyView({
   const [leaderboard, setLeaderboard] = useState<PlayerHistoryRecord[]>([]);
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
+  const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const profileLoadedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
@@ -242,10 +245,15 @@ export function LobbyView({
                       {recognizedIp ? `IP ${recognizedIp} 已记忆` : '自动识别记忆'}
                     </span>
                     {currentHistory ? (
-                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedStatsPlayer(currentHistory.name)}
+                        className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2.5 py-0.5 font-bold text-amber-800 transition hover:bg-amber-200"
+                        title="点击查看历史每局战绩"
+                      >
                         <Trophy className="h-3 w-3" />
-                        累计 {currentHistory.totalScore} 分 · {currentHistory.gamesPlayed} 场 · {currentHistory.firstCount} 冠
-                      </span>
+                        累计 {currentHistory.totalScore} 分 · {currentHistory.gamesPlayed} 场 · {currentHistory.firstCount} 冠 ›
+                      </button>
                     ) : (
                       <span className="text-slate-400">暂无该昵称积分，完赛即上榜</span>
                     )}
@@ -440,13 +448,16 @@ export function LobbyView({
                           const rank = index + 1;
                           const isMe = !item.isAI && item.name === playerName.trim();
                           return (
-                            <div
+                            <button
+                              type="button"
                               key={item.name}
-                              className={`flex items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 transition ${
+                              onClick={() => setSelectedStatsPlayer(item.name)}
+                              className={`flex w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2.5 text-left transition ${
                                 isMe
-                                  ? 'border-amber-400 bg-amber-50/90 shadow-2xs'
-                                  : 'border-slate-100 bg-slate-50/60 hover:bg-slate-50'
+                                  ? 'border-amber-400 bg-amber-50/90 shadow-2xs hover:bg-amber-100/80'
+                                  : 'border-slate-100 bg-slate-50/60 hover:border-amber-300 hover:bg-amber-50/40'
                               }`}
+                              title="点击查看每局历史战绩"
                             >
                               <div className="flex min-w-0 items-center gap-2.5">
                                 <RankCrownBadge rank={rank} size="sm" />
@@ -469,11 +480,14 @@ export function LobbyView({
                                   </div>
                                 </div>
                               </div>
-                              <div className="shrink-0 text-right">
-                                <div className="text-base font-black text-amber-700">{item.totalScore}</div>
-                                <div className="text-[10px] font-bold text-slate-400">总积分</div>
+                              <div className="flex shrink-0 items-center gap-1.5">
+                                <div className="text-right">
+                                  <div className="text-base font-black text-amber-700">{item.totalScore}</div>
+                                  <div className="text-[10px] font-bold text-slate-400">总积分</div>
+                                </div>
+                                <ChevronRight className="h-4 w-4 text-slate-300" />
                               </div>
-                            </div>
+                            </button>
                           );
                         })}
                       </div>
@@ -677,6 +691,11 @@ export function LobbyView({
           </div>
         )}
       </div>
+
+      <PlayerStatsModal
+        playerName={selectedStatsPlayer}
+        onClose={() => setSelectedStatsPlayer(null)}
+      />
     </div>
   );
 }

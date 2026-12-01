@@ -392,6 +392,54 @@ export function getRankRewardScore(rank: number): number {
   return RANK_SCORE_REWARDS[rank] ?? 0;
 }
 
+/** 单局结束时玩家所持有的单只动物快照 */
+export interface MatchAnimalSnapshot {
+  animalId: string;
+  name: string;
+  attack: number;
+  defense: number;
+  bonusAttack: number;
+}
+
+/** 单局详情中的每位玩家完整数据 */
+export interface MatchPlayerDetail extends RankingEntry {
+  ridingAnimalName?: string | null;
+  animals?: MatchAnimalSnapshot[];
+  completedWordSets?: number;
+  jailFreeCards?: number;
+}
+
+/** 玩家历史对局列表中的单局摘要 */
+export interface PlayerMatchSummary {
+  matchId: number;
+  roomId: string;
+  roundCount: number;
+  playerCount: number;
+  winnerName: string | null;
+  finishedAt: number;
+  rank: number;
+  isAI: boolean;
+  scoreEarned: number;
+  totalAssets: number;
+  animalCount: number;
+  cash: number;
+  isWinner: boolean;
+  bankrupt: boolean;
+}
+
+/** 单局完整战报详情 */
+export interface MatchDetailRecord {
+  id: number;
+  roomId: string;
+  roundCount: number;
+  winAnimalCount: number;
+  playerCount: number;
+  winnerName: string | null;
+  finishedAt: number;
+  players: MatchPlayerDetail[];
+  highlights: string[];
+}
+
 export interface GameConfig {
   startingCash: number;
   winAnimalCount: number;

@@ -71,6 +71,37 @@ app.get('/api/leaderboard', (req, res) => {
   res.json({ leaderboard: profileStore.getLeaderboard(limit, filter) });
 });
 
+// 查询最近对局历史记录
+app.get('/api/matches', (req, res) => {
+  const limitRaw = Number(req.query.limit ?? 20);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, limitRaw)) : 20;
+  res.json({ matches: profileStore.getMatchHistory(limit) });
+});
+
+// 查询指定玩家的所有历史对局列表
+app.get('/api/players/:name/matches', (req, res) => {
+  const playerName = decodeURIComponent(req.params.name ?? '');
+  const limitRaw = Number(req.query.limit ?? 50);
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
+  const result = profileStore.getPlayerMatches(playerName, limit);
+  res.json(result);
+});
+
+// 查询单局完整详细数据（全员资产、动物清单与战报摘录）
+app.get('/api/matches/:matchId', (req, res) => {
+  const matchId = Number(req.params.matchId);
+  if (!Number.isInteger(matchId) || matchId <= 0) {
+    res.status(400).json({ error: '无效的对局 ID' });
+    return;
+  }
+  const match = profileStore.getMatchDetail(matchId);
+  if (!match) {
+    res.status(404).json({ error: '未找到该局详细战报' });
+    return;
+  }
+  res.json({ match });
+});
+
 // 生产环境若前端已打包，自动托管静态文件
 const webDistPath = path.resolve(import.meta.dirname, '../../web/dist');
 if (fs.existsSync(webDistPath)) {

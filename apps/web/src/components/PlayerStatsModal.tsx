@@ -1,0 +1,431 @@
+import { useEffect, useState } from 'react';
+import type {
+  MatchDetailRecord,
+  PlayerHistoryRecord,
+  PlayerMatchSummary,
+} from '@animal-monopoly/shared';
+import {
+  ArrowLeft,
+  CalendarClock,
+  ChevronRight,
+  Crown,
+  Flame,
+  History,
+  ScrollText,
+  Sparkles,
+  Trophy,
+  Users,
+  X,
+} from 'lucide-react';
+import { RankCrownBadge } from './RankCrownBadge';
+import { AnimalAvatar } from './AnimalAvatar';
+
+interface PlayerStatsModalProps {
+  playerName: string | null;
+  onClose: () => void;
+}
+
+function formatDateTime(ts: number): string {
+  try {
+    const d = new Date(ts);
+    const pad = (n: number) => String(n).padStart(2, '0');
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  } catch {
+    return '-';
+  }
+}
+
+export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps) {
+  const [loadingList, setLoadingList] = useState(false);
+  const [history, setHistory] = useState<PlayerHistoryRecord | null>(null);
+  const [matches, setMatches] = useState<PlayerMatchSummary[]>([]);
+
+  const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null);
+  const [loadingDetail, setLoadingDetail] = useState(false);
+  const [matchDetail, setMatchDetail] = useState<MatchDetailRecord | null>(null);
+  const [errorText, setErrorText] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!playerName) {
+      setHistory(null);
+      setMatches([]);
+      setSelectedMatchId(null);
+      setMatchDetail(null);
+      setErrorText(null);
+      return;
+    }
+
+    let cancelled = false;
+    setSelectedMatchId(null);
+    setMatchDetail(null);
+    setErrorText(null);
+    setLoadingList(true);
+
+    fetch(`/api/players/${encodeURIComponent(playerName)}/matches`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('拉取历史对局失败');
+        return (await res.json()) as {
+          history: PlayerHistoryRecord | null;
+          matches: PlayerMatchSummary[];
+        };
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setHistory(data.history);
+        setMatches(data.matches ?? []);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setErrorText(err instanceof Error ? err.message : '加载对局数据失败');
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingList(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [playerName]);
+
+  const openMatchDetail = (matchId: number) => {
+    setSelectedMatchId(matchId);
+    setMatchDetail(null);
+    setErrorText(null);
+    setLoadingDetail(true);
+
+    fetch(`/api/matches/${matchId}`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('未找到该局详细战报');
+        return (await res.json()) as { match: MatchDetailRecord };
+      })
+      .then((data) => {
+        setMatchDetail(data.match);
+      })
+      .catch((err) => {
+        setErrorText(err instanceof Error ? err.message : '加载单局详情失败');
+      })
+      .finally(() => {
+        setLoadingDetail(false);
+      });
+  };
+
+  if (!playerName) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/65 p-3 backdrop-blur-xs sm:p-5"
+      onClick={onClose}
+    >
+      <div
+        className="flex max-h-[88dvh] w-full max-w-3xl flex-col overflow-hidden rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* 弹窗顶栏 */}
+        <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-5 py-4 text-white">
+          <div className="flex min-w-0 items-center gap-2.5">
+            {selectedMatchId ? (
+              <button
+                onClick={() => {
+                  setSelectedMatchId(null);
+                  setMatchDetail(null);
+                  setErrorText(null);
+                }}
+                className="inline-flex items-center gap-1 rounded-xl bg-white/20 px-2.5 py-1.5 text-xs font-black text-white transition hover:bg-white/30"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" /> 返回列表
+              </button>
+            ) : (
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white/20">
+                <History className="h-5 w-5" />
+              </div>
+            )}
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <h2 className="truncate text-lg font-black">
+                  {selectedMatchId
+                    ? `对局详单 #${matchDetail?.roomId ?? selectedMatchId}`
+                    : `${playerName} · 历史战绩`}
+                </h2>
+                {!selectedMatchId && history?.isAI && (
+                  <span className="rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-black text-white">
+                    AI 选手
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] font-semibold text-amber-100">
+                {selectedMatchId
+                  ? '查看本局所有参战玩家名次、最终资产、携带动物详情与关键战报'
+                  : '点击任意一局可进入查看当场详细结算数据与全员动物阵容'}
+              </p>
+            </div>
+          </div>
+
+          <button
+            onClick={onClose}
+            className="rounded-xl bg-white/15 p-1.5 text-white transition hover:bg-white/25"
+            title="关闭"
+          >
+            <X className="h-5 w-5" />
+          </button>
+        </div>
+
+        {/* 主体内容区 */}
+        <div className="flex-1 overflow-y-auto p-5">
+          {errorText && (
+            <div className="mb-3 rounded-2xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs font-bold text-rose-700">
+              {errorText}
+            </div>
+          )}
+
+          {!selectedMatchId ? (
+            /* 一级：玩家战绩总览 + 每一局历史列表 */
+            <>
+              {history && (
+                <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+                  <div className="rounded-2xl border border-amber-200 bg-white p-3 text-center shadow-2xs">
+                    <div className="text-[11px] font-bold text-slate-400">历史总积分</div>
+                    <div className="mt-0.5 text-2xl font-black text-amber-600">{history.totalScore}</div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-white p-3 text-center shadow-2xs">
+                    <div className="text-[11px] font-bold text-slate-400">总对局数</div>
+                    <div className="mt-0.5 text-xl font-black text-slate-800">{history.gamesPlayed}</div>
+                  </div>
+                  <div className="rounded-2xl border border-amber-200/80 bg-amber-50/70 p-3 text-center">
+                    <div className="text-[11px] font-bold text-amber-700">👑 金冠 (第1)</div>
+                    <div className="mt-0.5 text-xl font-black text-amber-800">{history.firstCount}</div>
+                  </div>
+                  <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 text-center">
+                    <div className="text-[11px] font-bold text-slate-500">🥈 银冠 (第2)</div>
+                    <div className="mt-0.5 text-xl font-black text-slate-700">{history.secondCount}</div>
+                  </div>
+                  <div className="rounded-2xl border border-orange-200 bg-orange-50/70 p-3 text-center">
+                    <div className="text-[11px] font-bold text-orange-700">🥉 铜冠 / 第4</div>
+                    <div className="mt-0.5 text-xl font-black text-orange-800">
+                      {history.thirdCount} / {history.fourthCount}
+                    </div>
+                  </div>
+                </div>
+              )}
+
+              {loadingList ? (
+                <div className="py-12 text-center text-sm font-bold text-slate-500">
+                  正在从 SQLite 读取历史对局记录...
+                </div>
+              ) : matches.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-amber-200 bg-white/70 px-4 py-12 text-center">
+                  <Trophy className="mx-auto h-9 w-9 text-amber-300" />
+                  <div className="mt-2 text-sm font-black text-slate-700">暂无每局明细记录</div>
+                  <div className="mt-1 text-xs text-slate-400">
+                    完成新的对局后，这里会自动列出每一次游戏的详细数据！
+                  </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {matches.map((m) => (
+                    <button
+                      key={m.matchId}
+                      onClick={() => openMatchDetail(m.matchId)}
+                      className="flex w-full items-center justify-between gap-3 rounded-2xl border-2 border-amber-200/70 bg-white p-3.5 text-left transition hover:border-amber-400 hover:bg-amber-50/40 hover:shadow-sm"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <RankCrownBadge rank={m.rank} />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-black text-slate-900">
+                              房间 #{m.roomId}
+                            </span>
+                            <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                              第 {m.roundCount} 轮 · {m.playerCount}人局
+                            </span>
+                            {m.scoreEarned > 0 && (
+                              <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[10px] font-black text-white">
+                                +{m.scoreEarned} 积分
+                              </span>
+                            )}
+                            {m.bankrupt && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                破产
+                              </span>
+                            )}
+                          </div>
+                          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-slate-500">
+                            <span className="inline-flex items-center gap-1">
+                              <Crown className="h-3 w-3 text-amber-500" /> 胜者：{m.winnerName ?? '-'}
+                            </span>
+                            <span>持有 {m.animalCount} 兽 · 现金 {m.cash}</span>
+                            <span className="inline-flex items-center gap-1 text-slate-400">
+                              <CalendarClock className="h-3 w-3" /> {formatDateTime(m.finishedAt)}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <div className="text-right">
+                          <div className="text-sm font-black text-amber-700">{m.totalAssets}</div>
+                          <div className="text-[10px] font-semibold text-slate-400">总资产</div>
+                        </div>
+                        <ChevronRight className="h-4 w-4 text-slate-400" />
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : loadingDetail ? (
+            <div className="py-14 text-center text-sm font-bold text-slate-500">
+              正在加载单局详细数据...
+            </div>
+          ) : matchDetail ? (
+            /* 二级：单局详细数据 */
+            <div className="space-y-4">
+              {/* 本局概览条 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-white px-4 py-3 text-xs shadow-2xs">
+                <div className="flex flex-wrap items-center gap-3 font-bold text-slate-700">
+                  <span className="inline-flex items-center gap-1 text-amber-700">
+                    <Crown className="h-4 w-4" /> 本局冠军：{matchDetail.winnerName ?? '-'}
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <Users className="h-3.5 w-3.5 text-slate-400" /> {matchDetail.playerCount} 名选手 · 共{' '}
+                    {matchDetail.roundCount} 轮
+                  </span>
+                  <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                    目标：集齐 {matchDetail.winAnimalCount} 只动物
+                  </span>
+                </div>
+                <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                  <CalendarClock className="h-3.5 w-3.5" /> {formatDateTime(matchDetail.finishedAt)}
+                </span>
+              </div>
+
+              {/* 全员排名与动物阵容明细 */}
+              <div className="space-y-3">
+                {matchDetail.players.map((p) => {
+                  const isTarget = p.playerName === playerName;
+                  return (
+                    <div
+                      key={p.playerId}
+                      className={`rounded-2xl border-2 p-4 ${
+                        isTarget
+                          ? 'border-amber-400 bg-amber-50/75 shadow-sm'
+                          : p.isWinner
+                            ? 'border-amber-200 bg-white'
+                            : 'border-slate-200/80 bg-white'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <RankCrownBadge rank={p.rank} />
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-xl"
+                            style={{ borderColor: p.color }}
+                          >
+                            {p.avatarEmoji}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5 font-black text-slate-900">
+                              <span className="truncate">{p.playerName}</span>
+                              {p.isAI && (
+                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                  AI
+                                </span>
+                              )}
+                              {isTarget && (
+                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                                  当前查看
+                                </span>
+                              )}
+                              {(p.scoreEarned ?? 0) > 0 && (
+                                <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[10px] font-black text-white">
+                                  +{p.scoreEarned} 积分
+                                </span>
+                              )}
+                              {p.bankrupt && (
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                  破产
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-0.5 flex flex-wrap items-center gap-x-3 text-[11px] font-medium text-slate-500">
+                              <span>现金 {p.cash}</span>
+                              <span>动物折算 {p.animalValue}</span>
+                              <span>持有 {p.animalCount} 只</span>
+                              {p.ridingAnimalName && (
+                                <span className="inline-flex items-center gap-0.5 font-bold text-emerald-700">
+                                  <Sparkles className="h-3 w-3" /> 坐骑：{p.ridingAnimalName}
+                                </span>
+                              )}
+                              {(p.completedWordSets ?? 0) > 0 && (
+                                <span className="font-bold text-violet-700">
+                                  集字 {p.completedWordSets} 套
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <div className="text-xs font-semibold text-slate-400">总资产</div>
+                          <div className="text-lg font-black text-amber-700">{p.totalAssets}</div>
+                        </div>
+                      </div>
+
+                      {/* 该玩家本局终局携带的所有动物军团 */}
+                      {p.animals && p.animals.length > 0 && (
+                        <div className="mt-3 border-t border-amber-200/50 pt-2.5">
+                          <div className="mb-1.5 text-[10px] font-extrabold tracking-wide text-slate-400">
+                            本局持有动物阵容（{p.animals.length} 只）
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {p.animals.map((a, i) => (
+                              <div
+                                key={`${a.animalId}_${i}`}
+                                className="inline-flex items-center gap-1 rounded-xl border border-amber-200/80 bg-[#FAF6ED] px-2 py-1 text-[11px]"
+                              >
+                                <AnimalAvatar
+                                  animalId={a.animalId}
+                                  className="h-5 w-5"
+                                  emojiClassName="text-sm"
+                                />
+                                <span className="font-bold text-slate-800">{a.name}</span>
+                                <span className="inline-flex items-center gap-0.5 font-black text-rose-600">
+                                  <Flame className="h-2.5 w-2.5" />
+                                  {a.attack + a.bonusAttack}
+                                </span>
+                                {a.bonusAttack > 0 && (
+                                  <span className="text-[10px] font-black text-emerald-600">
+                                    (+{a.bonusAttack})
+                                  </span>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* 关键战报回放摘录 */}
+              {matchDetail.highlights.length > 0 && (
+                <div className="rounded-2xl border border-amber-200/80 bg-white p-4">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-black text-slate-800">
+                    <ScrollText className="h-4 w-4 text-amber-600" /> 本局终局战报摘录
+                  </div>
+                  <div className="max-h-44 space-y-1 overflow-y-auto text-[11px] leading-relaxed text-slate-600">
+                    {matchDetail.highlights.map((line, i) => (
+                      <div key={i} className="rounded-lg bg-slate-50 px-2.5 py-1">
+                        {line}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
