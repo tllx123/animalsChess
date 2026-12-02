@@ -403,22 +403,41 @@ export function GameView({
     if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
 
     const lossList = items.filter((i) => i.delta < 0);
+    const gainList = items.filter((i) => i.delta > 0);
+    const myItems = mySlotId ? items.filter((i) => i.playerId === mySlotId) : [];
+    const myNet = myItems.reduce((sum, i) => sum + i.delta, 0);
+
     if (!hasToll) {
-      if (lossList.length > 0) {
+      // 我方在本轮资金变动中净入账时，优先以己方进账视角展示绿色/金色收款明细与进账音效，
+      // 避免“我收到红包/分红”却先弹出别人扣款的红色警告框引起误解
+      if (myNet > 0) {
+        if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+        if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+        setActiveTollEvent(null);
+        setLossOverlayItems([]);
+        const myGains = myItems.filter((i) => i.delta > 0);
+        setCashBannerItems(myGains.length > 0 ? myGains : gainList);
+        soundService.playCoin();
+        bannerTimerRef.current = setTimeout(() => {
+          setCashBannerItems([]);
+        }, 4500);
+      } else if (myNet < 0 || lossList.length > 0) {
         if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
         if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         setActiveTollEvent(null);
         setCashBannerItems([]);
-        setLossOverlayItems(lossList);
+        const myLosses = myItems.filter((i) => i.delta < 0);
+        setLossOverlayItems(myNet < 0 && myLosses.length > 0 ? myLosses : lossList);
         soundService.playLoseCoins();
         lossOverlayTimerRef.current = setTimeout(() => {
           setLossOverlayItems([]);
         }, 4200);
-      } else {
+      } else if (gainList.length > 0) {
         if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
         soundService.playCoin();
-        setCashBannerItems(items);
+        setCashBannerItems(gainList);
         bannerTimerRef.current = setTimeout(() => {
           setCashBannerItems([]);
         }, 4500);
@@ -1771,7 +1790,7 @@ export function GameView({
                 !(canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) &&
                 (activeBroadcast.battleSummary ||
                   activeBroadcast.powerUpSummary ||
-                  (!activeTollEvent && lossOverlayItems.length === 0))
+                  (!activeTollEvent && lossOverlayItems.length === 0 && cashBannerItems.length === 0))
                   ? // 当事人本人视角展示第二人称“你”，其余玩家展示第三人称“他”
                     activeBroadcast.actorId === mySlotId && activeBroadcast.selfDetail
                     ? { ...activeBroadcast, detail: activeBroadcast.selfDetail }
@@ -1787,11 +1806,33 @@ export function GameView({
               !diceAnim &&
               !activeTollEvent &&
               lossOverlayItems.length === 0 &&
-              !activeBroadcast && (
-              <div className="pointer-events-none absolute inset-x-2 top-11 z-30 flex justify-center sm:top-14">
-                <div className="w-full max-w-md rounded-2xl border-2 border-amber-300 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md">
-                  <div className="mb-1 flex items-center gap-1.5 text-[11px] font-black text-amber-800">
-                    <Coins className="h-3.5 w-3.5 text-amber-600" /> 💰 金币进账明细
+              !activeBroadcast?.battleSummary &&
+              !activeBroadcast?.powerUpSummary && (
+              <div className="pointer-events-none absolute inset-x-2 top-11 z-40 flex justify-center sm:top-14">
+                <div
+                  className={`w-full max-w-md rounded-2xl border-2 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md ${
+                    cashBannerItems.some((c) => c.playerId === mySlotId && c.delta > 0)
+                      ? 'border-emerald-400 bg-gradient-to-br from-emerald-50/95 via-white/95 to-amber-50/90'
+                      : 'border-amber-300'
+                  }`}
+                >
+                  <div
+                    className={`mb-1 flex items-center gap-1.5 text-[11px] font-black ${
+                      cashBannerItems.some((c) => c.playerId === mySlotId && c.delta > 0)
+                        ? 'text-emerald-700'
+                        : 'text-amber-800'
+                    }`}
+                  >
+                    <Coins
+                      className={`h-3.5 w-3.5 ${
+                        cashBannerItems.some((c) => c.playerId === mySlotId && c.delta > 0)
+                          ? 'text-emerald-600'
+                          : 'text-amber-600'
+                      }`}
+                    />
+                    {cashBannerItems.some((c) => c.playerId === mySlotId && c.delta > 0)
+                      ? '🎉 恭喜进账 · 金币入账明细'
+                      : '💰 金币进账明细'}
                   </div>
                   <div className="space-y-1">
                     {cashBannerItems.map((item) => (
@@ -1813,8 +1854,12 @@ export function GameView({
                           <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
-                          <span className="font-black text-emerald-600">
-                            +{item.delta}
+                          <span
+                            className={`font-black ${
+                              item.delta >= 0 ? 'text-emerald-600' : 'text-rose-600'
+                            }`}
+                          >
+                            {item.delta >= 0 ? `+${item.delta}` : item.delta}
                           </span>
                           <span className="text-[10px] font-semibold text-slate-400">
                             (余{item.balanceAfter})

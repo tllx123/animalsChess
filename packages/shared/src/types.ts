@@ -837,6 +837,12 @@ export interface LastStepResult {
     id: string;
     text: string;
     tone: 'good' | 'bad' | 'neutral' | 'gold';
+    /** 按玩家 ID 区分的多视角飘字提示（未匹配时回退上面的默认 text / tone） */
+    variants?: Array<{
+      playerId: string;
+      text: string;
+      tone: 'good' | 'bad' | 'neutral' | 'gold';
+    }>;
   };
 }
 

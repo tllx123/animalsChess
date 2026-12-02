@@ -2207,4 +2207,40 @@ describe('GameEngine 核心规则引擎', () => {
     expect(losses).toHaveLength(1);
     expect(losses[0].delta).toBe(-570);
   });
+
+  it('踩中对手动物格支付防守费时，floatingNotice 应分别向第三方、扣钱方、收钱方提供三视角飘字', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('TOLL_VIEW', makeSlots(2), FIXED_START_CFG);
+
+    // 给 p2 分配 seg_forest_2，让 p1 从 seg_forest_1 走 1 步踏入 seg_forest_2
+    const tile = st.board['seg_forest_2'];
+    expect(tile?.animalId).toBeTruthy();
+    tile.ownerId = 'p2';
+    st.players[1].animals.push({
+      instanceId: 'p2_forest_2',
+      animalId: tile.animalId!,
+      tileId: 'seg_forest_2',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    st.players[0].cash = 5000;
+    st.players[1].cash = 1000;
+    st.players[0].position = 'seg_forest_1';
+
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+
+    const notice = st.lastStep?.floatingNotice;
+    expect(notice).toBeDefined();
+    expect(notice?.tone).toBe('neutral');
+    expect(notice?.text).toContain(st.players[0].name);
+    expect(notice?.text).toContain('支付防守费');
+
+    const payerVariant = notice?.variants?.find((v) => v.playerId === 'p1');
+    const ownerVariant = notice?.variants?.find((v) => v.playerId === 'p2');
+    expect(payerVariant?.tone).toBe('bad');
+    expect(payerVariant?.text).toMatch(/^支付防守费 -\d+/);
+    expect(ownerVariant?.tone).toBe('gold');
+    expect(ownerVariant?.text).toContain(st.players[0].name);
+    expect(ownerVariant?.text).toMatch(/过路费 \+\d+/);
+  });
 });

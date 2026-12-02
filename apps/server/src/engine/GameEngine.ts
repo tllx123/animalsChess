@@ -681,7 +681,10 @@ export class GameEngine {
         `${player.name} 冻结了 ${target.name}，其下一次移动步数封顶最多 2 步！`,
         'chance'
       );
-      this.setFloatingNotice(state, `已冻结 ${target.name}（下次≤2步）`, 'gold');
+      this.setFloatingNotice(state, `${player.name} 冻结了 ${target.name}（下次≤2步）`, 'neutral', [
+        { playerId: player.id, text: `已冻结 ${target.name}（下次≤2步）`, tone: 'gold' },
+        { playerId: target.id, text: `被 ${player.name} 冻结（下次≤2步）`, tone: 'bad' },
+      ]);
       return state;
     }
 
@@ -711,7 +714,10 @@ export class GameEngine {
         `${player.name} 与 ${target.name} 互换了位置（当前位于【${newTileName}】），准备继续投骰！`,
         'chance'
       );
-      this.setFloatingNotice(state, `已与 ${target.name} 互换位置！`, 'gold');
+      this.setFloatingNotice(state, `${player.name} 与 ${target.name} 互换位置！`, 'neutral', [
+        { playerId: player.id, text: `已与 ${target.name} 互换位置！`, tone: 'gold' },
+        { playerId: target.id, text: `被 ${player.name} 换到【${newTileName}】`, tone: 'neutral' },
+      ]);
       return state;
     }
 
@@ -1109,7 +1115,9 @@ export class GameEngine {
           'bad',
           { animalId: deadDef.id }
         );
-        this.setFloatingNotice(state, `💀 坐骑 ${deadDef.name} 阵亡！`, 'bad');
+        this.setFloatingNotice(state, `${player.name} 踩中【${deadDef.name}】阵亡`, 'neutral', [
+          { playerId: player.id, text: `💀 坐骑 ${deadDef.name} 阵亡！`, tone: 'bad' },
+        ]);
       } else {
         this.addLog(
           state,
@@ -1126,14 +1134,18 @@ export class GameEngine {
       if (cashDelta >= 0) {
         this.changeCash(player, cashDelta, `拾获【${node.name}】`);
         this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
-        this.setFloatingNotice(state, `${node.name} +${cashDelta}`, 'gold');
+        this.setFloatingNotice(state, `${player.name} ${node.name} +${cashDelta}`, 'neutral', [
+          { playerId: player.id, text: `${node.name} +${cashDelta}`, tone: 'gold' },
+        ]);
         return this.endTurn(state);
       }
       const owe = -cashDelta;
       if (player.cash >= owe) {
         this.changeCash(player, -owe, `踩中【${node.name}】`);
         this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币。`);
-        this.setFloatingNotice(state, `${node.name} -${owe}`, 'bad');
+        this.setFloatingNotice(state, `${player.name} ${node.name} -${owe}`, 'neutral', [
+          { playerId: player.id, text: `${node.name} -${owe}`, tone: 'bad' },
+        ]);
         return this.endTurn(state);
       }
       state.phase = 'DEBT_SETTLE';
@@ -1292,7 +1304,10 @@ export class GameEngine {
         'toll',
         `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}。`
       );
-      this.setFloatingNotice(state, `支付防守费 -${toll}`, 'bad');
+      this.setFloatingNotice(state, `${player.name} 支付防守费 ${toll}`, 'neutral', [
+        { playerId: player.id, text: `支付防守费 -${toll}`, tone: 'bad' },
+        { playerId: owner.id, text: `收到 ${player.name} 过路费 +${toll}`, tone: 'gold' },
+      ]);
       return this.endTurn(state);
     }
 
@@ -1344,7 +1359,10 @@ export class GameEngine {
         'good',
         { animalId: animal.id }
       );
-      this.setFloatingNotice(state, `护身符免缴 ${pending.toll} 过路费！`, 'good');
+      this.setFloatingNotice(state, `${player.name} 使用护身符免缴过路费`, 'neutral', [
+        { playerId: player.id, text: `护身符免缴 ${pending.toll} 过路费！`, tone: 'good' },
+        { playerId: owner.id, text: `${player.name} 使用护身符免单`, tone: 'neutral' },
+      ]);
       return this.endTurn(state);
     }
 
@@ -1899,7 +1917,25 @@ export class GameEngine {
       'good',
       { animalId: animal.id }
     );
-    this.setFloatingNotice(state, `蓝星免费夺得 ${animal.name}！`, 'gold');
+    this.setFloatingNotice(
+      state,
+      oldOwnerName
+        ? `${player.name} 蓝星夺得 ${oldOwnerName} 的 ${animal.name}`
+        : `${player.name} 蓝星收服 ${animal.name}`,
+      'neutral',
+      [
+        { playerId: player.id, text: `蓝星免费夺得 ${animal.name}！`, tone: 'gold' },
+        ...(pending.ownerId
+          ? [
+              {
+                playerId: pending.ownerId,
+                text: `${animal.name} 被 ${player.name} 蓝星夺走！`,
+                tone: 'bad' as const,
+              },
+            ]
+          : []),
+      ]
+    );
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -1965,7 +2001,29 @@ export class GameEngine {
       'good',
       { animalId: animal.id }
     );
-    this.setFloatingNotice(state, `黄星半价购得 ${animal.name} (-${pending.halfPrice})`, 'gold');
+    this.setFloatingNotice(
+      state,
+      oldOwnerName
+        ? `${player.name} 黄星半价夺走 ${oldOwnerName} 的 ${animal.name}`
+        : `${player.name} 黄星半价购得 ${animal.name}`,
+      'neutral',
+      [
+        {
+          playerId: player.id,
+          text: `黄星半价购得 ${animal.name} (-${pending.halfPrice})`,
+          tone: 'gold',
+        },
+        ...(pending.ownerId
+          ? [
+              {
+                playerId: pending.ownerId,
+                text: `黄星赔款 +${pending.halfPrice}（失 ${animal.name}）`,
+                tone: 'neutral' as const,
+              },
+            ]
+          : []),
+      ]
+    );
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -3069,7 +3127,15 @@ export class GameEngine {
           'chance',
           { animalId: tgtDef.id }
         );
-        this.setFloatingNotice(state, `换走 ${target.name} 的 ${tgtDef.name}！`, 'gold');
+        this.setFloatingNotice(
+          state,
+          `${player.name} 与 ${target.name} 互换坐骑！`,
+          'neutral',
+          [
+            { playerId: player.id, text: `换走 ${target.name} 的 ${tgtDef.name}！`, tone: 'gold' },
+            { playerId: target.id, text: `坐骑被 ${player.name} 换成 ${myDef.name}`, tone: 'bad' },
+          ]
+        );
       }
     } else if (pending.targetKind === 'send_loop') {
       target.position = 'branch_c2_1';
@@ -3085,7 +3151,10 @@ export class GameEngine {
         `${player.name} 将 ${target.name} 直接打入了南境魔鬼转盘入口！`,
         'bad'
       );
-      this.setFloatingNotice(state, `把 ${target.name} 送进魔鬼转盘！`, 'gold');
+      this.setFloatingNotice(state, `${player.name} 把 ${target.name} 送进魔鬼转盘！`, 'neutral', [
+        { playerId: player.id, text: `把 ${target.name} 送进魔鬼转盘！`, tone: 'gold' },
+        { playerId: target.id, text: `被 ${player.name} 送进魔鬼转盘！`, tone: 'bad' },
+      ]);
     } else if (pending.targetKind === 'steal_cash') {
       const amount = pending.amount ?? 350;
       const taken = Math.min(target.cash, amount);
@@ -3104,7 +3173,10 @@ export class GameEngine {
         `${player.name} 向 ${target.name} 征收了 ${taken} 金币赏金！`,
         'chance'
       );
-      this.setFloatingNotice(state, `征收 ${target.name} +${taken} 金币！`, 'gold');
+      this.setFloatingNotice(state, `${player.name} 向 ${target.name} 征收 ${taken} 金币`, 'neutral', [
+        { playerId: player.id, text: `征收 ${target.name} +${taken} 金币！`, tone: 'gold' },
+        { playerId: target.id, text: `被 ${player.name} 征收 -${taken} 金币`, tone: 'bad' },
+      ]);
     } else if (pending.targetKind === 'debuff_riding') {
       const tgtMount = target.ridingAnimalId
         ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
@@ -3127,7 +3199,19 @@ export class GameEngine {
           'chance',
           { animalId: tgtDef.id }
         );
-        this.setFloatingNotice(state, `${target.name} 坐骑 -${actualDrop} 攻！`, 'gold');
+        this.setFloatingNotice(
+          state,
+          `${player.name} 削弱 ${target.name} 坐骑 -${actualDrop} 攻`,
+          'neutral',
+          [
+            { playerId: player.id, text: `${target.name} 坐骑 -${actualDrop} 攻！`, tone: 'gold' },
+            {
+              playerId: target.id,
+              text: `坐骑被 ${player.name} 削弱 -${actualDrop} 攻！`,
+              tone: 'bad',
+            },
+          ]
+        );
       }
     }
 
@@ -3450,7 +3534,9 @@ export class GameEngine {
       `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合！`
     );
     this.setBroadcast(player, '🚔 抓入生态监狱！', `因${reason}被关押，停赛 ${turns} 回合！`, 'bad');
-    this.setFloatingNotice(state, `入狱坐牢 ${turns} 回合！`, 'bad');
+    this.setFloatingNotice(state, `${player.name} 入狱坐牢 ${turns} 回合！`, 'neutral', [
+      { playerId: player.id, text: `入狱坐牢 ${turns} 回合！`, tone: 'bad' },
+    ]);
   }
 
   private handleJailDecision(
@@ -3592,7 +3678,10 @@ export class GameEngine {
         `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
         'good'
       );
-      this.setFloatingNotice(state, `花费 ${price} 购券出狱！`, 'gold');
+      this.setFloatingNotice(state, `${buyer.name} 向 ${seller.name} 购券出狱`, 'neutral', [
+        { playerId: buyer.id, text: `花费 ${price} 购券出狱！`, tone: 'gold' },
+        { playerId: seller.id, text: `售出出狱券 +${price} 金币！`, tone: 'gold' },
+      ]);
       return state;
     }
 
@@ -3627,7 +3716,10 @@ export class GameEngine {
       'system',
       `🚫 ${seller.avatarEmoji} ${seller.name} 拒绝向 ${buyer.name} 出售【出狱券】，${buyer.name} 可继续选择其他持券玩家或停赛等待。`
     );
-    this.setFloatingNotice(state, `${seller.name} 拒绝出售出狱券`, 'bad');
+    this.setFloatingNotice(state, `${seller.name} 拒绝向 ${buyer.name} 出售出狱券`, 'neutral', [
+      { playerId: buyer.id, text: `${seller.name} 拒绝出售出狱券`, tone: 'bad' },
+      { playerId: seller.id, text: `已拒绝向 ${buyer.name} 出售出狱券`, tone: 'neutral' },
+    ]);
     return state;
   }
 
@@ -3642,7 +3734,12 @@ export class GameEngine {
   private setFloatingNotice(
     state: GameState,
     text: string,
-    tone: 'good' | 'bad' | 'neutral' | 'gold'
+    tone: 'good' | 'bad' | 'neutral' | 'gold',
+    variants?: Array<{
+      playerId: string;
+      text: string;
+      tone: 'good' | 'bad' | 'neutral' | 'gold';
+    }>
   ): void {
     state.lastStep = {
       ...state.lastStep,
@@ -3650,6 +3747,7 @@ export class GameEngine {
         id: uid('notice'),
         text,
         tone,
+        ...(variants && variants.length > 0 ? { variants } : {}),
       },
     };
   }

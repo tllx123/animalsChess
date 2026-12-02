@@ -684,22 +684,30 @@ export function BoardCanvas({
       )}
 
       {/* 顶部浮动操作提示 */}
-      {!suppressNotice && game.lastStep?.floatingNotice && (
-        <div
-          key={game.lastStep.floatingNotice.id}
-          className={`animate-float-up pointer-events-none absolute top-16 left-1/2 z-30 rounded-full px-5 py-2 text-sm font-extrabold shadow-xl ${
-            game.lastStep.floatingNotice.tone === 'gold'
-              ? 'bg-amber-500 text-white'
-              : game.lastStep.floatingNotice.tone === 'good'
-                ? 'bg-emerald-600 text-white'
-                : game.lastStep.floatingNotice.tone === 'bad'
-                  ? 'bg-rose-600 text-white'
-                  : 'bg-slate-800 text-white'
-          }`}
-        >
-          {game.lastStep.floatingNotice.text}
-        </div>
-      )}
+      {!suppressNotice && game.lastStep?.floatingNotice && (() => {
+        const notice = game.lastStep.floatingNotice;
+        const matchedVariant = mySlotId
+          ? notice.variants?.find((v) => v.playerId === mySlotId)
+          : undefined;
+        const viewText = matchedVariant ? matchedVariant.text : notice.text;
+        const viewTone = matchedVariant ? matchedVariant.tone : notice.tone;
+        return (
+          <div
+            key={notice.id}
+            className={`animate-float-up pointer-events-none absolute top-16 left-1/2 z-30 rounded-full px-5 py-2 text-sm font-extrabold shadow-xl ${
+              viewTone === 'gold'
+                ? 'bg-amber-500 text-white'
+                : viewTone === 'good'
+                  ? 'bg-emerald-600 text-white'
+                  : viewTone === 'bad'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-800 text-white'
+            }`}
+          >
+            {viewText}
+          </div>
+        );
+      })()}
 
       {/* 顶部工具栏与图例（移动端紧凑不折行挤压画布） */}
       <div className="pointer-events-none absolute inset-x-2 top-2 z-20 flex flex-wrap items-start justify-between gap-2 sm:inset-x-3 sm:top-3">
