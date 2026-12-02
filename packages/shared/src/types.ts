@@ -108,6 +108,7 @@ export type StrategyCardKind =
   | 'swap_position'; // 移形换影卡（与对手互换位置）
 
 export const STRATEGY_HAND_LIMIT = 3;
+/** @deprecated 当前手牌满槽已改为支持玩家自选替换或放弃，保留常量仅作旧引用兼容 */
 export const STRATEGY_OVERFLOW_CASH = 200;
 
 export type ChanceTargetKind = 'swap_riding' | 'send_loop' | 'steal_cash' | 'debuff_riding';
@@ -301,8 +302,12 @@ export interface PendingBuy {
   playerId: string;
   tileId: string;
   animalId: string;
-  /** 动物原价（未打折） */
+  /** 动物实付购买价格（若触发天气折扣则为折后价） */
   price: number;
+  /** 动物原本价格（触发折扣时提供，用于前端原价对比） */
+  originalPrice?: number;
+  /** 天气折扣标签说明（如“🌾 丰收季 85 折”） */
+  weatherDiscountLabel?: string;
   /** 持有半价券时的折后价 */
   halfPrice?: number;
   hasHalfCoupon?: boolean;
@@ -320,6 +325,8 @@ export interface PendingTollChoice {
   ownerAvatarImage?: string;
   toll: number;
   synergyExtra?: number;
+  tollBoostExtra?: number;
+  weatherExtra?: number;
   freeTollCount: number;
   canAffordPay: boolean;
 }
@@ -440,6 +447,8 @@ export interface PendingChance {
   pendingTargetAmount?: number;
   /** 本次抽卡直接触发了坐骑加攻（用于确认关闭卡面后展示 3D 加攻舞台） */
   powerUpSummary?: PowerUpSummary;
+  /** 满 3 张策略手牌时抽中待决定的新策略卡（玩家可自选替换或放弃） */
+  pendingStrategyCard?: StrategyCardKind;
   /** 条件奖励/缺失惩罚/按兽计费卡涉及到的具体动物明细，供抽卡面板直观列出 */
   matchedAnimalsInfo?: {
     label: string;
@@ -682,7 +691,19 @@ export interface GameConfig {
   ecosystemSynergy?: boolean;  // 默认 false：启用生态套装羁绊（同生态凑3只，过路费+20%上限+200）
   redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
+  ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
+  ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
   enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
+}
+
+export type EcoWeatherId = 'blizzard' | 'drought' | 'harvest' | 'monsoon' | 'night_hunt';
+
+export interface EcoWeatherState {
+  currentId: EcoWeatherId;
+  startedRound: number;
+  nextSwitchRound: number;
+  cycleIndex: number;
+  history: EcoWeatherId[];
 }
 
 /** 全局默认对局配置（供建房初始化、持久化兜底与重置默认复用） */
@@ -708,6 +729,8 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   ecosystemSynergy: false,
   redStarDuelDice: false,
   strategyCards: false,
+  ecoWeather: false,
+  ecoWeatherRandom: true,
   enableCashEffectAnim: false,
 };
 
@@ -757,6 +780,8 @@ export function sanitizeGameConfig(
     ecosystemSynergy: Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false),
     redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
     strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
+    ecoWeather: Boolean(src.ecoWeather ?? base.ecoWeather ?? false),
+    ecoWeatherRandom: (src.ecoWeatherRandom ?? base.ecoWeatherRandom ?? true) !== false,
     enableCashEffectAnim: Boolean(
       src.enableCashEffectAnim ?? base.enableCashEffectAnim ?? false
     ),
@@ -863,12 +888,34 @@ export const ROOM_EMOTES: Array<{ emote: string; label: string }> = [
 ];
 
 export const ROOM_QUICK_CHATS: string[] = [
+  // 第 1 批：对局战况与热梗
   '手气绝了！',
   '别踩我蓝鲸！',
   '这波要翻盘！',
   '稳住别进转盘',
   '红星来战！',
   '大佬求放过',
+  // 第 2 批：策略博弈与防御
+  '收手吧全踩满了！',
+  '免路费护身符在手',
+  '留张微调卡防一手',
+  '敢不敢再掷一次？',
+  '生态羁绊已凑齐！',
+  '欢迎光临小动物园',
+  // 第 3 批：五色星辰与生态天气
+  '蓝星给我冲！',
+  '半价黄星真香！',
+  '进监狱冷静一下~',
+  '暴雪天走不动啦',
+  '丰收季过路费起飞',
+  '坐骑神力觉醒！',
+  // 第 4 批：催促与搞怪调侃
+  '快投骰子别犹豫！',
+  '这把全靠AI带飞',
+  '差点就破产了！',
+  '借你吉言买大兽',
+  '魔鬼转盘出不去啦',
+  '下轮一定赢回来',
 ];
 
 export interface TollEvent {
@@ -968,6 +1015,8 @@ export interface PublicBroadcast {
   selfDetail?: string;
   tone: 'battle' | 'good' | 'bad' | 'chance' | 'neutral';
   animalId?: string;
+  /** 可选受众限定：若指定，仅列表内玩家展示该条公共播报；缺省则全员可见 */
+  audiencePlayerIds?: string[];
   battleSummary?: LastStepResult['battleSummary'];
   powerUpSummary?: PowerUpSummary;
 }
@@ -988,6 +1037,7 @@ export interface GameState {
   logs: GameLogEntry[];
   rankings: RankingEntry[] | null;
   winnerId: string | null;
+  ecoWeather?: EcoWeatherState;
   turnDeadlineAt?: number | null; // 当前真人回合行动截止时间戳（ms），0/null 表示无倒计时
 }
 
@@ -1045,7 +1095,7 @@ export type GameActionPayload =
   | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }
   | { type: 'STAR_BLACK_CHOOSE'; animalInstanceId: string | null }
   | { type: 'CHANCE_DRAW' }
-  | { type: 'CHANCE_CONFIRM' }
+  | { type: 'CHANCE_CONFIRM'; replaceStrategyIndex?: number | null }
   | { type: 'CHANCE_CHOOSE_TARGET'; targetPlayerId: string }
   | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
   | { type: 'DEBT_DECLARE_BANKRUPT' };

@@ -4,29 +4,38 @@ import {
   CATEGORY_LABELS,
   CHANCE_CARDS,
   DEFAULT_GAME_CONFIG,
+  ECO_WEATHER_META,
+  ECO_WEATHER_SWITCH_INTERVAL,
   JAIL_NODE_ID,
   MAP_NODES,
   START_CORNERS,
   START_CORNER_MAP,
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
-  STRATEGY_OVERFLOW_CASH,
   TAG_LABELS,
   WORD_SET_MAP,
   buildMapNodes,
   calcEffectiveAnimalToll,
+  calcWeatherBuyDiscountPrice,
+  calcWeatherDuelPowerBonus,
+  calcWeatherMoveDelta,
+  calcWeatherPassStartBonus,
+  calcWeatherTollAdjust,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
   getAnimalDef,
   getMapNode,
   getPendingActorId,
   getPlayerBiomeCounts,
+  getSequentialNextEcoWeatherId,
   pickChanceCardByMode,
+  pickNextEcoWeatherId,
   type AnimalDef,
   type BoardTileState,
   type CashChangeItem,
   type ChanceCardDef,
   type ChanceTargetKind,
+  type EcoWeatherId,
   type GameActionPayload,
   type GameConfig,
   type GameLogEntry,
@@ -84,6 +93,7 @@ export class GameEngine {
     tone: PublicBroadcast['tone'],
     extra?: {
       animalId?: string;
+      audiencePlayerIds?: string[];
       battleSummary?: LastStepResult['battleSummary'];
       powerUpSummary?: PublicBroadcast['powerUpSummary'];
     }
@@ -101,6 +111,7 @@ export class GameEngine {
       selfDetail: publicDetail !== detail ? detail : undefined,
       tone,
       animalId: extra?.animalId,
+      audiencePlayerIds: extra?.audiencePlayerIds,
       battleSummary: extra?.battleSummary,
       powerUpSummary: extra?.powerUpSummary,
     };
@@ -268,6 +279,10 @@ export class GameEngine {
         : `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}集齐 ${config.winAnimalCount} 只动物即刻获胜！`
     );
 
+    if (!useCornerRoll && state.config.ecoWeather) {
+      this.initOrSwitchEcoWeather(state, true);
+    }
+
     return state;
   }
 
@@ -375,7 +390,7 @@ export class GameEngine {
       case 'CHANCE_DRAW':
         return this.handleChanceDraw(state, currentPlayer);
       case 'CHANCE_CONFIRM':
-        return this.handleChanceConfirm(state, currentPlayer);
+        return this.handleChanceConfirm(state, currentPlayer, action.replaceStrategyIndex);
       case 'CHANCE_CHOOSE_TARGET':
         return this.handleChanceChooseTarget(state, currentPlayer, action.targetPlayerId);
       case 'DEBT_SELL_ANIMAL':
@@ -497,6 +512,9 @@ export class GameEngine {
       'system',
       `🏁 全体玩家落位四大角！第 1 回合正式开始，集齐 ${state.config.winAnimalCount} 只动物获胜！`
     );
+    if (state.config.ecoWeather) {
+      this.initOrSwitchEcoWeather(state, true);
+    }
     return state;
   }
 
@@ -543,10 +561,9 @@ export class GameEngine {
       this.setBroadcast(
         player,
         `🎯 ${meta.name} 已就绪`,
-        `${player.name} 激活了精确微调，本次投骰结果将自动 ${signText} 步！`,
+        `你激活了精确微调，本次投骰结果将自动 ${signText} 步！`,
         'chance'
       );
-      this.setFloatingNotice(state, `微调卡生效：本次骰子 ${signText} 步！`, 'gold');
       return state;
     }
 
@@ -563,10 +580,9 @@ export class GameEngine {
       this.setBroadcast(
         player,
         `🚀 ${meta.name} 已激活`,
-        `${player.name} 启动双骰狂飙，本次行动将掷 2 颗骰子走 2~12 步！`,
+        '你启动了双骰狂飙，本次行动将掷 2 颗骰子走 2~12 步！',
         'chance'
       );
-      this.setFloatingNotice(state, '双骰狂飙已激活：请投掷！', 'gold');
       return state;
     }
 
@@ -583,10 +599,9 @@ export class GameEngine {
       this.setBroadcast(
         player,
         `🧪 ${meta.name} 生效！`,
-        `${player.name} 在下回合开始前所有骑行动物决斗战力临时 +300！`,
+        '你在下回合开始前所有骑行动物决斗战力临时 +300！',
         'good'
       );
-      this.setFloatingNotice(state, '临时狂暴：决斗战力 +300！', 'gold');
       return state;
     }
 
@@ -603,10 +618,9 @@ export class GameEngine {
       this.setBroadcast(
         player,
         `💎 ${meta.name} 开启！`,
-        `${player.name} 在下回合开始前所有领地过路费暴涨 50%！`,
+        '你在下回合开始前所有领地过路费暴涨 50%！',
         'good'
       );
-      this.setFloatingNotice(state, '领地暴击印：过路费 +50%！', 'gold');
       return state;
     }
 
@@ -633,7 +647,16 @@ export class GameEngine {
         'chance',
         `🎲 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】，精准操控前行 ${actualSteps} 步！`
       );
-      return this.startMoveFromWaitRoll(state, player, actualSteps, steps, [steps], subtitle);
+      const nextState = this.startMoveFromWaitRoll(state, player, actualSteps, steps, [steps], subtitle);
+      if (!this.turnBroadcast && this.turnCashItems.length === 0) {
+        this.setBroadcast(
+          player,
+          `🎮 ${meta.name}`,
+          `你精准遥控前进了 ${actualSteps} 步！`,
+          'chance'
+        );
+      }
+      return nextState;
     }
 
     if (action.cardKind === 'slow_curse') {
@@ -659,10 +682,6 @@ export class GameEngine {
         `${player.name} 冻结了 ${target.name}，其下一次移动步数封顶最多 2 步！`,
         'chance'
       );
-      this.setFloatingNotice(state, `${player.name} 冻结了 ${target.name}（下次≤2步）`, 'neutral', [
-        { playerId: player.id, text: `已冻结 ${target.name}（下次≤2步）`, tone: 'gold' },
-        { playerId: target.id, text: `被 ${player.name} 冻结（下次≤2步）`, tone: 'bad' },
-      ]);
       return state;
     }
 
@@ -692,10 +711,6 @@ export class GameEngine {
         `${player.name} 与 ${target.name} 互换了位置（当前位于【${newTileName}】），准备继续投骰！`,
         'chance'
       );
-      this.setFloatingNotice(state, `${player.name} 与 ${target.name} 互换位置！`, 'neutral', [
-        { playerId: player.id, text: `已与 ${target.name} 互换位置！`, tone: 'gold' },
-        { playerId: target.id, text: `被 ${player.name} 换到【${newTileName}】`, tone: 'neutral' },
-      ]);
       return state;
     }
 
@@ -726,7 +741,16 @@ export class GameEngine {
         'battle',
         `⚔️ ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起擂台单挑！`
       );
-      return this.initiateRedDuelBetween(state, player, myAnimal, target, targetAnimal, true);
+      const duelState = this.initiateRedDuelBetween(state, player, myAnimal, target, targetAnimal, true);
+      if (duelState.phase === 'STAR_RED_DUEL_ROLL' && !this.turnBroadcast) {
+        this.setBroadcast(
+          player,
+          `⚔️ ${meta.name}！`,
+          `你向 ${target.name} 发起了擂台单挑，请双方投掷拼点骰！`,
+          'battle'
+        );
+      }
+      return duelState;
     }
 
     throw new Error('暂不支持的策略卡类型');
@@ -782,6 +806,23 @@ export class GameEngine {
         'move',
         `🧊 ${player.avatarEmoji} ${player.name} 受【寒冰拖步咒】影响，本回合仅能移动 ${steps} 步！`
       );
+    }
+
+    if (state.config.ecoWeather && state.ecoWeather) {
+      const riding = player.ridingAnimalId
+        ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+        : undefined;
+      const ridingTags = riding ? getAnimalDef(riding.animalId).tags : [];
+      const wMove = calcWeatherMoveDelta(ridingTags, diceDisplay, state.ecoWeather.currentId);
+      if (wMove.delta !== 0) {
+        steps = Math.max(1, steps + wMove.delta);
+        if (wMove.reason) notes.push(wMove.reason);
+        this.addLog(
+          state,
+          'move',
+          `${wMove.reason}：${player.avatarEmoji} ${player.name} 本次实际移动 ${steps} 步！`
+        );
+      }
     }
 
     const subtitle = notes.length > 0 ? notes.join(' · ') : undefined;
@@ -919,19 +960,28 @@ export class GameEngine {
       }
 
       if (nextNodeId === player.homeCornerId) {
+        const harvestBonus = state.config.ecoWeather
+          ? calcWeatherPassStartBonus(
+              player.animals.map((a) => getAnimalDef(a.animalId).tags),
+              state.ecoWeather?.currentId
+            )
+          : 0;
+        const harvestTag = harvestBonus > 0 ? `（含🌾丰收补贴+${harvestBonus}）` : '';
         if (remaining > 0) {
-          this.changeCash(player, state.config.passStartBonus, '经过自家起点补贴');
+          const totalBonus = state.config.passStartBonus + harvestBonus;
+          this.changeCash(player, totalBonus, `经过自家起点补贴${harvestTag}`);
           this.addLog(
             state,
             'move',
-            `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${state.config.passStartBonus} 金币！`
+            `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${totalBonus} 金币${harvestTag}！`
           );
         } else {
-          this.changeCash(player, state.config.landStartBonus, '停靠自家起点大奖');
+          const totalBonus = state.config.landStartBonus + harvestBonus;
+          this.changeCash(player, totalBonus, `停靠自家起点大奖${harvestTag}`);
           this.addLog(
             state,
             'move',
-            `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${state.config.landStartBonus} 金币！`
+            `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${totalBonus} 金币${harvestTag}！`
           );
         }
       }
@@ -1012,7 +1062,7 @@ export class GameEngine {
       }
       if (delta > 0) {
         this.addLog(state, 'move', `🚀 ${player.avatarEmoji} ${player.name} 触发【${node.name}】，疾风加速前进 ${delta} 格！`);
-        this.setFloatingNotice(state, `${node.name} +${delta}格！`, 'good');
+        this.setActorFloatingNotice(state, player, `${node.name} +${delta}格！`, 'good', `${player.name} 触发${node.name} +${delta}格`);
         const currentPath = state.lastStep?.pathTaken ?? [player.position];
         return this.advanceSteps(
           state,
@@ -1026,7 +1076,7 @@ export class GameEngine {
       }
       const backSteps = Math.abs(delta);
       this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格！`);
-      this.setFloatingNotice(state, `${node.name} -${backSteps}格！`, 'bad');
+      this.setActorFloatingNotice(state, player, `${node.name} -${backSteps}格！`, 'bad', `${player.name} 触发${node.name} -${backSteps}格`);
       const currentPath = state.lastStep?.pathTaken ?? [player.position];
       return this.retreatSteps(state, player, backSteps, currentPath, trapDepth + 1);
     }
@@ -1037,7 +1087,7 @@ export class GameEngine {
         'move',
         `➕ ${player.avatarEmoji} ${player.name} 停在【${node.name}】（空白安全格无事发生，需恰好踩中十字出口才可脱离）！`
       );
-      this.setFloatingNotice(state, '受困十字起点：需踩中出口！', 'neutral');
+      this.setActorFloatingNotice(state, player, '受困十字起点：需踩中出口！', 'neutral', `${player.name} 受困十字起点`);
       return this.endTurn(state);
     }
 
@@ -1056,8 +1106,7 @@ export class GameEngine {
         'move',
         `🚪 ${player.avatarEmoji} ${player.name} 恰好踩中【${node.name}】，成功脱离${loopLabel}回到主线！`
       );
-      this.setBroadcast(player, `🚪 成功走出${loopLabel}！`, `恰好停在【${node.name}】，平安重返主线赛道！`, 'good');
-      this.setFloatingNotice(state, `精准踩中出口！走出${loopLabel}！`, 'gold');
+      this.setActorFloatingNotice(state, player, `精准踩中出口！走出${loopLabel}！`, 'gold', `${player.name} 走出${loopLabel}`);
       return this.endTurn(state);
     }
 
@@ -1089,20 +1138,17 @@ export class GameEngine {
         this.setBroadcast(
           player,
           '💀 坐骑不幸阵亡！',
-          `踏入【${node.name}】，骑行动物【${deadDef.name}】阵亡（领地恢复无主）！`,
+          `你踏入【${node.name}】，骑行动物【${deadDef.name}】阵亡（领地恢复无主）！`,
           'bad',
           { animalId: deadDef.id }
         );
-        this.setFloatingNotice(state, `${player.name} 踩中【${deadDef.name}】阵亡`, 'neutral', [
-          { playerId: player.id, text: `💀 坐骑 ${deadDef.name} 阵亡！`, tone: 'bad' },
-        ]);
       } else {
         this.addLog(
           state,
           'move',
           `💀 ${player.avatarEmoji} ${player.name} 踏入【${node.name}】，因暂未骑行动物，平安逃过一劫！`
         );
-        this.setFloatingNotice(state, '未骑行动物 · 逃过死劫', 'neutral');
+        this.setActorFloatingNotice(state, player, '未骑行动物 · 逃过死劫', 'neutral', `${player.name} 未骑行逃过死劫`);
       }
       return this.endTurn(state);
     }
@@ -1112,18 +1158,12 @@ export class GameEngine {
       if (cashDelta >= 0) {
         this.changeCash(player, cashDelta, `拾获【${node.name}】`);
         this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
-        this.setFloatingNotice(state, `${player.name} ${node.name} +${cashDelta}`, 'neutral', [
-          { playerId: player.id, text: `${node.name} +${cashDelta}`, tone: 'gold' },
-        ]);
         return this.endTurn(state);
       }
       const owe = -cashDelta;
       if (player.cash >= owe) {
         this.changeCash(player, -owe, `踩中【${node.name}】`);
         this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币。`);
-        this.setFloatingNotice(state, `${player.name} ${node.name} -${owe}`, 'neutral', [
-          { playerId: player.id, text: `${node.name} -${owe}`, tone: 'bad' },
-        ]);
         return this.endTurn(state);
       }
       state.phase = 'DEBT_SETTLE';
@@ -1143,13 +1183,22 @@ export class GameEngine {
       if (tile.ownerId === null) {
         const couponCount = player.halfPriceBuyCharges ?? 0;
         const hasHalfCoupon = couponCount > 0;
+        const discountInfo = state.config.ecoWeather
+          ? calcWeatherBuyDiscountPrice(animal.attack, animal.tags, state.ecoWeather?.currentId)
+          : { finalPrice: animal.attack, discountSaved: 0, discountLabel: undefined };
         state.phase = 'BUY_PROMPT';
         state.pendingAction = {
           type: 'BUY_PROMPT',
           playerId: player.id,
           tileId: node.id,
           animalId: animal.id,
-          price: animal.attack,
+          price: discountInfo.finalPrice,
+          ...(discountInfo.discountSaved > 0
+            ? {
+                originalPrice: animal.attack,
+                weatherDiscountLabel: discountInfo.discountLabel,
+              }
+            : {}),
           halfPrice: hasHalfCoupon ? Math.floor(animal.attack * 0.5) : undefined,
           hasHalfCoupon: hasHalfCoupon || undefined,
           halfCouponCount: hasHalfCoupon ? couponCount : undefined,
@@ -1159,7 +1208,7 @@ export class GameEngine {
 
       if (tile.ownerId === player.id) {
         if (state.config.homeTileBonus === true) {
-          this.changeCash(player, 100, `巡视自家领地【${animal.name}】补贴`);
+          this.changeCash(player, 100, `巡视自家领地【${animal.name}】补贴（攻+25）`);
           const owned = player.animals.find((a) => a.tileId === node.id);
           let mountedNotice = '';
           if (owned) {
@@ -1174,15 +1223,10 @@ export class GameEngine {
             'move',
             `🏠 ${player.avatarEmoji} ${player.name} 巡视自家领地【${animal.name}】，领取巡游补贴 +100 金币，且该动物攻击 +25${mountedNotice}！`
           );
-          this.setFloatingNotice(
-            state,
-            `🏠 ${animal.name} 巡游 +100 金币 · 攻+25`,
-            'gold'
-          );
           return this.endTurn(state);
         }
         this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 来到了自家领地【${animal.name}】，安心休憩。`);
-        this.setFloatingNotice(state, `自家领地：${animal.name}`, 'neutral');
+        this.setActorFloatingNotice(state, player, `自家领地：${animal.name}`, 'neutral', `${player.name} 路过自家【${animal.name}】`);
         return this.endTurn(state);
       }
 
@@ -1191,11 +1235,15 @@ export class GameEngine {
       const ownerBiomeCount = state.config.ecosystemSynergy
         ? getPlayerBiomeCounts(owner.animals)[animal.biome]
         : 0;
-      const { totalToll: toll, synergyExtra, tollBoostExtra } = calcEffectiveAnimalToll(
+      const weatherAdjust = state.config.ecoWeather
+        ? calcWeatherTollAdjust(animal.defense, animal.tags, state.ecoWeather?.currentId)
+        : 0;
+      const { totalToll: toll, synergyExtra, tollBoostExtra, weatherExtra } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
         state.config,
-        owner.tempTollBoostRate ?? 0
+        owner.tempTollBoostRate ?? 0,
+        weatherAdjust
       );
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
@@ -1211,12 +1259,24 @@ export class GameEngine {
           ownerAvatarImage: owner.avatarImage,
           toll,
           synergyExtra: synergyExtra > 0 ? synergyExtra : undefined,
+          tollBoostExtra: tollBoostExtra > 0 ? tollBoostExtra : undefined,
+          weatherExtra: weatherExtra !== 0 ? weatherExtra : undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
         };
         return state;
       }
-      return this.settleAnimalToll(state, player, owner, node, animal, toll, synergyExtra, tollBoostExtra);
+      return this.settleAnimalToll(
+        state,
+        player,
+        owner,
+        node,
+        animal,
+        toll,
+        synergyExtra,
+        tollBoostExtra,
+        weatherExtra
+      );
     }
 
     if (node.type === 'star' && node.starColor) {
@@ -1247,11 +1307,14 @@ export class GameEngine {
     animal: AnimalDef,
     toll: number,
     synergyExtra = 0,
-    tollBoostExtra = 0
+    tollBoostExtra = 0,
+    weatherExtra = 0
   ): GameState {
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
     if (tollBoostExtra > 0) extraParts.push(`暴击印+${tollBoostExtra}`);
+    if (weatherExtra > 0) extraParts.push(`天气+${weatherExtra}`);
+    else if (weatherExtra < 0) extraParts.push(`天气${weatherExtra}`);
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     if (player.cash >= toll) {
       this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
@@ -1282,10 +1345,9 @@ export class GameEngine {
         'toll',
         `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}。`
       );
-      this.setFloatingNotice(state, `${player.name} 支付防守费 ${toll}`, 'neutral', [
-        { playerId: player.id, text: `支付防守费 -${toll}`, tone: 'bad' },
-        { playerId: owner.id, text: `收到 ${player.name} 过路费 +${toll}`, tone: 'gold' },
-      ]);
+      if (toll === 0) {
+        this.setActorFloatingNotice(state, player, `${animal.name} 过路费 0 金币`, 'neutral', `${player.name} 过路费 0 金币`);
+      }
       return this.endTurn(state);
     }
 
@@ -1333,14 +1395,10 @@ export class GameEngine {
       this.setBroadcast(
         player,
         '🛡️ 免路费护身符生效！',
-        `主动抵消了应付给 ${owner.name} 的 ${pending.toll} 金币过路费！`,
+        `你主动抵消了应付给 ${owner.name} 的 ${pending.toll} 金币过路费！`,
         'good',
         { animalId: animal.id }
       );
-      this.setFloatingNotice(state, `${player.name} 使用护身符免缴过路费`, 'neutral', [
-        { playerId: player.id, text: `护身符免缴 ${pending.toll} 过路费！`, tone: 'good' },
-        { playerId: owner.id, text: `${player.name} 使用护身符免单`, tone: 'neutral' },
-      ]);
       return this.endTurn(state);
     }
 
@@ -1352,7 +1410,9 @@ export class GameEngine {
       node,
       animal,
       pending.toll,
-      pending.synergyExtra ?? 0
+      pending.synergyExtra ?? 0,
+      pending.tollBoostExtra ?? 0,
+      pending.weatherExtra ?? 0
     );
   }
 
@@ -1372,6 +1432,7 @@ export class GameEngine {
 
     if (!buy) {
       this.addLog(state, 'buy', `${player.avatarEmoji} ${player.name} 放弃购买【${animal.name}】。`);
+      this.setActorFloatingNotice(state, player, `放弃购买 ${animal.name}`, 'neutral', `${player.name} 放弃购买【${animal.name}】`);
       return this.endTurn(state);
     }
 
@@ -1381,27 +1442,41 @@ export class GameEngine {
     }
 
     const actualPrice = willUseCoupon
-      ? (pending.halfPrice ?? Math.floor(pending.price * 0.5))
+      ? (pending.halfPrice ?? Math.floor((pending.originalPrice ?? pending.price) * 0.5))
       : pending.price;
 
     if (player.cash < actualPrice) {
       throw new Error('金币不足，无法购买该动物');
     }
 
-    this.changeCash(player, -actualPrice, `收服【${animal.name}】${willUseCoupon ? '(半价券)' : ''}`);
+    const hasWeatherDiscount = Boolean(!willUseCoupon && pending.originalPrice && pending.weatherDiscountLabel);
+    const reasonTag = willUseCoupon
+      ? '(半价券)'
+      : hasWeatherDiscount
+        ? `(${pending.weatherDiscountLabel})`
+        : '';
+    this.changeCash(player, -actualPrice, `收服【${animal.name}】${reasonTag}`);
     if (willUseCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
       player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
     }
     this.grantAnimalToPlayer(state, pending.tileId, player.id);
 
+    const buyDesc = willUseCoupon
+      ? '（使用半价券五折！）'
+      : hasWeatherDiscount
+        ? `（${pending.weatherDiscountLabel}，原价 ${pending.originalPrice}！）`
+        : '';
     this.addLog(
       state,
       'buy',
-      `${player.avatarEmoji} ${player.name} 花费 ${actualPrice} 金币${willUseCoupon ? '（使用半价券五折！）' : ''}购得【${animal.name}】${
+      `${player.avatarEmoji} ${player.name} 花费 ${actualPrice} 金币${buyDesc}购得【${animal.name}】${
         player.animals.length === 1 ? '（默认设为骑行动物！）' : ''
       }`
     );
-    this.setFloatingNotice(state, `购得 ${animal.name} (-${actualPrice})`, 'good');
+    // 付费购买时已有 changeCash 扣款卡片完整展示玩家名、金额与“收服【动物】”，仅在 0 元免单时补充飘字
+    if (actualPrice === 0) {
+      this.setActorFloatingNotice(state, player, `免费购得 ${animal.name}`, 'good', `${player.name} 免费购得 ${animal.name}`);
+    }
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -1409,12 +1484,17 @@ export class GameEngine {
     return this.endTurn(state);
   }
 
-  private resolveStarTile(state: GameState, player: PlayerState, color: string): GameState {
+  private resolveStarTile(
+    state: GameState,
+    player: PlayerState,
+    color: string,
+    fromChanceCard = false
+  ): GameState {
     switch (color) {
       case 'green': {
         if (!player.ridingAnimalId) {
           this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到绿星，但当前未骑行任何动物，强化无效。`);
-          this.setFloatingNotice(state, '绿星：未骑行动物', 'neutral');
+          this.setActorFloatingNotice(state, player, '绿星：未骑行动物', 'neutral', `${player.name} 踏入绿星（未骑行）`);
           return this.endTurn(state);
         }
         const riding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
@@ -1434,7 +1514,7 @@ export class GameEngine {
         this.setBroadcast(
           player,
           '🟢 绿星力量强化！',
-          `骑行的【${def.name}】攻击力永久 +200（当前 ${newPower}）`,
+          `你骑行的【${def.name}】攻击力永久 +200（当前 ${newPower}）`,
           'good',
           {
             animalId: riding.animalId,
@@ -1448,14 +1528,13 @@ export class GameEngine {
             },
           }
         );
-        this.setFloatingNotice(state, `${def.name} 攻击 +200！`, 'gold');
         return this.endTurn(state);
       }
 
       case 'black': {
         if (player.animals.length === 0) {
           this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到黑星，但名下暂无动物可骑行。`);
-          this.setFloatingNotice(state, '黑星：暂无动物', 'neutral');
+          this.setActorFloatingNotice(state, player, '黑星：暂无动物', 'neutral', `${player.name} 踏入黑星（暂无动物）`);
           return this.endTurn(state);
         }
         state.phase = 'STAR_BLACK_SELECT';
@@ -1471,7 +1550,7 @@ export class GameEngine {
       case 'red': {
         if (!player.ridingAnimalId) {
           this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但当前未骑行动物，无法发起战斗！`);
-          this.setFloatingNotice(state, '红星：未骑行无法战斗', 'neutral');
+          this.setActorFloatingNotice(state, player, '红星：未骑行无法战斗', 'neutral', `${player.name} 踏入红星（未骑行）`);
           return this.endTurn(state);
         }
         const myRiding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
@@ -1480,6 +1559,7 @@ export class GameEngine {
           return this.endTurn(state);
         }
 
+        const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
         const candidates = state.players
           .filter((p) => p.id !== player.id && !p.bankrupt && p.ridingAnimalId !== null)
           .map((p) => {
@@ -1488,13 +1568,13 @@ export class GameEngine {
               playerId: p.id,
               playerName: p.name,
               ridingAnimal: pRiding,
-              attack: this.getEffectiveAnimalPower(pRiding, p),
+              attack: this.getEffectiveAnimalPower(pRiding, p, weatherId, 'defender'),
             };
           });
 
         if (candidates.length === 0) {
           this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但其他玩家均无骑行动物，跳过战斗。`);
-          this.setFloatingNotice(state, '红星：暂无可挑战对手', 'neutral');
+          this.setActorFloatingNotice(state, player, '红星：暂无可挑战对手', 'neutral', `${player.name} 踏入红星（暂无对手）`);
           return this.endTurn(state);
         }
 
@@ -1503,7 +1583,7 @@ export class GameEngine {
           type: 'STAR_RED_SELECT',
           playerId: player.id,
           myRidingAnimal: myRiding,
-          myAttack: this.getEffectiveAnimalPower(myRiding, player),
+          myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker'),
           candidates,
         };
         return state;
@@ -1523,12 +1603,18 @@ export class GameEngine {
         }
         const tile = state.board[scanPlan.targetTileId];
         const animal = getAnimalDef(tile.animalId!);
-        state.lastStep = {
-          ...(state.lastStep ?? {}),
-          actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
-          dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
-          starScan: scanPlan,
-        };
+        state.lastStep = fromChanceCard
+          ? {
+              actionSeq: this.nextSeq(),
+              dicePlayerId: player.id,
+              starScan: scanPlan,
+            }
+          : {
+              ...(state.lastStep ?? {}),
+              actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
+              dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
+              starScan: scanPlan,
+            };
         this.addLog(
           state,
           'star',
@@ -1562,12 +1648,18 @@ export class GameEngine {
         const tile = state.board[scanPlan.targetTileId];
         const animal = getAnimalDef(tile.animalId!);
         const halfPrice = Math.floor(animal.attack / 2);
-        state.lastStep = {
-          ...(state.lastStep ?? {}),
-          actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
-          dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
-          starScan: scanPlan,
-        };
+        state.lastStep = fromChanceCard
+          ? {
+              actionSeq: this.nextSeq(),
+              dicePlayerId: player.id,
+              starScan: scanPlan,
+            }
+          : {
+              ...(state.lastStep ?? {}),
+              actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
+              dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
+              starScan: scanPlan,
+            };
         this.addLog(
           state,
           'star',
@@ -1628,9 +1720,12 @@ export class GameEngine {
     explicitMyPower?: number,
     explicitTargetPower?: number
   ): GameState {
-    const myBasePower = explicitMyPower ?? this.getEffectiveAnimalPower(myAnimal, player);
+    const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+    const myBasePower =
+      explicitMyPower ?? this.getEffectiveAnimalPower(myAnimal, player, weatherId, 'attacker');
     const targetBasePower =
-      explicitTargetPower ?? this.getEffectiveAnimalPower(targetAnimal, targetPlayer);
+      explicitTargetPower ??
+      this.getEffectiveAnimalPower(targetAnimal, targetPlayer, weatherId, 'defender');
 
     // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
     if (state.config.redStarDuelDice) {
@@ -1695,6 +1790,12 @@ export class GameEngine {
         state,
         'battle',
         `🎲 红星拼点：${pending.attackerEmoji} ${pending.attackerName} 投出 ${attackerDice} 点（+${attackerDice * 50}），总战力达到 ${curPower}，等待 ${pending.defenderName} 应战投骰！`
+      );
+      this.setBroadcast(
+        actor,
+        '🎲 红星拼点中',
+        `你投出 ${attackerDice} 点（战力 ${curPower}），等待 ${pending.defenderName} 应战投骰！`,
+        'battle'
       );
       return state;
     }
@@ -1762,11 +1863,6 @@ export class GameEngine {
       state.lastStep = {
         ...state.lastStep,
         battleSummary: summary,
-        floatingNotice: {
-          id: uid('notice'),
-          text: `平局！双方战力相等 (${myPower}) 无事发生`,
-          tone: 'neutral',
-        },
       };
       this.setBroadcast(
         player,
@@ -1828,11 +1924,6 @@ export class GameEngine {
     state.lastStep = {
       ...state.lastStep,
       battleSummary: summary,
-      floatingNotice: {
-        id: uid('notice'),
-        text: `${winner.name} 胜出并夺走【${loserDef.name}】！`,
-        tone: winner.id === player.id ? 'gold' : 'bad',
-      },
     };
     this.setBroadcast(
       player,
@@ -1874,7 +1965,7 @@ export class GameEngine {
         'star',
         `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星，但前方最近动物【${animal.name}】已归自己所有，无事发生。`
       );
-      this.setFloatingNotice(state, `蓝星：${animal.name} 已归己有`, 'neutral');
+      this.setActorFloatingNotice(state, player, `蓝星：${animal.name} 已归己有`, 'neutral', `${player.name} 蓝星：${animal.name} 已归其所有`);
       return this.endTurn(state);
     }
 
@@ -1891,28 +1982,9 @@ export class GameEngine {
     this.setBroadcast(
       player,
       '🔵 蓝星免费收服！',
-      oldOwnerName ? `从 ${oldOwnerName} 手中免费夺取了【${animal.name}】` : `免费收服前方最近的【${animal.name}】`,
+      oldOwnerName ? `你从 ${oldOwnerName} 手中免费夺取了【${animal.name}】` : `你免费收服前方最近的【${animal.name}】`,
       'good',
       { animalId: animal.id }
-    );
-    this.setFloatingNotice(
-      state,
-      oldOwnerName
-        ? `${player.name} 蓝星夺得 ${oldOwnerName} 的 ${animal.name}`
-        : `${player.name} 蓝星收服 ${animal.name}`,
-      'neutral',
-      [
-        { playerId: player.id, text: `蓝星免费夺得 ${animal.name}！`, tone: 'gold' },
-        ...(pending.ownerId
-          ? [
-              {
-                playerId: pending.ownerId,
-                text: `${animal.name} 被 ${player.name} 蓝星夺走！`,
-                tone: 'bad' as const,
-              },
-            ]
-          : []),
-      ]
     );
 
     if (this.checkWinAndFinish(state)) {
@@ -1936,7 +2008,7 @@ export class GameEngine {
         'star',
         `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但后方最近动物【${animal.name}】已归自己所有，无事发生。`
       );
-      this.setFloatingNotice(state, `黄星：${animal.name} 已归己有`, 'neutral');
+      this.setActorFloatingNotice(state, player, `黄星：${animal.name} 已归己有`, 'neutral', `${player.name} 黄星：${animal.name} 已归其所有`);
       return this.endTurn(state);
     }
 
@@ -1947,6 +2019,13 @@ export class GameEngine {
         `⭐ ${player.avatarEmoji} ${player.name} ${
           pending.canAfford ? '放弃了' : '因金币不足错过了'
         }黄星半价契约【${animal.name}】。`
+      );
+      this.setActorFloatingNotice(
+        state,
+        player,
+        pending.canAfford ? `放弃黄星契约 ${animal.name}` : `无力购入黄星 ${animal.name}`,
+        'neutral',
+        `${player.name} ${pending.canAfford ? '放弃了' : '错过了'}黄星【${animal.name}】`
       );
       return this.endTurn(state);
     }
@@ -1975,32 +2054,9 @@ export class GameEngine {
     this.setBroadcast(
       player,
       '🟡 黄星半价契约！',
-      `花 ${pending.halfPrice} 金币${oldOwnerName ? `从 ${oldOwnerName} 夺得` : '买下'}【${animal.name}】`,
+      `你花 ${pending.halfPrice} 金币${oldOwnerName ? `从 ${oldOwnerName} 夺得` : '买下'}【${animal.name}】`,
       'good',
       { animalId: animal.id }
-    );
-    this.setFloatingNotice(
-      state,
-      oldOwnerName
-        ? `${player.name} 黄星半价夺走 ${oldOwnerName} 的 ${animal.name}`
-        : `${player.name} 黄星半价购得 ${animal.name}`,
-      'neutral',
-      [
-        {
-          playerId: player.id,
-          text: `黄星半价购得 ${animal.name} (-${pending.halfPrice})`,
-          tone: 'gold',
-        },
-        ...(pending.ownerId
-          ? [
-              {
-                playerId: pending.ownerId,
-                text: `黄星赔款 +${pending.halfPrice}（失 ${animal.name}）`,
-                tone: 'neutral' as const,
-              },
-            ]
-          : []),
-      ]
     );
 
     if (this.checkWinAndFinish(state)) {
@@ -2021,6 +2077,7 @@ export class GameEngine {
     state.pendingAction = null;
     if (!animalInstanceId) {
       this.addLog(state, 'star', `⚫ ${player.avatarEmoji} ${player.name} 保持当前骑行状态。`);
+      this.setActorFloatingNotice(state, player, '黑星：保持当前坐骑', 'neutral', `${player.name} 黑星保持原坐骑`);
       return this.endTurn(state);
     }
 
@@ -2038,11 +2095,10 @@ export class GameEngine {
     this.setBroadcast(
       player,
       '⚫ 黑星更换坐骑',
-      `改骑【${def.name}】（攻击力 ${this.getAnimalPower(chosen)}）`,
+      `你改骑【${def.name}】（攻击力 ${this.getAnimalPower(chosen)}）`,
       'neutral',
       { animalId: chosen.animalId }
     );
-    this.setFloatingNotice(state, `改骑 ${def.name}！`, 'good');
     return this.endTurn(state);
   }
 
@@ -2075,6 +2131,7 @@ export class GameEngine {
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
     let pendingTargetKind: ChanceTargetKind | undefined;
     let pendingTargetAmount: number | undefined;
+    let pendingStrategyCard: StrategyCardKind | undefined;
     let matchedAnimalsInfo: PendingChance['matchedAnimalsInfo'];
 
     const formatNamesPreview = (ids: string[]) => {
@@ -2854,9 +2911,8 @@ export class GameEngine {
         const meta = STRATEGY_CARD_META[eff.cardKind];
         const hand = [...(player.strategyCards ?? [])];
         if (hand.length >= STRATEGY_HAND_LIMIT) {
-          this.changeCash(player, STRATEGY_OVERFLOW_CASH, `策略手牌已满（${meta.name}）折算补贴`);
-          cashDelta = STRATEGY_OVERFLOW_CASH;
-          outcomeText = `🃏 策略手牌已达上限 ${STRATEGY_HAND_LIMIT} 张，【${meta.emoji} ${meta.name}】已自动折算发放 +${STRATEGY_OVERFLOW_CASH} 金币！`;
+          pendingStrategyCard = eff.cardKind;
+          outcomeText = `🃏 手牌已满 ${STRATEGY_HAND_LIMIT} 张！请选择替换手牌中的 1 张，或直接放弃这张【${meta.emoji} ${meta.name}】！`;
         } else {
           hand.push(eff.cardKind);
           player.strategyCards = hand;
@@ -2901,6 +2957,7 @@ export class GameEngine {
       pendingTargetKind,
       pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
+      pendingStrategyCard,
       matchedAnimalsInfo,
     };
 
@@ -2917,12 +2974,62 @@ export class GameEngine {
     return state;
   }
 
-  private handleChanceConfirm(state: GameState, player: PlayerState): GameState {
+  private handleChanceConfirm(
+    state: GameState,
+    player: PlayerState,
+    replaceStrategyIndex?: number | null
+  ): GameState {
     if (state.phase !== 'CHANCE_DISPLAY' || state.pendingAction?.type !== 'CHANCE_DISPLAY') {
       throw new Error('当前不在抽奖卡展示阶段');
     }
 
     const pending = state.pendingAction;
+
+    if (pending.pendingStrategyCard) {
+      const newKind = pending.pendingStrategyCard;
+      const newMeta = STRATEGY_CARD_META[newKind];
+      const hand = [...(player.strategyCards ?? [])];
+      if (typeof replaceStrategyIndex === 'number') {
+        if (
+          !Number.isInteger(replaceStrategyIndex) ||
+          replaceStrategyIndex < 0 ||
+          replaceStrategyIndex >= hand.length
+        ) {
+          throw new Error('无效的策略手牌替换槽位');
+        }
+        const oldKind = hand[replaceStrategyIndex];
+        const oldMeta = STRATEGY_CARD_META[oldKind];
+        hand[replaceStrategyIndex] = newKind;
+        player.strategyCards = hand;
+        this.addLog(
+          state,
+          'chance',
+          `🔄 ${player.avatarEmoji} ${player.name} 用新抽中的【${newMeta.emoji} ${newMeta.name}】替换了原手牌【${oldMeta.emoji} ${oldMeta.name}】！`,
+          player.id
+        );
+        this.setBroadcast(
+          player,
+          '🔄 替换策略手牌',
+          `你用新抽中的【${newMeta.name}】替换了【${oldMeta.name}】！`,
+          'chance'
+        );
+      } else {
+        this.addLog(
+          state,
+          'chance',
+          `🃏 ${player.avatarEmoji} ${player.name} 手牌已满（${hand.length}/${STRATEGY_HAND_LIMIT}），放弃了新抽中的【${newMeta.emoji} ${newMeta.name}】，保留原有手牌。`,
+          player.id
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `放弃新策略卡 ${newMeta.name}`,
+          'neutral',
+          `${player.name} 保留原策略手牌`
+        );
+      }
+    }
+
     state.pendingAction = null;
 
     if (pending.needsDebtSettle && pending.cashDelta < 0) {
@@ -2952,7 +3059,7 @@ export class GameEngine {
     }
 
     if (pending.pendingStarColor) {
-      return this.resolveStarTile(state, player, pending.pendingStarColor);
+      return this.resolveStarTile(state, player, pending.pendingStarColor, true);
     }
 
     if (pending.pendingFlyToTileId) {
@@ -2964,8 +3071,11 @@ export class GameEngine {
         pathTaken: [prevPos, pending.pendingFlyToTileId],
         floatingNotice: {
           id: uid('notice'),
-          text: `✈️ 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`,
-          tone: 'gold',
+          text: `✈️ ${player.name} 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`,
+          tone: 'neutral',
+          variants: [
+            { playerId: player.id, text: `✈️ 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`, tone: 'gold' },
+          ],
         },
       };
       return this.resolveLandingTile(state, player);
@@ -3021,7 +3131,7 @@ export class GameEngine {
       state.pendingAction = null;
       player.usedStrategyCardThisTurn = false;
       this.addLog(state, 'chance', `🎲 ${player.avatarEmoji} ${player.name} 发动额外回合卡，继续掷骰行动！`);
-      this.setFloatingNotice(state, '额外回合！再掷一次！', 'gold');
+      this.setActorFloatingNotice(state, player, '额外回合！再掷一次！', 'gold', `${player.name} 获得额外回合`);
       return state;
     }
 
@@ -3031,10 +3141,11 @@ export class GameEngine {
       this.setBroadcast(
         player,
         `⚡ ${pu.sourceLabel}`,
-        `【${pu.animalName}】神力觉醒！攻击力永久 +${pu.delta}（当前 ${pu.newPower}）`,
+        `你的【${pu.animalName}】神力觉醒！攻击力永久 +${pu.delta}（当前 ${pu.newPower}）`,
         'good',
         {
           animalId: pu.animalId,
+          audiencePlayerIds: [player.id],
           powerUpSummary: pu,
         }
       );
@@ -3101,18 +3212,9 @@ export class GameEngine {
         this.setBroadcast(
           player,
           `🎯 ${pending.cardTitle}`,
-          `用【${myDef.name}】强行换走了 ${target.name} 的【${tgtDef.name}】！`,
+          `你用【${myDef.name}】强行换走了 ${target.name} 的【${tgtDef.name}】！`,
           'chance',
           { animalId: tgtDef.id }
-        );
-        this.setFloatingNotice(
-          state,
-          `${player.name} 与 ${target.name} 互换坐骑！`,
-          'neutral',
-          [
-            { playerId: player.id, text: `换走 ${target.name} 的 ${tgtDef.name}！`, tone: 'gold' },
-            { playerId: target.id, text: `坐骑被 ${player.name} 换成 ${myDef.name}`, tone: 'bad' },
-          ]
         );
       }
     } else if (pending.targetKind === 'send_loop') {
@@ -3129,32 +3231,20 @@ export class GameEngine {
         `${player.name} 将 ${target.name} 直接打入了南境魔鬼转盘入口！`,
         'bad'
       );
-      this.setFloatingNotice(state, `${player.name} 把 ${target.name} 送进魔鬼转盘！`, 'neutral', [
-        { playerId: player.id, text: `把 ${target.name} 送进魔鬼转盘！`, tone: 'gold' },
-        { playerId: target.id, text: `被 ${player.name} 送进魔鬼转盘！`, tone: 'bad' },
-      ]);
     } else if (pending.targetKind === 'steal_cash') {
       const amount = pending.amount ?? 350;
       const taken = Math.min(target.cash, amount);
       if (taken > 0) {
         this.changeCash(target, -taken, `被 ${player.name} 点名收取（${pending.cardTitle}）`);
         this.changeCash(player, taken, `点名向 ${target.name} 征收（${pending.cardTitle}）`);
+      } else {
+        this.setActorFloatingNotice(state, player, `向 ${target.name} 征税 0 金币`, 'neutral', `${player.name} 向 ${target.name} 征税（对方空手）`);
       }
       this.addLog(
         state,
         'chance',
         `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 征收了 ${taken} 金币！`
       );
-      this.setBroadcast(
-        player,
-        `🎯 ${pending.cardTitle}`,
-        `${player.name} 向 ${target.name} 征收了 ${taken} 金币赏金！`,
-        'chance'
-      );
-      this.setFloatingNotice(state, `${player.name} 向 ${target.name} 征收 ${taken} 金币`, 'neutral', [
-        { playerId: player.id, text: `征收 ${target.name} +${taken} 金币！`, tone: 'gold' },
-        { playerId: target.id, text: `被 ${player.name} 征收 -${taken} 金币`, tone: 'bad' },
-      ]);
     } else if (pending.targetKind === 'debuff_riding') {
       const tgtMount = target.ridingAnimalId
         ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
@@ -3176,19 +3266,6 @@ export class GameEngine {
           `${player.name} 削弱了 ${target.name} 的【${tgtDef.name}】攻击力 -${actualDrop}（当前战力 ${nextPow}）！`,
           'chance',
           { animalId: tgtDef.id }
-        );
-        this.setFloatingNotice(
-          state,
-          `${player.name} 削弱 ${target.name} 坐骑 -${actualDrop} 攻`,
-          'neutral',
-          [
-            { playerId: player.id, text: `${target.name} 坐骑 -${actualDrop} 攻！`, tone: 'gold' },
-            {
-              playerId: target.id,
-              text: `坐骑被 ${player.name} 削弱 -${actualDrop} 攻！`,
-              tone: 'bad',
-            },
-          ]
         );
       }
     }
@@ -3246,10 +3323,24 @@ export class GameEngine {
         'debt',
         `${player.avatarEmoji} ${player.name} 凑齐并还清了 ${pending.amountOwed} 金币债务！`
       );
+      this.setBroadcast(
+        player,
+        '✅ 还清全部债务！',
+        `你变卖【${def.name}】后凑足资金，已还清 ${pending.amountOwed} 金币欠款！`,
+        'good',
+        { animalId: def.id }
+      );
       state.pendingAction = null;
       return this.endTurn(state);
     }
 
+    this.setBroadcast(
+      player,
+      '💸 变卖动物抵债',
+      `你折价变卖了【${def.name}】收回 ${refund} 金币（当前 ${player.cash} / 需还 ${pending.amountOwed}）`,
+      'bad',
+      { animalId: def.id }
+    );
     return state;
   }
 
@@ -3290,7 +3381,7 @@ export class GameEngine {
 
     state.pendingAction = null;
     this.addLog(state, 'debt', `💀 ${player.avatarEmoji} ${player.name} 资不抵债，遗憾破产淘汰！`);
-    this.setBroadcast(player, '💀 破产淘汰', '资不抵债清空资产，遗憾退出角逐！', 'bad');
+    this.setBroadcast(player, '💀 破产淘汰', '你资不抵债清空资产，遗憾退出角逐！', 'bad');
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -3361,9 +3452,44 @@ export class GameEngine {
     return getAnimalDef(owned.animalId).attack + owned.bonusAttack;
   }
 
-  /** 获取动物在决斗中的即时有效战力（含玩家当前轮的临时狂暴药水加成） */
-  public getEffectiveAnimalPower(owned: OwnedAnimal, owner?: PlayerState): number {
-    return this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0);
+  /** 获取动物在决斗中的即时有效战力（含玩家临时狂暴药水加成与当前生态天气决斗加成） */
+  public getEffectiveAnimalPower(
+    owned: OwnedAnimal,
+    owner?: PlayerState,
+    weatherId?: EcoWeatherId | null,
+    role: 'attacker' | 'defender' = 'attacker'
+  ): number {
+    const def = getAnimalDef(owned.animalId);
+    const weatherBonus = weatherId ? calcWeatherDuelPowerBonus(def.tags, role, weatherId) : 0;
+    return this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0) + weatherBonus;
+  }
+
+  /** 初始化或每 5 轮切换全图周期生态天气/季度事件 */
+  private initOrSwitchEcoWeather(state: GameState, isInitial: boolean): void {
+    if (!state.config.ecoWeather) return;
+    const isRandom = state.config.ecoWeatherRandom !== false;
+    const prevId = state.ecoWeather?.currentId ?? null;
+    const nextId = pickNextEcoWeatherId(prevId, this.rng, isRandom);
+    const meta = ECO_WEATHER_META[nextId];
+    const startRound = Math.max(1, state.round);
+    const nextSwitchRound = startRound + ECO_WEATHER_SWITCH_INTERVAL;
+    const prevCycle = state.ecoWeather?.cycleIndex ?? 0;
+
+    state.ecoWeather = {
+      currentId: nextId,
+      startedRound: startRound,
+      nextSwitchRound,
+      cycleIndex: isInitial ? 1 : prevCycle + 1,
+      history: [...(state.ecoWeather?.history ?? []), nextId].slice(-8),
+    };
+
+    const previewMeta = !isRandom ? ECO_WEATHER_META[getSequentialNextEcoWeatherId(nextId)] : null;
+    const previewSuffix = previewMeta ? `｜下季预告：${previewMeta.emoji}${previewMeta.shortTag}` : '';
+    this.addLog(
+      state,
+      'system',
+      `${meta.emoji} ${isInitial ? '初始生态季降临' : `第 ${startRound} 轮换季`}：【${meta.name}】开启！${meta.summary}（持续至第 ${nextSwitchRound - 1} 轮${previewSuffix}）`
+    );
   }
 
   private checkWinAndFinish(state: GameState): boolean {
@@ -3464,6 +3590,12 @@ export class GameEngine {
 
     if (wrapped) {
       state.round += 1;
+      if (
+        state.config.ecoWeather &&
+        (!state.ecoWeather || state.round >= state.ecoWeather.nextSwitchRound)
+      ) {
+        this.initOrSwitchEcoWeather(state, !state.ecoWeather);
+      }
     }
 
     state.currentPlayerIndex = nextIdx;
@@ -3511,10 +3643,7 @@ export class GameEngine {
       'chance',
       `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合！`
     );
-    this.setBroadcast(player, '🚔 抓入生态监狱！', `因${reason}被关押，停赛 ${turns} 回合！`, 'bad');
-    this.setFloatingNotice(state, `${player.name} 入狱坐牢 ${turns} 回合！`, 'neutral', [
-      { playerId: player.id, text: `入狱坐牢 ${turns} 回合！`, tone: 'bad' },
-    ]);
+    this.setBroadcast(player, '🚔 抓入生态监狱！', `你因${reason}被关押，停赛 ${turns} 回合！`, 'bad');
   }
 
   private handleJailDecision(
@@ -3542,8 +3671,7 @@ export class GameEngine {
         'chance',
         `🎫 ${player.avatarEmoji} ${player.name} 使用了手中的【出狱券】，立即恢复自由，本回合可正常掷骰！`
       );
-      this.setBroadcast(player, '🎫 使用出狱券自由！', '凭手中【出狱券】立即释放，本回合可正常掷骰！', 'good');
-      this.setFloatingNotice(state, '使用出狱券重获自由！', 'good');
+      this.setBroadcast(player, '🎫 使用出狱券自由！', '你凭手中【出狱券】立即释放，本回合可正常掷骰！', 'good');
       return state;
     }
 
@@ -3600,16 +3728,14 @@ export class GameEngine {
         'move',
         `⛓️ ${player.avatarEmoji} ${player.name} 刑满释放！下回合起恢复正常行动。`
       );
-      this.setBroadcast(player, '⛓️ 刑满释放', '已服完监狱刑期，下回合起恢复自由！', 'good');
-      this.setFloatingNotice(state, '刑满释放！下回合可行动', 'good');
+      this.setBroadcast(player, '⛓️ 刑满释放', '你已服完监狱刑期，下回合起恢复自由！', 'good');
     } else {
       this.addLog(
         state,
         'move',
         `⛓️ ${player.avatarEmoji} ${player.name} 本回合在监狱反思，还需停赛 ${player.jailTurnsLeft} 回合。`
       );
-      this.setBroadcast(player, '⛓️ 狱中停赛 1 回合', `当前在监狱反思休息，还剩 ${player.jailTurnsLeft} 回合`, 'neutral');
-      this.setFloatingNotice(state, `坐牢休息（余 ${player.jailTurnsLeft} 轮）`, 'neutral');
+      this.setBroadcast(player, '⛓️ 狱中停赛 1 回合', `你当前在监狱反思休息，还剩 ${player.jailTurnsLeft} 回合`, 'neutral');
     }
     return this.endTurn(state);
   }
@@ -3656,10 +3782,6 @@ export class GameEngine {
         `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
         'good'
       );
-      this.setFloatingNotice(state, `${buyer.name} 向 ${seller.name} 购券出狱`, 'neutral', [
-        { playerId: buyer.id, text: `花费 ${price} 购券出狱！`, tone: 'gold' },
-        { playerId: seller.id, text: `售出出狱券 +${price} 金币！`, tone: 'gold' },
-      ]);
       return state;
     }
 
@@ -3707,6 +3829,22 @@ export class GameEngine {
       throw new Error(`Unknown player: ${playerId}`);
     }
     return p;
+  }
+
+  /**
+   * 区分当事人视角与第三方/观战者视角的棋盘飘字
+   */
+  private setActorFloatingNotice(
+    state: GameState,
+    actor: PlayerState,
+    selfText: string,
+    selfTone: 'good' | 'bad' | 'neutral' | 'gold',
+    thirdPartyText: string = `${actor.name} · ${selfText}`,
+    thirdPartyTone: 'good' | 'bad' | 'neutral' | 'gold' = 'neutral'
+  ): void {
+    this.setFloatingNotice(state, thirdPartyText, thirdPartyTone, [
+      { playerId: actor.id, text: selfText, tone: selfTone },
+    ]);
   }
 
   private setFloatingNotice(

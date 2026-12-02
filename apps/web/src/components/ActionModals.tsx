@@ -6,9 +6,11 @@ import {
   CHANCE_MODE_LABELS,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
+  STRATEGY_CARD_META,
   STRATEGY_CHANCE_CARDS,
   WORD_SETS,
   calcEffectiveAnimalToll,
+  calcWeatherTollAdjust,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
@@ -158,6 +160,7 @@ export function ActionModals({
   const [activeSlotIdx, setActiveSlotIdx] = useState<number | null>(null);
   const [lockedSlotIdx, setLockedSlotIdx] = useState<number | null>(null);
   const [revealBurst, setRevealBurst] = useState(false);
+  const [replaceStrategyIdx, setReplaceStrategyIdx] = useState<number | null>(null);
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
@@ -186,6 +189,10 @@ export function ActionModals({
     }
     spinTimersRef.current = [];
   };
+
+  useEffect(() => {
+    setReplaceStrategyIdx(null);
+  }, [pending?.type, pending?.type === 'CHANCE_DISPLAY' ? pending.pendingStrategyCard : undefined]);
 
   useEffect(() => {
     return () => {
@@ -797,11 +804,20 @@ export function ActionModals({
                   </>
                 ) : (
                   <>
-                    <div className="opacity-85">
-                      <DiceFace value={6} rolling={false} size="sm" />
+                    <div className={atkDiceVisible !== undefined ? '' : 'opacity-85'}>
+                      <DiceFace value={atkDiceVisible ?? 6} rolling={false} size="sm" />
                     </div>
-                    <div className="mt-2 text-xs font-extrabold text-slate-600">
-                      🎲 轮到 <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                    <div className="mt-2 text-center text-xs font-extrabold text-slate-600">
+                      {atkDiceVisible !== undefined ? (
+                        <>
+                          {d.attackerName} 已投 <b className="text-rose-600">{atkDiceVisible}</b> 点 · 🎲 轮到{' '}
+                          <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                        </>
+                      ) : (
+                        <>
+                          🎲 轮到 <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                        </>
+                      )}
                     </div>
                   </>
                 )}
@@ -1102,10 +1118,15 @@ export function ActionModals({
               )
             : [];
           const afterBuyBiomeCount = synergyEnabled ? myBiomeCount + 1 : 0;
+          const weatherBuyAdj = game.config.ecoWeather
+            ? calcWeatherTollAdjust(buyDef.defense, buyDef.tags, game.ecoWeather?.currentId)
+            : 0;
           const afterBuyTollInfo = calcEffectiveAnimalToll(
             buyDef.defense,
             afterBuyBiomeCount,
-            game.config
+            game.config,
+            0,
+            weatherBuyAdj
           );
           const biomeTag = `${BIOME_ICONS[buyDef.biome]} ${BIOME_SHORT_LABELS[buyDef.biome]}`;
           return (
@@ -1162,17 +1183,29 @@ export function ActionModals({
             )}
 
             <div className="mt-4 rounded-2xl bg-amber-100/70 p-3 text-xs leading-relaxed text-amber-950">
+              {pending.weatherDiscountLabel && pending.originalPrice && (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
+                  {pending.weatherDiscountLabel}：原价 {pending.originalPrice} → 实付 {pending.price} 金币！
+                </div>
+              )}
               {pending.hasHalfCoupon && pending.halfPrice !== undefined && (
                 <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
-                  🏷️ 持有 {pending.halfCouponCount ?? 1} 张半价驯兽券：可打 5 折（{pending.halfPrice} 金币）或原价买下保留券！
+                  🏷️ 持有 {pending.halfCouponCount ?? 1} 张半价驯兽券：可打 5 折（{pending.halfPrice} 金币）或保留券！
                 </div>
               )}
               <div>
-                💡 原价 <b>{pending.price} 金币</b>（攻击力价格）收服它！别人踩到该格需向你支付{' '}
+                💡 {pending.originalPrice ? '现价 ' : '原价 '}
+                <b>{pending.price} 金币</b>
+                {pending.originalPrice && (
+                  <span className="ml-1 text-slate-400 line-through">{pending.originalPrice}</span>
+                )}
+                （攻击力价格）收服它！别人踩到该格需向你支付{' '}
                 <b>{afterBuyTollInfo.totalToll} 金币</b>
                 {afterBuyTollInfo.synergyExtra > 0
                   ? `（含生态套装 +${afterBuyTollInfo.synergyExtra}）`
-                  : '（防守价）'}
+                  : afterBuyTollInfo.weatherExtra !== 0
+                    ? `（含天气${afterBuyTollInfo.weatherExtra > 0 ? `+${afterBuyTollInfo.weatherExtra}` : afterBuyTollInfo.weatherExtra}）`
+                    : '（防守价）'}
                 。
               </div>
               {currentPlayer.ridingAnimalId === null && (
@@ -1200,8 +1233,8 @@ export function ActionModals({
                     className="rounded-2xl border-2 border-amber-400 bg-amber-50 px-3 py-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 sm:text-sm"
                   >
                     {currentPlayer.cash < pending.price
-                      ? `原价不足 (${pending.price})`
-                      : `💰 原价收服留券 (-${pending.price})`}
+                      ? `${pending.originalPrice ? '85折' : '原价'}不足 (${pending.price})`
+                      : `💰 ${pending.originalPrice ? '85折' : '原价'}收服留券 (-${pending.price})`}
                   </button>
                 </div>
                 <button
@@ -1287,6 +1320,20 @@ export function ActionModals({
                 {pending.synergyExtra && pending.synergyExtra > 0 ? (
                   <span className="ml-1 font-bold text-teal-700">
                     （含生态套装加成 +{pending.synergyExtra}）
+                  </span>
+                ) : null}
+                {pending.tollBoostExtra && pending.tollBoostExtra > 0 ? (
+                  <span className="ml-1 font-bold text-amber-700">
+                    （含暴击印 +{pending.tollBoostExtra}）
+                  </span>
+                ) : null}
+                {pending.weatherExtra && pending.weatherExtra !== 0 ? (
+                  <span
+                    className={`ml-1 font-bold ${
+                      pending.weatherExtra > 0 ? 'text-sky-700' : 'text-emerald-700'
+                    }`}
+                  >
+                    （含天气{pending.weatherExtra > 0 ? `+${pending.weatherExtra}` : pending.weatherExtra}）
                   </span>
                 ) : null}
                 。
@@ -1796,9 +1843,28 @@ export function ActionModals({
             </div>
 
             <h3 className="text-2xl font-black text-slate-900">{pending.card.title}</h3>
-            <p className="mt-2 rounded-2xl bg-white p-4 text-sm font-medium text-slate-700 shadow-inner">
-              {pending.card.description}
-            </p>
+            {pending.card.effect.kind === 'gain_strategy_card' ? (() => {
+              const stratMeta = STRATEGY_CARD_META[pending.card.effect.cardKind];
+              return (
+                <div className="mt-2.5 rounded-2xl border border-violet-200 bg-white p-4 shadow-inner">
+                  <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-800">
+                    <span>✨ 策略效果</span>
+                    <span>·</span>
+                    <span>{stratMeta.tierLabel}</span>
+                  </div>
+                  <p className="text-[15px] leading-relaxed font-black text-violet-950">
+                    {stratMeta.description}
+                  </p>
+                  <p className="mt-2.5 border-t border-slate-100 pt-2 text-[11px] font-medium text-slate-500">
+                    加入策略手牌栏，轮到你投骰前可随时使用（上限 3 张，满槽时可自选替换或放弃）
+                  </p>
+                </div>
+              );
+            })() : (
+              <p className="mt-2 rounded-2xl bg-white p-4 text-sm font-bold leading-relaxed text-slate-800 shadow-inner">
+                {pending.card.description}
+              </p>
+            )}
 
             {/* 若为集字卡，展示两组集字当前进度 */}
             {pending.card.category === 'collect' && (
@@ -1891,15 +1957,104 @@ export function ActionModals({
               {pending.outcomeText}
             </div>
 
-            <button
-              onClick={() => {
-                setRevealBurst(false);
-                send({ type: 'CHANCE_CONFIRM' });
-              }}
-              className="mt-5 w-full rounded-2xl bg-violet-600 py-3 text-sm font-extrabold text-white shadow hover:bg-violet-700"
-            >
-              确认并继续
-            </button>
+            {pending.pendingStrategyCard ? (() => {
+              const newMeta = STRATEGY_CARD_META[pending.pendingStrategyCard];
+              const existingHand = currentPlayer.strategyCards ?? [];
+              const selectedOldKind =
+                replaceStrategyIdx !== null ? existingHand[replaceStrategyIdx] : undefined;
+              const selectedOldMeta = selectedOldKind ? STRATEGY_CARD_META[selectedOldKind] : null;
+              return (
+                <div className="mt-3.5 space-y-2.5 text-left">
+                  <div className="flex items-center justify-between text-xs font-extrabold text-violet-900">
+                    <span>🎴 点击下方 1 张已有手牌进行替换：</span>
+                    <span className="text-[11px] font-bold text-slate-500">
+                      {selectedOldMeta ? `已选替换【${selectedOldMeta.name}】` : '未选择旧手牌'}
+                    </span>
+                  </div>
+                  <div className="space-y-1.5">
+                    {existingHand.map((oldKind, idx) => {
+                      const oldMeta = STRATEGY_CARD_META[oldKind];
+                      const isPicked = replaceStrategyIdx === idx;
+                      return (
+                        <button
+                          key={`${oldKind}-${idx}`}
+                          type="button"
+                          onClick={() => setReplaceStrategyIdx(isPicked ? null : idx)}
+                          className={`flex w-full items-center justify-between gap-2 rounded-2xl border-2 px-3 py-2 text-left transition ${
+                            isPicked
+                              ? 'border-violet-600 bg-violet-50 ring-2 ring-violet-200'
+                              : 'border-slate-200 bg-white hover:border-violet-300 hover:bg-violet-50/40'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-100/70 text-lg">
+                              {oldMeta.emoji}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="truncate text-xs font-black text-slate-900">
+                                  {oldMeta.name}
+                                </span>
+                                <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.2 text-[10px] font-bold text-slate-600">
+                                  {oldMeta.tierLabel}
+                                </span>
+                              </div>
+                              <div className="truncate text-[11px] font-medium text-slate-500">
+                                {oldMeta.shortHint}
+                              </div>
+                            </div>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                              isPicked
+                                ? 'bg-violet-600 text-white'
+                                : 'bg-slate-100 text-slate-500'
+                            }`}
+                          >
+                            {isPicked ? '将替换' : '选择'}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="mt-3 flex flex-col gap-2">
+                    <button
+                      type="button"
+                      disabled={replaceStrategyIdx === null}
+                      onClick={() => {
+                        setRevealBurst(false);
+                        send({ type: 'CHANCE_CONFIRM', replaceStrategyIndex: replaceStrategyIdx });
+                      }}
+                      className="w-full rounded-2xl bg-violet-600 py-3 text-sm font-extrabold text-white shadow transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                    >
+                      {selectedOldMeta
+                        ? `🔄 用【${newMeta.name}】替换【${selectedOldMeta.name}】`
+                        : '请先点击上方 1 张旧手牌以替换'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRevealBurst(false);
+                        send({ type: 'CHANCE_CONFIRM', replaceStrategyIndex: null });
+                      }}
+                      className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-xs font-extrabold text-slate-600 transition hover:bg-slate-50"
+                    >
+                      放弃这张新卡（保留原手牌）
+                    </button>
+                  </div>
+                </div>
+              );
+            })() : (
+              <button
+                onClick={() => {
+                  setRevealBurst(false);
+                  send({ type: 'CHANCE_CONFIRM' });
+                }}
+                className="mt-5 w-full rounded-2xl bg-violet-600 py-3 text-sm font-extrabold text-white shadow hover:bg-violet-700"
+              >
+                确认并继续
+              </button>
+            )}
           </div>
           );
         })()}

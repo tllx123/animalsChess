@@ -4,6 +4,8 @@ import {
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
   CHANCE_MODE_LABELS,
+  ECO_WEATHER_LIST,
+  ECO_WEATHER_META,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   ROOM_EMOTES,
@@ -12,11 +14,14 @@ import {
   START_CORNER_MAP,
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
+  TAG_LABELS,
   WORD_SETS,
   calcEffectiveAnimalToll,
+  calcWeatherTollAdjust,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
+  getSequentialNextEcoWeatherId,
   type BiomeType,
   type CashChangeItem,
   type GameActionPayload,
@@ -121,6 +126,7 @@ export function GameView({
   const [danmakuList, setDanmakuList] = useState<RoomEmoteEvent[]>([]);
   const [chatInput, setChatInput] = useState('');
   const [emoteMenuOpen, setEmoteMenuOpen] = useState(false);
+  const [quickChatPage, setQuickChatPage] = useState(0);
   const emoteTimersRef = useRef<Record<string, number>>({});
   const danmakuTimersRef = useRef<number[]>([]);
 
@@ -157,8 +163,8 @@ export function GameView({
         }, 3600);
       }
 
-      // 若是文字弹幕或观战席发言，同步进入棋盘顶部轻飘弹幕队列（最多保留 3 条，3.8 秒自动淡出）
-      if (ev.text || ev.isSpectator) {
+      // 快捷表情、文字弹幕及观战席发言均进入棋盘左上角轻飘弹幕队列（最多保留 3 条，3.8 秒自动淡出）
+      if (ev.text || ev.label || ev.isSpectator) {
         setDanmakuList((prev) => [...prev.slice(-2), ev]);
         const tid = window.setTimeout(() => {
           setDanmakuList((prev) => prev.filter((item) => item.id !== ev.id));
@@ -226,6 +232,15 @@ export function GameView({
   const [duelOutro, setDuelOutro] = useState<DuelOutroState | null>(null);
   const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
+  const [weatherModalOpen, setWeatherModalOpen] = useState(false);
+  const [weatherBanner, setWeatherBanner] = useState<{
+    cycleIndex: number;
+    emoji: string;
+    name: string;
+    summary: string;
+    isInitial: boolean;
+  } | null>(null);
+  const lastWeatherCycleRef = useRef<number>(0);
   const [enableCashEffectAnim, setEnableCashEffectAnim] = useState<boolean>(() =>
     Boolean(game.config.enableCashEffectAnim)
   );
@@ -233,6 +248,27 @@ export function GameView({
   useEffect(() => {
     setEnableCashEffectAnim(Boolean(game.config.enableCashEffectAnim));
   }, [game.roomId, game.config.enableCashEffectAnim]);
+
+  useEffect(() => {
+    if (!game.config.ecoWeather || !game.ecoWeather) {
+      lastWeatherCycleRef.current = 0;
+      setWeatherBanner(null);
+      return;
+    }
+    const { cycleIndex, currentId } = game.ecoWeather;
+    if (cycleIndex !== lastWeatherCycleRef.current) {
+      const isInitial = lastWeatherCycleRef.current === 0;
+      lastWeatherCycleRef.current = cycleIndex;
+      const meta = ECO_WEATHER_META[currentId];
+      setWeatherBanner({
+        cycleIndex,
+        emoji: meta.emoji,
+        name: meta.name,
+        summary: meta.summary,
+        isInitial,
+      });
+    }
+  }, [game.config.ecoWeather, game.ecoWeather?.cycleIndex, game.ecoWeather?.currentId]);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -355,6 +391,7 @@ export function GameView({
     pendingLogs?: GameLogEntry[];
   } | null>(null);
   const deferredCashRef = useRef<CashChangeItem[]>([]);
+  const deferredExtraGainRef = useRef<CashChangeItem[]>([]);
   const deferredBroadcastRef = useRef<PublicBroadcast | null>(null);
   const animQueueRef = useRef<
     Array<{
@@ -395,54 +432,21 @@ export function GameView({
     }
     tollTimerRef.current = setTimeout(() => {
       setActiveTollEvent(null);
-    }, 4200);
+    }, 3000);
+  };
+
+  const showCashBannerFor = (list: CashChangeItem[], durationMs: number) => {
+    if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+    setCashBannerItems(list);
+    soundService.playCoin();
+    bannerTimerRef.current = setTimeout(() => {
+      setCashBannerItems([]);
+    }, durationMs);
   };
 
   const showCashFeedback = (items: CashChangeItem[], hasToll = false) => {
     if (!items || items.length === 0) return;
     if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
-
-    const lossList = items.filter((i) => i.delta < 0);
-    const gainList = items.filter((i) => i.delta > 0);
-    const myItems = mySlotId ? items.filter((i) => i.playerId === mySlotId) : [];
-    const myNet = myItems.reduce((sum, i) => sum + i.delta, 0);
-
-    if (!hasToll) {
-      // 我方在本轮资金变动中净入账时，优先以己方进账视角展示绿色/金色收款明细与进账音效，
-      // 避免“我收到红包/分红”却先弹出别人扣款的红色警告框引起误解
-      if (myNet > 0) {
-        if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
-        if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
-        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-        setActiveTollEvent(null);
-        setLossOverlayItems([]);
-        const myGains = myItems.filter((i) => i.delta > 0);
-        setCashBannerItems(myGains.length > 0 ? myGains : gainList);
-        soundService.playCoin();
-        bannerTimerRef.current = setTimeout(() => {
-          setCashBannerItems([]);
-        }, 4500);
-      } else if (myNet < 0 || lossList.length > 0) {
-        if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
-        if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
-        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-        setActiveTollEvent(null);
-        setCashBannerItems([]);
-        const myLosses = myItems.filter((i) => i.delta < 0);
-        setLossOverlayItems(myNet < 0 && myLosses.length > 0 ? myLosses : lossList);
-        soundService.playLoseCoins();
-        lossOverlayTimerRef.current = setTimeout(() => {
-          setLossOverlayItems([]);
-        }, 4200);
-      } else if (gainList.length > 0) {
-        if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
-        soundService.playCoin();
-        setCashBannerItems(gainList);
-        bannerTimerRef.current = setTimeout(() => {
-          setCashBannerItems([]);
-        }, 4500);
-      }
-    }
 
     const summary: Record<string, { delta: number; reason: string }> = {};
     for (const it of items) {
@@ -456,7 +460,48 @@ export function GameView({
     setPlayerCashBadges(summary);
     badgeTimerRef.current = setTimeout(() => {
       setPlayerCashBadges({});
-    }, 5500);
+    }, 3200);
+
+    // 抵债变卖与还债内部分录由专属公共播报呈现，不误触发绿色“恭喜进账”大横幅
+    const nonDebtItems = items.filter(
+      (i) => !i.reason.startsWith('折价变卖') && i.reason !== '还清债务'
+    );
+    const lossList = nonDebtItems.filter((i) => i.delta < 0);
+    const gainList = nonDebtItems.filter((i) => i.delta > 0);
+    const myItems = mySlotId ? nonDebtItems.filter((i) => i.playerId === mySlotId) : [];
+    const myNet = myItems.reduce((sum, i) => sum + i.delta, 0);
+
+    if (hasToll) {
+      // 同一步路过起点领补贴又踩他人领地付过路费时，先记录起点补贴，待过路费卡片收起后顺延提示
+      const extraGains = myItems.filter((i) => i.delta > 0 && !i.reason.includes('过路费'));
+      if (extraGains.length > 0) {
+        deferredExtraGainRef.current = extraGains;
+      }
+      return;
+    }
+
+    if (myNet > 0) {
+      if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+      if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+      setActiveTollEvent(null);
+      setLossOverlayItems([]);
+      const myGains = myItems.filter((i) => i.delta > 0);
+      showCashBannerFor(myGains.length > 0 ? myGains : gainList, 2500);
+    } else if (myNet < 0 || lossList.length > 0) {
+      if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
+      if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
+      if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
+      setActiveTollEvent(null);
+      setCashBannerItems([]);
+      const myLosses = myItems.filter((i) => i.delta < 0);
+      setLossOverlayItems(myNet < 0 && myLosses.length > 0 ? myLosses : lossList);
+      soundService.playLoseCoins();
+      lossOverlayTimerRef.current = setTimeout(() => {
+        setLossOverlayItems([]);
+      }, 2400);
+    } else if (gainList.length > 0) {
+      showCashBannerFor(gainList, 2500);
+    }
   };
 
   const presentBroadcastNow = (b: PublicBroadcast) => {
@@ -466,9 +511,6 @@ export function GameView({
     if (has3DStage) {
       soundService.playStar();
     }
-    broadcastTimerRef.current = setTimeout(() => {
-      setActiveBroadcast(null);
-    }, has3DStage ? 5200 : 4500);
   };
 
   const showPublicBroadcast = (b: PublicBroadcast) => {
@@ -964,7 +1006,13 @@ export function GameView({
           deferredCashRef.current.push(...items);
           if (inChanceModal) lockVisualCash(items);
         } else {
-          showCashFeedback(items);
+          const isDeferredTollDecision = Boolean(
+            step?.tollEvent && linkedSeq && step.actionSeq === linkedSeq
+          );
+          if (isDeferredTollDecision && step?.tollEvent) {
+            showTollEffect(step.tollEvent);
+          }
+          showCashFeedback(items, isDeferredTollDecision);
         }
       }
     }
@@ -975,18 +1023,23 @@ export function GameView({
       // 新播报到达时作废尚未展示的旧暂存播报（如抽卡阶段暂存的「🃏 抽中奇遇卡」），
       // 否则确认绿星卡后旧播报会在随后的 flush 中覆盖掉刚弹出的 3D 加攻舞台
       deferredBroadcastRef.current = null;
-      const linkedSeq = broadcast.linkedActionSeq;
-      const targetAnim =
-        (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
-        (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
-        (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
+      const isAllowedAudience =
+        !broadcast.audiencePlayerIds ||
+        (mySlotId !== null && broadcast.audiencePlayerIds.includes(mySlotId));
+      if (isAllowedAudience) {
+        const linkedSeq = broadcast.linkedActionSeq;
+        const targetAnim =
+          (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
+          (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
+          (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
 
-      if (targetAnim) {
-        targetAnim.broadcast = broadcast;
-      } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
-        deferredBroadcastRef.current = broadcast;
-      } else {
-        showPublicBroadcast(broadcast);
+        if (targetAnim) {
+          targetAnim.broadcast = broadcast;
+        } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
+          deferredBroadcastRef.current = broadcast;
+        } else {
+          showPublicBroadcast(broadcast);
+        }
       }
     }
 
@@ -1095,6 +1148,7 @@ export function GameView({
   const effectiveAnimActorId =
     animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
   const effectiveIsAnimating = isAnimating || hasPendingStep;
+
   const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
@@ -1122,6 +1176,68 @@ export function GameView({
     if (pendingActor.isLocalHuman && isHost) return true;
     return false;
   }, [isSpectator, pendingActor, mySlotId, isHost]);
+
+  const visibleBroadcast = useMemo(() => {
+    if (!activeBroadcast) return null;
+    if (canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) {
+      return null;
+    }
+    const canRender =
+      Boolean(activeBroadcast.battleSummary || activeBroadcast.powerUpSummary) ||
+      (!activeTollEvent && lossOverlayItems.length === 0 && cashBannerItems.length === 0);
+    if (!canRender) return null;
+    // 当事人本人视角展示第二人称“你”，其余玩家展示第三人称“他”
+    return activeBroadcast.actorId === mySlotId && activeBroadcast.selfDetail
+      ? { ...activeBroadcast, detail: activeBroadcast.selfDetail }
+      : activeBroadcast;
+  }, [
+    activeBroadcast,
+    canOperateCurrent,
+    game.phase,
+    activeTollEvent,
+    lossOverlayItems.length,
+    cashBannerItems.length,
+    mySlotId,
+  ]);
+
+  useEffect(() => {
+    if (!visibleBroadcast) return;
+    if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
+    const has3DStage = Boolean(visibleBroadcast.battleSummary || visibleBroadcast.powerUpSummary);
+    broadcastTimerRef.current = setTimeout(() => {
+      setActiveBroadcast(null);
+    }, has3DStage ? 3800 : 2600);
+    return () => {
+      if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
+    };
+  }, [visibleBroadcast?.seq]);
+
+  useEffect(() => {
+    if (activeTollEvent || lossOverlayItems.length > 0) return;
+    if (deferredExtraGainRef.current.length > 0) {
+      const extraGains = deferredExtraGainRef.current;
+      deferredExtraGainRef.current = [];
+      showCashBannerFor(extraGains, 2200);
+    }
+  }, [activeTollEvent, lossOverlayItems.length]);
+
+  const showWeatherBannerNow = Boolean(
+    weatherBanner &&
+      !effectiveIsAnimating &&
+      !diceAnim &&
+      !activeTollEvent &&
+      lossOverlayItems.length === 0 &&
+      cashBannerItems.length === 0 &&
+      !visibleBroadcast
+  );
+
+  useEffect(() => {
+    if (!showWeatherBannerNow || !weatherBanner) return;
+    const timer = setTimeout(() => {
+      setWeatherBanner(null);
+    }, 2800);
+    return () => clearTimeout(timer);
+  }, [showWeatherBannerNow, weatherBanner?.cycleIndex]);
 
   // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
   useEffect(() => {
@@ -1169,7 +1285,10 @@ export function GameView({
       } else if (game.phase === 'STAR_BLUE_CONFIRM') {
         e.preventDefault();
         void dispatchAction(currentPlayer.id, { type: 'STAR_BLUE_CONFIRM' });
-      } else if (game.phase === 'CHANCE_DISPLAY') {
+      } else if (
+        game.phase === 'CHANCE_DISPLAY' &&
+        !(game.pendingAction?.type === 'CHANCE_DISPLAY' && game.pendingAction.pendingStrategyCard)
+      ) {
         e.preventDefault();
         void dispatchAction(currentPlayer.id, { type: 'CHANCE_CONFIRM' });
       }
@@ -1232,6 +1351,31 @@ export function GameView({
             <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-amber-800 sm:px-2 sm:text-xs">
               {game.round === 0 ? '选角阶段' : `第${game.round}轮`}
             </span>
+            {game.config.ecoWeather && game.ecoWeather && (() => {
+              const meta = ECO_WEATHER_META[game.ecoWeather.currentId];
+              const leftRounds = Math.max(1, game.ecoWeather.nextSwitchRound - Math.max(1, game.round));
+              const isRandomWeather = game.config.ecoWeatherRandom !== false;
+              const nextMeta = !isRandomWeather
+                ? ECO_WEATHER_META[getSequentialNextEcoWeatherId(game.ecoWeather.currentId)]
+                : null;
+              return (
+                <button
+                  type="button"
+                  onClick={() => setWeatherModalOpen(true)}
+                  title={`${meta.name}：${meta.summary}${nextMeta ? `（下季预告：${nextMeta.name}）` : ''}（点击查看详情）`}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap transition hover:brightness-95 active:scale-95 sm:px-2 sm:text-xs ${meta.badgeClass}`}
+                >
+                  <span>{meta.emoji}</span>
+                  <span>{meta.shortTag}</span>
+                  <span className="text-[10px] opacity-80">·余{leftRounds}轮</span>
+                  {nextMeta && (
+                    <span className="hidden text-[10px] opacity-75 md:inline">
+                      →{nextMeta.emoji}
+                    </span>
+                  )}
+                </button>
+              );
+            })()}
             <span className="rounded-lg bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 sm:px-2 sm:text-xs">
               #{room.roomId}
             </span>
@@ -1695,19 +1839,21 @@ export function GameView({
               focusTarget={focusTarget}
               starScanUi={starScanUi}
               activeEmotes={activeEmotes}
+              isAnimBlocking={effectiveIsAnimating || Boolean(duelOutro)}
               suppressNotice={
                 effectiveIsAnimating ||
                 Boolean(duelOutro) ||
                 cashBannerItems.length > 0 ||
                 Boolean(activeTollEvent) ||
                 lossOverlayItems.length > 0 ||
-                Boolean(activeBroadcast)
+                Boolean(visibleBroadcast) ||
+                showWeatherBannerNow
               }
               onSelectTile={(id) => setInspectTileId(id)}
             />
             {/* 棋盘上方轻量文字气泡/观战弹幕飘带 */}
             {danmakuList.length > 0 && (
-              <div className="pointer-events-none absolute top-11 left-2 z-20 flex max-w-[75%] flex-col gap-1 sm:top-14">
+              <div className="pointer-events-none absolute top-13 left-2 z-20 flex max-w-[75%] flex-col gap-1 sm:top-14">
                 {danmakuList.map((dm) => (
                   <div
                     key={dm.id}
@@ -1785,18 +1931,7 @@ export function GameView({
               }}
             />
             <PublicBroadcastOverlay
-              broadcast={
-                activeBroadcast &&
-                !(canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) &&
-                (activeBroadcast.battleSummary ||
-                  activeBroadcast.powerUpSummary ||
-                  (!activeTollEvent && lossOverlayItems.length === 0 && cashBannerItems.length === 0))
-                  ? // 当事人本人视角展示第二人称“你”，其余玩家展示第三人称“他”
-                    activeBroadcast.actorId === mySlotId && activeBroadcast.selfDetail
-                    ? { ...activeBroadcast, detail: activeBroadcast.selfDetail }
-                    : activeBroadcast
-                  : null
-              }
+              broadcast={visibleBroadcast}
               players={game.players}
               mySlotId={mySlotId}
             />
@@ -1890,11 +2025,19 @@ export function GameView({
                     inspectTileInfo.owner && game.config.ecosystemSynergy
                       ? getPlayerBiomeCounts(inspectTileInfo.owner.animals)[inspectDef.biome]
                       : 0;
+                  const weatherAdj = game.config.ecoWeather
+                    ? calcWeatherTollAdjust(
+                        inspectDef.defense,
+                        inspectDef.tags,
+                        game.ecoWeather?.currentId
+                      )
+                    : 0;
                   const inspectToll = calcEffectiveAnimalToll(
                     inspectDef.defense,
                     ownerBiomeCnt,
                     game.config,
-                    inspectTileInfo.owner?.tempTollBoostRate ?? 0
+                    inspectTileInfo.owner?.tempTollBoostRate ?? 0,
+                    weatherAdj
                   );
                   return (
                     <AnimalCard
@@ -1959,11 +2102,11 @@ export function GameView({
             )}
           </div>
 
-          {/* 底部行动操控台（手机端单行紧凑排布） */}
-          <div className="flex shrink-0 items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-white px-3 py-2 shadow-sm sm:gap-3 sm:px-4 sm:py-2.5">
-            <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+          {/* 底部行动操控台（手机端自适应防挤压，确保头像与按钮均可完整展示） */}
+          <div className="relative flex flex-wrap shrink-0 items-center justify-between gap-x-2 gap-y-1.5 rounded-2xl border border-amber-200 bg-white px-2.5 py-2 shadow-sm sm:flex-nowrap sm:gap-3 sm:px-4 sm:py-2.5">
+            <div className="flex min-w-[116px] flex-1 items-center gap-1.5 sm:min-w-0 sm:gap-3">
               <div
-                className="flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-amber-50 sm:h-10 sm:w-10"
+                className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-amber-50 sm:h-10 sm:w-10"
                 style={{ borderColor: displayActor?.color }}
               >
                 <PlayerAvatar
@@ -1971,11 +2114,11 @@ export function GameView({
                   avatarImage={displayActor?.avatarImage}
                   alt={displayActor?.name}
                   className="h-full w-full"
-                  emojiClassName="text-lg sm:text-xl"
+                  emojiClassName="text-base sm:text-xl"
                 />
               </div>
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1 truncate text-xs font-black text-slate-900 sm:gap-1.5 sm:text-sm">
                   <PlayerNameTag
                     playerId={displayActor?.id}
                     playerName={displayActor?.name}
@@ -1983,46 +2126,61 @@ export function GameView({
                     className="truncate"
                   />
                   {displayActor && displayActor.jailFreeCards > 0 && (
-                    <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券">
+                    <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[9px] font-bold text-emerald-800 sm:text-[10px]" title="出狱券">
                       🎫×{displayActor.jailFreeCards}
                     </span>
                   )}
                   {displayActor && (displayActor.freeTollCharges ?? 0) > 0 && (
-                    <span className="shrink-0 rounded bg-cyan-100 px-1 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符">
+                    <span className="shrink-0 rounded bg-cyan-100 px-1 py-0.5 text-[9px] font-bold text-cyan-800 sm:text-[10px]" title="免路费护身符">
                       🛡️×{displayActor.freeTollCharges}
                     </span>
                   )}
                   {displayActor && (displayActor.halfPriceBuyCharges ?? 0) > 0 && (
-                    <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券">
+                    <span className="shrink-0 rounded bg-amber-100 px-1 py-0.5 text-[9px] font-bold text-amber-800 sm:text-[10px]" title="半价驯兽券">
                       🏷️×{displayActor.halfPriceBuyCharges}
                     </span>
                   )}
                   {game.lastStep?.diceValue && (
-                    <span className="shrink-0 rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white sm:hidden">
+                    <span className="shrink-0 rounded bg-amber-500 px-1 py-0.5 text-[9px] font-black text-white sm:hidden">
                       🎲{game.lastStep.diceValue}
                     </span>
                   )}
                 </div>
-                <div className="truncate text-[11px] text-slate-500 sm:text-xs">
+                <div className="truncate text-[10px] text-slate-500 sm:text-xs">
                   {activeNodeMap[(displayActor ? effectiveVisualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
                 </div>
               </div>
             </div>
 
+            {/* 第一行右侧：倒计时与快捷表情入口（手机端固定齐平于第一行右端，不再掉到第二行孤立） */}
             <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
-              {/* 快捷棋盘互动表情按钮 */}
-              <div className="relative">
+              {!isSpectator &&
+                turnRemainingSec !== null &&
+                game.phase !== 'GAME_OVER' &&
+                !currentPlayer?.autoManaged && (
+                  <span
+                    className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-black md:hidden ${
+                      turnRemainingSec <= 10
+                        ? 'animate-pulse bg-rose-600 text-white'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    <Clock className="h-3 w-3" /> {turnRemainingSec}s
+                  </span>
+                )}
+
+              <div>
                 <button
                   type="button"
                   onClick={() => setEmoteMenuOpen((v) => !v)}
                   title="发送棋盘互动表情气泡"
-                  className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-2 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100"
+                  className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50/80 px-2.5 py-1.5 text-xs font-extrabold text-amber-900 transition hover:bg-amber-100 sm:py-2"
                 >
                   <span>💬</span>
                   <span className="hidden sm:inline">表情</span>
                 </button>
                 {emoteMenuOpen && (
-                  <div className="absolute right-0 bottom-12 z-40 w-64 space-y-2 rounded-2xl border-2 border-amber-300 bg-white/95 p-2.5 shadow-2xl backdrop-blur-md">
+                  <div className="absolute inset-x-0 bottom-full mb-2 z-40 w-full space-y-2 rounded-2xl border-2 border-amber-300 bg-white/95 p-2.5 shadow-2xl backdrop-blur-md sm:left-auto sm:right-0 sm:w-72">
                     <div className="grid grid-cols-2 gap-1.5">
                       {ROOM_EMOTES.map((em) => (
                         <button
@@ -2037,19 +2195,41 @@ export function GameView({
                       ))}
                     </div>
                     <div className="border-t border-slate-100 pt-1.5">
-                      <div className="mb-1 text-[10px] font-bold text-slate-400">快捷文字气泡：</div>
-                      <div className="flex flex-wrap gap-1">
-                        {ROOM_QUICK_CHATS.map((phrase) => (
-                          <button
-                            key={phrase}
-                            type="button"
-                            onClick={() => handleSendEmote('💬', phrase, phrase)}
-                            className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 transition hover:bg-amber-100 hover:text-amber-900"
-                          >
-                            {phrase}
-                          </button>
-                        ))}
-                      </div>
+                      {(() => {
+                        const pageSize = 6;
+                        const totalPages = Math.max(1, Math.ceil(ROOM_QUICK_CHATS.length / pageSize));
+                        const curPage = quickChatPage % totalPages;
+                        const visiblePhrases = ROOM_QUICK_CHATS.slice(
+                          curPage * pageSize,
+                          curPage * pageSize + pageSize
+                        );
+                        return (
+                          <>
+                            <div className="mb-1.5 flex items-center justify-between gap-2">
+                              <span className="text-[10px] font-bold text-slate-400">快捷文字气泡：</span>
+                              <button
+                                type="button"
+                                onClick={() => setQuickChatPage((p) => (p + 1) % totalPages)}
+                                className="inline-flex items-center gap-0.5 rounded-md bg-amber-100/80 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800 transition hover:bg-amber-200 active:scale-95"
+                              >
+                                🔄 换一批 ({curPage + 1}/{totalPages})
+                              </button>
+                            </div>
+                            <div className="flex flex-wrap gap-1">
+                              {visiblePhrases.map((phrase) => (
+                                <button
+                                  key={phrase}
+                                  type="button"
+                                  onClick={() => handleSendEmote('💬', phrase, phrase)}
+                                  className="rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-700 transition hover:bg-amber-100 hover:text-amber-900"
+                                >
+                                  {phrase}
+                                </button>
+                              ))}
+                            </div>
+                          </>
+                        );
+                      })()}
                     </div>
                     <form
                       onSubmit={(e) => {
@@ -2079,28 +2259,16 @@ export function GameView({
                   </div>
                 )}
               </div>
+            </div>
 
+            {/* 第二行（手机端全宽独占，桌面端同行右侧）：主行动按钮或状态提示条 */}
+            <div className="flex w-full items-center justify-end gap-1.5 sm:w-auto sm:shrink-0 sm:gap-2">
               {isSpectator ? (
-                <div className="inline-flex items-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-extrabold text-indigo-700 sm:px-4 sm:py-2 sm:text-xs">
-                  <Eye className="h-3.5 w-3.5" /> 观战旁观中 · 点右侧可查阵容/发气泡
+                <div className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-extrabold text-indigo-700 sm:w-auto sm:px-4 sm:py-2 sm:text-xs">
+                  <Eye className="h-3.5 w-3.5" /> 观战旁观中 · 点下方可查阵容/发气泡
                 </div>
-              ) : (
-                <>
-
-              {turnRemainingSec !== null && game.phase !== 'GAME_OVER' && !currentPlayer?.autoManaged && (
-                <span
-                  className={`inline-flex items-center gap-1 rounded-xl px-2 py-1.5 text-[11px] font-black md:hidden ${
-                    turnRemainingSec <= 10
-                      ? 'animate-pulse bg-rose-600 text-white'
-                      : 'bg-amber-100 text-amber-800'
-                  }`}
-                >
-                  <Clock className="h-3 w-3" /> {turnRemainingSec}s
-                </span>
-              )}
-
-              {effectiveIsAnimating ? (
-                <div className="inline-flex items-center gap-1.5 rounded-xl bg-amber-100 px-3 py-2 text-xs font-black text-amber-800 sm:px-4">
+              ) : effectiveIsAnimating ? (
+                <div className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-black text-amber-800 sm:w-auto sm:px-4 sm:py-2">
                   <Dices className="h-4 w-4 animate-spin" />{' '}
                   {stepProgress ? `走步 ${stepProgress.current}/${stepProgress.total}` : '掷骰中...'}
                 </div>
@@ -2108,7 +2276,7 @@ export function GameView({
                 <button
                   type="button"
                   onClick={() => onToggleAuto(currentPlayer.id, false)}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:bg-blue-700 sm:rounded-2xl sm:px-5 sm:py-2.5 sm:text-sm"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-blue-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:bg-blue-700 sm:w-auto sm:rounded-2xl sm:px-5 sm:py-2.5 sm:text-sm"
                 >
                   <Bot className="h-4 w-4" /> 托管中 · 点此恢复手动
                 </button>
@@ -2119,13 +2287,14 @@ export function GameView({
                     e.currentTarget.blur();
                     void dispatchAction(currentPlayer.id, { type: 'ROLL_START_CORNER' });
                   }}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                  className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:w-auto sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                 >
-                  <Compass className="h-4 w-4 sm:h-5 sm:w-5" /> {isActionPending ? '投掷中...' : '投骰选出发角！'}
+                  <Compass className="h-4 w-4 sm:h-5 sm:w-5" />{' '}
+                  {isActionPending ? '投掷中...' : '投骰选出发角！'}
                   <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
-                <div className="flex flex-wrap items-center justify-end gap-1.5 sm:gap-2">
+                <div className="flex w-full items-center gap-2 sm:w-auto sm:justify-end">
                   {game.config.strategyCards && (() => {
                     const handCount = currentPlayer.strategyCards?.length ?? 0;
                     const usedTurn = Boolean(currentPlayer.usedStrategyCardThisTurn);
@@ -2146,7 +2315,7 @@ export function GameView({
                           type="button"
                           disabled={isActionPending}
                           onClick={() => setStrategyModalOpen(true)}
-                          className={`inline-flex items-center gap-1 rounded-xl border-2 px-3 py-2 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-sm ${
+                          className={`inline-flex flex-1 items-center justify-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:flex-initial sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-sm ${
                             handCount > 0 && !usedTurn
                               ? 'border-violet-400 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white hover:brightness-110'
                               : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
@@ -2174,7 +2343,7 @@ export function GameView({
                       e.currentTarget.blur();
                       void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
                     }}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-4 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                    className="inline-flex flex-[1.25] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                   >
                     <Dices className="h-4 w-4 sm:h-5 sm:w-5" />{' '}
                     {isActionPending
@@ -2186,31 +2355,68 @@ export function GameView({
                   </button>
                 </div>
               ) : (
-                <div className="rounded-xl bg-slate-100 px-3 py-1.5 text-[11px] font-bold text-slate-600 sm:px-4 sm:py-2 sm:text-xs">
-                  {game.phase === 'JAIL_PASS_OFFER'
-                    ? pendingActor?.isAI
-                      ? `${pendingActor.name} 正在考虑是否出售出狱券...`
-                      : `⏳ 等待 ${pendingActor?.name} 同意或拒绝出售出狱券...`
-                    : game.phase === 'STAR_RED_DUEL_ROLL'
-                      ? `🎲 红星拼点中：等待 ${pendingActor?.name} 投掷拼点骰...`
-                      : currentPlayer?.isAI
-                      ? 'AI 思考中...'
-                      : currentPlayer?.autoManaged
-                        ? `${currentPlayer.name} 托管代打中...`
-                        : game.phase === 'START_CORNER_ROLL'
-                          ? `等待 ${currentPlayer?.name} 选角`
-                          : game.phase === 'JAIL_TURN'
-                            ? `${currentPlayer?.name} 狱中抉择...`
-                            : game.phase === 'TOLL_CHOICE'
-                              ? `等待 ${currentPlayer?.name} 选择是否免路费...`
-                              : game.phase === 'WAIT_ROLL'
-                              ? `等待 ${currentPlayer?.name}`
-                              : game.phase === 'CHANCE_DRAW'
-                                ? `${currentPlayer?.name} 正在点击抽奖...`
-                                : `处理事件中...`}
+                <div className="w-full rounded-xl bg-slate-100 px-3 py-1.5 text-center text-[11px] leading-snug font-bold text-slate-600 break-words sm:w-auto sm:px-4 sm:py-2 sm:text-left sm:text-xs">
+                  {(() => {
+                    const pending = game.pendingAction;
+                    const actorLabel = currentPlayer?.isAI ? `🤖 ${currentPlayer.name}` : currentPlayer?.name ?? '玩家';
+                    if (game.phase === 'JAIL_PASS_OFFER') {
+                      return pendingActor?.isAI
+                        ? `🤖 ${pendingActor.name} 考虑出售出狱券`
+                        : `⏳ 等 ${pendingActor?.name} 回应出狱券`;
+                    }
+                    if (game.phase === 'STAR_RED_DUEL_ROLL') {
+                      return `🎲 拼点中：等 ${pendingActor?.name} 投骰`;
+                    }
+                    if (pending?.type === 'BUY_PROMPT') {
+                      return `${actorLabel} 考虑收服【${getAnimalDef(pending.animalId).name}】`;
+                    }
+                    if (pending?.type === 'CHANCE_DISPLAY') {
+                      return pending.pendingStrategyCard
+                        ? `${actorLabel} 考虑是否替换策略手牌`
+                        : `${actorLabel} 查看【${pending.card.title}】`;
+                    }
+                    if (pending?.type === 'CHANCE_TARGET_SELECT') {
+                      return `${actorLabel} 选【${pending.cardTitle}】目标`;
+                    }
+                    if (pending?.type === 'STAR_RED_SELECT') {
+                      return `${actorLabel} 挑选红星决斗对手`;
+                    }
+                    if (pending?.type === 'STAR_BLUE_CONFIRM') {
+                      return `${actorLabel} 蓝星收服【${getAnimalDef(pending.animalId).name}】`;
+                    }
+                    if (pending?.type === 'STAR_YELLOW_CONFIRM') {
+                      return `${actorLabel} 考虑黄星【${getAnimalDef(pending.animalId).name}】`;
+                    }
+                    if (pending?.type === 'STAR_BLACK_SELECT') {
+                      return `${actorLabel} 黑星换乘坐骑`;
+                    }
+                    if (pending?.type === 'DEBT_SETTLE') {
+                      return `${actorLabel} 卖兽抵债(欠${pending.amountOwed})`;
+                    }
+                    if (currentPlayer?.autoManaged) {
+                      return `${currentPlayer.name} 托管代打中`;
+                    }
+                    if (game.phase === 'START_CORNER_ROLL') {
+                      return `等 ${actorLabel} 选角`;
+                    }
+                    if (game.phase === 'JAIL_TURN') {
+                      return `${actorLabel} 狱中抉择`;
+                    }
+                    if (game.phase === 'TOLL_CHOICE') {
+                      return `等 ${actorLabel} 选是否免路费`;
+                    }
+                    if (game.phase === 'FORK_CHOICE') {
+                      return `等 ${actorLabel} 投岔路骰`;
+                    }
+                    if (game.phase === 'CHANCE_DRAW') {
+                      return `${actorLabel} 抽奇遇卡中`;
+                    }
+                    if (game.phase === 'WAIT_ROLL') {
+                      return currentPlayer?.isAI ? `${actorLabel} 准备投骰` : `等 ${actorLabel} 投骰`;
+                    }
+                    return `${actorLabel} 处理中`;
+                  })()}
                 </div>
-              )}
-                </>
               )}
             </div>
           </div>
@@ -2531,11 +2737,19 @@ export function GameView({
                             const isR = a.instanceId === p.ridingAnimalId;
                             const biomeCountForP = biomeCounts ? biomeCounts[def.biome] : 0;
                             const biomeSetActive = biomeCountForP >= ECOSYSTEM_SYNERGY_THRESHOLD;
+                            const weatherAdj = game.config.ecoWeather
+                              ? calcWeatherTollAdjust(
+                                  def.defense,
+                                  def.tags,
+                                  game.ecoWeather?.currentId
+                                )
+                              : 0;
                             const tollMeta = calcEffectiveAnimalToll(
                               def.defense,
                               biomeCountForP,
                               game.config,
-                              p.tempTollBoostRate ?? 0
+                              p.tempTollBoostRate ?? 0,
+                              weatherAdj
                             );
                             return (
                               <button
@@ -2811,11 +3025,19 @@ export function GameView({
                       const ownerBiomeCnt = game.config.ecosystemSynergy
                         ? getPlayerBiomeCounts(deckTargetPlayer.animals)[def.biome]
                         : 0;
+                      const weatherAdj = game.config.ecoWeather
+                        ? calcWeatherTollAdjust(
+                            def.defense,
+                            def.tags,
+                            game.ecoWeather?.currentId
+                          )
+                        : 0;
                       const tollInfo = calcEffectiveAnimalToll(
                         def.defense,
                         ownerBiomeCnt,
                         game.config,
-                        deckTargetPlayer.tempTollBoostRate ?? 0
+                        deckTargetPlayer.tempTollBoostRate ?? 0,
+                        weatherAdj
                       );
                       return (
                         <div
@@ -2880,6 +3102,195 @@ export function GameView({
           onUseCard={(act) => void dispatchAction(currentPlayer.id, act)}
         />
       )}
+
+      {/* 换季通知轻量浮条（避开走步/扣款/播报卡片错峰展示，手机端严格居中不偏移） */}
+      {showWeatherBannerNow && weatherBanner && (
+        <div
+          key={`wb_${weatherBanner.cycleIndex}`}
+          className="pointer-events-none fixed inset-x-3 top-14 z-[60] flex justify-center sm:top-16"
+        >
+          <div className="pointer-events-auto flex w-full max-w-md items-start justify-between gap-2 rounded-2xl border-2 border-sky-300 bg-white/95 px-4 py-2.5 text-left shadow-2xl backdrop-blur-md">
+            <div
+              className="min-w-0 flex-1 cursor-pointer text-center"
+              onClick={() => {
+                setWeatherBanner(null);
+                setWeatherModalOpen(true);
+              }}
+            >
+              <div className="text-xs font-black text-sky-900 sm:text-sm">
+                {weatherBanner.emoji}{' '}
+                {weatherBanner.isInitial ? '生态天气开启：' : '全图换季：'}
+                【{weatherBanner.name}】
+              </div>
+              <div className="mt-0.5 text-[11px] font-semibold text-slate-600">
+                {weatherBanner.summary}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setWeatherBanner(null)}
+              className="shrink-0 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+              aria-label="关闭"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 生态天气 / 季度详情弹窗 */}
+      {weatherModalOpen && game.config.ecoWeather && game.ecoWeather && (() => {
+        const curWeather = ECO_WEATHER_META[game.ecoWeather.currentId];
+        const leftRounds = Math.max(1, game.ecoWeather.nextSwitchRound - Math.max(1, game.round));
+        const isRandomWeather = game.config.ecoWeatherRandom !== false;
+        const nextPreviewWeather = !isRandomWeather
+          ? ECO_WEATHER_META[getSequentialNextEcoWeatherId(game.ecoWeather.currentId)]
+          : null;
+        const viewerPlayer =
+          (mySlotId ? game.players.find((p) => p.id === mySlotId) : null) ?? currentPlayer;
+        const matchedMyAnimals = (viewerPlayer?.animals ?? []).filter((a) => {
+          const tags = getAnimalDef(a.animalId).tags;
+          return (
+            curWeather.benefitedTags.some((t) => tags.includes(t)) ||
+            curWeather.suppressedTags.some((t) => tags.includes(t))
+          );
+        });
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/55 p-3 backdrop-blur-xs sm:p-4"
+            onClick={() => setWeatherModalOpen(false)}
+          >
+            <div
+              className="flex max-h-[88dvh] w-full max-w-lg flex-col overflow-hidden rounded-3xl border-2 border-sky-300 bg-[#FAF6ED] shadow-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className={`border-b bg-gradient-to-br px-5 py-4 ${curWeather.panelBgClass}`}>
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5">
+                    <span className="text-3xl">{curWeather.emoji}</span>
+                    <div>
+                      <h3 className="text-lg font-black text-slate-900">{curWeather.name}</h3>
+                      <p className="text-[11px] font-bold text-slate-600">
+                        第 {game.ecoWeather.startedRound}~{game.ecoWeather.nextSwitchRound - 1} 轮生效 · 距下次换季剩 {leftRounds} 轮
+                        {nextPreviewWeather && ` · 下季预告：${nextPreviewWeather.emoji} ${nextPreviewWeather.name}`}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setWeatherModalOpen(false)}
+                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-black text-slate-600 hover:bg-slate-50"
+                  >
+                    关闭
+                  </button>
+                </div>
+
+                <ul className="mt-3 space-y-1 text-xs font-bold text-slate-700">
+                  {curWeather.effects.map((line) => (
+                    <li key={line}>• {line}</li>
+                  ))}
+                </ul>
+
+                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                  {curWeather.benefitedTags.map((t) => (
+                    <span
+                      key={t}
+                      className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-black text-emerald-800"
+                    >
+                      ✨ {TAG_LABELS[t]}
+                    </span>
+                  ))}
+                  {curWeather.suppressedTags.map((t) => (
+                    <span
+                      key={t}
+                      className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-800"
+                    >
+                      ⚠️ {TAG_LABELS[t]}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+                {viewerPlayer && (
+                  <div className="rounded-2xl border border-amber-200 bg-white p-3">
+                    <div className="text-xs font-black text-slate-800">
+                      🐾 {viewerPlayer.id === mySlotId ? '我方' : viewerPlayer.name} 当前受本季影响动物（{matchedMyAnimals.length} 只）
+                    </div>
+                    {matchedMyAnimals.length === 0 ? (
+                      <div className="mt-1.5 text-[11px] font-medium text-slate-400">
+                        暂无直接命中本季核心标签的动物，可留意棋盘机会捡漏！
+                      </div>
+                    ) : (
+                      <div className="mt-2 flex flex-wrap gap-1.5">
+                        {matchedMyAnimals.map((a) => {
+                          const def = getAnimalDef(a.animalId);
+                          const hitSuppressed =
+                            curWeather.suppressedTags.some((t) => def.tags.includes(t)) &&
+                            !curWeather.benefitedTags.some((t) => def.tags.includes(t));
+                          return (
+                            <span
+                              key={a.instanceId}
+                              className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-bold ${
+                                hitSuppressed
+                                  ? 'bg-rose-50 text-rose-700 ring-1 ring-rose-200'
+                                  : 'bg-emerald-50 text-emerald-800 ring-1 ring-emerald-200'
+                              }`}
+                            >
+                              {def.name}
+                              {a.instanceId === viewerPlayer.ridingAnimalId ? ' 🐎' : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                <div>
+                  <div className="mb-2 text-xs font-black text-slate-700">
+                    🌦️ 全图 5 大生态季度轮换表（每 5 轮{isRandomWeather ? '随机切换' : '按以下固定顺序轮换'}）
+                  </div>
+                  <div className="space-y-2">
+                    {ECO_WEATHER_LIST.map((w) => {
+                      const active = w.id === curWeather.id;
+                      const isNextPreview = nextPreviewWeather?.id === w.id;
+                      return (
+                        <div
+                          key={w.id}
+                          className={`rounded-2xl border p-2.5 ${
+                            active
+                              ? 'border-sky-400 bg-sky-50/70 ring-1 ring-sky-300'
+                              : isNextPreview
+                                ? 'border-amber-300 bg-amber-50/40'
+                                : 'border-slate-200 bg-white'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between text-xs font-black text-slate-900">
+                            <span>
+                              {w.emoji} {w.name}
+                            </span>
+                            {active ? (
+                              <span className="rounded-full bg-sky-600 px-2 py-0.5 text-[10px] text-white">
+                                当前生效
+                              </span>
+                            ) : isNextPreview ? (
+                              <span className="rounded-full bg-amber-500 px-2 py-0.5 text-[10px] text-white">
+                                下季预告
+                              </span>
+                            ) : null}
+                          </div>
+                          <p className="mt-0.5 text-[11px] font-medium text-slate-600">{w.summary}</p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

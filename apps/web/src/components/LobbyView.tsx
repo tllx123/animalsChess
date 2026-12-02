@@ -576,28 +576,32 @@ export function LobbyView({
                         return (
                           <div
                             key={r.roomId}
-                            className={`flex items-center justify-between gap-2 rounded-xl border px-3.5 py-2 ${
+                            className={`flex items-center justify-between gap-2.5 rounded-xl border px-3 py-2.5 sm:px-3.5 ${
                               canReconnect
                                 ? 'border-emerald-300 bg-emerald-50/70'
                                 : 'border-slate-200 bg-slate-50/70'
                             }`}
                           >
-                            <div className="min-w-0 text-xs">
-                              <span className="font-black text-slate-900">#{r.roomId}</span>
-                              <span className="mx-1.5 text-slate-400">·</span>
-                              <span className="text-slate-600">房主 {r.hostName}</span>
-                              <span className="mx-1.5 text-slate-400">·</span>
-                              <span className="font-semibold text-amber-700">{r.playerCount}/8 人</span>
-                              {(r.spectatorCount ?? 0) > 0 && (
-                                <span className="ml-1.5 inline-flex items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                                  <Eye className="h-2.5 w-2.5" /> {r.spectatorCount}
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-xs font-black text-slate-900">#{r.roomId}</span>
+                                <span className="rounded bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap text-amber-800">
+                                  {r.playerCount}/8 人
                                 </span>
-                              )}
-                              {canReconnect && (
-                                <span className="ml-2 rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold text-white">
-                                  可重回
-                                </span>
-                              )}
+                                {(r.spectatorCount ?? 0) > 0 && (
+                                  <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap text-indigo-700">
+                                    <Eye className="h-2.5 w-2.5" /> {r.spectatorCount}
+                                  </span>
+                                )}
+                                {canReconnect && (
+                                  <span className="inline-flex shrink-0 items-center rounded bg-emerald-600 px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap text-white">
+                                    可重回
+                                  </span>
+                                )}
+                              </div>
+                              <div className="truncate text-[11px] font-medium text-slate-500">
+                                房主：{r.hostName}
+                              </div>
                             </div>
                             <button
                               disabled={!canReconnect && r.status !== 'lobby' && !canSpectate}
@@ -608,7 +612,7 @@ export function LobbyView({
                                   onJoinRoom(r.roomId, playerName, avatar, avatarImage);
                                 }
                               }}
-                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1 text-xs font-bold text-white transition ${
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap text-white transition ${
                                 canReconnect
                                   ? 'bg-emerald-600 hover:bg-emerald-700'
                                   : r.status === 'lobby'
@@ -1250,6 +1254,29 @@ export function LobbyView({
                         className="h-4 w-4 accent-violet-600"
                       />
                     </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-sky-200 bg-gradient-to-r from-sky-50/80 to-emerald-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🌦️ 生态天气/季度事件（每5轮换季，盘活15种生物标签）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.ecoWeather)}
+                        onChange={(e) => onUpdateConfig({ ecoWeather: e.target.checked })}
+                        className="h-4 w-4 accent-sky-600"
+                      />
+                    </label>
+                    {room.config.ecoWeather && (
+                      <label className="ml-3 flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-sky-200/80 bg-sky-50/60 px-3 py-1.5 text-[10.5px] font-bold text-sky-900">
+                        <span>↳ 🎲 随机切换季节顺序（取消则固定按 暴雪→烈日→丰收→季风→狩猎 轮换并预告下季）</span>
+                        <input
+                          type="checkbox"
+                          disabled={!isHost}
+                          checked={room.config.ecoWeatherRandom !== false}
+                          onChange={(e) => onUpdateConfig({ ecoWeatherRandom: e.target.checked })}
+                          className="h-3.5 w-3.5 shrink-0 accent-sky-600"
+                        />
+                      </label>
+                    )}
 
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] font-bold text-slate-700">
                       <span>✨ 扣款/过路费落币雨特效（仅控制天降落币，默认关闭）</span>

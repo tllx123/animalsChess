@@ -66,18 +66,20 @@ export function calcEcosystemExtraToll(
   return Math.min(ECOSYSTEM_SYNERGY_MAX_EXTRA, Math.round(baseDefense * 0.2));
 }
 
-/** 计算单只动物在当前房间规则、主人同生态持有数及临时领地暴击印下的实际生效过路费 */
+/** 计算单只动物在当前房间规则、主人同生态持有数、临时领地暴击印及生态天气下的实际生效过路费 */
 export function calcEffectiveAnimalToll(
   baseDefense: number,
   ownerBiomeCount: number,
   config?: Pick<GameConfig, 'ecosystemSynergy' | 'tollMultiplier'>,
-  ownerTollBoostRate = 0
+  ownerTollBoostRate = 0,
+  weatherAdjustToll = 0
 ): {
   totalToll: number;
   synergyExtra: number;
   synergyActive: boolean;
   tollBoostExtra: number;
   tollBoostActive: boolean;
+  weatherExtra: number;
 } {
   const synergyBaseExtra = calcEcosystemExtraToll(
     baseDefense,
@@ -88,13 +90,27 @@ export function calcEffectiveAnimalToll(
   const boostFactor = 1 + Math.max(0, ownerTollBoostRate);
   const baseScaled = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult));
   const synergyExtra = Math.round(synergyBaseExtra * mult);
-  const totalToll = Math.max(0, Math.round((baseDefense + synergyBaseExtra) * mult * boostFactor));
-  const tollBoostExtra = Math.max(0, totalToll - baseScaled);
+  const preWeatherToll = Math.max(
+    0,
+    Math.round((baseDefense + synergyBaseExtra) * mult * boostFactor)
+  );
+  const tollBoostExtra = Math.max(0, preWeatherToll - baseScaled);
+  // 天气正加成直接加在末层且严格封顶 +150，不与倍率/暴击印连乘；负向减免不使总路费低于保底 10
+  const cappedWeather =
+    weatherAdjustToll > 0
+      ? Math.min(150, weatherAdjustToll)
+      : Math.round(weatherAdjustToll * mult);
+  const totalToll =
+    cappedWeather >= 0
+      ? preWeatherToll + cappedWeather
+      : Math.max(Math.min(10, baseDefense), preWeatherToll + cappedWeather);
+  const weatherExtra = totalToll - preWeatherToll;
   return {
     totalToll,
     synergyExtra,
     synergyActive: synergyBaseExtra > 0,
     tollBoostExtra,
     tollBoostActive: tollBoostExtra > 0,
+    weatherExtra,
   };
 }

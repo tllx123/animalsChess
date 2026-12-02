@@ -996,7 +996,7 @@ export const STRATEGY_CHANCE_CARDS: ChanceCardDef[] = STRATEGY_CARD_LIST.flatMap
     id: `c_strat_${meta.kind}_${idx + 1}`,
     title: `策略手牌 · ${meta.emoji} ${meta.name}`,
     category: meta.category,
-    description: `【${meta.tierLabel}】加入策略手牌栏，轮到你投骰前可随时使用（上限 3 张，满槽自动折算 +200 金币）：${meta.description}`,
+    description: `【${meta.tierLabel}】加入策略手牌栏，轮到你投骰前可随时使用（上限 3 张，满槽时可自选替换或放弃）：${meta.description}`,
     effect: { kind: 'gain_strategy_card', cardKind: meta.kind },
     strategyPoolOnly: true,
   }))

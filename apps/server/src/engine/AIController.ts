@@ -2,6 +2,8 @@ import {
   ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   START_CORNERS,
+  calcWeatherDuelPowerBonus,
+  calcWeatherMoveDelta,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
@@ -9,6 +11,7 @@ import {
   type GameState,
   type MapNode,
   type PlayerState,
+  type StrategyCardKind,
 } from '@animal-monopoly/shared';
 
 export class AIController {
@@ -230,11 +233,22 @@ export class AIController {
         if (pending.animals.length === 0) {
           return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: null };
         }
-        // 挑选综合攻击力最高的那只骑行
+        // 挑选综合攻击力（含当前天气决斗加成与机动加成）最高的那只骑行
+        const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
         const best = [...pending.animals].sort((a, b) => {
-          const pa = getAnimalDef(a.animalId).attack + a.bonusAttack;
-          const pb = getAnimalDef(b.animalId).attack + b.bonusAttack;
-          return pb - pa;
+          const defA = getAnimalDef(a.animalId);
+          const defB = getAnimalDef(b.animalId);
+          const scoreA =
+            defA.attack +
+            a.bonusAttack +
+            calcWeatherDuelPowerBonus(defA.tags, 'attacker', weatherId) +
+            calcWeatherMoveDelta(defA.tags, 5, weatherId).delta * 60;
+          const scoreB =
+            defB.attack +
+            b.bonusAttack +
+            calcWeatherDuelPowerBonus(defB.tags, 'attacker', weatherId) +
+            calcWeatherMoveDelta(defB.tags, 5, weatherId).delta * 60;
+          return scoreB - scoreA;
         })[0];
         return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: best.instanceId };
       }
@@ -242,8 +256,52 @@ export class AIController {
       case 'CHANCE_DRAW':
         return { type: 'CHANCE_DRAW' };
 
-      case 'CHANCE_DISPLAY':
+      case 'CHANCE_DISPLAY': {
+        const pending = state.pendingAction;
+        if (pending?.type === 'CHANCE_DISPLAY' && pending.pendingStrategyCard) {
+          const newKind = pending.pendingStrategyCard;
+          const hand = currentPlayer.strategyCards ?? [];
+          const scoreCard = (k: StrategyCardKind): number => {
+            switch (k) {
+              case 'remote_dice':
+                return 95;
+              case 'duel_challenge':
+                return 90;
+              case 'swap_position':
+                return 84;
+              case 'slow_curse':
+                return 80;
+              case 'power_rage':
+                return 74;
+              case 'toll_boost':
+                return 72;
+              case 'double_dice':
+                return 68;
+              case 'nudge_step':
+                return 60;
+            }
+          };
+          if (hand.length > 0) {
+            let worstIdx = 0;
+            let worstScore = Infinity;
+            hand.forEach((k, idx) => {
+              const dupPenalty = hand.filter((x) => x === k).length > 1 ? 8 : 0;
+              const s = scoreCard(k) - dupPenalty;
+              if (s < worstScore) {
+                worstScore = s;
+                worstIdx = idx;
+              }
+            });
+            const newDupPenalty = hand.includes(newKind) ? 6 : 0;
+            const newScore = scoreCard(newKind) - newDupPenalty;
+            if (newScore > worstScore) {
+              return { type: 'CHANCE_CONFIRM', replaceStrategyIndex: worstIdx };
+            }
+          }
+          return { type: 'CHANCE_CONFIRM', replaceStrategyIndex: null };
+        }
         return { type: 'CHANCE_CONFIRM' };
+      }
 
       case 'CHANCE_TARGET_SELECT': {
         const pending = state.pendingAction;

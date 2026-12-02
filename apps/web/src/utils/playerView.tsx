@@ -146,13 +146,13 @@ export function RichGameLogRow({
 
   return (
     <div
-      className={`flex items-start gap-2 rounded-xl border px-2.5 py-2 text-xs leading-relaxed transition ${
+      className={`flex items-start gap-1.5 rounded-xl border px-2 py-1.5 text-[11px] leading-snug transition sm:gap-2 sm:px-2.5 sm:py-2 sm:text-xs sm:leading-relaxed ${
         isMyLog
           ? 'border-blue-200 bg-blue-50/70 text-slate-800'
           : 'border-slate-100 bg-slate-50/75 text-slate-700'
       }`}
     >
-      <span className="mt-0.5 shrink-0 rounded bg-slate-200/80 px-1 py-0.5 text-[10px] font-bold text-slate-600">
+      <span className="mt-0.5 shrink-0 rounded bg-slate-200/80 px-1 py-0.5 text-[9px] font-bold text-slate-600 sm:text-[10px]">
         R{log.round}
       </span>
       {actor && (

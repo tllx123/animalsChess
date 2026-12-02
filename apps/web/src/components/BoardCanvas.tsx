@@ -12,8 +12,10 @@ import {
   START_CORNER_MAP,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
+  ECO_WEATHER_META,
   WHEEL_RADIUS,
   calcEffectiveAnimalToll,
+  calcWeatherTollAdjust,
   getAnimalDef,
   getPlayerBiomeCounts,
   type BiomeType,
@@ -93,6 +95,8 @@ interface BoardCanvasProps {
   focusTarget?: { nodeId: string; seq: number } | null;
   starScanUi?: StarScanUiState | null;
   activeEmotes?: Record<string, { id: string; emote: string; label: string }>;
+  /** 仅动画进行中暂藏提示（不消费，动画结束即放出） */
+  isAnimBlocking?: boolean;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
 }
@@ -106,6 +110,7 @@ export function BoardCanvas({
   focusTarget,
   starScanUi,
   activeEmotes,
+  isAnimBlocking = false,
   suppressNotice = false,
   onSelectTile,
 }: BoardCanvasProps) {
@@ -139,6 +144,42 @@ export function BoardCanvas({
     isAI: boolean;
   } | null>(null);
   const turnCueTimerRef = useRef<number | null>(null);
+  const [activeNotice, setActiveNotice] = useState<NonNullable<GameState['lastStep']>['floatingNotice'] | null>(null);
+  const lastHandledNoticeIdRef = useRef<string | null>(null);
+  const noticeTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    const incoming = game.lastStep?.floatingNotice ?? null;
+    if (isAnimBlocking) {
+      // 走步/投骰动画中只暂藏不消费，确保同一步下发的轻飘字（如加速/滑倒/空踩）落脚后能完整展示
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      setActiveNotice(null);
+      return;
+    }
+    if (suppressNotice) {
+      if (noticeTimerRef.current) {
+        window.clearTimeout(noticeTimerRef.current);
+        noticeTimerRef.current = null;
+      }
+      setActiveNotice(null);
+      if (incoming) {
+        // 已被更详细的主弹窗（扣款/进账/大播报/换季）覆盖的同一步飘字直接消费，防止主弹窗消失后“迟到重放”
+        lastHandledNoticeIdRef.current = incoming.id;
+      }
+      return;
+    }
+    if (!incoming || incoming.id === lastHandledNoticeIdRef.current) return;
+    lastHandledNoticeIdRef.current = incoming.id;
+    setActiveNotice(incoming);
+    if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
+    noticeTimerRef.current = window.setTimeout(() => {
+      setActiveNotice(null);
+      noticeTimerRef.current = null;
+    }, 2600);
+  }, [game.lastStep?.floatingNotice, suppressNotice, isAnimBlocking]);
 
   if (!dragging) {
     liveTransformRef.current = { scale, x: offset.x, y: offset.y };
@@ -371,6 +412,7 @@ export function BoardCanvas({
     return () => {
       if (pingTimerRef.current) window.clearTimeout(pingTimerRef.current);
       if (turnCueTimerRef.current) window.clearTimeout(turnCueTimerRef.current);
+      if (noticeTimerRef.current) window.clearTimeout(noticeTimerRef.current);
       if (gestureRafRef.current !== null) window.cancelAnimationFrame(gestureRafRef.current);
     };
   }, []);
@@ -644,8 +686,10 @@ export function BoardCanvas({
         }
       }}
       className={`relative h-full w-full touch-none overscroll-contain overflow-hidden rounded-2xl border-2 border-amber-200/90 select-none sm:rounded-3xl ${
-        dragging ? 'cursor-grabbing' : 'cursor-grab'
-      }`}
+        game.config.ecoWeather && game.ecoWeather
+          ? ECO_WEATHER_META[game.ecoWeather.currentId].boardGlowClass
+          : ''
+      } ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       style={{
         perspective: is3D ? '1500px' : 'none',
         background: is3D
@@ -653,11 +697,13 @@ export function BoardCanvas({
           : 'radial-gradient(circle at 20% 25%, rgba(16,185,129,0.10), transparent 38%), radial-gradient(circle at 80% 70%, rgba(14,165,233,0.10), transparent 40%), #EDE4D3',
       }}
     >
-      {/* 换人轮转时的柔和视角引导浮条 */}
+      {/* 换人轮转时的柔和视角引导浮条（若当前同屏有轻量飘字，则自动避让下移不重叠） */}
       {!suppressNotice && turnCue && (
         <div
           key={`cue_${turnCue.id}_${currentVisualPos ?? ''}`}
-          className="animate-float-up pointer-events-none absolute top-14 left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 bg-white/95 px-4 py-1.5 text-xs font-black text-slate-800 shadow-lg backdrop-blur sm:top-16 sm:text-sm"
+          className={`animate-float-up pointer-events-none absolute left-1/2 z-30 flex -translate-x-1/2 items-center gap-2 rounded-full border-2 bg-white/95 px-4 py-1.5 text-xs font-black text-slate-800 shadow-lg backdrop-blur sm:text-sm ${
+            activeNotice ? 'top-28 sm:top-32' : 'top-14 sm:top-16'
+          }`}
           style={{ borderColor: turnCue.color }}
         >
           <PlayerAvatar
@@ -683,9 +729,9 @@ export function BoardCanvas({
         </div>
       )}
 
-      {/* 顶部浮动操作提示 */}
-      {!suppressNotice && game.lastStep?.floatingNotice && (() => {
-        const notice = game.lastStep.floatingNotice;
+      {/* 顶部浮动操作提示（一次性消费并受 2.6s 生命周期约束） */}
+      {!suppressNotice && activeNotice && (() => {
+        const notice = activeNotice;
         const matchedVariant = mySlotId
           ? notice.variants?.find((v) => v.playerId === mySlotId)
           : undefined;
@@ -1206,12 +1252,17 @@ export function BoardCanvas({
           const tileState = game.board[node.id];
           const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
           const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
+          const weatherAdj =
+            animal && game.config.ecoWeather
+              ? calcWeatherTollAdjust(animal.defense, animal.tags, game.ecoWeather?.currentId)
+              : 0;
           const tollInfo = animal
             ? calcEffectiveAnimalToll(
                 animal.defense,
                 owner ? (ownerBiomeLookup[owner.id]?.[animal.biome] ?? 0) : 0,
                 game.config,
-                owner?.tempTollBoostRate ?? 0
+                owner?.tempTollBoostRate ?? 0,
+                weatherAdj
               )
             : null;
           const isOnPath = highlightPathSet.has(node.id);

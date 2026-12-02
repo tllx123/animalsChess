@@ -2,16 +2,24 @@ import { describe, expect, it } from 'vitest';
 import {
   ANIMALS,
   CHANCE_CARDS,
+  ECO_WEATHER_LIST,
+  ECO_WEATHER_TOLL_CAP,
   HARDCORE_CHANCE_CARDS,
   JAIL_NODE_ID,
   MAP_NODES,
   MAP_NODE_MAP,
   STRATEGY_CHANCE_CARDS,
   STRATEGY_HAND_LIMIT,
-  STRATEGY_OVERFLOW_CASH,
+  TAG_LABELS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   calcDefense,
+  calcEffectiveAnimalToll,
+  calcWeatherBuyDiscountPrice,
+  calcWeatherDuelPowerBonus,
+  calcWeatherMoveDelta,
+  calcWeatherPassStartBonus,
+  calcWeatherTollAdjust,
   findNearestAnimalTile,
   getAnimalDef,
   getPendingActorId,
@@ -1964,11 +1972,11 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBeNull();
   });
 
-  it('策略手牌槽：默认关闭；开启后 26 张按 4/4/4/4/3/3/2/2 分布，满 3 张折算 +200 金币，8 种卡机制与每回合限 1 张完整生效', () => {
+  it('策略手牌槽：默认关闭；开启后 26 张按 4/4/4/4/3/3/2/2 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），8 种卡机制与每回合限 1 张完整生效', () => {
     expect(DEFAULT_GAME_CONFIG.strategyCards).toBe(false);
     expect(STRATEGY_CHANCE_CARDS).toHaveLength(26);
 
-    // 1) 未开启时不会抽到策略手牌；开启后可正常抽到且满上限自动折算金币
+    // 1) 未开启时不会抽到策略手牌；开启后满 3 张再抽策略卡不再自动折算 200 金币，支持自选替换旧牌或放弃新牌
     const classicPool = [...CHANCE_CARDS, ...STRATEGY_CHANCE_CARDS];
     const stratIdx = classicPool.findIndex((c) => c.id === 'c_strat_nudge_step_1');
     expect(stratIdx).toBeGreaterThanOrEqual(CHANCE_CARDS.length);
@@ -1979,19 +1987,62 @@ describe('GameEngine 核心规则引擎', () => {
     }
 
     // classic 模式下策略卡权重为 0.65，基础卡占 134 / 150.9 ≈ 88.8%，故 rng >= 0.89 稳定命中策略手牌
-    const drawEngine = new GameEngine(fixedRng([0.01, 0.9]));
+    const drawEngine = new GameEngine(fixedRng([0.01, 0.99]));
     const sDraw = drawEngine.createInitialGameState('STRAT_DRAW', makeSlots(2), {
       ...FIXED_START_CFG,
       strategyCards: true,
     });
-    sDraw.players[0].strategyCards = ['double_dice', 'power_rage', 'toll_boost']; // 已满 3 张
+    sDraw.players[0].strategyCards = ['nudge_step', 'double_dice', 'power_rage']; // 已满 3 张
     const cashBefore = sDraw.players[0].cash;
     sDraw.players[0].position = 'seg_forest_2'; // 下1步 seg_forest_3 (chance)
     drawEngine.applyAction(sDraw, 'p1', { type: 'ROLL_DICE' });
     drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_DRAW' });
-    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM' });
-    expect(sDraw.players[0].strategyCards).toHaveLength(STRATEGY_HAND_LIMIT);
-    expect(sDraw.players[0].cash).toBe(cashBefore + STRATEGY_OVERFLOW_CASH);
+    expect(sDraw.phase).toBe('CHANCE_DISPLAY');
+    const drawnPending = sDraw.pendingAction!;
+    expect(drawnPending.type).toBe('CHANCE_DISPLAY');
+    if (drawnPending.type !== 'CHANCE_DISPLAY') return;
+    const newDrawnCard = drawnPending.pendingStrategyCard!;
+    expect(newDrawnCard).toBeTruthy();
+
+    // 越界槽位报错拦截
+    expect(() =>
+      drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM', replaceStrategyIndex: 5 })
+    ).toThrow(/无效的策略手牌替换槽位/);
+
+    // 选择替换第 2 张（index 1 -> double_dice）
+    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM', replaceStrategyIndex: 1 });
+    expect(sDraw.players[0].strategyCards).toEqual(['nudge_step', newDrawnCard, 'power_rage']);
+    expect(sDraw.players[0].cash).toBe(cashBefore); // 不再发 +200 金币
+    expect(sDraw.publicBroadcast?.title).toContain('替换策略手牌');
+
+    // 再抽一次满槽策略卡并选择放弃新卡（replaceStrategyIndex: null）
+    sDraw.currentPlayerIndex = 0;
+    sDraw.phase = 'WAIT_ROLL';
+    sDraw.players[0].position = 'seg_forest_2';
+    drawEngine.applyAction(sDraw, 'p1', { type: 'ROLL_DICE' });
+    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_DRAW' });
+    const handSnapshot = [...(sDraw.players[0].strategyCards ?? [])];
+    drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM', replaceStrategyIndex: null });
+    expect(sDraw.players[0].strategyCards).toEqual(handSnapshot);
+    expect(sDraw.players[0].cash).toBe(cashBefore);
+
+    // 验证 AIController 在满槽抽到高价值遥控骰卡时会替换掉评分最低的手牌
+    const aiCtrl = new AIController();
+    sDraw.players[0].isAI = true;
+    sDraw.players[0].strategyCards = ['nudge_step', 'double_dice', 'power_rage'];
+    sDraw.currentPlayerIndex = 0;
+    sDraw.phase = 'CHANCE_DISPLAY';
+    sDraw.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: STRATEGY_CHANCE_CARDS.find((c) => c.id.startsWith('c_strat_remote_dice'))!,
+      outcomeText: '手牌已满',
+      cashDelta: 0,
+      needsDebtSettle: false,
+      pendingStrategyCard: 'remote_dice',
+    };
+    const aiDecision = aiCtrl.decideAction(sDraw);
+    expect(aiDecision).toEqual({ type: 'CHANCE_CONFIRM', replaceStrategyIndex: 0 });
 
     // 2) 测试精确微调卡（1点-1仍保底1步）、每回合限用 1 张、双骰狂飙、遥控命运骰、寒冰拖步咒
     const ePlay = new GameEngine(fixedRng([0.0])); // 所有 rollD6 均投出 1 点
@@ -2210,7 +2261,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(losses[0].delta).toBe(-570);
   });
 
-  it('踩中对手动物格支付防守费时，floatingNotice 应分别向第三方、扣钱方、收钱方提供三视角飘字', () => {
+  it('踩中对手动物格支付防守费时，仅输出过路费卡与双边资金流水，不再重复下发同义 floatingNotice', () => {
     const engine = new GameEngine(fixedRng([0.01]));
     const st = engine.createInitialGameState('TOLL_VIEW', makeSlots(2), FIXED_START_CFG);
 
@@ -2231,19 +2282,12 @@ describe('GameEngine 核心规则引擎', () => {
 
     engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
 
-    const notice = st.lastStep?.floatingNotice;
-    expect(notice).toBeDefined();
-    expect(notice?.tone).toBe('neutral');
-    expect(notice?.text).toContain(st.players[0].name);
-    expect(notice?.text).toContain('支付防守费');
-
-    const payerVariant = notice?.variants?.find((v) => v.playerId === 'p1');
-    const ownerVariant = notice?.variants?.find((v) => v.playerId === 'p2');
-    expect(payerVariant?.tone).toBe('bad');
-    expect(payerVariant?.text).toMatch(/^支付防守费 -\d+/);
-    expect(ownerVariant?.tone).toBe('gold');
-    expect(ownerVariant?.text).toContain(st.players[0].name);
-    expect(ownerVariant?.text).toMatch(/过路费 \+\d+/);
+    // 已有专属 tollEvent + recentCashChanges 呈现收支双方和动物名，不应再重复飘出同义胶囊
+    expect(st.lastStep?.tollEvent?.payerName).toBe(st.players[0].name);
+    expect(st.lastStep?.tollEvent?.ownerName).toBe(st.players[1].name);
+    expect(st.recentCashChanges?.items.some((i) => i.playerId === 'p1' && i.delta < 0)).toBe(true);
+    expect(st.recentCashChanges?.items.some((i) => i.playerId === 'p2' && i.delta > 0)).toBe(true);
+    expect(st.lastStep?.floatingNotice).toBeUndefined();
   });
 
   it('全量奇遇卡与策略手牌应精确归入对应转盘大类，不误落入现金大奖', () => {
@@ -2299,5 +2343,310 @@ describe('GameEngine 核心规则引擎', () => {
       expect(ratio).toBeGreaterThanOrEqual(0.1);
       expect(ratio).toBeLessThanOrEqual(0.125);
     }
+  });
+
+  it('生态天气/季度事件：默认关闭；开启后覆盖全部15种生物标签、每5轮换季、过路费严格封顶+150且折扣/步数/决斗全面生效', () => {
+    expect(DEFAULT_GAME_CONFIG.ecoWeather).toBe(false);
+    expect(ECO_WEATHER_TOLL_CAP).toBe(150);
+
+    // 1) 校验 5 大生态季度完整覆盖全部 15 个生物标签，无一遗漏
+    const coveredTags = new Set(
+      ECO_WEATHER_LIST.flatMap((w) => [...w.benefitedTags, ...w.suppressedTags])
+    );
+    for (const tag of Object.keys(TAG_LABELS)) {
+      expect(coveredTags.has(tag as keyof typeof TAG_LABELS)).toBe(true);
+    }
+
+    // 2) 未开启时不会初始化生态天气
+    const offEngine = new GameEngine(fixedRng([0.1]));
+    const offState = offEngine.createInitialGameState('EW_OFF', makeSlots(2), FIXED_START_CFG);
+    expect(offState.ecoWeather).toBeUndefined();
+
+    // 3) 校验过路费封顶 +150，不与 2x 倍率 / 暴击印连乘膨胀；旱季水生降费 20%
+    const adjPolar = calcWeatherTollAdjust(1200, ['polar', 'giant'], 'blizzard');
+    expect(adjPolar).toBe(150);
+    const tollCapped = calcEffectiveAnimalToll(
+      1200,
+      3,
+      { ecosystemSynergy: true, tollMultiplier: 2 },
+      0.5,
+      adjPolar
+    );
+    expect(tollCapped.weatherExtra).toBe(150);
+
+    const adjSwimDrought = calcWeatherTollAdjust(500, ['swim'], 'drought');
+    expect(adjSwimDrought).toBe(-100);
+    const tollDroughtSwim = calcEffectiveAnimalToll(
+      500,
+      0,
+      { ecosystemSynergy: false, tollMultiplier: 1 },
+      0,
+      adjSwimDrought
+    );
+    expect(tollDroughtSwim.totalToll).toBe(400);
+
+    // 4) 校验步数、丰收折扣、起点补贴与暗夜狩猎战力函数
+    expect(calcWeatherMoveDelta(['polar'], 3, 'blizzard').delta).toBe(1);
+    expect(calcWeatherMoveDelta(['carnivore'], 5, 'blizzard').delta).toBe(-1);
+    expect(calcWeatherMoveDelta(['endangered'], 6, 'blizzard').delta).toBe(0);
+    expect(calcWeatherMoveDelta(['fly'], 2, 'monsoon').delta).toBe(1);
+    expect(calcWeatherBuyDiscountPrice(1000, ['herbivore'], 'harvest').finalPrice).toBe(850);
+    expect(calcWeatherPassStartBonus([['herbivore'], ['omnivore']], 'harvest')).toBe(200);
+    expect(calcWeatherDuelPowerBonus(['carnivore', 'climb'], 'defender', 'night_hunt')).toBe(270);
+    expect(calcWeatherDuelPowerBonus(['climb'], 'attacker', 'night_hunt')).toBe(0);
+
+    // 5) 开启 ecoWeather 的完整对局流：初始触发 + 每 5 轮（第 6 轮）换季 + 丰收买兽 85 折实付
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('EW_ON', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+    });
+    expect(st.ecoWeather?.startedRound).toBe(1);
+    expect(st.ecoWeather?.nextSwitchRound).toBe(6);
+    const firstId = st.ecoWeather!.currentId;
+
+    // 测试丰收祭 85 折买入草食动物
+    const herbAnimal = ANIMALS.find((a) => a.tags.includes('herbivore'))!;
+    st.ecoWeather!.currentId = 'harvest';
+    st.board['seg_forest_1'].animalId = herbAnimal.id;
+    st.board['seg_forest_1'].ownerId = null;
+    st.players[0].position = 'seg_forest_2'; // 下1步先跳过直接把玩家放前置格不行，直接用 seg_forest_1 前一格或直接测购买阶段：
+    // 把 p1 置于 seg_forest_1 前一步的节点或直接把 seg_forest_2 设为目标：
+    st.board['seg_forest_2'].animalId = herbAnimal.id;
+    st.board['seg_forest_2'].ownerId = null;
+    st.players[0].position = 'seg_forest_1';
+    const cashBeforeBuy = st.players[0].cash;
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' }); // fixedRng 0.01 -> 1 点，踏入 seg_forest_2
+    expect(st.phase).toBe('BUY_PROMPT');
+    const expectedDiscountPrice = Math.round(herbAnimal.attack * 0.85);
+    expect(st.pendingAction?.type === 'BUY_PROMPT' && st.pendingAction.price).toBe(expectedDiscountPrice);
+    engine.applyAction(st, 'p1', { type: 'BUY_DECISION', buy: true });
+    expect(st.players[0].cash).toBe(cashBeforeBuy - expectedDiscountPrice);
+
+    // 测试到达第 6 轮时自动换季为不同于上一季的天气
+    st.round = 5;
+    st.currentPlayerIndex = 1; // 轮到末位玩家结束回合 -> wrapped 进第 6 轮
+    st.phase = 'BUY_PROMPT';
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_1',
+      animalId: herbAnimal.id,
+      price: herbAnimal.attack,
+    };
+    st.ecoWeather!.currentId = firstId;
+    st.ecoWeather!.nextSwitchRound = 6;
+    engine.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: false });
+    expect(st.round).toBe(6);
+    expect(st.ecoWeather?.currentId).not.toBe(firstId);
+    expect(st.ecoWeather?.nextSwitchRound).toBe(11);
+  });
+
+  it('生态天气取消勾选随机顺序（ecoWeatherRandom=false）时，严格按 暴雪→烈日→丰收→季风→狩猎 固定循环切换', () => {
+    expect(DEFAULT_GAME_CONFIG.ecoWeatherRandom).toBe(true);
+    const engine = new GameEngine(fixedRng([0.99]));
+    const st = engine.createInitialGameState('EW_SEQ', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+    });
+    expect(st.ecoWeather?.currentId).toBe('blizzard');
+
+    const expectedCycle = ['drought', 'harvest', 'monsoon', 'night_hunt', 'blizzard'] as const;
+    let roundAtSwitch = 5;
+    for (const expectedId of expectedCycle) {
+      st.round = roundAtSwitch;
+      st.currentPlayerIndex = 1;
+      st.phase = 'BUY_PROMPT';
+      st.pendingAction = {
+        type: 'BUY_PROMPT',
+        playerId: 'p2',
+        tileId: 'seg_forest_1',
+        animalId: ANIMALS[0].id,
+        price: ANIMALS[0].attack,
+      };
+      engine.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: false });
+      expect(st.round).toBe(roundAtSwitch + 1);
+      expect(st.ecoWeather?.currentId).toBe(expectedId);
+      roundAtSwitch += 5;
+    }
+  });
+
+  it('持有免路费护身符却选择自付时，完整结算生态羁绊、暴击印与天气过路费并写入 tollEvent 及明细日志', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('TOLL_FULL', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecosystemSynergy: true,
+      ecoWeather: true,
+      ecoWeatherRandom: false, // 固定第 1 轮为 blizzard 极地暴雪季
+    });
+
+    const polarGiant = ANIMALS.find((a) => a.tags.includes('polar'))!;
+    st.board['seg_forest_2'].animalId = polarGiant.id;
+    st.board['seg_forest_2'].ownerId = 'p2';
+    // 给 p2 配 3 只同生态满足羁绊且激活 0.5 暴击印
+    const sameBiome = ANIMALS.filter((a) => a.biome === polarGiant.biome).slice(0, 2);
+    st.players[1].animals = [
+      {
+        instanceId: 'p2_pg',
+        animalId: polarGiant.id,
+        tileId: 'seg_forest_2',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      },
+      { instanceId: 'p2_s1', animalId: sameBiome[0].id, tileId: 't_s1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'p2_s2', animalId: sameBiome[1].id, tileId: 't_s2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[1].tempTollBoostRate = 0.5;
+    st.players[0].cash = 5000;
+    st.players[0].freeTollCharges = 1;
+    st.players[0].position = 'seg_forest_1';
+
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('TOLL_CHOICE');
+    const pending = st.pendingAction!;
+    expect(pending.type).toBe('TOLL_CHOICE');
+    if (pending.type !== 'TOLL_CHOICE') return;
+    expect(pending.tollBoostExtra).toBeGreaterThan(0);
+    expect(pending.weatherExtra).toBeGreaterThan(0);
+    expect(pending.weatherExtra).toBeLessThanOrEqual(150);
+
+    const expectedToll = pending.toll;
+    engine.applyAction(st, 'p1', { type: 'TOLL_DECISION', useFreeToll: false });
+    expect(st.players[0].cash).toBe(5000 - expectedToll);
+    expect(st.players[0].freeTollCharges).toBe(1);
+    expect(st.lastStep?.tollEvent?.amount).toBe(expectedToll);
+    expect(st.logs[0].message).toContain('暴击印+');
+    expect(st.logs[0].message).toContain('天气+');
+  });
+
+  it('购买动物、红星决斗与个人策略卡按职责单通道下发提示，避免重复弹窗并保持多视角清晰', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('VIEW1', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+    });
+
+    // 1) 付费购买动物：已有扣款流水展示“收服【动物】”，不再重复下发同义 floatingNotice
+    const animal = getAnimalDef(st.board['seg_forest_1'].animalId!);
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('BUY_PROMPT');
+    engine.applyAction(st, 'p1', { type: 'BUY_DECISION', buy: true });
+
+    expect(st.recentCashChanges?.items[0].reason).toContain(`收服【${animal.name}】`);
+    expect(st.lastStep?.floatingNotice).toBeUndefined();
+
+    // 2) 红星决斗胜负：已有 3D 决斗舞台播报，不再附带重复 floatingNotice
+    st.board['seg_forest_1'].animalId = 'm_lion';
+    st.board['seg_forest_1'].ownerId = 'p1';
+    st.players[0].animals[0].animalId = 'm_lion';
+    st.players[0].ridingAnimalId = st.players[0].animals[0].instanceId;
+
+    st.board['seg_forest_2'].animalId = 'm_cat';
+    st.board['seg_forest_2'].ownerId = 'p2';
+    st.players[1].animals = [
+      {
+        instanceId: 'a_p2_cat',
+        animalId: 'm_cat',
+        tileId: 'seg_forest_2',
+        bonusAttack: 0,
+        acquiredRound: 1,
+      },
+    ];
+    st.players[1].ridingAnimalId = 'a_p2_cat';
+
+    st.currentPlayerIndex = 0;
+    st.phase = 'WAIT_ROLL';
+    st.players[0].position = 'branch_a2_3';
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('STAR_RED_SELECT');
+    engine.applyAction(st, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2' });
+
+    expect(st.publicBroadcast?.battleSummary?.winnerId).toBe('p1');
+    expect(st.lastStep?.floatingNotice).toBeUndefined();
+
+    // 3) 个人策略卡（微调卡）：统一只发公共播报让全场知晓，且正确区分第三人称（他）与己方（你），不再重复下发 floatingNotice
+    st.currentPlayerIndex = 0;
+    st.phase = 'WAIT_ROLL';
+    st.players[0].strategyCards = ['nudge_step'];
+    st.players[0].usedStrategyCardThisTurn = false;
+    const prevBroadcastSeq = st.publicBroadcast?.seq ?? 0;
+    engine.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'nudge_step', stepDelta: 1 });
+    expect(st.publicBroadcast?.seq).toBeGreaterThan(prevBroadcastSeq);
+    expect(st.publicBroadcast?.actorId).toBe('p1');
+    expect(st.publicBroadcast?.title).toContain('微调');
+    expect(st.publicBroadcast?.detail).toContain('他激活了精确微调');
+    expect(st.publicBroadcast?.selfDetail).toContain('你激活了精确微调');
+    expect(st.lastStep?.floatingNotice).toBeUndefined();
+  });
+
+  it('放弃购买、抵债卖动物/还清债务与奇遇 3D 加攻受众去重均正确输出对应播报或飘字', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('AUDIT1', makeSlots(2), FIXED_START_CFG);
+
+    // 1) 放弃购买动物：产出带主体名的轻量 floatingNotice 告知全桌
+    const buyAnimal = getAnimalDef(st.board['seg_forest_1'].animalId!);
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('BUY_PROMPT');
+    engine.applyAction(st, 'p1', { type: 'BUY_DECISION', buy: false });
+    expect(st.lastStep?.floatingNotice?.text).toContain('玩家1');
+    expect(st.lastStep?.floatingNotice?.text).toContain('放弃购买');
+    expect(st.lastStep?.floatingNotice?.text).toContain(buyAnimal.name);
+    expect(st.lastStep?.floatingNotice?.variants?.find((v) => v.playerId === 'p1')?.text).toContain(`放弃购买 ${buyAnimal.name}`);
+
+    // 2) 抵债变卖动物（未还清 -> 变卖播报；还清 -> 还清播报）
+    st.board['seg_forest_1'].animalId = 'm_cat';
+    st.board['seg_forest_1'].ownerId = 'p1';
+    st.board['seg_forest_2'].animalId = 'm_lion';
+    st.board['seg_forest_2'].ownerId = 'p1';
+    st.players[0].animals = [
+      { instanceId: 'a1', animalId: 'm_cat', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a2', animalId: 'm_lion', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[0].cash = 0;
+    st.currentPlayerIndex = 0;
+    st.phase = 'DEBT_SETTLE';
+    st.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: 'p1',
+      amountOwed: 900,
+      creditorId: 'p2',
+      reason: '测试抵债',
+    };
+
+    // 先卖低价猫（不够 900），应发“变卖动物抵债”播报
+    engine.applyAction(st, 'p1', { type: 'DEBT_SELL_ANIMAL', animalInstanceId: 'a1' });
+    expect(st.phase).toBe('DEBT_SETTLE');
+    expect(st.publicBroadcast?.title).toContain('变卖动物抵债');
+    expect(st.publicBroadcast?.detail).toContain('他折价变卖了');
+
+    // 再卖高价狮子凑够并还清 900，应发“还清全部债务”播报
+    engine.applyAction(st, 'p1', { type: 'DEBT_SELL_ANIMAL', animalInstanceId: 'a2' });
+    expect(st.publicBroadcast?.title).toContain('还清全部债务');
+    expect(st.publicBroadcast?.detail).toContain('已还清 900 金币欠款');
+
+    // 3) 奇遇加攻卡确认收起弹窗时补发 3D 舞台：audiencePlayerIds 仅限抽卡人本人，不重复打扰第三方
+    const buffCard = CHANCE_CARDS.find((c) => c.effect.kind === 'buff_riding_attack')!;
+    st.currentPlayerIndex = 0;
+    st.phase = 'CHANCE_DISPLAY';
+    st.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: buffCard,
+      outcomeText: '奇遇强化 +200',
+      cashDelta: 0,
+      needsDebtSettle: false,
+      powerUpSummary: {
+        animalId: 'm_lion',
+        animalName: '狮子',
+        delta: 200,
+        prevPower: 1200,
+        newPower: 1400,
+        sourceLabel: buffCard.title,
+      },
+    };
+    engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.powerUpSummary?.animalId).toBe('m_lion');
+    expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
   });
 });

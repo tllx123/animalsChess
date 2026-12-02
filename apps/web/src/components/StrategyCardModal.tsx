@@ -3,6 +3,7 @@ import {
   MAP_NODE_MAP,
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
+  calcWeatherDuelPowerBonus,
   getAnimalDef,
   type GameActionPayload,
   type GameState,
@@ -43,13 +44,17 @@ export function StrategyCardModal({
     (game.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
   );
 
+  const weatherId = game.config.ecoWeather ? game.ecoWeather?.currentId : null;
   const myRiding = player.ridingAnimalId
     ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
     : undefined;
   const myRidingDef = myRiding ? getAnimalDef(myRiding.animalId) : null;
   const myEffectivePower =
     myRiding && myRidingDef
-      ? myRidingDef.attack + myRiding.bonusAttack + (player.tempAttackBoost ?? 0)
+      ? myRidingDef.attack +
+        myRiding.bonusAttack +
+        (player.tempAttackBoost ?? 0) +
+        calcWeatherDuelPowerBonus(myRidingDef.tags, 'attacker', weatherId)
       : 0;
 
   const getCandidatesFor = (kind: StrategyCardKind) => {
@@ -110,14 +115,14 @@ export function StrategyCardModal({
         onClick={(e) => e.stopPropagation()}
       >
         {/* 头部 */}
-        <div className="flex shrink-0 items-center justify-between bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 px-4 py-3.5 text-white sm:px-5">
+        <div className="flex shrink-0 items-center justify-between bg-gradient-to-r from-violet-600 via-fuchsia-600 to-indigo-600 px-3.5 py-2.5 text-white sm:px-5 sm:py-3.5">
           <div>
-            <h3 className="flex items-center gap-2 text-base font-black sm:text-lg">
-              <Sparkles className="h-5 w-5 text-amber-200" />
+            <h3 className="flex items-center gap-1.5 text-sm font-black sm:gap-2 sm:text-lg">
+              <Sparkles className="h-4 w-4 text-amber-200 sm:h-5 sm:w-5" />
               策略手牌槽 ({hand.length} / {STRATEGY_HAND_LIMIT})
             </h3>
-            <p className="mt-0.5 text-[11px] font-medium text-violet-100">
-              每回合投骰前限用 1 张主动策略卡（满槽抽卡自动折算 +200 金币）
+            <p className="mt-0.5 text-[10px] font-medium text-violet-100 sm:text-[11px]">
+              每回合投骰前限用 1 张（上限 3 张，满槽抽卡时可自选替换或放弃）
             </p>
           </div>
           <button
@@ -131,7 +136,7 @@ export function StrategyCardModal({
         </div>
 
         {/* 内容区 */}
-        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto p-3.5 sm:p-4">
+        <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3 sm:space-y-2.5 sm:p-4">
           {usedThisTurn && (
             <div className="rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs font-extrabold text-amber-800">
               ⏳ 本回合已使用过 1 张主动策略卡，请点击「投掷骰子」继续行动！
@@ -162,27 +167,27 @@ export function StrategyCardModal({
               return (
                 <div
                   key={`${kind}-${idx}`}
-                  className={`rounded-2xl border-2 bg-white p-3 shadow-xs transition ${
+                  className={`rounded-2xl border-2 bg-white p-2.5 shadow-xs transition sm:p-3 ${
                     isExpanded ? 'border-violet-500 ring-2 ring-violet-200' : 'border-violet-200/80'
                   }`}
                 >
-                  <div className="flex items-start justify-between gap-2.5">
-                    <div className="flex min-w-0 items-start gap-2.5">
-                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-2xl ring-1 ring-violet-200">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex min-w-0 items-start gap-2 sm:gap-2.5">
+                      <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-violet-50 text-lg ring-1 ring-violet-200 sm:h-10 sm:w-10 sm:text-2xl">
                         {meta.emoji}
                       </div>
                       <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-sm font-black text-slate-900">{meta.name}</span>
+                        <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
+                          <span className="text-xs font-black text-slate-900 sm:text-sm">{meta.name}</span>
                           <span
-                            className={`rounded-full px-2 py-0.5 text-[10px] font-extrabold ${getTierCls(
+                            className={`rounded-full px-1.5 py-0.2 text-[9px] font-extrabold sm:px-2 sm:py-0.5 sm:text-[10px] ${getTierCls(
                               meta.tierLabel
                             )}`}
                           >
                             {meta.tierLabel}
                           </span>
                         </div>
-                        <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                        <p className="mt-0.5 text-[11px] leading-snug font-bold text-slate-800 sm:mt-1 sm:text-xs sm:leading-relaxed">
                           {meta.description}
                         </p>
                       </div>
@@ -193,9 +198,9 @@ export function StrategyCardModal({
                         type="button"
                         disabled={cardBlocked}
                         onClick={() => submitDirect(kind)}
-                        className="shrink-0 rounded-xl bg-violet-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                        className="shrink-0 rounded-xl bg-violet-600 px-2.5 py-1 text-[11px] font-extrabold text-white shadow-xs transition hover:bg-violet-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400 sm:px-3 sm:py-1.5 sm:text-xs"
                       >
-                        立即使用
+                        使用
                       </button>
                     ) : (
                       <button
@@ -299,7 +304,10 @@ export function StrategyCardModal({
                               const cDef = cMount ? getAnimalDef(cMount.animalId) : null;
                               const cPower =
                                 cMount && cDef
-                                  ? cDef.attack + cMount.bonusAttack + (c.tempAttackBoost ?? 0)
+                                  ? cDef.attack +
+                                    cMount.bonusAttack +
+                                    (c.tempAttackBoost ?? 0) +
+                                    calcWeatherDuelPowerBonus(cDef.tags, 'defender', weatherId)
                                   : 0;
                               const posName = nodeMap.get(c.position)?.name ?? c.position;
                               const selected = targetId === c.id;
