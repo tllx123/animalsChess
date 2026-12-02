@@ -1,10 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { GameActionPayload, GameConfig, RoomState } from '@animal-monopoly/shared';
 import { socketService } from './services/socket';
 import { soundService } from './services/sound';
 import { LobbyView } from './components/LobbyView';
-import { GameView } from './components/GameView';
-import { AnimalDexModal } from './components/AnimalDexModal';
+
+// 对局主舞台与百科图鉴采用按需懒加载，减轻首屏大厅加载体积
+const GameView = lazy(() =>
+  import('./components/GameView').then((m) => ({ default: m.GameView }))
+);
+const AnimalDexModal = lazy(() =>
+  import('./components/AnimalDexModal').then((m) => ({ default: m.AnimalDexModal }))
+);
 
 export function App() {
   const [connected, setConnected] = useState(false);
@@ -295,22 +301,30 @@ export function App() {
               {errorMsg}
             </div>
           )}
-          <GameView
-            room={room}
-            game={room.game}
-            mySlotId={mySlotId}
-            isSpectator={isSpectator}
-            spectatorIdentity={spectatorIdentity}
-            muted={muted}
-            onToggleMute={toggleMute}
-            onAction={handleAction}
-            onSetAISpeed={handleSetAISpeed}
-            onToggleAuto={handleToggleAuto}
-            onRestartToLobby={handleRestartToLobby}
-            onLeaveRoom={handleLeaveRoom}
-            onDisbandRoom={handleDisbandRoom}
-            onOpenDex={() => setDexOpen(true)}
-          />
+          <Suspense
+            fallback={
+              <div className="flex h-[100dvh] w-screen items-center justify-center bg-[#F6F1E6] text-sm font-extrabold text-amber-900">
+                🐾 正在加载棋盘舞台...
+              </div>
+            }
+          >
+            <GameView
+              room={room}
+              game={room.game}
+              mySlotId={mySlotId}
+              isSpectator={isSpectator}
+              spectatorIdentity={spectatorIdentity}
+              muted={muted}
+              onToggleMute={toggleMute}
+              onAction={handleAction}
+              onSetAISpeed={handleSetAISpeed}
+              onToggleAuto={handleToggleAuto}
+              onRestartToLobby={handleRestartToLobby}
+              onLeaveRoom={handleLeaveRoom}
+              onDisbandRoom={handleDisbandRoom}
+              onOpenDex={() => setDexOpen(true)}
+            />
+          </Suspense>
         </div>
       ) : (
         <LobbyView
@@ -333,15 +347,19 @@ export function App() {
         />
       )}
 
-      <AnimalDexModal
-        open={dexOpen}
-        onClose={() => setDexOpen(false)}
-        playerName={
-          activePlayerName ||
-          (mySlotId ? room?.slots.find((s) => s.id === mySlotId)?.name : undefined) ||
-          ''
-        }
-      />
+      {dexOpen && (
+        <Suspense fallback={null}>
+          <AnimalDexModal
+            open={dexOpen}
+            onClose={() => setDexOpen(false)}
+            playerName={
+              activePlayerName ||
+              (mySlotId ? room?.slots.find((s) => s.id === mySlotId)?.name : undefined) ||
+              ''
+            }
+          />
+        </Suspense>
+      )}
     </>
   );
 }

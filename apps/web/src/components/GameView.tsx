@@ -20,6 +20,7 @@ import {
   type BiomeType,
   type CashChangeItem,
   type GameActionPayload,
+  type GameLogEntry,
   type GameState,
   type PublicBroadcast,
   type RoomEmoteEvent,
@@ -240,9 +241,14 @@ export function GameView({
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [starScanUi, setStarScanUi] = useState<StarScanUiState | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
+  const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
   const lastSeqRef = useRef<number>(0);
   const lastCashSeqRef = useRef<number>(0);
   const lastBroadcastSeqRef = useRef<number>(0);
+  const lastReceivedLogIdRef = useRef<string | null>(game.logs[0]?.id ?? null);
+  const lastVisibleLogsRef = useRef<GameLogEntry[]>(game.logs);
+  const frozenLogsRef = useRef<GameLogEntry[] | null>(null);
+  const deferredLogsRef = useRef<GameLogEntry[]>([]);
   const animTimersRef = useRef<Array<ReturnType<typeof setTimeout>>>([]);
   const bannerTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const tollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -311,8 +317,25 @@ export function GameView({
     [onAction]
   );
 
+  const mergeLogsUnique = (incoming: GameLogEntry[], base: GameLogEntry[]): GameLogEntry[] => {
+    if (incoming.length === 0) return base;
+    const seen = new Set(incoming.map((l) => l.id));
+    return [...incoming, ...base.filter((l) => !seen.has(l.id))].slice(0, 120);
+  };
+
   const flushDeferredFeedback = () => {
     setVisualCashMap({});
+    if (deferredLogsRef.current.length > 0) {
+      const pendingLogs = deferredLogsRef.current;
+      deferredLogsRef.current = [];
+      const merged = mergeLogsUnique(pendingLogs, lastVisibleLogsRef.current);
+      lastVisibleLogsRef.current = merged;
+    }
+    if (animQueueRef.current.length === 0 && !isPlayingRef.current) {
+      lastVisibleLogsRef.current = gameRef.current.logs;
+      frozenLogsRef.current = null;
+      setFrozenLogs(null);
+    }
     if (deferredCashRef.current.length > 0) {
       const pendingItems = deferredCashRef.current;
       deferredCashRef.current = [];
@@ -329,6 +352,7 @@ export function GameView({
     cashItems?: CashChangeItem[];
     tollEvent?: TollEvent;
     broadcast?: PublicBroadcast;
+    pendingLogs?: GameLogEntry[];
   } | null>(null);
   const deferredCashRef = useRef<CashChangeItem[]>([]);
   const deferredBroadcastRef = useRef<PublicBroadcast | null>(null);
@@ -350,6 +374,7 @@ export function GameView({
       cashItems?: CashChangeItem[];
       tollEvent?: TollEvent;
       broadcast?: PublicBroadcast;
+      pendingLogs?: GameLogEntry[];
     }>
   >([]);
 
@@ -483,6 +508,8 @@ export function GameView({
       animQueueRef.current = [];
       deferredCashRef.current = [];
       deferredBroadcastRef.current = null;
+      deferredLogsRef.current = [];
+      frozenLogsRef.current = null;
       currentPlayingRef.current = null;
       isPlayingRef.current = false;
       lastSeqRef.current = 0;
@@ -540,11 +567,29 @@ export function GameView({
       const finishedCash = item.cashItems ?? currentPlayingRef.current?.cashItems;
       const finishedToll = item.tollEvent ?? currentPlayingRef.current?.tollEvent;
       const finishedBroadcast = item.broadcast ?? currentPlayingRef.current?.broadcast;
+      const finishedLogs = item.pendingLogs ?? currentPlayingRef.current?.pendingLogs;
       currentPlayingRef.current = null;
       setDiceAnim(null);
       setActiveStepNodeId(null);
       setStepProgress(null);
       setStarScanUi(null);
+
+      // 棋子走步落地后再同步释放这一步产生的战况日志，避免半路提前剧透结果
+      if (finishedLogs && finishedLogs.length > 0) {
+        const merged = mergeLogsUnique(finishedLogs, lastVisibleLogsRef.current);
+        lastVisibleLogsRef.current = merged;
+        if (animQueueRef.current.length > 0) {
+          frozenLogsRef.current = merged;
+          setFrozenLogs(merged);
+        } else {
+          frozenLogsRef.current = null;
+          setFrozenLogs(null);
+        }
+      } else if (animQueueRef.current.length === 0) {
+        lastVisibleLogsRef.current = gameRef.current.logs;
+        frozenLogsRef.current = null;
+        setFrozenLogs(null);
+      }
 
       if (finishedToll) {
         showTollEffect(finishedToll);
@@ -926,15 +971,84 @@ export function GameView({
       }
     }
 
+    // 捕获本帧新增战况日志：若有走步动画或处于抽奖开奖中，则延后至棋子落脚停稳后再展示
+    const prevLogId = lastReceivedLogIdRef.current;
+    const latestLogs = game.logs;
+    let deltaLogs: GameLogEntry[] = [];
+    if (latestLogs.length > 0) {
+      if (!prevLogId) {
+        deltaLogs = latestLogs;
+      } else {
+        const prevIdx = latestLogs.findIndex((l) => l.id === prevLogId);
+        if (prevIdx === -1) {
+          // 局数重置或完整替换，直接重建基线
+          lastVisibleLogsRef.current = latestLogs;
+          deferredLogsRef.current = [];
+          frozenLogsRef.current = null;
+          setFrozenLogs(null);
+        } else if (prevIdx > 0) {
+          deltaLogs = latestLogs.slice(0, prevIdx);
+        }
+      }
+      lastReceivedLogIdRef.current = latestLogs[0].id;
+    } else if (prevLogId) {
+      lastReceivedLogIdRef.current = null;
+      lastVisibleLogsRef.current = [];
+      deferredLogsRef.current = [];
+      frozenLogsRef.current = null;
+      setFrozenLogs(null);
+    }
+
+    if (deltaLogs.length > 0) {
+      const logHolder =
+        newlyEnqueued ??
+        (animQueueRef.current.length > 0
+          ? animQueueRef.current[animQueueRef.current.length - 1]
+          : null) ??
+        currentPlayingRef.current;
+
+      if (logHolder) {
+        logHolder.pendingLogs = mergeLogsUnique(deltaLogs, logHolder.pendingLogs ?? []);
+        if (frozenLogsRef.current === null) {
+          frozenLogsRef.current = lastVisibleLogsRef.current;
+          setFrozenLogs(lastVisibleLogsRef.current);
+        }
+      } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
+        deferredLogsRef.current = mergeLogsUnique(deltaLogs, deferredLogsRef.current);
+        if (frozenLogsRef.current === null) {
+          frozenLogsRef.current = lastVisibleLogsRef.current;
+          setFrozenLogs(lastVisibleLogsRef.current);
+        }
+      } else {
+        const nextVisible = mergeLogsUnique(deltaLogs, lastVisibleLogsRef.current);
+        lastVisibleLogsRef.current = nextVisible;
+        frozenLogsRef.current = null;
+        setFrozenLogs(null);
+      }
+    }
+
     if (newlyEnqueued && !isPlayingRef.current) {
       playNextInQueue();
     } else if (!inChanceModal && !newlyEnqueued && !isPlayingRef.current && animQueueRef.current.length === 0) {
-      if (deferredCashRef.current.length > 0 || deferredBroadcastRef.current) {
+      if (
+        deferredCashRef.current.length > 0 ||
+        deferredBroadcastRef.current ||
+        deferredLogsRef.current.length > 0 ||
+        frozenLogsRef.current !== null
+      ) {
         flushDeferredFeedback();
       }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [currentActionSeq, currentCashSeq, currentBroadcastSeq, game.phase, game.currentPlayerIndex]);
+  }, [
+    currentActionSeq,
+    currentCashSeq,
+    currentBroadcastSeq,
+    game.phase,
+    game.currentPlayerIndex,
+    game.logs[0]?.id,
+    game.logs.length,
+  ]);
 
   // 渲染期同步计算未完成/未入队动画的锁定起点，保证新状态到达第 0 帧也不先把棋子画到终点再瞬移回来
   const pendingStep = game.lastStep;
@@ -962,6 +1076,7 @@ export function GameView({
   const effectiveAnimActorId =
     animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
   const effectiveIsAnimating = isAnimating || hasPendingStep;
+  const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
 
   const currentPlayer = game.players[game.currentPlayerIndex];
   const pendingActorId = getPendingActorId(game);
@@ -2683,7 +2798,7 @@ export function GameView({
 
             {rightTab === 'logs' && (
               <div className="space-y-2">
-                {game.logs.map((log) => (
+                {visibleLogs.map((log) => (
                   <RichGameLogRow
                     key={log.id}
                     log={log}

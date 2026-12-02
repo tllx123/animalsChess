@@ -2184,4 +2184,27 @@ describe('GameEngine 核心规则引擎', () => {
     };
     expect(ai.decideAction(st)).toEqual({ type: 'BUY_DECISION', buy: true });
   });
+
+  it('首富自己抽中【劫富济贫 · 首富慈善分红】时只扣除 1 笔分红且资金严格守恒，不重复二次扣款', () => {
+    const richCardIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_wealth_tax_rich');
+    expect(richCardIdx).toBeGreaterThanOrEqual(0);
+    const engine = new GameEngine(fixedRng([0.01, (richCardIdx + 0.5) / CHANCE_CARDS.length]));
+    const st = engine.createInitialGameState('RICH_CARD', makeSlots(2), FIXED_START_CFG);
+
+    st.players[0].cash = 1900;
+    st.players[1].cash = 500;
+    st.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
+
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('CHANCE_DRAW');
+    engine.applyAction(st, 'p1', { type: 'CHANCE_DRAW' });
+    expect(st.phase).toBe('CHANCE_DISPLAY');
+
+    // 1900 * 30% = 570：首富只应扣除 1 笔 570，贫方获分 +570，两者总和守恒
+    expect(st.players[0].cash).toBe(1900 - 570);
+    expect(st.players[1].cash).toBe(500 + 570);
+    const losses = (st.recentCashChanges?.items ?? []).filter((it) => it.delta < 0);
+    expect(losses).toHaveLength(1);
+    expect(losses[0].delta).toBe(-570);
+  });
 });

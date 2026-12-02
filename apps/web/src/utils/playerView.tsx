@@ -42,10 +42,10 @@ export function PlayerNameTag({
 
   const meClass =
     variant === 'inline'
-      ? 'inline-block font-black text-blue-700 underline decoration-blue-400/70 decoration-2 underline-offset-2'
+      ? 'inline font-black text-blue-700 bg-blue-100/90 px-1 rounded'
       : variant === 'dark'
-        ? 'inline-flex items-center rounded-md bg-blue-500 px-1.5 py-0.5 text-[0.92em] font-black text-white ring-1 ring-blue-300 shadow-xs'
-        : 'inline-flex items-center rounded-md bg-blue-700 px-1.5 py-0.2 text-[0.94em] font-black text-white shadow-2xs';
+        ? 'inline-flex items-center rounded bg-blue-500 px-1.5 py-0.2 text-[0.9em] font-black text-white ring-1 ring-blue-300'
+        : 'inline-flex items-center rounded bg-blue-700 px-1.5 py-0.2 text-[0.9em] font-black text-white shadow-2xs';
 
   return <span className={`${meClass} ${className}`}>我</span>;
 }
@@ -72,8 +72,8 @@ export function HighlightSelfText({
   if (parts.length <= 1) return text;
 
   const badgeCls = dark
-    ? 'mx-0.5 inline-flex items-center rounded bg-blue-500 px-1 py-0.2 font-black text-white ring-1 ring-blue-300'
-    : 'mx-0.5 inline-flex items-center rounded bg-blue-700 px-1.5 py-0.2 font-black text-white';
+    ? 'mx-0.5 inline rounded bg-blue-500/90 px-1 font-black text-white'
+    : 'mx-0.5 inline rounded bg-blue-100 px-1 font-black text-blue-700 ring-1 ring-blue-300/80';
 
   return parts.map((part, idx) =>
     part === myName ? (

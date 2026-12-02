@@ -2027,6 +2027,7 @@ export class GameEngine {
     );
     let outcomeText = '';
     let cashDelta = 0;
+    let cashLossAlreadyApplied = false;
     let collectedChar: string | undefined;
     let completedSetName: string | undefined;
     let completedSetReward: number | undefined;
@@ -2483,9 +2484,11 @@ export class GameEngine {
             this.changeCash(other, eff.amount, `收到 ${player.name} 红包（${card.title}）`);
           }
           cashDelta = -totalNeed;
+          cashLossAlreadyApplied = true;
           outcomeText = `已向其他 ${others.length} 位玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
         } else {
           cashDelta = -totalNeed;
+          cashLossAlreadyApplied = true;
           needsDebtSettle = true;
           splitCreditorIds = others.map((o) => o.id);
           outcomeText = `需支付其他 ${others.length} 位玩家共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
@@ -2613,6 +2616,7 @@ export class GameEngine {
       }
 
       case 'redistribute_wealth': {
+        cashLossAlreadyApplied = true;
         const activePlayers = state.players.filter((p) => !p.bankrupt);
         if (activePlayers.length <= 1) {
           outcomeText = '场上仅余一名活跃玩家，无需重新分配现金。';
@@ -2827,7 +2831,7 @@ export class GameEngine {
     }
 
     // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
-    if (cashDelta < 0 && card.effect.kind !== 'you_give_each_player') {
+    if (cashDelta < 0 && !cashLossAlreadyApplied) {
       const owe = -cashDelta;
       if (player.cash >= owe) {
         this.changeCash(player, -owe, `奇遇卡【${card.title}】罚金`);
