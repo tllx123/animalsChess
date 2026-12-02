@@ -3,9 +3,12 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   ANIMALS,
+  DEFAULT_GAME_CONFIG,
   getAnimalDef,
   getRankRewardScore,
+  sanitizeGameConfig,
   type AchievementId,
+  type GameConfig,
   type GameState,
   type MatchAnimalSnapshot,
   type MatchDetailRecord,
@@ -279,6 +282,14 @@ export class ProfileStore {
       this.db.exec('ALTER TABLE ip_profiles ADD COLUMN avatar_image TEXT;');
     }
 
+    // 兼容已存在的旧 player_profiles 表结构增量补列：按用户名记住建房开局参数
+    const profileCols = this.db
+      .prepare('PRAGMA table_info(player_profiles)')
+      .all() as Array<{ name: string }>;
+    if (!profileCols.some((c) => c.name === 'preferred_config_json')) {
+      this.db.exec('ALTER TABLE player_profiles ADD COLUMN preferred_config_json TEXT;');
+    }
+
     // 将既有的 ip_profiles 最新头像按昵称补充建档（支持跨设备同名读取）
     const namedCount = (
       this.db.prepare('SELECT COUNT(*) AS cnt FROM player_profiles').get() as { cnt: number }
@@ -406,6 +417,40 @@ export class ProfileStore {
       avatarImage: row.avatar_image ?? null,
       updatedAt: row.updated_at,
     };
+  }
+
+  /** 根据玩家昵称读取该用户上一次记住的建房开局参数设置 */
+  public getPreferredConfigByName(nicknameRaw: string): GameConfig | null {
+    const nickname = nicknameRaw.trim().slice(0, 14);
+    if (!nickname) return null;
+    const row = this.db
+      .prepare('SELECT preferred_config_json FROM player_profiles WHERE name = ?')
+      .get(nickname) as { preferred_config_json: string | null } | undefined;
+    if (!row?.preferred_config_json) return null;
+    try {
+      const parsed = JSON.parse(row.preferred_config_json) as Partial<GameConfig>;
+      return sanitizeGameConfig(parsed, DEFAULT_GAME_CONFIG);
+    } catch {
+      return null;
+    }
+  }
+
+  /** 按玩家昵称保存/更新建房开局参数设置（保留已有的跨设备头像字段） */
+  public savePreferredConfigByName(nicknameRaw: string, config: Partial<GameConfig>): void {
+    const nickname = nicknameRaw.trim().slice(0, 14);
+    if (!nickname) return;
+    const clean = sanitizeGameConfig(config, DEFAULT_GAME_CONFIG);
+    const json = JSON.stringify(clean);
+    const now = Date.now();
+    this.db
+      .prepare(
+        `INSERT INTO player_profiles (name, preferred_config_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(name) DO UPDATE SET
+           preferred_config_json = excluded.preferred_config_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(nickname, json, now);
   }
 
   /** 根据客户端 IP 获取记住的最新昵称与对应的历史积分战绩（若同名昵称有更新的跨设备头像则自动合并） */

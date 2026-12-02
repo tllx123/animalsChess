@@ -3,6 +3,7 @@ import {
   AI_PERSONALITY_META,
   ANIMALS,
   CHANCE_MODE_LABELS,
+  DEFAULT_GAME_CONFIG,
   GAME_CONFIG_PRESETS,
   MAP_NODES,
   PLAYER_AVATARS,
@@ -966,6 +967,20 @@ export function LobbyView({
                     {CHANCE_MODE_LABELS[room.config.chanceCardMode ?? 'classic'].badge}
                   </span>
                 </div>
+                {isHost && (
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] font-semibold text-emerald-700">
+                    <span className="truncate">
+                      💾 已按「{room.slots.find((s) => s.id === room.hostSlotId)?.name ?? '房主'}」自动记住设置，下次建房无需重填
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onUpdateConfig(DEFAULT_GAME_CONFIG)}
+                      className="shrink-0 rounded-lg border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+                    >
+                      ↺ 恢复默认
+                    </button>
+                  </div>
+                )}
 
                 {/* 一键预设流派 */}
                 <div className="mt-3">

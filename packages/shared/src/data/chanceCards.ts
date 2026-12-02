@@ -1026,11 +1026,15 @@ export function pickChanceCardByMode(
     mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
   const pool = enableStrategyCards ? [...basePool, ...STRATEGY_CHANCE_CARDS] : basePool;
 
-  if (mode === 'classic') {
+  if (mode === 'classic' && !enableStrategyCards) {
     return pool[Math.floor(rng() * pool.length)];
   }
 
   const weights = pool.map((card) => {
+    if (mode === 'classic') {
+      // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.2%）
+      return card.strategyPoolOnly ? 0.65 : 1.0;
+    }
     const punitive = isPunitiveEffect(card);
     if (mode === 'hardcore') {
       if (card.hardcoreOnly) return 5.5;
@@ -1040,14 +1044,14 @@ export function pickChanceCardByMode(
       return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
     }
     if (mode === 'chaos') {
+      if (card.strategyPoolOnly) return 1.25;
       if (card.category === 'interact') return 4.5;
-      if (card.strategyPoolOnly) return 1.8;
       if (punitive) return 1.1;
       return 0.65;
     }
     // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
+    if (card.strategyPoolOnly) return 1.25;
     if (punitive) return 0.15;
-    if (card.strategyPoolOnly) return 2.4;
     if (card.category === 'reward' || card.category === 'collect') return 3.2;
     return 1.0;
   });
@@ -1059,4 +1063,99 @@ export function pickChanceCardByMode(
     if (r <= 0) return pool[i];
   }
   return pool[pool.length - 1];
+}
+
+/** 幸运大抽奖外圈大类枚举（精细拆分为 20 个纯净大类，避免多个互不相关效果混装） */
+export type ChanceWheelCategory =
+  | 'cash'
+  | 'all_give'
+  | 'you_give'
+  | 'wealth_balance'
+  | 'swap_pos'
+  | 'strategy'
+  | 'zodiac'
+  | 'doushouqi'
+  | 'star'
+  | 'extra_turn'
+  | 'penalty'
+  | 'jail'
+  | 'loop_trap'
+  | 'mount_hurt'
+  | 'target_snipe'
+  | 'swap_mount'
+  | 'buff_privilege'
+  | 'mount_atk'
+  | 'fly_boost'
+  | 'collect_word';
+
+/** 根据奇遇卡效果精确归类至外圈转盘大类（使用 never 穷举校验防止新增卡型遗漏） */
+export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCategory {
+  const eff = card.effect;
+  switch (eff.kind) {
+    case 'gain_strategy_card':
+      return 'strategy';
+    case 'swap_position_random':
+      return 'swap_pos';
+    case 'each_player_gives_you':
+      return 'all_give';
+    case 'you_give_each_player':
+      return 'you_give';
+    case 'redistribute_wealth':
+    case 'steal_from_richest':
+      return 'wealth_balance';
+    case 'trigger_star':
+      return 'star';
+    case 'extra_turn':
+      return 'extra_turn';
+    case 'goto_jail':
+      return 'jail';
+    case 'self_to_loop':
+    case 'send_opponent_loop':
+      return 'loop_trap';
+    case 'kill_riding_animal':
+    case 'debuff_riding_attack':
+      return 'mount_hurt';
+    case 'penalty_flat':
+    case 'penalty_per_animal':
+    case 'penalty_if_missing_tag':
+    case 'penalty_cash_percent':
+      return 'penalty';
+    case 'steal_cash_target':
+    case 'send_opponent_loop_target':
+    case 'debuff_opponent_riding_target':
+      return 'target_snipe';
+    case 'swap_riding_random':
+    case 'swap_riding_target':
+      return 'swap_mount';
+    case 'buff_riding_attack':
+      return 'mount_atk';
+    case 'gain_jail_card':
+    case 'gain_buff_charge':
+      return 'buff_privilege';
+    case 'fly_to_animal':
+    case 'escape_loop_or_boost':
+      return 'fly_boost';
+    case 'move_steps':
+      return eff.delta < 0 ? 'penalty' : 'fly_boost';
+    case 'collect_word':
+    case 'collect_word_multi':
+      return 'collect_word';
+    case 'bonus_if_tag_count':
+    case 'bonus_if_riding_tag':
+    case 'bonus_per_tag':
+    case 'bonus_if_has_tag':
+      if (eff.tag === 'zodiac') return 'zodiac';
+      if (eff.tag === 'douShouQi') return 'doushouqi';
+      return 'cash';
+    case 'bonus_per_animal':
+    case 'bonus_if_has_category':
+    case 'bonus_flat':
+    case 'all_players_bonus':
+      return 'cash';
+    default: {
+      const _exhaustive: never = eff;
+      void _exhaustive;
+      return 'cash';
+    }
+  }
 }

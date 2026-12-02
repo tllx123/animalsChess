@@ -8,7 +8,10 @@ import {
   normalizeClientIp,
   sanitizeAvatarImage,
 } from '../../storage/ProfileStore.js';
-import type { GameState } from '@animal-monopoly/shared';
+import {
+  DEFAULT_GAME_CONFIG,
+  type GameState,
+} from '@animal-monopoly/shared';
 
 function createTempStore() {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'animal-monopoly-profile-'));
@@ -611,6 +614,58 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
         '#111827', // 黑
       ]);
     } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('按用户名记住建房开局游戏设定：跨重启重建房间自动继承上次配置且不覆盖头像档案', () => {
+    const tmp = createTempStore();
+    let reopenedStore: ProfileStore | null = null;
+    try {
+      const sampleAvatar =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      tmp.store.saveNicknameForIp('10.0.0.8', '小D', '🦊', sampleAvatar);
+
+      const manager1 = new RoomManager(() => {}, tmp.store);
+      manager1.createRoom('s1', '小D', '🦊', sampleAvatar);
+      manager1.updateConfig('s1', {
+        startingCash: 5500,
+        winAnimalCount: 8,
+        boardAnimalCount: 65,
+        chanceCardMode: 'chaos',
+        strategyCards: true,
+        ecosystemSynergy: true,
+        redStarDuelDice: true,
+        aiSpeed: 2,
+        turnTimeoutSeconds: 45,
+        randomStartCorner: false,
+      });
+
+      // 模拟服务端重启：重新打开同一 SQLite 文件创建新 RoomManager
+      tmp.store.close();
+      reopenedStore = new ProfileStore(tmp.filePath);
+      const manager2 = new RoomManager(() => {}, reopenedStore);
+
+      const { room: recreated } = manager2.createRoom('s2', '小D', '🦊');
+      expect(recreated.config.startingCash).toBe(5500);
+      expect(recreated.config.winAnimalCount).toBe(8);
+      expect(recreated.config.boardAnimalCount).toBe(65);
+      expect(recreated.config.chanceCardMode).toBe('chaos');
+      expect(recreated.config.strategyCards).toBe(true);
+      expect(recreated.config.ecosystemSynergy).toBe(true);
+      expect(recreated.config.redStarDuelDice).toBe(true);
+      expect(recreated.config.aiSpeed).toBe(2);
+      expect(recreated.config.turnTimeoutSeconds).toBe(45);
+      expect(recreated.config.randomStartCorner).toBe(false);
+
+      // 确认原有跨设备头像未被偏好保存覆写丢失
+      expect(reopenedStore.getProfileByName('小D')?.avatarImage).toBe(sampleAvatar);
+
+      // 换用未保存过偏好的新用户名建房，仍使用系统默认配置
+      const { room: otherRoom } = manager2.createRoom('s3', '全新玩家', '🐼');
+      expect(otherRoom.config).toEqual(DEFAULT_GAME_CONFIG);
+    } finally {
+      reopenedStore?.close();
       tmp.cleanup();
     }
   });

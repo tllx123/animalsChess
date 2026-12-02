@@ -1,7 +1,9 @@
 import {
+  DEFAULT_GAME_CONFIG,
   PLAYER_AVATARS,
   PLAYER_COLORS,
   getPendingActorId,
+  sanitizeGameConfig,
   type AIPersonality,
   type GameActionPayload,
   type GameConfig,
@@ -9,7 +11,7 @@ import {
   type RoomEmoteEvent,
   type RoomState,
 } from '@animal-monopoly/shared';
-import { DEFAULT_GAME_CONFIG, GameEngine } from '../engine/GameEngine.js';
+import { GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
 import { ProfileStore, sanitizeAvatarImage } from '../storage/ProfileStore.js';
 
@@ -164,10 +166,12 @@ export class RoomManager {
       roomId = generateRoomCode();
     }
 
+    const hostName = playerName.trim() || '玩家1';
+    const savedConfig = this.profileStore.getPreferredConfigByName(hostName);
     const safeAvatarImage = sanitizeAvatarImage(avatarImage);
     const hostSlot: LobbyPlayerSlot = {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
-      name: playerName.trim() || '玩家1',
+      name: hostName,
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: PLAYER_COLORS[0],
@@ -182,7 +186,9 @@ export class RoomManager {
       roomId,
       hostSlotId: hostSlot.id,
       status: 'lobby',
-      config: { ...DEFAULT_GAME_CONFIG },
+      config: savedConfig
+        ? sanitizeGameConfig(savedConfig, DEFAULT_GAME_CONFIG)
+        : { ...DEFAULT_GAME_CONFIG },
       slots: [hostSlot],
       spectators: [],
       game: null,
@@ -433,37 +439,11 @@ export class RoomManager {
     if (room.status !== 'lobby') {
       throw new Error('游戏开始后无法修改设置');
     }
-    const validModes = new Set(['classic', 'hardcore', 'chaos', 'welfare']);
-    const validMultipliers = new Set([0.5, 1, 1.5, 2]);
-    const validSpeeds = new Set([1, 1.5, 2, 3]);
-    const validTimeouts = new Set([0, 30, 45, 60]);
-    const nextTollMult = Number(patch.tollMultiplier ?? room.config.tollMultiplier ?? 1);
-    const nextMode = patch.chanceCardMode ?? room.config.chanceCardMode ?? 'classic';
-    const nextSpeed = Number(patch.aiSpeed ?? room.config.aiSpeed ?? 1);
-    const nextTimeout = Number(patch.turnTimeoutSeconds ?? room.config.turnTimeoutSeconds ?? 0);
-
-    room.config = {
-      ...room.config,
-      ...patch,
-      startingCash: Math.max(1000, Math.min(15000, Number(patch.startingCash ?? room.config.startingCash))),
-      winAnimalCount: Math.max(3, Math.min(25, Number(patch.winAnimalCount ?? room.config.winAnimalCount))),
-      boardAnimalCount: Math.max(
-        30,
-        Math.min(90, Math.round(Number(patch.boardAnimalCount ?? room.config.boardAnimalCount ?? 90)))
-      ),
-      jailTurns: Math.max(1, Math.min(5, Math.round(Number(patch.jailTurns ?? room.config.jailTurns ?? 3)))),
-      tollMultiplier: validMultipliers.has(nextTollMult) ? nextTollMult : 1,
-      chanceCardMode: validModes.has(nextMode) ? nextMode : 'classic',
-      homeTileBonus: Boolean(patch.homeTileBonus ?? room.config.homeTileBonus ?? false),
-      ecosystemSynergy: Boolean(patch.ecosystemSynergy ?? room.config.ecosystemSynergy ?? false),
-      redStarDuelDice: Boolean(patch.redStarDuelDice ?? room.config.redStarDuelDice ?? false),
-      strategyCards: Boolean(patch.strategyCards ?? room.config.strategyCards ?? false),
-      enableCashEffectAnim: Boolean(
-        patch.enableCashEffectAnim ?? room.config.enableCashEffectAnim ?? false
-      ),
-      aiSpeed: (validSpeeds.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
-      turnTimeoutSeconds: validTimeouts.has(nextTimeout) ? nextTimeout : 0,
-    };
+    room.config = sanitizeGameConfig(patch, room.config);
+    const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
+    if (hostName) {
+      this.profileStore.savePreferredConfigByName(hostName, room.config);
+    }
     this.onRoomUpdated(room);
     return room;
   }
@@ -477,6 +457,10 @@ export class RoomManager {
       throw new Error('游戏支持 1 到 8 名玩家');
     }
 
+    const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
+    if (hostName) {
+      this.profileStore.savePreferredConfigByName(hostName, room.config);
+    }
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
     this.lastPlayedSeqByRoom.delete(room.roomId);

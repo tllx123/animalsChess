@@ -16,6 +16,7 @@ import {
   getAnimalDef,
   getPendingActorId,
   pickChanceCardByMode,
+  resolveChanceWheelCategory,
   type LobbyPlayerSlot,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
@@ -1977,7 +1978,8 @@ describe('GameEngine 核心规则引擎', () => {
       expect(cOff.strategyPoolOnly).toBeFalsy();
     }
 
-    const drawEngine = new GameEngine(fixedRng([0.01, (stratIdx + 0.5) / classicPool.length]));
+    // classic 模式下策略卡权重为 0.65，基础卡占 134 / 150.9 ≈ 88.8%，故 rng >= 0.89 稳定命中策略手牌
+    const drawEngine = new GameEngine(fixedRng([0.01, 0.9]));
     const sDraw = drawEngine.createInitialGameState('STRAT_DRAW', makeSlots(2), {
       ...FIXED_START_CFG,
       strategyCards: true,
@@ -2242,5 +2244,60 @@ describe('GameEngine 核心规则引擎', () => {
     expect(ownerVariant?.tone).toBe('gold');
     expect(ownerVariant?.text).toContain(st.players[0].name);
     expect(ownerVariant?.text).toMatch(/过路费 \+\d+/);
+  });
+
+  it('全量奇遇卡与策略手牌应精确归入对应转盘大类，不误落入现金大奖', () => {
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(26);
+    for (const card of STRATEGY_CHANCE_CARDS) {
+      expect(resolveChanceWheelCategory(card)).toBe('strategy');
+    }
+
+    for (const card of CHANCE_CARDS) {
+      const cat = resolveChanceWheelCategory(card);
+      expect(cat).not.toBe('strategy');
+      if (card.category === 'penalty') {
+        expect(cat).not.toBe('cash');
+      }
+      if (
+        card.effect.kind === 'steal_cash_target' ||
+        card.effect.kind === 'send_opponent_loop_target' ||
+        card.effect.kind === 'debuff_opponent_riding_target'
+      ) {
+        expect(cat).toBe('target_snipe');
+      }
+      if (
+        card.effect.kind === 'swap_riding_random' ||
+        card.effect.kind === 'swap_riding_target'
+      ) {
+        expect(cat).toBe('swap_mount');
+      }
+      if (card.effect.kind === 'goto_jail') {
+        expect(cat).toBe('jail');
+      }
+      if (card.effect.kind === 'self_to_loop' || card.effect.kind === 'send_opponent_loop') {
+        expect(cat).toBe('loop_trap');
+      }
+      if (card.effect.kind === 'kill_riding_animal' || card.effect.kind === 'debuff_riding_attack') {
+        expect(cat).toBe('mount_hurt');
+      }
+      if (card.effect.kind === 'extra_turn') {
+        expect(cat).toBe('extra_turn');
+      }
+    }
+  });
+
+  it('全部 4 种抽卡模式开启策略手牌时，策略卡占比均稳定控制在 10%~12.5% 合理区间', () => {
+    const samples = 1000;
+    for (const mode of ['classic', 'hardcore', 'chaos', 'welfare'] as const) {
+      let strategyHits = 0;
+      for (let i = 0; i < samples; i++) {
+        const r = (i + 0.5) / samples;
+        const card = pickChanceCardByMode(mode, () => r, true);
+        if (card.strategyPoolOnly) strategyHits += 1;
+      }
+      const ratio = strategyHits / samples;
+      expect(ratio).toBeGreaterThanOrEqual(0.1);
+      expect(ratio).toBeLessThanOrEqual(0.125);
+    }
   });
 });

@@ -3,6 +3,7 @@ import {
   BIOME_SHORT_LABELS,
   CATEGORY_LABELS,
   CHANCE_CARDS,
+  DEFAULT_GAME_CONFIG,
   JAIL_NODE_ID,
   MAP_NODES,
   START_CORNERS,
@@ -41,30 +42,7 @@ import {
   type StrategyCardKind,
 } from '@animal-monopoly/shared';
 
-export const DEFAULT_GAME_CONFIG: GameConfig = {
-  startingCash: 3000,
-  winAnimalCount: 10,
-  passStartBonus: 500,
-  landStartBonus: 800,
-  sellRefundRate: 0.6,
-  randomStartCorner: true,
-  randomTurnOrder: true,
-  dynamicMap: true,
-  jailTurns: 3,
-  jailCardPrice: 500,
-  boardAnimalCount: 90,
-  tollMultiplier: 1,
-  startWithFreeAnimal: false,
-  crossStartLoop: true,
-  homeTileBonus: false,
-  aiSpeed: 1,
-  turnTimeoutSeconds: 0,
-  chanceCardMode: 'classic',
-  ecosystemSynergy: false,
-  redStarDuelDice: false,
-  strategyCards: false,
-  enableCashEffectAnim: false,
-};
+export { DEFAULT_GAME_CONFIG };
 
 function shuffle<T>(arr: T[], rng: () => number = Math.random): T[] {
   const copy = [...arr];

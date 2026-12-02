@@ -685,6 +685,86 @@ export interface GameConfig {
   enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
 }
 
+/** 全局默认对局配置（供建房初始化、持久化兜底与重置默认复用） */
+export const DEFAULT_GAME_CONFIG: GameConfig = {
+  startingCash: 3000,
+  winAnimalCount: 10,
+  passStartBonus: 500,
+  landStartBonus: 800,
+  sellRefundRate: 0.6,
+  randomStartCorner: true,
+  randomTurnOrder: true,
+  dynamicMap: true,
+  jailTurns: 3,
+  jailCardPrice: 500,
+  boardAnimalCount: 90,
+  tollMultiplier: 1,
+  startWithFreeAnimal: false,
+  crossStartLoop: true,
+  homeTileBonus: false,
+  aiSpeed: 1,
+  turnTimeoutSeconds: 0,
+  chanceCardMode: 'classic',
+  ecosystemSynergy: false,
+  redStarDuelDice: false,
+  strategyCards: false,
+  enableCashEffectAnim: false,
+};
+
+const VALID_CHANCE_MODES = new Set<ChanceCardMode>(['classic', 'hardcore', 'chaos', 'welfare']);
+const VALID_TOLL_MULTIPLIERS = new Set([0.5, 1, 1.5, 2]);
+const VALID_AI_SPEEDS = new Set([1, 1.5, 2, 3]);
+const VALID_TIMEOUTS = new Set([0, 30, 45, 60]);
+
+/** 对任意局部对局配置补丁做范围约束与类型兜底 */
+export function sanitizeGameConfig(
+  patch?: Partial<GameConfig> | null,
+  base: GameConfig = DEFAULT_GAME_CONFIG
+): GameConfig {
+  const src = patch ?? {};
+  const startingCashRaw = Number(src.startingCash ?? base.startingCash);
+  const winAnimalRaw = Number(src.winAnimalCount ?? base.winAnimalCount);
+  const boardAnimalRaw = Number(src.boardAnimalCount ?? base.boardAnimalCount ?? 90);
+  const jailTurnsRaw = Number(src.jailTurns ?? base.jailTurns ?? 3);
+  const nextTollMult = Number(src.tollMultiplier ?? base.tollMultiplier ?? 1);
+  const nextMode = (src.chanceCardMode ?? base.chanceCardMode ?? 'classic') as ChanceCardMode;
+  const nextSpeed = Number(src.aiSpeed ?? base.aiSpeed ?? 1);
+  const nextTimeout = Number(src.turnTimeoutSeconds ?? base.turnTimeoutSeconds ?? 0);
+
+  return {
+    ...base,
+    ...src,
+    startingCash: Number.isFinite(startingCashRaw)
+      ? Math.max(1000, Math.min(15000, Math.round(startingCashRaw)))
+      : DEFAULT_GAME_CONFIG.startingCash,
+    winAnimalCount: Number.isFinite(winAnimalRaw)
+      ? Math.max(3, Math.min(25, Math.round(winAnimalRaw)))
+      : DEFAULT_GAME_CONFIG.winAnimalCount,
+    boardAnimalCount: Number.isFinite(boardAnimalRaw)
+      ? Math.max(30, Math.min(90, Math.round(boardAnimalRaw)))
+      : 90,
+    jailTurns: Number.isFinite(jailTurnsRaw)
+      ? Math.max(1, Math.min(5, Math.round(jailTurnsRaw)))
+      : 3,
+    tollMultiplier: VALID_TOLL_MULTIPLIERS.has(nextTollMult) ? nextTollMult : 1,
+    chanceCardMode: VALID_CHANCE_MODES.has(nextMode) ? nextMode : 'classic',
+    randomStartCorner: (src.randomStartCorner ?? base.randomStartCorner ?? true) !== false,
+    randomTurnOrder: (src.randomTurnOrder ?? base.randomTurnOrder ?? true) !== false,
+    dynamicMap: (src.dynamicMap ?? base.dynamicMap ?? true) !== false,
+    crossStartLoop: (src.crossStartLoop ?? base.crossStartLoop ?? true) !== false,
+    startWithFreeAnimal: Boolean(src.startWithFreeAnimal ?? base.startWithFreeAnimal ?? false),
+    homeTileBonus: Boolean(src.homeTileBonus ?? base.homeTileBonus ?? false),
+    ecosystemSynergy: Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false),
+    redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
+    strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
+    enableCashEffectAnim: Boolean(
+      src.enableCashEffectAnim ?? base.enableCashEffectAnim ?? false
+    ),
+    aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
+    turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
+  };
+}
+
 export const CHANCE_MODE_LABELS: Record<
   ChanceCardMode,
   { name: string; badge: string; desc: string }
@@ -710,7 +790,7 @@ export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
     patch: {
       startingCash: 3000,
       winAnimalCount: 10,
-      boardAnimalCount: 90,
+      boardAnimalCount: 85,
       tollMultiplier: 1,
       jailTurns: 3,
       startWithFreeAnimal: false,

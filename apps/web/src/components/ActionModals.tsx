@@ -6,12 +6,15 @@ import {
   CHANCE_MODE_LABELS,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
+  STRATEGY_CHANCE_CARDS,
   WORD_SETS,
   calcEffectiveAnimalToll,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
+  resolveChanceWheelCategory,
   type ChanceCardDef,
+  type ChanceWheelCategory,
   type GameActionPayload,
   type GameState,
 } from '@animal-monopoly/shared';
@@ -32,67 +35,78 @@ import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
 import { soundService } from '../services/sound';
 
-// 12 个外圈抽奖转盘格子（顺时针排列，覆盖现金/换位/送收礼/生肖/斗兽棋/星辰/罚金坐牢/劫富/加攻/出狱/集字）
-const LOTTERY_WHEEL_SLOTS = [
-  { icon: '💰', label: '现金大奖', tone: 'from-amber-400 to-yellow-300 border-amber-500 text-amber-950', gridPos: 'col-start-1 row-start-1' },
-  { icon: '🔄', label: '互换位置', tone: 'from-indigo-400 to-violet-300 border-indigo-500 text-indigo-950', gridPos: 'col-start-2 row-start-1' },
-  { icon: '🤑', label: '每人给你钱', tone: 'from-emerald-400 to-green-300 border-emerald-500 text-emerald-950', gridPos: 'col-start-3 row-start-1' },
-  { icon: '💸', label: '你给每人/均贫', tone: 'from-rose-400 to-pink-300 border-rose-500 text-rose-950', gridPos: 'col-start-4 row-start-1' },
-  { icon: '🐉', label: '十二生肖', tone: 'from-orange-400 to-amber-300 border-orange-500 text-orange-950', gridPos: 'col-start-4 row-start-2' },
-  { icon: '🦁', label: '斗兽棋', tone: 'from-teal-400 to-emerald-300 border-teal-500 text-teal-950', gridPos: 'col-start-4 row-start-3' },
-  { icon: '⭐', label: '星辰/再投', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', gridPos: 'col-start-4 row-start-4' },
-  { icon: '⚡', label: '罚金/送转盘', tone: 'from-red-500 to-orange-400 border-red-600 text-white', gridPos: 'col-start-3 row-start-4' },
-  { icon: '🕵️', label: '首富/换坐骑', tone: 'from-yellow-400 to-lime-300 border-yellow-600 text-yellow-950', gridPos: 'col-start-2 row-start-4' },
-  { icon: '🛡️', label: '护符/半价/攻', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', gridPos: 'col-start-1 row-start-4' },
-  { icon: '✈️', label: '飞向动物/救', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', gridPos: 'col-start-1 row-start-3' },
-  { icon: '📜', label: '幸运集字', tone: 'from-purple-400 to-fuchsia-300 border-purple-500 text-purple-950', gridPos: 'col-start-1 row-start-2' },
+interface LotteryWheelSlot {
+  icon: string;
+  label: string;
+  tone: string;
+  categories: ChanceWheelCategory[];
+}
+
+const WHEEL_SLOT_BASE: LotteryWheelSlot[] = [
+  { icon: '💰', label: '现金大奖', tone: 'from-amber-400 to-yellow-300 border-amber-500 text-amber-950', categories: ['cash'] },
+  { icon: '🤑', label: '每人给你', tone: 'from-emerald-400 to-green-300 border-emerald-500 text-emerald-950', categories: ['all_give'] },
+  { icon: '💸', label: '你给每人', tone: 'from-rose-400 to-pink-300 border-rose-500 text-rose-950', categories: ['you_give'] },
+  { icon: '⚖️', label: '均贫劫富', tone: 'from-orange-300 to-amber-200 border-orange-500 text-orange-950', categories: ['wealth_balance'] },
+  { icon: '🔄', label: '互换位置', tone: 'from-indigo-400 to-violet-300 border-indigo-500 text-indigo-950', categories: ['swap_pos'] },
+  { icon: '🃏', label: '策略手卡', tone: 'from-violet-500 to-fuchsia-400 border-violet-600 text-white', categories: ['strategy'] },
+  { icon: '🐉', label: '十二生肖', tone: 'from-orange-400 to-amber-300 border-orange-500 text-orange-950', categories: ['zodiac'] },
+  { icon: '🦁', label: '斗兽棋', tone: 'from-teal-400 to-emerald-300 border-teal-500 text-teal-950', categories: ['doushouqi'] },
+  { icon: '⭐', label: '五色星辰', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', categories: ['star'] },
+  { icon: '🎲', label: '额外再投', tone: 'from-cyan-400 to-teal-300 border-cyan-500 text-cyan-950', categories: ['extra_turn'] },
+  { icon: '⚡', label: '罚金惩罚', tone: 'from-red-500 to-orange-400 border-red-600 text-white', categories: ['penalty'] },
+  { icon: '🚔', label: '生态坐牢', tone: 'from-slate-600 to-slate-500 border-slate-700 text-white', categories: ['jail'] },
+  { icon: '🌀', label: '魔鬼转盘', tone: 'from-fuchsia-500 to-rose-400 border-fuchsia-600 text-white', categories: ['loop_trap'] },
+  { icon: '💀', label: '坐骑受损', tone: 'from-zinc-700 to-rose-500 border-zinc-800 text-white', categories: ['mount_hurt'] },
+  { icon: '🎯', label: '点名狙击', tone: 'from-rose-400 to-amber-300 border-rose-500 text-rose-950', categories: ['target_snipe'] },
+  { icon: '🐎', label: '互换坐骑', tone: 'from-yellow-400 to-lime-300 border-yellow-600 text-yellow-950', categories: ['swap_mount'] },
+  { icon: '🛡️', label: '护符特权', tone: 'from-cyan-400 to-sky-300 border-cyan-500 text-cyan-950', categories: ['buff_privilege'] },
+  { icon: '⚔️', label: '坐骑加攻', tone: 'from-orange-400 to-rose-300 border-orange-500 text-orange-950', categories: ['mount_atk'] },
+  { icon: '✈️', label: '飞跃加速', tone: 'from-lime-400 to-green-300 border-lime-500 text-lime-950', categories: ['fly_boost'] },
+  { icon: '📜', label: '幸运集字', tone: 'from-purple-400 to-fuchsia-300 border-purple-500 text-purple-950', categories: ['collect_word'] },
 ];
 
-function resolveWheelSlotByCard(card: ChanceCardDef): number {
-  const eff = card.effect;
-  switch (eff.kind) {
-    case 'swap_position_random':
-      return 1;
-    case 'each_player_gives_you':
-      return 2;
-    case 'you_give_each_player':
-    case 'redistribute_wealth':
-      return 3;
-    case 'trigger_star':
-    case 'extra_turn':
-      return 6;
-    case 'goto_jail':
-    case 'penalty_flat':
-    case 'penalty_per_animal':
-    case 'penalty_if_missing_tag':
-    case 'send_opponent_loop':
-    case 'kill_riding_animal':
-      return 7;
-    case 'steal_from_richest':
-    case 'swap_riding_random':
-      return 8;
-    case 'buff_riding_attack':
-    case 'gain_jail_card':
-    case 'gain_buff_charge':
-      return 9;
-    case 'fly_to_animal':
-    case 'escape_loop_or_boost':
-      return 10;
-    case 'move_steps':
-      return eff.delta < 0 ? 7 : 0;
-    case 'collect_word':
-    case 'collect_word_multi':
-      return 11;
-    case 'bonus_if_tag_count':
-    case 'bonus_if_riding_tag':
-    case 'bonus_per_tag':
-    case 'bonus_if_has_tag':
-      if (eff.tag === 'zodiac') return 4;
-      if (eff.tag === 'douShouQi') return 5;
-      return 0;
-    default:
-      return 0;
+// 未开启策略手牌时去掉「策略手卡」，将「五色星辰」与「额外再投」合并成 5x6=18 格；开启后展示全 20 格 5x7 独立大类
+function getLotteryWheelSlots(enableStrategyCards: boolean): LotteryWheelSlot[] {
+  if (enableStrategyCards) {
+    return WHEEL_SLOT_BASE;
   }
+  return WHEEL_SLOT_BASE.flatMap((slot) => {
+    if (slot.categories.includes('strategy')) return [];
+    if (slot.categories.includes('cash')) {
+      return [{ ...slot, categories: ['cash', 'strategy'] }];
+    }
+    if (slot.categories.includes('star')) {
+      return [{ ...slot, label: '星辰再投', categories: ['star', 'extra_turn'] }];
+    }
+    if (slot.categories.includes('extra_turn')) return [];
+    return [slot];
+  });
+}
+
+function getPerimeterGridCoord(
+  index: number,
+  cols: number,
+  rows: number
+): { gridColumnStart: number; gridRowStart: number } {
+  if (index < cols) {
+    return { gridColumnStart: index + 1, gridRowStart: 1 };
+  }
+  const rightCount = rows - 2;
+  if (index < cols + rightCount) {
+    return { gridColumnStart: cols, gridRowStart: index - cols + 2 };
+  }
+  if (index < cols * 2 + rightCount) {
+    const offset = index - (cols + rightCount);
+    return { gridColumnStart: cols - offset, gridRowStart: rows };
+  }
+  const offset = index - (cols * 2 + rightCount);
+  return { gridColumnStart: 1, gridRowStart: rows - 1 - offset };
+}
+
+function resolveWheelSlotByCard(card: ChanceCardDef, slots: LotteryWheelSlot[]): number {
+  const category = resolveChanceWheelCategory(card);
+  const idx = slots.findIndex((slot) => slot.categories.includes(category));
+  return idx >= 0 ? idx : 0;
 }
 
 export interface DuelOutroState {
@@ -257,10 +271,19 @@ export function ActionModals({
     setDuelRollAnim(null);
   }, [duelOutro?.seq, pending?.type, duelPendingAtkDice, duelPendingAtkId, duelPendingDefId, game.round]);
 
+  const enableStrategyCards = Boolean(game.config.strategyCards);
+  const wheelSlots = getLotteryWheelSlots(enableStrategyCards);
+  const activePoolCount =
+    (game.config.chanceCardMode === 'welfare'
+      ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly).length
+      : CHANCE_CARDS.length) + (enableStrategyCards ? STRATEGY_CHANCE_CARDS.length : 0);
+
+  const chanceDisplayCardId = pending?.type === 'CHANCE_DISPLAY' ? pending.card.id : '';
+
   // 记录服务端返回卡面所属槽位，供转盘精确停格；离开抽奖阶段则复位状态
   useEffect(() => {
     if (pending?.type === 'CHANCE_DISPLAY') {
-      targetSlotRef.current = resolveWheelSlotByCard(pending.card);
+      targetSlotRef.current = resolveWheelSlotByCard(pending.card, wheelSlots);
       resultSoundBadRef.current =
         pending.cashDelta < 0 || Boolean(pending.pendingGotoJail) || (pending.pendingMoveDelta ?? 0) < 0;
     } else {
@@ -280,10 +303,11 @@ export function ActionModals({
       setLockedSlotIdx(null);
       setRevealBurst(false);
     }
-  }, [pending?.type]);
+  }, [pending?.type, chanceDisplayCardId, enableStrategyCards]);
 
   const triggerInteractiveChanceDraw = (startIndex = 0) => {
     if (!currentPlayer || drawSpinning) return;
+    const slotCount = wheelSlots.length;
     clearSpinTimers();
     setDrawSpinning(true);
     setLockedSlotIdx(null);
@@ -301,34 +325,34 @@ export function ActionModals({
     let decelerateQueue: number[] | null = null;
 
     const tickNext = () => {
-      // 如果还没转满至少 15 步，或服务端还没返回目标格，继续快速轮转
-      if (stepsDone < 15 || targetSlotRef.current === null) {
-        current = (current + 1) % 12;
+      // 如果还没转满至少一圈（slotCount 步），或服务端还没返回目标格，继续快速轮转
+      if (stepsDone < slotCount || targetSlotRef.current === null) {
+        current = (current + 1) % slotCount;
         stepsDone += 1;
         setActiveSlotIdx(current);
         soundService.playSpinTick(stepsDone);
-        const gap = stepsDone < 6 ? 55 : 70;
+        const gap = stepsDone < 6 ? 45 : 52;
         spinTimersRef.current.push(window.setTimeout(tickNext, gap));
         return;
       }
 
-      // 已经拿到目标槽位且转满一圈多，计算剩余平滑减速步数精确停靠
+      // 已经拿到目标槽位且转满至少一圈，计算剩余平滑减速步数精确停靠
       if (decelerateQueue === null) {
-        const dist = (targetSlotRef.current - current + 12) % 12;
-        const totalTail = dist < 4 ? dist + 12 : dist;
+        const dist = (targetSlotRef.current - current + slotCount) % slotCount;
+        const totalTail = dist < 4 ? dist + slotCount : dist;
         decelerateQueue = Array.from({ length: totalTail }, (_, i) => {
           const left = totalTail - i;
           if (left === 1) return 240;
           if (left === 2) return 180;
           if (left === 3) return 140;
           if (left === 4) return 110;
-          return 82;
+          return 72;
         });
       }
 
       if (decelerateQueue.length > 0) {
         const gap = decelerateQueue.shift()!;
-        current = (current + 1) % 12;
+        current = (current + 1) % slotCount;
         stepsDone += 1;
         setActiveSlotIdx(current);
         soundService.playSpinTick(stepsDone);
@@ -1624,8 +1648,8 @@ export function ActionModals({
               )}
             </div>
             <h3 className="text-xl font-black text-slate-900 sm:text-2xl">
-              {lockedSlotIdx !== null
-                ? `🎉 抽中【${LOTTERY_WHEEL_SLOTS[lockedSlotIdx].label}】！`
+              {lockedSlotIdx !== null && wheelSlots[lockedSlotIdx]
+                ? `🎉 抽中【${wheelSlots[lockedSlotIdx].label}】！`
                 : drawSpinning
                   ? '✨ 幸运转盘飞速转动中...'
                   : '🎰 幸运大抽奖（全随机奇遇互动）'}
@@ -1635,68 +1659,88 @@ export function ActionModals({
                 ? '正在拆开神秘卡面...'
                 : drawSpinning
                   ? '祈祷好运降临（或让对手替你买单）！'
-                  : '涵盖现金红包、互换位置、每人送收钱、生肖斗兽棋等全部事件，点击中央或任意格抽奖！'}
+                  : enableStrategyCards
+                    ? '涵盖现金红包、策略手卡、互换位置、送收钱、生肖斗兽棋等全部事件，点击抽奖！'
+                    : '涵盖现金红包、互换位置、每人送收钱、生肖斗兽棋等全部事件，点击中央或任意格抽奖！'}
             </p>
 
-            {/* 4x4 幸运抽奖大转盘（外圈 12 格 + 中央 2x2 点击核心） */}
-            <div className="mt-4 grid grid-cols-4 grid-rows-4 gap-1.5 rounded-3xl border-2 border-amber-300 bg-gradient-to-br from-amber-100/90 via-violet-100/80 to-rose-100/80 p-2.5 shadow-inner sm:gap-2 sm:p-3">
-              {LOTTERY_WHEEL_SLOTS.map((item, slotIdx) => {
-                const isWinner = lockedSlotIdx === slotIdx;
-                const isLit = drawSpinning && activeSlotIdx === slotIdx;
-                return (
+            {/* 5x6(18格) / 5x7(20格含策略手卡) 精细大类幸运抽奖大转盘 */}
+            {(() => {
+              const wheelCols = 5;
+              const wheelRows = enableStrategyCards ? 7 : 6;
+              return (
+                <div
+                  className={`mt-3 grid grid-cols-5 ${
+                    enableStrategyCards ? 'grid-rows-7' : 'grid-rows-6'
+                  } gap-1 rounded-3xl border-2 border-amber-300 bg-gradient-to-br from-amber-100/90 via-violet-100/80 to-rose-100/80 p-2 shadow-inner sm:gap-1.5 sm:p-2.5`}
+                >
+                  {wheelSlots.map((item, slotIdx) => {
+                    const isWinner = lockedSlotIdx === slotIdx;
+                    const isLit = drawSpinning && activeSlotIdx === slotIdx;
+                    const coord = getPerimeterGridCoord(slotIdx, wheelCols, wheelRows);
+                    return (
+                      <button
+                        key={item.label}
+                        type="button"
+                        disabled={drawSpinning}
+                        style={coord}
+                        onClick={() => triggerInteractiveChanceDraw(slotIdx)}
+                        className={`flex min-h-[42px] flex-col items-center justify-center rounded-xl border-2 bg-gradient-to-br px-0.5 py-1 transition-all duration-75 sm:min-h-[48px] sm:rounded-2xl sm:px-1 ${
+                          item.tone
+                        } ${
+                          isWinner
+                            ? 'z-20 scale-110 ring-4 ring-yellow-300 brightness-110 shadow-2xl animate-pulse'
+                            : isLit
+                              ? 'z-10 scale-105 ring-4 ring-amber-300 brightness-110 shadow-xl'
+                              : drawSpinning
+                                ? 'opacity-65'
+                                : 'cursor-pointer shadow hover:scale-[1.04]'
+                        }`}
+                      >
+                        <span className="text-base leading-none sm:text-xl">{item.icon}</span>
+                        <span className="mt-0.5 whitespace-nowrap text-[9.5px] font-black leading-tight sm:text-[11px]">
+                          {item.label}
+                        </span>
+                      </button>
+                    );
+                  })}
+
+                  {/* 中央 3x4 / 3x5 点击抽奖核心按钮 */}
                   <button
-                    key={item.label}
                     type="button"
                     disabled={drawSpinning}
-                    onClick={() => triggerInteractiveChanceDraw(slotIdx)}
-                    className={`${item.gridPos} flex min-h-[54px] flex-col items-center justify-center rounded-xl border-2 bg-gradient-to-br p-1 transition-all duration-75 sm:min-h-[62px] sm:rounded-2xl sm:p-1.5 ${
-                      item.tone
-                    } ${
-                      isWinner
-                        ? 'z-20 scale-110 ring-4 ring-yellow-300 brightness-110 shadow-2xl animate-pulse'
-                        : isLit
-                          ? 'z-10 scale-105 ring-4 ring-amber-300 brightness-110 shadow-xl'
-                          : drawSpinning
-                            ? 'opacity-65'
-                            : 'cursor-pointer shadow hover:scale-[1.04]'
+                    onClick={() => triggerInteractiveChanceDraw(0)}
+                    className={`col-start-2 col-span-3 row-start-2 ${
+                      enableStrategyCards ? 'row-span-5' : 'row-span-4'
+                    } flex flex-col items-center justify-center rounded-2xl border-2 text-white shadow-xl transition-all ${
+                      drawSpinning
+                        ? 'cursor-wait border-amber-200 bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 scale-95'
+                        : 'animate-pulse-ring cursor-pointer border-yellow-200 bg-gradient-to-br from-violet-600 via-fuchsia-600 to-amber-500 hover:scale-[1.02] active:scale-95'
                     }`}
                   >
-                    <span className="text-lg leading-none sm:text-2xl">{item.icon}</span>
-                    <span className="mt-1 text-[10px] font-black leading-tight sm:text-[11px]">
-                      {item.label}
+                    <span className="text-3xl leading-none sm:text-4xl">
+                      {lockedSlotIdx !== null && wheelSlots[lockedSlotIdx]
+                        ? wheelSlots[lockedSlotIdx].icon
+                        : drawSpinning
+                          ? '🌀'
+                          : '🎰'}
                     </span>
+                    <span className="mt-1.5 text-sm font-black tracking-wide sm:text-base">
+                      {lockedSlotIdx !== null && wheelSlots[lockedSlotIdx]
+                        ? wheelSlots[lockedSlotIdx].label
+                        : drawSpinning
+                          ? '高速开奖中...'
+                          : '点击立即抽奖'}
+                    </span>
+                    {!drawSpinning && (
+                      <span className="mt-0.5 text-[10px] font-bold text-amber-100">
+                        随机抽取 {activePoolCount} 张奇遇卡（{wheelSlots.length} 大类）
+                      </span>
+                    )}
                   </button>
-                );
-              })}
-
-              {/* 中央 2x2 点击抽奖核心按钮 */}
-              <button
-                type="button"
-                disabled={drawSpinning}
-                onClick={() => triggerInteractiveChanceDraw(0)}
-                className={`col-start-2 col-span-2 row-start-2 row-span-2 flex flex-col items-center justify-center rounded-2xl border-2 text-white shadow-xl transition-all ${
-                  drawSpinning
-                    ? 'cursor-wait border-amber-200 bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 scale-95'
-                    : 'animate-pulse-ring cursor-pointer border-yellow-200 bg-gradient-to-br from-violet-600 via-fuchsia-600 to-amber-500 hover:scale-[1.03] active:scale-95'
-                }`}
-              >
-                <span className="text-3xl leading-none sm:text-4xl">
-                  {lockedSlotIdx !== null ? LOTTERY_WHEEL_SLOTS[lockedSlotIdx].icon : drawSpinning ? '🌀' : '🎰'}
-                </span>
-                <span className="mt-1.5 text-sm font-black tracking-wide sm:text-base">
-                  {lockedSlotIdx !== null
-                    ? LOTTERY_WHEEL_SLOTS[lockedSlotIdx].label
-                    : drawSpinning
-                      ? '高速开奖中...'
-                      : '点击立即抽奖'}
-                </span>
-                {!drawSpinning && (
-                  <span className="mt-0.5 text-[10px] font-bold text-amber-100">
-                    随机抽取 {CHANCE_CARDS.length} 张奇遇卡
-                  </span>
-                )}
-              </button>
-            </div>
+                </div>
+              );
+            })()}
 
             {!drawSpinning && (
               <button
@@ -1709,29 +1753,46 @@ export function ActionModals({
           </div>
         )}
 
-        {pending.type === 'CHANCE_DISPLAY' && !drawSpinning && (
+        {pending.type === 'CHANCE_DISPLAY' && !drawSpinning && (() => {
+          const matchedWheelSlot = wheelSlots[resolveWheelSlotByCard(pending.card, wheelSlots)];
+          const isStrategyChance = pending.card.effect.kind === 'gain_strategy_card';
+          return (
           <div className={`relative overflow-hidden p-6 text-center ${revealBurst ? 'animate-chance-reveal' : ''}`}>
             {revealBurst && (
               <div className="animate-chance-burst pointer-events-none absolute inset-4 rounded-3xl border-4 border-amber-400/70 bg-gradient-to-tr from-amber-300/25 via-transparent to-fuchsia-300/25" />
             )}
-            <div
-              className={`mx-auto mb-3 inline-flex rounded-full px-3.5 py-1 text-xs font-extrabold ${
-                pending.card.category === 'reward'
-                  ? 'bg-emerald-100 text-emerald-800'
-                  : pending.card.category === 'penalty'
-                    ? 'bg-rose-100 text-rose-800'
-                    : pending.card.category === 'collect'
-                      ? 'bg-amber-100 text-amber-800'
-                      : 'bg-violet-100 text-violet-800'
-              }`}
-            >
-              {pending.card.category === 'reward'
-                ? '🎁 幸运大奖卡'
-                : pending.card.category === 'penalty'
-                  ? '⚡ 突发事件卡'
-                  : pending.card.category === 'collect'
-                    ? '🀄 极稀有集字卡'
-                    : '🤝 全场互动卡'}
+            <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
+              <div
+                className={`inline-flex rounded-full px-3.5 py-1 text-xs font-extrabold ${
+                  isStrategyChance
+                    ? 'bg-violet-100 text-violet-800'
+                    : pending.card.category === 'reward'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : pending.card.category === 'penalty'
+                        ? 'bg-rose-100 text-rose-800'
+                        : pending.card.category === 'collect'
+                          ? 'bg-amber-100 text-amber-800'
+                          : 'bg-violet-100 text-violet-800'
+                }`}
+              >
+                {isStrategyChance
+                  ? '🃏 策略手牌卡'
+                  : pending.card.category === 'reward'
+                    ? '🎁 幸运大奖卡'
+                    : pending.card.category === 'penalty'
+                      ? '⚡ 突发事件卡'
+                      : pending.card.category === 'collect'
+                        ? '🀄 极稀有集字卡'
+                        : '🤝 全场互动卡'}
+              </div>
+              {matchedWheelSlot && (
+                <div
+                  className={`inline-flex items-center gap-1 rounded-full border bg-gradient-to-br px-3 py-1 text-xs font-black shadow-2xs ${matchedWheelSlot.tone}`}
+                >
+                  <span>{matchedWheelSlot.icon}</span>
+                  <span>大类 · {matchedWheelSlot.label}</span>
+                </div>
+              )}
             </div>
 
             <h3 className="text-2xl font-black text-slate-900">{pending.card.title}</h3>
@@ -1840,7 +1901,8 @@ export function ActionModals({
               确认并继续
             </button>
           </div>
-        )}
+          );
+        })()}
 
         {/* 7.5 强互动奇遇卡：主动点名狙击对手 */}
         {pending.type === 'CHANCE_TARGET_SELECT' && (
