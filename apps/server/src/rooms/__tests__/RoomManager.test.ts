@@ -555,4 +555,63 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.cleanup();
     }
   });
+
+  it('支持方案 A 跨设备同名自动带出头像且不被未修改设备覆盖，同时 AI 名称精准匹配对应动物头像', () => {
+    const tmp = createTempStore();
+    try {
+      const mobileAvatar = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+
+      // 1. 手机端起名「小D」并上传自定义头像
+      tmp.store.saveNicknameForIp('192.168.10.11', '小D', '🦊', mobileAvatar);
+
+      // 平板端通过昵称只读查询，直接获得手机端保存的「小D」头像与 Emoji
+      const named = tmp.store.getProfileByName('小D');
+      expect(named).not.toBeNull();
+      expect(named?.avatarEmoji).toBe('🦊');
+      expect(named?.avatarImage).toBe(mobileAvatar);
+
+      // 2. 平板端以 syncNameProfile: false 仅同步到本地 IP 记忆，即使未带图也不得清空手机端「小D」头像
+      tmp.store.saveNicknameForIp('192.168.10.22', '小D', '🐼', null, { syncNameProfile: false });
+      expect(tmp.store.getProfileByName('小D')?.avatarImage).toBe(mobileAvatar);
+      expect(tmp.store.getProfileByName('小D')?.avatarEmoji).toBe('🦊');
+
+      // 若后续平板也明确带回了相同头像并更新自身 IP，重启后按同名档案同样保持同步
+      const mobileAgain = tmp.store.getProfileByIp('192.168.10.11');
+      expect(mobileAgain.avatarImage).toBe(mobileAvatar);
+
+      // 3. 新建 AI 的名称与头像精准匹配
+      const manager = new RoomManager(() => {}, tmp.store);
+      manager.createRoom('sock_host', '房主小D', '🦊', mobileAvatar);
+      let room = manager.addBotOrLocalPlayer('sock_host', 'ai');
+      room = manager.addBotOrLocalPlayer('sock_host', 'ai');
+      room = manager.addBotOrLocalPlayer('sock_host', 'ai');
+      room = manager.addBotOrLocalPlayer('sock_host', 'ai', '功夫熊猫AI');
+      room = manager.addBotOrLocalPlayer('sock_host', 'ai', '暗夜猛虎AI');
+
+      const aiSlots = room.slots.filter((s) => s.isAI);
+      expect(aiSlots.map((s) => [s.name, s.avatarEmoji])).toEqual([
+        ['机灵狐狸AI', '🦊'],
+        ['森林熊猫AI', '🐼'],
+        ['狂野雄狮AI', '🦁'],
+        ['功夫熊猫AI', '🐼'],
+        ['暗夜猛虎AI', '🐯'],
+      ]);
+
+      // 4. 补满 8 人校验前 8 位玩家色系严格为：红、蓝、黄、绿、橙、粉红、紫、黑
+      room = manager.addBotOrLocalPlayer('sock_host', 'local', '本地选手7');
+      room = manager.addBotOrLocalPlayer('sock_host', 'ai');
+      expect(room.slots.map((s) => s.color)).toEqual([
+        '#DC2626', // 红
+        '#2563EB', // 蓝
+        '#EAB308', // 黄
+        '#16A34A', // 绿
+        '#F97316', // 橙
+        '#EC4899', // 粉红
+        '#7C3AED', // 紫
+        '#111827', // 黑
+      ]);
+    } finally {
+      tmp.cleanup();
+    }
+  });
 });

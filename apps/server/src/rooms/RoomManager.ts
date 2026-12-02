@@ -1,7 +1,6 @@
 import {
-  AI_COLORS,
-  HUMAN_COLORS,
   PLAYER_AVATARS,
+  PLAYER_COLORS,
   getPendingActorId,
   type AIPersonality,
   type GameActionPayload,
@@ -14,7 +13,47 @@ import { DEFAULT_GAME_CONFIG, GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
 import { ProfileStore, sanitizeAvatarImage } from '../storage/ProfileStore.js';
 
-const AI_NAMES = ['机灵狐狸AI', '森林熊猫AI', '狂野雄狮AI', '深海鲸灵AI', '极地雪鸮AI', '草原猎豹AI', '闪电螳螂AI'];
+const AI_PRESETS: Array<{ name: string; avatarEmoji: string }> = [
+  { name: '机灵狐狸AI', avatarEmoji: '🦊' },
+  { name: '森林熊猫AI', avatarEmoji: '🐼' },
+  { name: '狂野雄狮AI', avatarEmoji: '🦁' },
+  { name: '深海鲸灵AI', avatarEmoji: '🐳' },
+  { name: '极地雪鸮AI', avatarEmoji: '🦉' },
+  { name: '草原猎豹AI', avatarEmoji: '🐆' },
+  { name: '闪电螳螂AI', avatarEmoji: '🦗' },
+  { name: '啸林猛虎AI', avatarEmoji: '🐯' },
+  { name: '碧池青蛙AI', avatarEmoji: '🐸' },
+];
+
+const ANIMAL_NAME_AVATAR_HINTS: Array<{ keywords: string[]; emoji: string }> = [
+  { keywords: ['熊猫', '大熊猫'], emoji: '🐼' },
+  { keywords: ['狐狸', '狐'], emoji: '🦊' },
+  { keywords: ['雄狮', '狮子', '狮'], emoji: '🦁' },
+  { keywords: ['鲸灵', '鲸鱼', '鲸'], emoji: '🐳' },
+  { keywords: ['雪鸮', '猫头鹰', '鸮'], emoji: '🦉' },
+  { keywords: ['猎豹', '豹'], emoji: '🐆' },
+  { keywords: ['螳螂'], emoji: '🦗' },
+  { keywords: ['猛虎', '老虎', '虎'], emoji: '🐯' },
+  { keywords: ['青蛙', '蛙'], emoji: '🐸' },
+  { keywords: ['独角兽'], emoji: '🦄' },
+  { keywords: ['龙'], emoji: '🐉' },
+  { keywords: ['狼'], emoji: '🐺' },
+  { keywords: ['熊'], emoji: '🐻' },
+  { keywords: ['猫', '喵'], emoji: '🐱' },
+  { keywords: ['狗', '犬', '汪'], emoji: '🐶' },
+  { keywords: ['兔'], emoji: '🐰' },
+  { keywords: ['鹰'], emoji: '🦅' },
+  { keywords: ['企鹅'], emoji: '🐧' },
+];
+
+function resolveAnimalAvatarByName(name: string, fallbackEmoji: string): string {
+  for (const rule of ANIMAL_NAME_AVATAR_HINTS) {
+    if (rule.keywords.some((kw) => name.includes(kw))) {
+      return rule.emoji;
+    }
+  }
+  return fallbackEmoji;
+}
 const AI_PERSONALITIES: AIPersonality[] = ['hunter', 'hoarder', 'steady'];
 
 function getAIPersonalityLine(
@@ -131,7 +170,7 @@ export class RoomManager {
       name: playerName.trim() || '玩家1',
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
-      color: HUMAN_COLORS[0],
+      color: PLAYER_COLORS[0],
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -225,7 +264,7 @@ export class RoomManager {
       name: cleanName,
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[usedIdx % PLAYER_AVATARS.length],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
-      color: this.pickNextColor(room, false),
+      color: this.pickNextColor(room),
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -309,16 +348,31 @@ export class RoomManager {
 
     const idx = room.slots.length;
     const aiCount = room.slots.filter((s) => s.isAI).length;
-    const defaultName =
+    const usedNames = new Set(room.slots.map((s) => s.name));
+    const availablePreset =
+      AI_PRESETS.find((preset) => !usedNames.has(preset.name)) ??
+      AI_PRESETS[aiCount % AI_PRESETS.length];
+
+    const finalName =
+      customName?.trim() ||
+      (kind === 'ai'
+        ? availablePreset.name
+        : `本地玩家${room.slots.filter((s) => s.isLocalHuman).length + 1}`);
+
+    const usedAvatars = new Set(room.slots.map((s) => s.avatarEmoji));
+    const localDefaultAvatar =
+      PLAYER_AVATARS.find((em) => !usedAvatars.has(em)) ??
+      PLAYER_AVATARS[idx % PLAYER_AVATARS.length];
+    const finalAvatar =
       kind === 'ai'
-        ? AI_NAMES[aiCount % AI_NAMES.length]
-        : `本地玩家${room.slots.filter((s) => s.isLocalHuman).length + 1}`;
+        ? resolveAnimalAvatarByName(finalName, availablePreset.avatarEmoji)
+        : localDefaultAvatar;
 
     const slot: LobbyPlayerSlot = {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
-      name: customName?.trim() || defaultName,
-      avatarEmoji: PLAYER_AVATARS[idx % PLAYER_AVATARS.length],
-      color: this.pickNextColor(room, kind === 'ai'),
+      name: finalName,
+      avatarEmoji: finalAvatar,
+      color: this.pickNextColor(room),
       isAI: kind === 'ai',
       isLocalHuman: kind === 'local',
       aiPersonality: kind === 'ai' ? AI_PERSONALITIES[aiCount % AI_PERSONALITIES.length] : undefined,
@@ -947,10 +1001,11 @@ export class RoomManager {
     return { room, slotId: ref.slotId };
   }
 
-  private pickNextColor(room: RoomState, isAI: boolean): string {
-    const palette = isAI ? AI_COLORS : HUMAN_COLORS;
+  private pickNextColor(room: RoomState): string {
     const used = new Set(room.slots.map((s) => s.color));
-    const countSameRole = room.slots.filter((s) => s.isAI === isAI).length;
-    return palette.find((c) => !used.has(c)) ?? palette[countSameRole % palette.length];
+    return (
+      PLAYER_COLORS.find((c) => !used.has(c)) ??
+      PLAYER_COLORS[room.slots.length % PLAYER_COLORS.length]
+    );
   }
 }

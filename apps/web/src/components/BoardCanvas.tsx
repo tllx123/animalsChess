@@ -36,6 +36,7 @@ import {
 import { AnimalAvatar } from './AnimalAvatar';
 import { DynamicTerrainLayer } from './DynamicTerrainLayer';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
 
 const BOARD_W = BOARD_WIDTH;
 const BOARD_H = BOARD_HEIGHT;
@@ -85,6 +86,7 @@ export interface StarScanUiState {
 
 interface BoardCanvasProps {
   game: GameState;
+  mySlotId?: string | null;
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
   focusPlayerId?: string | null;
@@ -97,6 +99,7 @@ interface BoardCanvasProps {
 
 export function BoardCanvas({
   game,
+  mySlotId = null,
   visualPositions,
   activeStepNodeId,
   focusPlayerId,
@@ -665,7 +668,16 @@ export function BoardCanvas({
             emojiClassName="text-base sm:text-lg"
           />
           <span>
-            镜头转向 · 轮到 <span style={{ color: turnCue.color }}>{turnCue.name}</span>
+            镜头转向 · 轮到{' '}
+            {turnCue.id === mySlotId ? (
+              <PlayerNameTag
+                playerId={turnCue.id}
+                playerName={turnCue.name}
+                mySlotId={mySlotId}
+              />
+            ) : (
+              <span style={{ color: turnCue.color }}>{turnCue.name}</span>
+            )}
             {turnCue.isAI ? ' (AI)' : ' 行动'}
           </span>
         </div>
@@ -1341,10 +1353,24 @@ export function BoardCanvas({
               {/* 顶部归属旗帜 */}
               {owner && (
                 <div
-                  className="absolute -top-3 left-1/2 -translate-x-1/2 rounded-full px-2 py-0.5 text-[9px] font-black whitespace-nowrap text-white shadow"
-                  style={{ backgroundColor: owner.color }}
+                  className={`absolute -top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 text-[9px] font-black whitespace-nowrap text-white shadow ${
+                    owner.id === mySlotId ? 'ring-2 ring-blue-300' : ''
+                  }`}
+                  style={{
+                    backgroundColor: owner.id === mySlotId ? '#1D4ED8' : owner.color,
+                    textShadow: '0 1px 1px rgba(0,0,0,0.45)',
+                  }}
                 >
-                  {owner.avatarEmoji} {owner.name.slice(0, 4)}
+                  <PlayerAvatar
+                    avatarEmoji={owner.avatarEmoji}
+                    avatarImage={owner.avatarImage}
+                    alt={owner.name}
+                    className="h-3.5 w-3.5 shrink-0 bg-white"
+                    emojiClassName="text-[9px]"
+                  />
+                  <span>
+                    {owner.id === mySlotId ? '我' : getDisplayPlayerName(owner.id, owner.name, mySlotId).slice(0, 4)}
+                  </span>
                 </div>
               )}
 
@@ -1648,11 +1674,13 @@ export function BoardCanvas({
                         )}
                         {!p.isAI && (
                           <span
-                            title="真人玩家"
-                            className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow"
-                            style={{ backgroundColor: p.color }}
+                            title={p.id === mySlotId ? '我（自己）' : '真人玩家'}
+                            className={`absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ${
+                              p.id === mySlotId ? 'ring-2 ring-blue-200' : ''
+                            }`}
+                            style={{ backgroundColor: p.id === mySlotId ? '#1D4ED8' : p.color }}
                           >
-                            人
+                            {p.id === mySlotId ? '我' : '人'}
                           </span>
                         )}
                         {p.jailTurnsLeft > 0 && (

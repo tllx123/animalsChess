@@ -90,7 +90,10 @@ export function LobbyView({
   const [avatarImage, setAvatarImage] = useState<string | null>(null);
   const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
+  const [syncedProfileHint, setSyncedProfileHint] = useState<string | null>(null);
   const avatarFileInputRef = useRef<HTMLInputElement | null>(null);
+  const avatarTouchedRef = useRef(false);
+  const nameLookupSeqRef = useRef(0);
   const [joinCode, setJoinCode] = useState('');
   const [publicRooms, setPublicRooms] = useState<PublicRoomSummary[]>([]);
   const [copied, setCopied] = useState(false);
@@ -161,16 +164,19 @@ export function LobbyView({
   const persistProfileNow = (
     nextName: string,
     nextAvatar: string,
-    nextAvatarImage?: string | null
+    nextAvatarImage?: string | null,
+    syncNameProfile = true
   ) => {
     if (!nextName.trim()) return;
     const payload: {
       nickname: string;
       avatarEmoji: string;
       avatarImage?: string | null;
+      syncNameProfile?: boolean;
     } = {
       nickname: nextName.trim(),
       avatarEmoji: nextAvatar,
+      syncNameProfile,
     };
     if (nextAvatarImage !== undefined) {
       payload.avatarImage = nextAvatarImage;
@@ -190,22 +196,80 @@ export function LobbyView({
       });
   };
 
+  /** 方案 A：输入昵称后自动按昵称拉取跨设备头像档案，未在本页手动上传新图前绝不覆写同名已有头像 */
+  const syncProfileByName = async (rawName: string) => {
+    const trimmed = rawName.trim().slice(0, 14);
+    if (!trimmed) {
+      setSyncedProfileHint(null);
+      return;
+    }
+    const seq = ++nameLookupSeqRef.current;
+    try {
+      const res = await fetch(`/api/players/${encodeURIComponent(trimmed)}/profile`);
+      if (seq !== nameLookupSeqRef.current) return;
+      if (res.ok) {
+        const data = (await res.json()) as {
+          profile?: {
+            nickname: string;
+            avatarEmoji: string | null;
+            avatarImage: string | null;
+          } | null;
+        };
+        const named = data.profile;
+        if (named) {
+          if (!avatarTouchedRef.current) {
+            const nextEmoji = named.avatarEmoji || avatar;
+            if (named.avatarEmoji) setAvatar(named.avatarEmoji);
+            setAvatarImage(named.avatarImage ?? null);
+            setSyncedProfileHint(
+              named.avatarImage
+                ? `已自动同步「${named.nickname}」跨设备自定义头像`
+                : null
+            );
+            persistProfileNow(trimmed, nextEmoji, named.avatarImage ?? null, false);
+          } else {
+            setSyncedProfileHint(null);
+            persistProfileNow(trimmed, avatar, avatarImage, true);
+          }
+          return;
+        }
+      }
+    } catch {
+      // 网络异常时回退仅记忆当前状态
+    }
+    if (seq !== nameLookupSeqRef.current) return;
+    setSyncedProfileHint(null);
+    persistProfileNow(trimmed, avatar, avatarImage, true);
+  };
+
   const handleNameChange = (val: string) => {
     setPlayerName(val);
     onPlayerNameSync?.(val);
+    setSyncedProfileHint(null);
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
-      persistProfileNow(val, avatar, avatarImage);
-    }, 380);
+      saveTimerRef.current = null;
+      void syncProfileByName(val);
+    }, 350);
+  };
+
+  const handleNameBlur = () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      void syncProfileByName(playerName);
+    }
   };
 
   const handleAvatarChange = (em: string) => {
+    avatarTouchedRef.current = true;
+    setSyncedProfileHint(null);
     setAvatar(em);
     // 点选预设动物头像时切回对应动物形象，避免被自定义图片遮住
     setAvatarImage(null);
     setAvatarUploadError(null);
     if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
-    persistProfileNow(playerName, em, null);
+    persistProfileNow(playerName, em, null, true);
   };
 
   const handleAvatarFileSelected = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -216,8 +280,10 @@ export function LobbyView({
     setAvatarUploading(true);
     try {
       const dataUrl = await compressStaticAvatarFile(file);
+      avatarTouchedRef.current = true;
+      setSyncedProfileHint(null);
       setAvatarImage(dataUrl);
-      persistProfileNow(playerName, avatar, dataUrl);
+      persistProfileNow(playerName, avatar, dataUrl, true);
     } catch (err) {
       setAvatarUploadError(err instanceof Error ? err.message : '头像处理失败，请重试');
     } finally {
@@ -226,10 +292,12 @@ export function LobbyView({
   };
 
   const handleClearAvatarImage = () => {
+    avatarTouchedRef.current = true;
+    setSyncedProfileHint(null);
     setAvatarImage(null);
     setAvatarUploadError(null);
     if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
-    persistProfileNow(playerName, avatar, null);
+    persistProfileNow(playerName, avatar, null, true);
   };
 
   useEffect(() => {
@@ -340,7 +408,7 @@ export function LobbyView({
                   <input
                     value={playerName}
                     onChange={(e) => handleNameChange(e.target.value)}
-                    onBlur={() => persistProfileNow(playerName, avatar, avatarImage)}
+                    onBlur={handleNameBlur}
                     maxLength={14}
                     placeholder="输入昵称"
                     className="mt-1 w-full rounded-xl border border-amber-200 bg-amber-50/40 px-3.5 py-2.5 text-sm font-bold outline-none focus:border-amber-500"
@@ -405,9 +473,14 @@ export function LobbyView({
                       </div>
                       <p className="mt-1 text-[10px] font-medium text-slate-500">
                         {avatarImage
-                          ? '已启用自定义静态头像（随同 IP 记忆）'
+                          ? '已启用自定义静态头像（支持同 IP 与同名自动同步）'
                           : '支持 JPG / PNG / WebP 静态图，自动居中裁剪压缩'}
                       </p>
+                      {syncedProfileHint && (
+                        <p className="mt-0.5 text-[10px] font-bold text-emerald-600">
+                          ✨ {syncedProfileHint}
+                        </p>
+                      )}
                       {avatarUploadError && (
                         <p className="mt-0.5 text-[10px] font-bold text-rose-600">
                           {avatarUploadError}
@@ -823,7 +896,16 @@ export function LobbyView({
                       </div>
                       <div>
                         <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                          {s.name}
+                          {s.id === mySlotId ? (
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="rounded bg-blue-700 px-1.5 py-0.2 text-xs font-black text-white">
+                                我
+                              </span>
+                              <span className="text-xs font-bold text-slate-500">({s.name})</span>
+                            </span>
+                          ) : (
+                            s.name
+                          )}
                           {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
                         </div>
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">

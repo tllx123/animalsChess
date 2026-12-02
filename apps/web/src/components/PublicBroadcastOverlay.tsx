@@ -9,10 +9,12 @@ import {
 import { Crown, Flame, Sparkles, Swords, Zap } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
+import { HighlightSelfText, PlayerNameTag } from '../utils/playerView';
 
 interface PublicBroadcastOverlayProps {
   broadcast: PublicBroadcast | null;
   players: GameState['players'];
+  mySlotId?: string | null;
 }
 
 /** 数值从初始值顺滑飙升到目标值的动画 Hook（用于 3D 觉醒加攻数值滚屏） */
@@ -53,10 +55,12 @@ function BattleStage3D({
   broadcast,
   battle,
   players,
+  mySlotId = null,
 }: {
   broadcast: PublicBroadcast;
   battle: NonNullable<LastStepResult['battleSummary']>;
   players: GameState['players'];
+  mySlotId?: string | null;
 }) {
   const attacker = players.find((p) => p.id === battle.attackerId);
   const defender = players.find((p) => p.id === battle.defenderId);
@@ -138,9 +142,13 @@ function BattleStage3D({
                     emojiClassName="text-sm"
                   />
                 </span>
-                <span className="max-w-[82px] truncate text-xs font-black text-white">
-                  {attacker?.name ?? broadcast.actorName}
-                </span>
+                <PlayerNameTag
+                  playerId={attacker?.id ?? battle.attackerId}
+                  playerName={attacker?.name ?? broadcast.actorName}
+                  mySlotId={mySlotId}
+                  variant="dark"
+                  className="max-w-[82px] truncate text-xs font-black text-white"
+                />
               </div>
 
               <div
@@ -202,9 +210,13 @@ function BattleStage3D({
                     emojiClassName="text-sm"
                   />
                 </span>
-                <span className="max-w-[82px] truncate text-xs font-black text-white">
-                  {defender?.name ?? '对手'}
-                </span>
+                <PlayerNameTag
+                  playerId={defender?.id ?? battle.defenderId}
+                  playerName={defender?.name ?? '对手'}
+                  mySlotId={mySlotId}
+                  variant="dark"
+                  className="max-w-[82px] truncate text-xs font-black text-white"
+                />
               </div>
 
               <div
@@ -229,7 +241,7 @@ function BattleStage3D({
 
         {/* 底部战报摘要条 */}
         <div className="relative z-10 mt-4 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">
-          {broadcast.detail}
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
         </div>
       </div>
     </div>
@@ -240,9 +252,13 @@ function BattleStage3D({
 function PowerUpStage3D({
   broadcast,
   powerUp,
+  players,
+  mySlotId = null,
 }: {
   broadcast: PublicBroadcast;
   powerUp: PowerUpSummary;
+  players: GameState['players'];
+  mySlotId?: string | null;
 }) {
   const animatedPower = useAnimatedCounter(powerUp.prevPower, powerUp.newPower, 960);
 
@@ -291,7 +307,13 @@ function PowerUpStage3D({
                 emojiClassName="text-sm"
               />
             </span>
-            <span className="text-xs font-black text-emerald-100">{broadcast.actorName}</span>
+            <PlayerNameTag
+              playerId={broadcast.actorId}
+              playerName={broadcast.actorName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="text-xs font-black text-emerald-100"
+            />
           </div>
           <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/60 bg-gradient-to-r from-emerald-600 to-teal-500 px-3 py-0.5 text-[11px] font-black text-white shadow-md">
             <Zap className="h-3.5 w-3.5 text-amber-200" /> 3D 战力觉醒 · {powerUp.sourceLabel}
@@ -335,24 +357,42 @@ function PowerUpStage3D({
 
         {/* 底部详情条 */}
         <div className="relative z-10 mt-3 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-emerald-100 backdrop-blur-xs">
-          {broadcast.detail}
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
         </div>
       </div>
     </div>
   );
 }
 
-export function PublicBroadcastOverlay({ broadcast, players }: PublicBroadcastOverlayProps) {
+export function PublicBroadcastOverlay({
+  broadcast,
+  players,
+  mySlotId = null,
+}: PublicBroadcastOverlayProps) {
   if (!broadcast) return null;
 
   // 1. 红星 VS 3D 动物擂台决斗专属舞台
   if (broadcast.battleSummary) {
-    return <BattleStage3D broadcast={broadcast} battle={broadcast.battleSummary} players={players} />;
+    return (
+      <BattleStage3D
+        broadcast={broadcast}
+        battle={broadcast.battleSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
   }
 
   // 2. 绿星 / 奇遇卡 3D 攻击力觉醒专属舞台
   if (broadcast.powerUpSummary) {
-    return <PowerUpStage3D broadcast={broadcast} powerUp={broadcast.powerUpSummary} />;
+    return (
+      <PowerUpStage3D
+        broadcast={broadcast}
+        powerUp={broadcast.powerUpSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
   }
 
   // 3. 其他全局大事播报（星辰夺取/换乘、他人抽卡、进出监狱、走出转盘、破产等）
@@ -394,13 +434,18 @@ export function PublicBroadcastOverlay({ broadcast, players }: PublicBroadcastOv
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="text-xs font-black text-slate-900">{broadcast.actorName}</span>
+              <PlayerNameTag
+                playerId={broadcast.actorId}
+                playerName={broadcast.actorName}
+                mySlotId={mySlotId}
+                className="text-xs font-black text-slate-900"
+              />
               <span className={`rounded-full px-2 py-0.5 text-[10px] font-black text-white ${badgeBg}`}>
                 {broadcast.title}
               </span>
             </div>
             <div className="mt-1 text-xs leading-snug font-bold text-slate-700">
-              {broadcast.detail}
+              <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} />
             </div>
           </div>
         </div>

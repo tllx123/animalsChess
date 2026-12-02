@@ -59,13 +59,14 @@ app.get('/api/profile', (req, res) => {
   res.json({ profile: profileStore.getProfileByIp(ip) });
 });
 
-// 更新并持久化当前客户端 IP 的玩家昵称与头像
+// 更新并持久化当前客户端 IP 及同名玩家昵称的头像档案
 app.post('/api/profile', (req, res) => {
   const ip = extractReqIp(req);
   const body = (req.body ?? {}) as {
     nickname?: unknown;
     avatarEmoji?: unknown;
     avatarImage?: unknown;
+    syncNameProfile?: unknown;
   };
   const nickname = typeof body.nickname === 'string' ? body.nickname : '';
   const avatarEmoji = typeof body.avatarEmoji === 'string' ? body.avatarEmoji : undefined;
@@ -75,8 +76,18 @@ app.post('/api/profile', (req, res) => {
       : typeof body.avatarImage === 'string'
         ? body.avatarImage
         : undefined;
-  const profile = profileStore.saveNicknameForIp(ip, nickname, avatarEmoji, avatarImage);
+  const syncNameProfile =
+    typeof body.syncNameProfile === 'boolean' ? body.syncNameProfile : true;
+  const profile = profileStore.saveNicknameForIp(ip, nickname, avatarEmoji, avatarImage, {
+    syncNameProfile,
+  });
   res.json({ profile });
+});
+
+// 按玩家昵称只读查询跨设备头像档案（用于同名自动带出头像）
+app.get('/api/players/:name/profile', (req, res) => {
+  const playerName = decodeURIComponent(req.params.name ?? '');
+  res.json({ profile: profileStore.getProfileByName(playerName) });
 });
 
 // 查询按名字累计的历史积分排行榜（filter=all|human）

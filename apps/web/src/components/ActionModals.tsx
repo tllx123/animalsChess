@@ -29,6 +29,7 @@ import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DiceFace } from './DiceOverlay';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
 import { soundService } from '../services/sound';
 
 // 12 个外圈抽奖转盘格子（顺时针排列，覆盖现金/换位/送收礼/生肖/斗兽棋/星辰/罚金坐牢/劫富/加攻/出狱/集字）
@@ -116,6 +117,7 @@ export interface DuelOutroState {
 
 interface ActionModalsProps {
   game: GameState;
+  mySlotId?: string | null;
   canControlCurrent: boolean;
   suppressModal?: boolean;
   duelOutro?: DuelOutroState | null;
@@ -126,6 +128,7 @@ interface ActionModalsProps {
 
 export function ActionModals({
   game,
+  mySlotId = null,
   canControlCurrent,
   suppressModal = false,
   duelOutro = null,
@@ -387,8 +390,15 @@ export function ActionModals({
                   <span className="truncate">动物大富翁 · 终局结算</span>
                 </h2>
                 <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
-                  🎉 恭喜 <b className="text-white">{winner?.playerName}</b> 率先集齐{' '}
-                  {winner?.animalCount} 只动物夺冠！
+                  🎉 恭喜{' '}
+                  <PlayerNameTag
+                    playerId={winner?.playerId}
+                    playerName={winner?.playerName}
+                    mySlotId={mySlotId}
+                    variant="dark"
+                    className="font-black text-white"
+                  />{' '}
+                  率先集齐 {winner?.animalCount} 只动物夺冠！
                 </p>
               </div>
             </div>
@@ -451,7 +461,12 @@ export function ActionModals({
                           第 {r.rank} 名
                         </div>
                         <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate text-base font-black text-slate-900">{r.playerName}</span>
+                          <PlayerNameTag
+                            playerId={r.playerId}
+                            playerName={r.playerName}
+                            mySlotId={mySlotId}
+                            className="truncate text-base font-black text-slate-900"
+                          />
                           {r.isAI && (
                             <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
                               AI
@@ -537,12 +552,14 @@ export function ActionModals({
         {hasActiveDuelModal && (duelOutro || pending?.type === 'STAR_RED_DUEL_ROLL') && (() => {
           const d = duelOutro
             ? {
+                attackerId: duelOutro.attackerId,
                 attackerName: duelOutro.attackerName,
                 attackerEmoji: duelOutro.attackerEmoji,
                 attackerAvatarImage: duelOutro.attackerAvatarImage,
                 attackerAnimalId: duelOutro.attackerAnimalId,
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
+                defenderId: duelOutro.defenderId,
                 defenderName: duelOutro.defenderName,
                 defenderEmoji: duelOutro.defenderEmoji,
                 defenderAvatarImage: duelOutro.defenderAvatarImage,
@@ -553,12 +570,14 @@ export function ActionModals({
               }
             : pending?.type === 'STAR_RED_DUEL_ROLL'
               ? {
+                  attackerId: pending.attackerId,
                   attackerName: pending.attackerName,
                   attackerEmoji: pending.attackerEmoji,
                   attackerAvatarImage: pending.attackerAvatarImage,
                   attackerAnimalId: pending.attackerAnimal.animalId,
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
+                  defenderId: pending.defenderId,
                   defenderName: pending.defenderName,
                   defenderEmoji: pending.defenderEmoji,
                   defenderAvatarImage: pending.defenderAvatarImage,
@@ -633,7 +652,12 @@ export function ActionModals({
                       className="h-5 w-5 border border-rose-300 bg-white"
                       emojiClassName="text-xs"
                     />
-                    <span className="max-w-[75px] truncate">{d.attackerName}</span>
+                    <PlayerNameTag
+                      playerId={d.attackerId}
+                      playerName={d.attackerName}
+                      mySlotId={mySlotId}
+                      className="max-w-[75px] truncate"
+                    />
                   </div>
                   <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
                     进攻方
@@ -685,7 +709,12 @@ export function ActionModals({
                       className="h-5 w-5 border border-sky-300 bg-white"
                       emojiClassName="text-xs"
                     />
-                    <span className="max-w-[75px] truncate">{d.defenderName}</span>
+                    <PlayerNameTag
+                      playerId={d.defenderId}
+                      playerName={d.defenderName}
+                      mySlotId={mySlotId}
+                      className="max-w-[75px] truncate"
+                    />
                   </div>
                   <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
                     防守方
@@ -852,8 +881,20 @@ export function ActionModals({
                   现金 {currentPlayer.cash} · 余 {pending.jailTurnsLeft} 回合
                 </span>
               </div>
-              <h3 className="mt-3 text-xl font-black text-slate-900">
-                {currentPlayer.avatarEmoji} {currentPlayer.name} 正在坐牢
+              <h3 className="mt-3 flex items-center gap-2 text-xl font-black text-slate-900">
+                <PlayerAvatar
+                  avatarEmoji={currentPlayer.avatarEmoji}
+                  avatarImage={currentPlayer.avatarImage}
+                  alt={currentPlayer.name}
+                  className="h-7 w-7 shrink-0 border-2 bg-white shadow-2xs"
+                  emojiClassName="text-base"
+                />
+                <PlayerNameTag
+                  playerId={currentPlayer.id}
+                  playerName={currentPlayer.name}
+                  mySlotId={mySlotId}
+                />
+                <span>正在坐牢</span>
               </h3>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
                 原本需停止行动 <b>{pending.jailTurnsLeft}</b> 回合。若有【出狱券】，或向其他持券玩家出价购买（<b>{pending.cardPrice}</b> 金币，需对方同意），可立即重获自由并正常投骰前进！
@@ -902,8 +943,17 @@ export function ActionModals({
                                 : 'border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400'
                             }`}
                           >
-                            <span>
-                              {s.avatarEmoji} 向 <b>{s.playerName}</b> 请求购买出狱券（余 {s.cardCount} 张）
+                            <span className="flex items-center gap-1.5">
+                              <PlayerAvatar
+                                avatarEmoji={s.avatarEmoji}
+                                avatarImage={s.avatarImage}
+                                alt={s.playerName}
+                                className="h-5 w-5 shrink-0 border bg-white"
+                                emojiClassName="text-xs"
+                              />
+                              <span>
+                                向 <PlayerNameTag playerId={s.playerId} playerName={s.playerName} mySlotId={mySlotId} /> 请求购买出狱券（余 {s.cardCount} 张）
+                              </span>
                             </span>
                             <span
                               className={`rounded-lg px-2 py-0.5 text-white ${
@@ -962,16 +1012,37 @@ export function ActionModals({
                 出价 {pending.cardPrice} 金币 · 你余 {pending.sellerCardCount} 张
               </span>
             </div>
-            <h3 className="mt-3 text-xl font-black text-slate-900">
-              {pending.buyerEmoji} {pending.buyerName} 想购买你的【出狱券】
+            <h3 className="mt-3 flex flex-wrap items-center gap-2 text-xl font-black text-slate-900">
+              <PlayerAvatar
+                avatarEmoji={pending.buyerEmoji}
+                avatarImage={pending.buyerAvatarImage}
+                alt={pending.buyerName}
+                className="h-7 w-7 shrink-0 border bg-white"
+                emojiClassName="text-base"
+              />
+              <PlayerNameTag
+                playerId={pending.buyerId}
+                playerName={pending.buyerName}
+                mySlotId={mySlotId}
+              />
+              <span>想购买出狱券</span>
             </h3>
-            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
-              {pending.buyerName} 当前还在监狱（余 <b>{pending.jailTurnsLeft}</b> 回合），愿意出价{' '}
-              <b className="text-amber-700">{pending.cardPrice} 金币</b> 向{' '}
-              <b>
-                {pending.sellerEmoji} {pending.sellerName}
-              </b>{' '}
-              购买 1 张出狱券。你有权同意赚取金币或拒绝出售（拒绝后对方可继续向其他持券玩家请求）。
+            <p className="mt-1.5 flex flex-wrap items-center gap-1 text-xs leading-relaxed text-slate-600">
+              <PlayerNameTag playerId={pending.buyerId} playerName={pending.buyerName} mySlotId={mySlotId} />
+              <span>当前还在监狱（余 <b>{pending.jailTurnsLeft}</b> 回合），愿意出价</span>
+              <b className="text-amber-700">{pending.cardPrice} 金币</b>
+              <span>向</span>
+              <span className="inline-flex items-center gap-1 font-bold text-slate-800">
+                <PlayerAvatar
+                  avatarEmoji={pending.sellerEmoji}
+                  avatarImage={pending.sellerAvatarImage}
+                  alt={pending.sellerName}
+                  className="h-4 w-4 border bg-white"
+                  emojiClassName="text-[11px]"
+                />
+                <PlayerNameTag playerId={pending.sellerId} playerName={pending.sellerName} mySlotId={mySlotId} />
+              </span>
+              <span>购买 1 张出狱券。你有权同意赚取金币或拒绝出售（拒绝后对方可继续向其他持券玩家请求）。</span>
             </p>
 
             <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1019,8 +1090,20 @@ export function ActionModals({
               <span className="rounded-full bg-emerald-100 px-3 py-1 text-xs font-extrabold text-emerald-800">
                 🐾 发现无主动物栖息地
               </span>
-              <span className="text-xs font-bold text-slate-600">
-                {currentPlayer.avatarEmoji} {currentPlayer.name} · 现金 {currentPlayer.cash}
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                <PlayerAvatar
+                  avatarEmoji={currentPlayer.avatarEmoji}
+                  avatarImage={currentPlayer.avatarImage}
+                  alt={currentPlayer.name}
+                  className="h-5 w-5 shrink-0 border bg-white"
+                  emojiClassName="text-xs"
+                />
+                <PlayerNameTag
+                  playerId={currentPlayer.id}
+                  playerName={currentPlayer.name}
+                  mySlotId={mySlotId}
+                />
+                <span>· 现金 {currentPlayer.cash}</span>
               </span>
             </div>
 
@@ -1134,8 +1217,20 @@ export function ActionModals({
               <span className="rounded-full bg-cyan-100 px-3 py-1 text-xs font-extrabold text-cyan-800">
                 🛡️ 过路费抵扣选择
               </span>
-              <span className="text-xs font-bold text-slate-600">
-                {currentPlayer.avatarEmoji} {currentPlayer.name} · 现金 {currentPlayer.cash}
+              <span className="inline-flex items-center gap-1.5 text-xs font-bold text-slate-600">
+                <PlayerAvatar
+                  avatarEmoji={currentPlayer.avatarEmoji}
+                  avatarImage={currentPlayer.avatarImage}
+                  alt={currentPlayer.name}
+                  className="h-5 w-5 shrink-0 border bg-white"
+                  emojiClassName="text-xs"
+                />
+                <PlayerNameTag
+                  playerId={currentPlayer.id}
+                  playerName={currentPlayer.name}
+                  mySlotId={mySlotId}
+                />
+                <span>· 现金 {currentPlayer.cash}</span>
               </span>
             </div>
 
@@ -1147,12 +1242,23 @@ export function ActionModals({
             />
 
             <div className="mt-4 rounded-2xl border border-cyan-200 bg-cyan-50/80 p-3 text-xs leading-relaxed text-cyan-950">
-              <div>
-                踩中{' '}
-                <b>
-                  {pending.ownerEmoji} {pending.ownerName}
-                </b>{' '}
-                的【{getAnimalDef(pending.animalId).name}】，需支付过路费{' '}
+              <div className="flex flex-wrap items-center gap-1">
+                <span>踩中</span>
+                <span className="inline-flex items-center gap-1 font-bold">
+                  <PlayerAvatar
+                    avatarEmoji={pending.ownerEmoji}
+                    avatarImage={pending.ownerAvatarImage}
+                    alt={pending.ownerName}
+                    className="h-4 w-4 border bg-white"
+                    emojiClassName="text-[11px]"
+                  />
+                  <PlayerNameTag
+                    playerId={pending.ownerId}
+                    playerName={pending.ownerName}
+                    mySlotId={mySlotId}
+                  />
+                </span>
+                <span>的【{getAnimalDef(pending.animalId).name}】，需支付过路费{' '}</span>
                 <b className="text-rose-600">{pending.toll} 金币</b>
                 {pending.synergyExtra && pending.synergyExtra > 0 ? (
                   <span className="ml-1 font-bold text-teal-700">
@@ -1227,12 +1333,12 @@ export function ActionModals({
 
         {/* 3. 红星战斗选对手 */}
         {pending.type === 'STAR_RED_SELECT' && (
-          <div className="p-6">
+          <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
-              <Swords className="h-6 w-6" />
-              <h3 className="text-xl font-black">红星 · 动物擂台决斗</h3>
+              <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+              <h3 className="text-lg font-black sm:text-xl">红星 · 动物擂台决斗</h3>
             </div>
-            <p className="mt-1 text-xs text-slate-600">
+            <p className="mt-1 text-xs leading-relaxed text-slate-600">
               我方出战骑行：<b>{getAnimalDef(pending.myRidingAnimal.animalId).name}</b>（总攻{' '}
               <b className="text-rose-600">{pending.myAttack}</b>）。
               {game.config.redStarDuelDice
@@ -1240,9 +1346,10 @@ export function ActionModals({
                 : ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'}
             </p>
 
-            <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto pr-1">
+            <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-0.5 sm:mt-4 sm:space-y-2.5 sm:pr-1">
               {pending.candidates.map((c) => {
                 const targetDef = getAnimalDef(c.ridingAnimal.animalId);
+                const targetPlayer = game.players.find((p) => p.id === c.playerId);
                 const diff = pending.myAttack - c.attack;
                 const status = game.config.redStarDuelDice
                   ? diff >= 250
@@ -1262,23 +1369,44 @@ export function ActionModals({
                   <button
                     key={c.playerId}
                     onClick={() => send({ type: 'STAR_RED_CHOOSE', targetPlayerId: c.playerId })}
-                    className="flex w-full items-center justify-between rounded-2xl border-2 border-rose-200 bg-white p-3 text-left transition hover:border-rose-500 hover:bg-rose-50/40"
+                    className="flex w-full items-center gap-2.5 rounded-2xl border-2 border-rose-200 bg-white p-2.5 text-left transition hover:border-rose-500 hover:bg-rose-50/40 sm:gap-3 sm:p-3"
                   >
-                    <div className="flex items-center gap-3">
-                      <AnimalAvatar animalId={targetDef.id} className="h-10 w-10 shrink-0" emojiClassName="text-3xl" />
-                      <div>
-                        <div className="font-extrabold text-slate-900">
-                          {c.playerName} · {targetDef.name}
+                    <AnimalAvatar
+                      animalId={targetDef.id}
+                      className="h-10 w-10 shrink-0 sm:h-11 sm:w-11"
+                      emojiClassName="text-2xl sm:text-3xl"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5 text-xs font-extrabold text-slate-900 sm:text-sm">
+                          <PlayerAvatar
+                            avatarEmoji={targetPlayer?.avatarEmoji}
+                            avatarImage={targetPlayer?.avatarImage}
+                            alt={c.playerName}
+                            className="h-4 w-4 shrink-0 border bg-white sm:h-5 sm:w-5"
+                            emojiClassName="text-[11px] sm:text-xs"
+                          />
+                          <PlayerNameTag
+                            playerId={c.playerId}
+                            playerName={c.playerName}
+                            mySlotId={mySlotId}
+                            className="truncate"
+                          />
                         </div>
-                        <div className="text-xs font-semibold text-rose-600">
-                          对手骑行攻击力：{c.attack}
-                          {c.ridingAnimal.bonusAttack > 0 && ` (含绿星 +${c.ridingAnimal.bonusAttack})`}
-                        </div>
+                        <span
+                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold sm:px-2.5 sm:py-1 sm:text-xs ${status.cls}`}
+                        >
+                          {status.label}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold sm:text-xs">
+                        <span className="text-slate-700">坐骑：{targetDef.name}</span>
+                        <span className="text-rose-600">
+                          ⚔️ 攻 {c.attack}
+                          {c.ridingAnimal.bonusAttack > 0 && ` (含绿星+${c.ridingAnimal.bonusAttack})`}
+                        </span>
                       </div>
                     </div>
-                    <span className={`rounded-full px-2.5 py-1 text-xs font-bold ${status.cls}`}>
-                      {status.label}
-                    </span>
                   </button>
                 );
               })}
@@ -1295,8 +1423,20 @@ export function ActionModals({
             </div>
             {pending.starScan && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-blue-200 bg-blue-50/90 px-3 py-2 text-xs font-bold text-blue-900">
-                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
-                  ① 前方玩家：{pending.starScan.refPlayerEmoji} {pending.starScan.refPlayerName}
+                <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  <span>① 前方玩家：</span>
+                  <PlayerAvatar
+                    avatarEmoji={pending.starScan.refPlayerEmoji}
+                    avatarImage={pending.starScan.refPlayerAvatarImage}
+                    alt={pending.starScan.refPlayerName}
+                    className="h-4 w-4 border bg-white"
+                    emojiClassName="text-[11px]"
+                  />
+                  <PlayerNameTag
+                    playerId={pending.starScan.refPlayerId}
+                    playerName={pending.starScan.refPlayerName}
+                    mySlotId={mySlotId}
+                  />
                 </span>
                 <span>➔</span>
                 <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
@@ -1321,7 +1461,12 @@ export function ActionModals({
                 pending.ownerId
                   ? (() => {
                       const o = game.players.find((p) => p.id === pending.ownerId);
-                      return o ? { name: o.name, color: o.color } : undefined;
+                      return o
+                        ? {
+                            name: getDisplayPlayerName(o.id, o.name, mySlotId),
+                            color: o.id === mySlotId ? '#1D4ED8' : o.color,
+                          }
+                        : undefined;
                     })()
                   : undefined
               }
@@ -1351,8 +1496,20 @@ export function ActionModals({
             </div>
             {pending.starScan && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs font-bold text-amber-950">
-                <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
-                  ① 后方玩家：{pending.starScan.refPlayerEmoji} {pending.starScan.refPlayerName}
+                <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 shadow-sm">
+                  <span>① 后方玩家：</span>
+                  <PlayerAvatar
+                    avatarEmoji={pending.starScan.refPlayerEmoji}
+                    avatarImage={pending.starScan.refPlayerAvatarImage}
+                    alt={pending.starScan.refPlayerName}
+                    className="h-4 w-4 border bg-white"
+                    emojiClassName="text-[11px]"
+                  />
+                  <PlayerNameTag
+                    playerId={pending.starScan.refPlayerId}
+                    playerName={pending.starScan.refPlayerName}
+                    mySlotId={mySlotId}
+                  />
                 </span>
                 <span>➔</span>
                 <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
@@ -1377,7 +1534,12 @@ export function ActionModals({
                 pending.ownerId
                   ? (() => {
                       const o = game.players.find((p) => p.id === pending.ownerId);
-                      return o ? { name: o.name, color: o.color } : undefined;
+                      return o
+                        ? {
+                            name: getDisplayPlayerName(o.id, o.name, mySlotId),
+                            color: o.id === mySlotId ? '#1D4ED8' : o.color,
+                          }
+                        : undefined;
                     })()
                   : undefined
               }
@@ -1682,7 +1844,7 @@ export function ActionModals({
 
         {/* 7.5 强互动奇遇卡：主动点名狙击对手 */}
         {pending.type === 'CHANCE_TARGET_SELECT' && (
-          <div className="p-6">
+          <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
               <Swords className="h-6 w-6" />
               <h3 className="text-xl font-black">🎯 {pending.cardTitle}</h3>
@@ -1720,7 +1882,11 @@ export function ActionModals({
                     </div>
                     <div className="min-w-0">
                       <div className="truncate text-sm font-black text-slate-900">
-                        {c.playerName}
+                        <PlayerNameTag
+                          playerId={c.playerId}
+                          playerName={c.playerName}
+                          mySlotId={mySlotId}
+                        />
                       </div>
                       <div className="text-[11px] font-medium text-slate-500">
                         现金 {c.cash} · 持有 {c.animalCount} 只动物
@@ -1732,7 +1898,7 @@ export function ActionModals({
                       </div>
                     </div>
                   </div>
-                  <span className="shrink-0 rounded-xl bg-rose-600 px-3 py-1.5 text-xs font-extrabold text-white shadow-xs">
+                  <span className="shrink-0 whitespace-nowrap rounded-xl bg-rose-600 px-2.5 py-1.5 text-[11px] font-extrabold text-white shadow-xs sm:px-3 sm:text-xs">
                     {pending.targetKind === 'swap_riding'
                       ? '互换！'
                       : pending.targetKind === 'send_loop'
@@ -1749,7 +1915,7 @@ export function ActionModals({
 
         {/* 8. 抵债变卖资产 */}
         {pending.type === 'DEBT_SETTLE' && (
-          <div className="p-6">
+          <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
               <Skull className="h-6 w-6" />
               <h3 className="text-xl font-black">现金不足 · 变卖动物抵债</h3>
@@ -1790,7 +1956,7 @@ export function ActionModals({
                       onClick={() =>
                         send({ type: 'DEBT_SELL_ANIMAL', animalInstanceId: a.instanceId })
                       }
-                      className="rounded-xl bg-amber-500 px-3 py-1.5 text-xs font-extrabold text-white hover:bg-amber-600"
+                      className="shrink-0 whitespace-nowrap rounded-xl bg-amber-500 px-2.5 py-1.5 text-xs font-extrabold text-white hover:bg-amber-600 sm:px-3"
                     >
                       变卖 +{refund}
                     </button>

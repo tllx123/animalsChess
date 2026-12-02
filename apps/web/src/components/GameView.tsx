@@ -42,6 +42,7 @@ import {
   MapPin,
   PawPrint,
   Send,
+  Settings,
   Sparkles,
   Swords,
   Users,
@@ -59,6 +60,12 @@ import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
 import { PlayerAvatar } from './PlayerAvatar';
+import {
+  HighlightSelfText,
+  PlayerNameTag,
+  RichGameLogRow,
+  getDisplayPlayerName,
+} from '../utils/playerView';
 import { soundService } from '../services/sound';
 import { socketService } from '../services/socket';
 
@@ -101,6 +108,7 @@ export function GameView({
   onOpenDex,
 }: GameViewProps) {
   const [confirmDisband, setConfirmDisband] = useState(false);
+  const [mobileSettingsOpen, setMobileSettingsOpen] = useState(false);
   const [rightTab, setRightTab] = useState<'players' | 'deck' | 'logs'>('players');
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
@@ -611,7 +619,9 @@ export function GameView({
               stepIdx: 0,
               totalAnimalSteps,
               bannerText: isFound
-                ? `${starBadge}：已锁定你${dirLabel}的玩家【${plan.refPlayerEmoji} ${plan.refPlayerName}】！准备从他位置向${dirLabel}找动物...`
+                ? `${starBadge}：已锁定你${dirLabel}的玩家【${
+                    plan.refPlayerId === mySlotId ? '我' : plan.refPlayerName
+                  }】！准备从位置向${dirLabel}找动物...`
                 : `${starBadge}：正在搜寻你${dirLabel}的玩家...`,
             });
           }, elapsed)
@@ -643,7 +653,9 @@ export function GameView({
               animalId: plan.animalId,
               stepIdx: stepNo,
               totalAnimalSteps,
-              bannerText: `🔍 从【${plan.refPlayerEmoji} ${plan.refPlayerName}】向${dirLabel}搜寻：第 ${stepNo} / ${totalAnimalSteps} 格`,
+              bannerText: `🔍 从【${
+                plan.refPlayerId === mySlotId ? '我' : plan.refPlayerName
+              }】向${dirLabel}搜寻：第 ${stepNo} / ${totalAnimalSteps} 格`,
             });
           }, elapsed)
         );
@@ -723,6 +735,7 @@ export function GameView({
 
     setDiceAnim({
       id: item.seq,
+      playerId: item.actorId,
       playerName: item.actorName,
       playerEmoji: item.actorEmoji,
       playerAvatarImage: item.actorAvatarImage,
@@ -1074,7 +1087,7 @@ export function GameView({
 
   return (
     <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#F6F1E6]">
-      {/* 顶部控制条（手机端单行极简不折行） */}
+      {/* 顶部控制条（手机端精简展示状态与设置按钮，桌面端保留完整工具栏） */}
       <header className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-white/95 px-3 py-1.5 shadow-xs sm:gap-3 sm:px-4 sm:py-2.5">
         <div className="flex min-w-0 items-center gap-2 sm:gap-3">
           <span className="shrink-0 text-xl sm:text-2xl">🦁</span>
@@ -1085,8 +1098,8 @@ export function GameView({
             <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-amber-800 sm:px-2 sm:text-xs">
               {game.round === 0 ? '选角阶段' : `第${game.round}轮`}
             </span>
-            <span className="hidden rounded-lg bg-slate-100 px-2 py-0.5 text-xs font-bold text-slate-600 sm:inline">
-              房间 #{room.roomId}
+            <span className="rounded-lg bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 sm:px-2 sm:text-xs">
+              #{room.roomId}
             </span>
             {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
               <span
@@ -1117,7 +1130,12 @@ export function GameView({
             emojiClassName="text-lg"
           />
           <div className="text-xs">
-            <span className="font-black text-slate-900">{currentPlayer?.name}</span>
+            <PlayerNameTag
+              playerId={currentPlayer?.id}
+              playerName={currentPlayer?.name}
+              mySlotId={mySlotId}
+              className="font-black text-slate-900"
+            />
             <span className="ml-1.5 text-slate-600">
               {currentPlayer?.isAI
                 ? '（AI 思考中...）'
@@ -1146,7 +1164,32 @@ export function GameView({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+        {/* 手机端右上角精简区：状态微标 + 侧滑设置按钮 */}
+        <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+          {(isSpectator || (room.spectators?.length ?? 0) > 0) && (
+            <span className="inline-flex items-center gap-0.5 rounded-lg border border-indigo-200 bg-indigo-50 px-1.5 py-1 text-[10px] font-black text-indigo-700">
+              <Eye className="h-3 w-3" />
+              <span>{room.spectators?.length ?? 1}</span>
+            </span>
+          )}
+          {myPlayer?.autoManaged && (
+            <span className="inline-flex items-center gap-0.5 rounded-lg bg-blue-600 px-1.5 py-1 text-[10px] font-black text-white">
+              <Bot className="h-3 w-3" /> 托管
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setMobileSettingsOpen(true)}
+            aria-label="打开游戏设置"
+            className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-black text-amber-900 shadow-2xs active:scale-95"
+          >
+            <Settings className="h-3.5 w-3.5" />
+            <span>设置</span>
+          </button>
+        </div>
+
+        {/* 桌面端完整快捷控制栏 */}
+        <div className="hidden shrink-0 items-center gap-2 sm:flex">
           {/* 观战状态 / 观战人数 */}
           {(isSpectator || (room.spectators?.length ?? 0) > 0) && (
             <span
@@ -1199,15 +1242,15 @@ export function GameView({
               }`}
             >
               <Bot className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{myPlayer.autoManaged ? '托管中' : '托管'}</span>
+              <span>{myPlayer.autoManaged ? '托管中' : '托管'}</span>
             </button>
           )}
           <button
             onClick={onOpenDex}
-            className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-2 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 sm:px-3"
+            className="inline-flex items-center gap-1 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100"
           >
             <BookOpen className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">图鉴</span>
+            <span>图鉴</span>
           </button>
           <button
             onClick={() => setEnableCashEffectAnim((v) => !v)}
@@ -1246,7 +1289,7 @@ export function GameView({
               }`}
             >
               <X className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{confirmDisband ? '确认解散?' : '解散'}</span>
+              <span>{confirmDisband ? '确认解散?' : '解散'}</span>
             </button>
           )}
           <button
@@ -1259,6 +1302,251 @@ export function GameView({
         </div>
       </header>
 
+      {/* 手机端右侧滑出设置抽屉 */}
+      <div
+        className={`fixed inset-0 z-50 sm:hidden ${
+          mobileSettingsOpen ? 'pointer-events-auto' : 'pointer-events-none'
+        }`}
+      >
+        {/* 半透明背景遮罩 */}
+        <div
+          onClick={() => setMobileSettingsOpen(false)}
+          className={`absolute inset-0 bg-slate-950/45 backdrop-blur-[1px] transition-opacity duration-200 ${
+            mobileSettingsOpen ? 'opacity-100' : 'opacity-0'
+          }`}
+        />
+        {/* 侧滑面板 */}
+        <aside
+          className={`absolute top-0 right-0 flex h-full w-[82vw] max-w-xs flex-col border-l border-amber-200 bg-[#FAF6ED] shadow-2xl transition-transform duration-200 ease-out ${
+            mobileSettingsOpen ? 'translate-x-0' : 'translate-x-full'
+          }`}
+        >
+          <div className="flex items-center justify-between border-b border-amber-200 bg-white px-4 py-3.5">
+            <div className="flex items-center gap-2">
+              <Settings className="h-4 w-4 text-amber-600" />
+              <span className="text-sm font-black text-slate-900">游戏设置与菜单</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setMobileSettingsOpen(false)}
+              className="rounded-lg p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
+              aria-label="关闭设置"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+
+          <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-4">
+            {/* 房间与玩法状态卡 */}
+            <div className="rounded-2xl border border-amber-200/80 bg-white p-3 shadow-2xs">
+              <div className="flex items-center justify-between text-xs font-black text-slate-800">
+                <span>房间 #{room.roomId}</span>
+                <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] text-amber-800">
+                  {game.round === 0 ? '选角阶段' : `第 ${game.round} 轮`}
+                </span>
+              </div>
+              <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
+                <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
+                  获胜目标 {game.config.winAnimalCount} 只动物
+                </span>
+                {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
+                  <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-indigo-700">
+                    {CHANCE_MODE_LABELS[game.config.chanceCardMode].badge}
+                  </span>
+                )}
+                {(game.config.tollMultiplier ?? 1) !== 1 && (
+                  <span className="rounded-md bg-amber-50 px-2 py-0.5 text-amber-700">
+                    路费 {game.config.tollMultiplier}x
+                  </span>
+                )}
+              </div>
+            </div>
+
+            {/* AI 行动倍速 */}
+            {onSetAISpeed && (
+              <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-2xs">
+                <div className="flex items-center justify-between">
+                  <span className="inline-flex items-center gap-1.5 text-xs font-black text-slate-800">
+                    <Zap className="h-3.5 w-3.5 text-indigo-600" /> AI 行动倍速
+                  </span>
+                  {!isHost && (
+                    <span className="text-[10px] font-semibold text-slate-400">仅房主可调</span>
+                  )}
+                </div>
+                <div className="mt-2 grid grid-cols-4 gap-1.5">
+                  {([1, 1.5, 2, 3] as const).map((sp) => {
+                    const active = (game.config.aiSpeed ?? 1) === sp;
+                    return (
+                      <button
+                        key={sp}
+                        type="button"
+                        disabled={!isHost}
+                        onClick={() => onSetAISpeed(sp)}
+                        className={`rounded-xl py-1.5 text-xs font-black transition ${
+                          active
+                            ? 'bg-indigo-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-600 hover:bg-slate-200 disabled:opacity-60'
+                        }`}
+                      >
+                        {sp}x
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 常用开关列表 */}
+            <div className="space-y-2">
+              {onToggleAuto && myPlayer && !myPlayer.isAI && !myPlayer.bankrupt && (
+                <button
+                  type="button"
+                  onClick={() => onToggleAuto(myPlayer.id)}
+                  className="flex w-full items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 text-left shadow-2xs transition active:scale-98"
+                >
+                  <div className="flex items-center gap-2.5">
+                    <Bot
+                      className={`h-4 w-4 ${
+                        myPlayer.autoManaged ? 'text-blue-600' : 'text-slate-500'
+                      }`}
+                    />
+                    <div>
+                      <div className="text-xs font-black text-slate-900">AI 自动托管</div>
+                      <div className="text-[10px] font-medium text-slate-500">
+                        临时离开时交由 AI 代打行动
+                      </div>
+                    </div>
+                  </div>
+                  <span
+                    className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                      myPlayer.autoManaged
+                        ? 'bg-blue-600 text-white'
+                        : 'bg-slate-100 text-slate-500'
+                    }`}
+                  >
+                    {myPlayer.autoManaged ? '托管中' : '未开启'}
+                  </span>
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={() => setEnableCashEffectAnim((v) => !v)}
+                className="flex w-full items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 text-left shadow-2xs transition active:scale-98"
+              >
+                <div className="flex items-center gap-2.5">
+                  <Sparkles
+                    className={`h-4 w-4 ${
+                      enableCashEffectAnim ? 'text-amber-500' : 'text-slate-400'
+                    }`}
+                  />
+                  <div>
+                    <div className="text-xs font-black text-slate-900">落币雨特效动画</div>
+                    <div className="text-[10px] font-medium text-slate-500">
+                      扣款与过路费弹窗内的掉落装饰
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                    enableCashEffectAnim
+                      ? 'bg-amber-500 text-white'
+                      : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {enableCashEffectAnim ? '已开启' : '已关闭'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleMute}
+                className="flex w-full items-center justify-between rounded-2xl border border-slate-200/80 bg-white px-3.5 py-3 text-left shadow-2xs transition active:scale-98"
+              >
+                <div className="flex items-center gap-2.5">
+                  {muted ? (
+                    <VolumeX className="h-4 w-4 text-slate-400" />
+                  ) : (
+                    <Volume2 className="h-4 w-4 text-emerald-600" />
+                  )}
+                  <div>
+                    <div className="text-xs font-black text-slate-900">游戏音效</div>
+                    <div className="text-[10px] font-medium text-slate-500">
+                      掷骰、金币结算与事件提示音
+                    </div>
+                  </div>
+                </div>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-black ${
+                    !muted ? 'bg-emerald-600 text-white' : 'bg-slate-100 text-slate-500'
+                  }`}
+                >
+                  {muted ? '已静音' : '开启中'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setMobileSettingsOpen(false);
+                  onOpenDex();
+                }}
+                className="flex w-full items-center justify-between rounded-2xl border border-amber-200 bg-amber-50/70 px-3.5 py-3 text-left shadow-2xs transition hover:bg-amber-100 active:scale-98"
+              >
+                <div className="flex items-center gap-2.5">
+                  <BookOpen className="h-4 w-4 text-amber-700" />
+                  <div>
+                    <div className="text-xs font-black text-amber-950">动物图鉴百科</div>
+                    <div className="text-[10px] font-medium text-amber-800/80">
+                      查看全部动物属性、生态与个人收集度
+                    </div>
+                  </div>
+                </div>
+                <span className="text-xs font-black text-amber-700">查看 ›</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 底部危险操作区：解散 / 退出 */}
+          <div className="space-y-2 border-t border-amber-200 bg-white p-4">
+            {room.hostSlotId === mySlotId && onDisbandRoom && (
+              <button
+                type="button"
+                onClick={() => {
+                  if (!confirmDisband) {
+                    setConfirmDisband(true);
+                    window.setTimeout(() => setConfirmDisband(false), 3200);
+                    return;
+                  }
+                  setConfirmDisband(false);
+                  setMobileSettingsOpen(false);
+                  onDisbandRoom();
+                }}
+                className={`flex w-full items-center justify-center gap-1.5 rounded-xl border py-2.5 text-xs font-black transition ${
+                  confirmDisband
+                    ? 'border-rose-600 bg-rose-600 text-white'
+                    : 'border-rose-200 bg-rose-50 text-rose-700 hover:bg-rose-100'
+                }`}
+              >
+                <X className="h-3.5 w-3.5" />
+                <span>{confirmDisband ? '再次点击确认解散房间' : '解散整个房间'}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                setMobileSettingsOpen(false);
+                onLeaveRoom();
+              }}
+              className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-xs font-black text-slate-700 hover:bg-rose-50 hover:text-rose-600"
+            >
+              <LogOut className="h-3.5 w-3.5" />
+              <span>{isSpectator ? '退出观战返回大厅' : '退出当前对局'}</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+
       {/* 主体：左/上大地图 + 右/下可折叠信息面板 */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-hidden p-2 sm:gap-3 sm:p-3 lg:flex-row">
         {/* 左侧棋盘画布 + 底部掷骰条 */}
@@ -1266,6 +1554,7 @@ export function GameView({
           <div className="relative min-h-[220px] min-w-0 flex-1 overflow-hidden">
             <BoardCanvas
               game={game}
+              mySlotId={mySlotId}
               visualPositions={effectiveVisualPositions}
               activeStepNodeId={activeStepNodeId}
               focusPlayerId={effectiveAnimActorId}
@@ -1303,7 +1592,14 @@ export function GameView({
                         观战
                       </span>
                     )}
-                    <span className="shrink-0 font-black text-amber-800">{dm.playerName}：</span>
+                    <span className="shrink-0 font-black text-amber-800">
+                      {dm.playerId === (isSpectator ? spectatorIdentity?.id : mySlotId) ? (
+                        <span className="rounded bg-blue-700 px-1 py-0.2 text-white">我</span>
+                      ) : (
+                        dm.playerName
+                      )}
+                      ：
+                    </span>
                     <span className="truncate">{dm.text || dm.label}</span>
                   </div>
                 ))}
@@ -1321,11 +1617,27 @@ export function GameView({
                   <span className="animate-pulse text-base">
                     {starScanUi.stage === 'locked' ? '🎯' : starScanUi.stage === 'find_player' ? '👤' : '🔍'}
                   </span>
-                  <span>{starScanUi.bannerText}</span>
+                  {starScanUi.stage !== 'locked' && (
+                    <PlayerAvatar
+                      avatarEmoji={starScanUi.refPlayerEmoji}
+                      avatarImage={starScanUi.refPlayerAvatarImage}
+                      alt={starScanUi.refPlayerName}
+                      className="h-5 w-5 shrink-0 border border-white/80 bg-white"
+                      emojiClassName="text-xs"
+                    />
+                  )}
+                  <span>
+                    <HighlightSelfText
+                      text={starScanUi.bannerText}
+                      players={game.players}
+                      mySlotId={mySlotId}
+                      dark
+                    />
+                  </span>
                 </div>
               </div>
             )}
-            <DiceOverlay anim={diceAnim} />
+            <DiceOverlay anim={diceAnim} mySlotId={mySlotId} />
             <TollEffectOverlay
               event={activeTollEvent}
               lossItems={lossOverlayItems}
@@ -1352,6 +1664,7 @@ export function GameView({
                   : null
               }
               players={game.players}
+              mySlotId={mySlotId}
             />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}
@@ -1376,7 +1689,12 @@ export function GameView({
                             className="h-4 w-4 shrink-0 border border-amber-200 bg-white"
                             emojiClassName="text-xs"
                           />
-                          <span className="shrink-0">{item.playerName}</span>
+                          <PlayerNameTag
+                            playerId={item.playerId}
+                            playerName={item.playerName}
+                            mySlotId={mySlotId}
+                            className="shrink-0"
+                          />
                           <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
@@ -1426,7 +1744,17 @@ export function GameView({
                       showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
                       ownerBadge={
                         inspectTileInfo.owner
-                          ? { name: inspectTileInfo.owner.name, color: inspectTileInfo.owner.color }
+                          ? {
+                              name: getDisplayPlayerName(
+                                inspectTileInfo.owner.id,
+                                inspectTileInfo.owner.name,
+                                mySlotId
+                              ),
+                              color:
+                                inspectTileInfo.owner.id === mySlotId
+                                  ? '#1D4ED8'
+                                  : inspectTileInfo.owner.color,
+                            }
                           : undefined
                       }
                     />
@@ -1488,7 +1816,12 @@ export function GameView({
               </div>
               <div className="min-w-0">
                 <div className="flex items-center gap-1.5 truncate text-xs font-black text-slate-900 sm:text-sm">
-                  <span className="truncate">{displayActor?.name}</span>
+                  <PlayerNameTag
+                    playerId={displayActor?.id}
+                    playerName={displayActor?.name}
+                    mySlotId={mySlotId}
+                    className="truncate"
+                  />
                   {displayActor && displayActor.jailFreeCards > 0 && (
                     <span className="shrink-0 rounded bg-emerald-100 px-1 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券">
                       🎫×{displayActor.jailFreeCards}
@@ -1816,9 +2149,13 @@ export function GameView({
                       className={`cursor-pointer rounded-2xl border-2 p-3 transition hover:border-amber-400 hover:shadow-md ${
                         p.bankrupt
                           ? 'border-slate-200 bg-slate-100 opacity-55'
-                          : isTurn
-                            ? 'border-amber-400 bg-amber-50/70 shadow-sm'
-                            : 'border-slate-100 bg-slate-50/50'
+                          : p.id === mySlotId
+                            ? isTurn
+                              ? 'border-blue-600 bg-blue-50/85 ring-2 ring-blue-300 shadow-sm'
+                              : 'border-blue-400 bg-blue-50/60'
+                            : isTurn
+                              ? 'border-amber-400 bg-amber-50/70 shadow-sm'
+                              : 'border-slate-100 bg-slate-50/50'
                       }`}
                     >
                       <div className="flex items-center justify-between">
@@ -1839,10 +2176,14 @@ export function GameView({
                           </div>
                           <div>
                             <div className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
-                              {p.name}
+                              <PlayerNameTag
+                                playerId={p.id}
+                                playerName={p.name}
+                                mySlotId={mySlotId}
+                              />
                               {p.id === mySlotId ? (
-                                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] text-white">
-                                  我
+                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                                  己方视角
                                 </span>
                               ) : p.isAI ? (
                                 <>
@@ -2102,15 +2443,30 @@ export function GameView({
                         className="h-4 w-4 shrink-0 border border-white/60 bg-white"
                         emojiClassName="text-xs"
                       />
-                      <span>{p.id === mySlotId ? `${p.name}(我)` : p.name}</span>
+                      <span className={p.id === mySlotId ? 'font-black text-blue-700' : ''}>
+                        {p.id === mySlotId ? '我' : p.name}
+                      </span>
                       <span className="opacity-80">{p.animals.length}</span>
                     </button>
                   ))}
                 </div>
                 {/* 持有特权道具券一览（出狱券 / 免路费护身符 / 半价驯兽券） */}
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-2xs">
-                  <div className="text-xs font-black text-slate-800">
-                    🎒 {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的持有道具券
+                  <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+                    <span>🎒</span>
+                    <PlayerAvatar
+                      avatarEmoji={deckTargetPlayer.avatarEmoji}
+                      avatarImage={deckTargetPlayer.avatarImage}
+                      alt={deckTargetPlayer.name}
+                      className="h-4 w-4 shrink-0 border bg-white"
+                      emojiClassName="text-xs"
+                    />
+                    <PlayerNameTag
+                      playerId={deckTargetPlayer.id}
+                      playerName={deckTargetPlayer.name}
+                      mySlotId={mySlotId}
+                    />
+                    <span>的持有道具券</span>
                   </div>
                   <div className="mt-2 grid grid-cols-3 gap-2">
                     <div
@@ -2237,8 +2593,20 @@ export function GameView({
                 })()}
 
                 <div className="rounded-2xl bg-amber-50 p-3">
-                  <div className="text-xs font-black text-amber-900">
-                    {deckTargetPlayer.avatarEmoji} {deckTargetPlayer.name} 的集字进度
+                  <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
+                    <PlayerAvatar
+                      avatarEmoji={deckTargetPlayer.avatarEmoji}
+                      avatarImage={deckTargetPlayer.avatarImage}
+                      alt={deckTargetPlayer.name}
+                      className="h-4 w-4 shrink-0 border bg-white"
+                      emojiClassName="text-xs"
+                    />
+                    <PlayerNameTag
+                      playerId={deckTargetPlayer.id}
+                      playerName={deckTargetPlayer.name}
+                      mySlotId={mySlotId}
+                    />
+                    <span>的集字进度</span>
                   </div>
                   <div className="mt-2 space-y-1.5">
                     {WORD_SETS.map((ws) => {
@@ -2316,18 +2684,12 @@ export function GameView({
             {rightTab === 'logs' && (
               <div className="space-y-2">
                 {game.logs.map((log) => (
-                  <div
+                  <RichGameLogRow
                     key={log.id}
-                    className="rounded-xl border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs leading-relaxed text-slate-700"
-                  >
-                    <span className="mr-1.5 rounded bg-slate-200 px-1 py-0.5 text-[10px] font-bold text-slate-600">
-                      R{log.round}
-                    </span>
-                    {/* 当事人本人看“你”，其他玩家看“他” */}
-                    {log.actorId && log.actorId === mySlotId && log.selfMessage
-                      ? log.selfMessage
-                      : log.message}
-                  </div>
+                    log={log}
+                    players={game.players}
+                    mySlotId={mySlotId}
+                  />
                 ))}
               </div>
             )}
@@ -2338,6 +2700,7 @@ export function GameView({
       {/* 局内所有互动弹窗 & 终局结算 */}
       <ActionModals
         game={game}
+        mySlotId={mySlotId}
         canControlCurrent={canOperatePendingActor}
         suppressModal={effectiveIsAnimating}
         duelOutro={duelOutro}

@@ -206,6 +206,13 @@ export class ProfileStore {
         updated_at INTEGER NOT NULL
       );
 
+      CREATE TABLE IF NOT EXISTS player_profiles (
+        name TEXT PRIMARY KEY,
+        avatar_emoji TEXT,
+        avatar_image TEXT,
+        updated_at INTEGER NOT NULL
+      );
+
       CREATE TABLE IF NOT EXISTS player_leaderboard (
         name TEXT PRIMARY KEY,
         is_ai INTEGER NOT NULL DEFAULT 0,
@@ -270,6 +277,20 @@ export class ProfileStore {
     const ipCols = this.db.prepare('PRAGMA table_info(ip_profiles)').all() as Array<{ name: string }>;
     if (!ipCols.some((c) => c.name === 'avatar_image')) {
       this.db.exec('ALTER TABLE ip_profiles ADD COLUMN avatar_image TEXT;');
+    }
+
+    // 将既有的 ip_profiles 最新头像按昵称补充建档（支持跨设备同名读取）
+    const namedCount = (
+      this.db.prepare('SELECT COUNT(*) AS cnt FROM player_profiles').get() as { cnt: number }
+    ).cnt;
+    if (namedCount === 0) {
+      this.db.exec(`
+        INSERT OR IGNORE INTO player_profiles (name, avatar_emoji, avatar_image, updated_at)
+        SELECT nickname, avatar_emoji, avatar_image, updated_at
+        FROM ip_profiles
+        WHERE TRIM(nickname) != ''
+        ORDER BY updated_at DESC;
+      `);
     }
 
     // 兼容已存在的旧 match_history 表结构增量补列
@@ -362,7 +383,32 @@ export class ProfileStore {
     }
   }
 
-  /** 根据客户端 IP 获取记住的最新昵称与对应的历史积分战绩 */
+  /** 根据玩家昵称读取跨设备共享的头像档案（只读，不覆盖已有数据） */
+  public getProfileByName(
+    nicknameRaw: string
+  ): {
+    nickname: string;
+    avatarEmoji: string | null;
+    avatarImage: string | null;
+    updatedAt: number;
+  } | null {
+    const nickname = nicknameRaw.trim().slice(0, 14);
+    if (!nickname) return null;
+    const row = this.db
+      .prepare('SELECT name, avatar_emoji, avatar_image, updated_at FROM player_profiles WHERE name = ?')
+      .get(nickname) as
+      | { name: string; avatar_emoji: string | null; avatar_image: string | null; updated_at: number }
+      | undefined;
+    if (!row) return null;
+    return {
+      nickname: row.name,
+      avatarEmoji: row.avatar_emoji,
+      avatarImage: row.avatar_image ?? null,
+      updatedAt: row.updated_at,
+    };
+  }
+
+  /** 根据客户端 IP 获取记住的最新昵称与对应的历史积分战绩（若同名昵称有更新的跨设备头像则自动合并） */
   public getProfileByIp(rawIp?: string | string[] | null): PlayerProfileInfo {
     const ip = normalizeClientIp(rawIp);
     const saved = this.db
@@ -379,27 +425,32 @@ export class ProfileStore {
       };
     }
 
+    const named = this.getProfileByName(saved.nickname);
+    const useNamed = named !== null && named.updatedAt >= saved.updated_at;
+
     return {
       ip,
       nickname: saved.nickname,
-      avatarEmoji: saved.avatar_emoji,
-      avatarImage: saved.avatar_image ?? null,
+      avatarEmoji: useNamed ? named.avatarEmoji ?? saved.avatar_emoji : saved.avatar_emoji,
+      avatarImage: useNamed ? named.avatarImage : saved.avatar_image ?? null,
       history: this.getHistoryByName(saved.nickname),
       dex: this.getPlayerDexProgress(saved.nickname),
     };
   }
 
   /**
-   * 记录或更新指定 IP 当前使用的昵称与头像
+   * 记录或更新指定 IP 与同名昵称当前使用的头像档案
    * - avatarImage 传 string（合法静态图 DataURL）=> 写入新图片
    * - avatarImage 传 null 或 "" => 主动清除并恢复默认动物头像
-   * - avatarImage 传 undefined（或非法格式/超限）=> 保留原库里的值
+   * - avatarImage 传 undefined（或非法格式/超限）=> 保留同名档案或本机已有的图片
+   * - options.syncNameProfile 默认 true；设为 false 时仅更新 ip_profiles，不覆写同名跨设备档案
    */
   public saveNicknameForIp(
     rawIp: string | string[] | null | undefined,
     nicknameRaw: string,
     avatarEmoji?: string | null,
-    avatarImage?: string | null
+    avatarImage?: string | null,
+    options?: { syncNameProfile?: boolean }
   ): PlayerProfileInfo {
     const ip = normalizeClientIp(rawIp);
     const nickname = nicknameRaw.trim().slice(0, 14);
@@ -407,17 +458,22 @@ export class ProfileStore {
       return this.getProfileByIp(ip);
     }
 
-    const existing =
+    const now = Date.now();
+    const existingIp =
       ip !== 'unknown'
         ? (this.db
             .prepare('SELECT avatar_emoji, avatar_image FROM ip_profiles WHERE ip = ?')
             .get(ip) as { avatar_emoji: string | null; avatar_image: string | null } | undefined)
         : undefined;
+    const existingNamed = this.getProfileByName(nickname);
 
     const nextAvatar =
-      avatarEmoji !== undefined ? avatarEmoji : existing?.avatar_emoji ?? null;
+      avatarEmoji !== undefined
+        ? avatarEmoji
+        : existingNamed?.avatarEmoji ?? existingIp?.avatar_emoji ?? null;
 
-    let nextAvatarImage: string | null = existing?.avatar_image ?? null;
+    let nextAvatarImage: string | null =
+      existingNamed?.avatarImage ?? existingIp?.avatar_image ?? null;
     if (avatarImage === null || avatarImage === '') {
       nextAvatarImage = null;
     } else if (typeof avatarImage === 'string') {
@@ -438,7 +494,20 @@ export class ProfileStore {
              avatar_image = excluded.avatar_image,
              updated_at = excluded.updated_at`
         )
-        .run(ip, nickname, nextAvatar, nextAvatarImage, Date.now());
+        .run(ip, nickname, nextAvatar, nextAvatarImage, now);
+    }
+
+    if (options?.syncNameProfile !== false) {
+      this.db
+        .prepare(
+          `INSERT INTO player_profiles (name, avatar_emoji, avatar_image, updated_at)
+           VALUES (?, ?, ?, ?)
+           ON CONFLICT(name) DO UPDATE SET
+             avatar_emoji = excluded.avatar_emoji,
+             avatar_image = excluded.avatar_image,
+             updated_at = excluded.updated_at`
+        )
+        .run(nickname, nextAvatar, nextAvatarImage, now);
     }
 
     return {

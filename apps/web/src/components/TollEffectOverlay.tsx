@@ -2,6 +2,7 @@ import type { CashChangeItem, TollEvent } from '@animal-monopoly/shared';
 import { X } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerNameTag } from '../utils/playerView';
 
 interface TollEffectOverlayProps {
   event: TollEvent | null;
@@ -103,7 +104,11 @@ export function TollEffectOverlay({
                 </span>
               </div>
               <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
-                {event.payerName}
+                <PlayerNameTag
+                  playerId={event.payerId}
+                  playerName={event.payerName}
+                  mySlotId={mySlotId}
+                />
               </div>
               <div className="mt-0.5 rounded-lg bg-rose-100 px-2 py-0.5 text-sm font-black text-rose-600">
                 -{event.amount} 💸
@@ -145,7 +150,11 @@ export function TollEffectOverlay({
                 </span>
               </div>
               <div className="mt-1 w-full truncate text-xs font-black text-slate-900">
-                {event.ownerName}
+                <PlayerNameTag
+                  playerId={event.ownerId}
+                  playerName={event.ownerName}
+                  mySlotId={mySlotId}
+                />
               </div>
               <div className="mt-0.5 rounded-lg bg-emerald-100 px-2 py-0.5 text-sm font-black text-emerald-700">
                 +{event.amount} 🪙
@@ -222,7 +231,11 @@ export function TollEffectOverlay({
                 </div>
                 <div className="min-w-0">
                   <div className="truncate text-xs font-black text-slate-900">
-                    {item.playerName}
+                    <PlayerNameTag
+                      playerId={item.playerId}
+                      playerName={item.playerName}
+                      mySlotId={mySlotId}
+                    />
                   </div>
                   <div className="truncate text-[11px] font-bold text-rose-700">
                     原因：{item.reason}

@@ -1035,31 +1035,21 @@ export const STAR_LABELS: Record<StarColor, { name: string; desc: string }> = {
   black: { name: '黑星 · 更换坐骑', desc: '从已拥有的动物中更换一只作为当前骑行动物' },
 };
 
-// 真人玩家专属暖亮配色（与 AI 冷调色系严格区隔）
-export const HUMAN_COLORS = [
-  '#E11D48', // 玫瑰红
-  '#D97706', // 琥珀金
-  '#16A34A', // 翡翠绿
-  '#EA580C', // 烈焰橙
-  '#DB2777', // 樱桃粉
-  '#DC2626', // 朱砂红
-  '#CA8A04', // 耀阳黄
-  '#B45309', // 赤铜金
+// 统一按入场顺位分配高对比度 8 色（1红 2蓝 3黄 4绿 5橙 6粉红 7紫 8黑）
+export const PLAYER_COLORS = [
+  '#DC2626', // 1 红
+  '#2563EB', // 2 蓝
+  '#EAB308', // 3 黄
+  '#16A34A', // 4 绿
+  '#F97316', // 5 橙
+  '#EC4899', // 6 粉红
+  '#7C3AED', // 7 紫
+  '#111827', // 8 黑
 ];
 
-// AI 电脑专属冷调科技配色
-export const AI_COLORS = [
-  '#2563EB', // 宝石蓝
-  '#7C3AED', // 电光紫
-  '#0891B2', // 青碧蓝
-  '#475569', // 钛钢灰
-  '#4F46E5', // 深靛蓝
-  '#0D9488', // 松石青
-  '#0284C7', // 天际蓝
-  '#334155', // 玄铁灰
-];
-
-export const PLAYER_COLORS = [...HUMAN_COLORS, ...AI_COLORS];
+// 兼容旧导出名，与主色板保持一致以确保真人/AI混排同样色相分明
+export const HUMAN_COLORS = PLAYER_COLORS;
+export const AI_COLORS = PLAYER_COLORS;
 
 export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '🐯', '🦄'];
 

@@ -1,8 +1,10 @@
 import { useEffect, useState } from 'react';
 import { PlayerAvatar } from './PlayerAvatar';
+import { PlayerNameTag } from '../utils/playerView';
 
 export interface DiceAnimPayload {
   id: number;
+  playerId?: string;
   playerName: string;
   playerEmoji: string;
   playerAvatarImage?: string;
@@ -95,7 +97,13 @@ export function DiceFace({
   );
 }
 
-export function DiceOverlay({ anim }: { anim: DiceAnimPayload | null }) {
+export function DiceOverlay({
+  anim,
+  mySlotId = null,
+}: {
+  anim: DiceAnimPayload | null;
+  mySlotId?: string | null;
+}) {
   const [rollingFace, setRollingFace] = useState(1);
   const [rollingFace2, setRollingFace2] = useState(4);
 
@@ -141,7 +149,11 @@ export function DiceOverlay({ anim }: { anim: DiceAnimPayload | null }) {
               emojiClassName="text-sm"
             />
           </span>
-          <span>{anim.playerName}</span>
+          <PlayerNameTag
+            playerId={anim.playerId}
+            playerName={anim.playerName}
+            mySlotId={mySlotId}
+          />
           <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] text-amber-900">
             {kindLabel}
           </span>
