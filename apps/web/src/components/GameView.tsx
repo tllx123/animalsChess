@@ -16,6 +16,7 @@ import {
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
   WORD_SETS,
+  calcBankruptBuybackQuote,
   calcEffectiveAnimalToll,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
@@ -24,6 +25,7 @@ import {
   getPendingActorId,
   getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
+  getWeatherDuelBonusBreakdown,
   type BiomeType,
   type CashChangeItem,
   type GameActionPayload,
@@ -77,6 +79,13 @@ import {
 } from '../utils/playerView';
 import { soundService } from '../services/sound';
 import { socketService } from '../services/socket';
+
+function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
+  return Boolean(
+    b &&
+      (b.battleSummary || b.powerUpSummary || b.stealAnimalSummary || b.killMountSummary)
+  );
+}
 
 interface GameViewProps {
   room: RoomState;
@@ -276,6 +285,7 @@ export function GameView({
     Record<string, { delta: number; reason: string }>
   >({});
   const [activeStepNodeId, setActiveStepNodeId] = useState<string | null>(null);
+  const [stepDurationMs, setStepDurationMs] = useState<number>(460);
   const [animActorId, setAnimActorId] = useState<string | null>(null);
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [starScanUi, setStarScanUi] = useState<StarScanUiState | null>(null);
@@ -513,8 +523,9 @@ export function GameView({
   const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     setActiveBroadcast(b);
-    const has3DStage = Boolean(b.battleSummary || b.powerUpSummary);
-    if (has3DStage) {
+    if (b.killMountSummary || (b.powerUpSummary && b.powerUpSummary.delta < 0)) {
+      soundService.playLoseCoins();
+    } else if (isBigStageBroadcast(b)) {
       soundService.playStar();
     }
   };
@@ -953,8 +964,9 @@ export function GameView({
         setActiveStepNodeId(startNode);
       }
       setStepProgress({ current: 0, total: walkPath.length - 1 });
-      const stepDelay = scaleMs(340, 80);
-      const stepOffset = scaleMs(120, 40);
+      const stepDelay = scaleMs(440, 230);
+      setStepDurationMs(stepDelay);
+      const stepOffset = scaleMs(140, 60);
       for (let i = 1; i < walkPath.length; i++) {
         const nodeId = walkPath[i];
         timers.push(
@@ -1014,7 +1026,8 @@ export function GameView({
       // 开始走步之前收起骰子弹窗，手机端完全不遮棋盘
       const hideDiceAt = scaleMs(1300, 420);
       const moveStart = scaleMs(1340, 440);
-      const stepDelay = scaleMs(360, 85);
+      const stepDelay = scaleMs(460, 240);
+      setStepDurationMs(stepDelay);
       timers.push(
         setTimeout(() => {
           setDiceAnim(null);
@@ -1373,7 +1386,7 @@ export function GameView({
       return null;
     }
     const canRender =
-      Boolean(activeBroadcast.battleSummary || activeBroadcast.powerUpSummary) ||
+      isBigStageBroadcast(activeBroadcast) ||
       (!activeTollEvent && lossOverlayItems.length === 0 && cashBannerItems.length === 0);
     if (!canRender) return null;
     // 当事人本人视角展示第二人称“你”，其余玩家展示第三人称“他”
@@ -1393,7 +1406,7 @@ export function GameView({
   useEffect(() => {
     if (!visibleBroadcast) return;
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
-    const has3DStage = Boolean(visibleBroadcast.battleSummary || visibleBroadcast.powerUpSummary);
+    const has3DStage = isBigStageBroadcast(visibleBroadcast);
     broadcastTimerRef.current = setTimeout(() => {
       setActiveBroadcast(null);
     }, has3DStage ? 3800 : 2600);
@@ -2025,6 +2038,7 @@ export function GameView({
               mySlotId={mySlotId}
               visualPositions={effectiveVisualPositions}
               activeStepNodeId={activeStepNodeId}
+              stepDurationMs={stepDurationMs}
               focusPlayerId={effectiveAnimActorId}
               focusTarget={focusTarget}
               starScanUi={starScanUi}
@@ -2134,8 +2148,7 @@ export function GameView({
               !diceAnim &&
               !activeTollEvent &&
               lossOverlayItems.length === 0 &&
-              !activeBroadcast?.battleSummary &&
-              !activeBroadcast?.powerUpSummary && (
+              !isBigStageBroadcast(activeBroadcast) && (
               <div className="pointer-events-none absolute inset-x-2 top-11 z-40 flex justify-center sm:top-14">
                 <div
                   className={`w-full max-w-md rounded-2xl border-2 bg-white/95 px-3.5 py-2 shadow-2xl backdrop-blur-md ${
@@ -2371,14 +2384,27 @@ export function GameView({
                     const wMeta = ECO_WEATHER_META[wId];
                     const mv = calcWeatherMoveDelta(rTags, 6, wId);
                     const atkB = rDef ? calcWeatherDuelPowerBonus(rTags, 'attacker', wId) : 0;
+                    const defBreak = rDef
+                      ? getWeatherDuelBonusBreakdown(rTags, 'defender', wId)
+                      : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
                     const tollB = rDef ? calcWeatherTollAdjust(rDef.defense, rTags, wId) : 0;
                     let pill: { text: string; cls: string } | null = null;
                     if (mv.delta > 0) {
                       pill = { text: `${wMeta.emoji}+1步`, cls: 'bg-teal-100 text-teal-800' };
                     } else if (mv.delta < 0) {
                       pill = { text: '❄️≥5点-1步', cls: 'bg-sky-100 text-sky-800' };
+                    } else if (atkB > 0 && defBreak.climbDefendBonus > 0) {
+                      pill = {
+                        text: `${wMeta.emoji}+${atkB}攻/被挑战+${atkB + defBreak.climbDefendBonus}`,
+                        cls: 'bg-violet-100 text-violet-800',
+                      };
                     } else if (atkB > 0) {
                       pill = { text: `${wMeta.emoji}+${atkB}攻`, cls: 'bg-violet-100 text-violet-800' };
+                    } else if (defBreak.climbDefendBonus > 0) {
+                      pill = {
+                        text: `${wMeta.emoji}被挑战+${defBreak.climbDefendBonus}攻`,
+                        cls: 'bg-violet-100 text-violet-800',
+                      };
                     } else if (tollB < 0) {
                       pill = { text: '💧路费-20%', cls: 'bg-amber-100 text-amber-800' };
                     } else if (wId === 'blizzard' && rTags.includes('endangered')) {
@@ -2653,6 +2679,9 @@ export function GameView({
                     }
                     if (game.phase === 'JAIL_TURN') {
                       return `${actorLabel} 狱中抉择`;
+                    }
+                    if (game.phase === 'BUYBACK_PROMPT') {
+                      return `${actorLabel} 考虑回购破产动物`;
                     }
                     if (game.phase === 'TOLL_CHOICE') {
                       return `等 ${actorLabel} 选是否免路费`;
@@ -3042,6 +3071,65 @@ export function GameView({
                           <span className="ml-auto text-[10px] font-bold text-amber-700">详情 ›</span>
                         </div>
                       )}
+
+                      {game.config.bankruptBuyback &&
+                        !p.bankrupt &&
+                        (p.bankruptBuybacks?.length ?? 0) > 0 &&
+                        (() => {
+                          const activeBuybacks = (p.bankruptBuybacks ?? []).filter((offer) => {
+                            const tile = game.board[offer.tileId];
+                            return (
+                              tile &&
+                              tile.ownerId === null &&
+                              tile.animalId === offer.animalId &&
+                              game.round <= offer.expiresAtRound
+                            );
+                          });
+                          if (activeBuybacks.length === 0) return null;
+                          return (
+                            <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-dashed border-emerald-200 pt-1.5">
+                              <span className="text-[10px] font-black text-emerald-700">🔄 待回购:</span>
+                              {activeBuybacks.map((offer) => {
+                                const def = getAnimalDef(offer.animalId);
+                                const quote = calcBankruptBuybackQuote(
+                                  def.attack,
+                                  offer.soldRound,
+                                  Math.max(game.round, offer.soldRound + 1)
+                                );
+                                const isNextRoundStart = game.round <= offer.soldRound;
+                                const remRounds = quote?.remainingRounds ?? 8;
+                                return (
+                                  <button
+                                    key={offer.tileId}
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleLocateTile(offer.tileId);
+                                    }}
+                                    title={
+                                      isNextRoundStart
+                                        ? `下轮起可按 120% (${quote?.buybackPrice ?? Math.round(def.attack * 1.2)}) 回购【${def.name}】，点此定位`
+                                        : `当前回购价 ${quote?.buybackPrice} (${quote?.ratePercent}%) · 剩余 ${remRounds} 轮，点此定位`
+                                    }
+                                    className="inline-flex items-center gap-1 rounded-md border border-emerald-200 bg-emerald-50/80 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800 transition hover:bg-emerald-100"
+                                  >
+                                    <AnimalAvatar
+                                      animalId={def.id}
+                                      className="h-3 w-3"
+                                      emojiClassName="text-[10px]"
+                                    />
+                                    <span>{def.name}</span>
+                                    <span className="text-emerald-600">
+                                      {isNextRoundStart
+                                        ? `下轮120%`
+                                        : `${quote?.ratePercent}%·余${remRounds}轮`}
+                                    </span>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          );
+                        })()}
                     </div>
                   );
                 })}
@@ -3450,9 +3538,11 @@ export function GameView({
                   <button
                     type="button"
                     onClick={() => setWeatherModalOpen(false)}
-                    className="rounded-xl border border-slate-200 bg-white px-2.5 py-1 text-xs font-black text-slate-600 hover:bg-slate-50"
+                    aria-label="关闭天气详情"
+                    title="关闭"
+                    className="shrink-0 rounded-xl p-1 text-slate-400 transition hover:bg-white/70 hover:text-slate-700"
                   >
-                    关闭
+                    <X className="h-5 w-5" />
                   </button>
                 </div>
 

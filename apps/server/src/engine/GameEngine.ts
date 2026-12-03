@@ -1,5 +1,6 @@
 import {
   ANIMALS,
+  BANKRUPT_BUYBACK_MAX_ROUNDS,
   BIOME_SHORT_LABELS,
   CATEGORY_LABELS,
   CHANCE_CARDS,
@@ -15,6 +16,7 @@ import {
   TAG_LABELS,
   WORD_SET_MAP,
   buildMapNodes,
+  calcBankruptBuybackQuote,
   calcEffectiveAnimalToll,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
@@ -31,6 +33,8 @@ import {
   pickChanceCardByMode,
   pickNextEcoWeatherId,
   type AnimalDef,
+  type BankruptBuybackOffer,
+  type BankruptBuybackPromptItem,
   type BoardTileState,
   type CashChangeItem,
   type ChanceCardDef,
@@ -97,6 +101,8 @@ export class GameEngine {
       audiencePlayerIds?: string[];
       battleSummary?: LastStepResult['battleSummary'];
       powerUpSummary?: PublicBroadcast['powerUpSummary'];
+      stealAnimalSummary?: PublicBroadcast['stealAnimalSummary'];
+      killMountSummary?: PublicBroadcast['killMountSummary'];
     }
   ): void {
     // 全场看到“他”，当事人本人视角保留“你”
@@ -115,6 +121,8 @@ export class GameEngine {
       audiencePlayerIds: extra?.audiencePlayerIds,
       battleSummary: extra?.battleSummary,
       powerUpSummary: extra?.powerUpSummary,
+      stealAnimalSummary: extra?.stealAnimalSummary,
+      killMountSummary: extra?.killMountSummary,
     };
   }
 
@@ -372,6 +380,8 @@ export class GameEngine {
         return this.handleJailDecision(state, currentPlayer, action.choice, action.sellerId);
       case 'JAIL_PASS_RESPONSE':
         return this.handleJailPassResponse(state, currentPlayer, action.accept);
+      case 'BANKRUPT_BUYBACK_DECISION':
+        return this.handleBankruptBuybackDecision(state, currentPlayer, action.tileIds);
       case 'ROLL_FORK_DICE':
         return this.handleRollForkDice(state, currentPlayer);
       case 'BUY_DECISION':
@@ -396,6 +406,8 @@ export class GameEngine {
         return this.handleChanceChooseTarget(state, currentPlayer, action.targetPlayerId);
       case 'DEBT_SELL_ANIMAL':
         return this.handleDebtSellAnimal(state, currentPlayer, action.animalInstanceId);
+      case 'DEBT_SELL_ANIMALS':
+        return this.handleDebtSellAnimals(state, currentPlayer, action.animalInstanceIds);
       case 'DEBT_DECLARE_BANKRUPT':
         return this.handleDeclareBankrupt(state, currentPlayer);
       default:
@@ -1162,8 +1174,9 @@ export class GameEngine {
     }
 
     if (node.type === 'kill_mount') {
-      const deadDef = this.killPlayerRidingAnimal(state, player);
-      if (deadDef) {
+      const deadInfo = this.killPlayerRidingAnimal(state, player);
+      if (deadInfo) {
+        const { def: deadDef, prevPower, returnedToWild } = deadInfo;
         this.addLog(
           state,
           'chance',
@@ -1174,7 +1187,16 @@ export class GameEngine {
           '💀 坐骑不幸阵亡！',
           `你踏入【${node.name}】，骑行动物【${deadDef.name}】阵亡（领地恢复无主）！`,
           'bad',
-          { animalId: deadDef.id }
+          {
+            animalId: deadDef.id,
+            killMountSummary: {
+              animalId: deadDef.id,
+              animalName: deadDef.name,
+              prevPower,
+              sourceLabel: node.name,
+              returnedToWild,
+            },
+          }
         );
       } else {
         this.addLog(
@@ -2040,10 +2062,26 @@ export class GameEngine {
     );
     this.setBroadcast(
       player,
-      '🔵 蓝星免费收服！',
+      oldOwnerName ? '🔵 蓝星疾风掠夺！' : '🔵 蓝星免费收服！',
       oldOwnerName ? `你从 ${oldOwnerName} 手中免费夺取了【${animal.name}】` : `你免费收服前方最近的【${animal.name}】`,
       'good',
-      { animalId: animal.id }
+      {
+        animalId: animal.id,
+        stealAnimalSummary: {
+          starColor: 'blue',
+          animalId: animal.id,
+          animalName: animal.name,
+          animalAttack: animal.attack,
+          animalDefense: animal.defense,
+          victimId: blueOwner?.id,
+          victimName: blueOwner?.name,
+          victimEmoji: blueOwner?.avatarEmoji,
+          victimAvatarImage: blueOwner?.avatarImage,
+          victimColor: blueOwner?.color,
+          paidPrice: 0,
+          sourceLabel: oldOwnerName ? '蓝星 · 疾风强夺' : '蓝星 · 疾风收服',
+        },
+      }
     );
 
     if (this.checkWinAndFinish(state)) {
@@ -2105,10 +2143,9 @@ export class GameEngine {
       `黄星半价收服【${animal.name}】`
     );
     let oldOwnerName: string | null = null;
-    if (pending.ownerId) {
-      const owner = this.getPlayer(state, pending.ownerId);
-      this.changeCash(owner, pending.halfPrice, `黄星强夺赔款（${animal.name}）`);
-      oldOwnerName = owner.name;
+    if (yellowOwner) {
+      this.changeCash(yellowOwner, pending.halfPrice, `黄星强夺赔款（${animal.name}）`);
+      oldOwnerName = yellowOwner.name;
     }
 
     this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
@@ -2122,10 +2159,26 @@ export class GameEngine {
     );
     this.setBroadcast(
       player,
-      '🟡 黄星半价契约！',
+      oldOwnerName ? '🟡 黄星半价掠夺！' : '🟡 黄星半价契约！',
       `你花 ${pending.halfPrice} 金币${oldOwnerName ? `从 ${oldOwnerName} 夺得` : '买下'}【${animal.name}】`,
       'good',
-      { animalId: animal.id }
+      {
+        animalId: animal.id,
+        stealAnimalSummary: {
+          starColor: 'yellow',
+          animalId: animal.id,
+          animalName: animal.name,
+          animalAttack: animal.attack,
+          animalDefense: animal.defense,
+          victimId: yellowOwner?.id,
+          victimName: yellowOwner?.name,
+          victimEmoji: yellowOwner?.avatarEmoji,
+          victimAvatarImage: yellowOwner?.avatarImage,
+          victimColor: yellowOwner?.color,
+          paidPrice: pending.halfPrice,
+          sourceLabel: oldOwnerName ? '黄星 · 黄金强夺' : '黄星 · 半价契约',
+        },
+      }
     );
 
     if (this.checkWinAndFinish(state)) {
@@ -2200,6 +2253,7 @@ export class GameEngine {
     let pendingExtraTurn: boolean | undefined;
     let overrideMoveDelta: number | undefined;
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
+    let pendingKillMount: PublicBroadcast['killMountSummary'];
     let pendingTargetKind: ChanceTargetKind | undefined;
     let pendingTargetAmount: number | undefined;
     let pendingStrategyCard: StrategyCardKind | undefined;
@@ -2529,6 +2583,16 @@ export class GameEngine {
           const actualDrop = Math.max(0, Math.min(eff.amount, prevPow - 100));
           riding.bonusAttack -= actualDrop;
           const nextPow = this.getAnimalPower(riding);
+          if (actualDrop > 0) {
+            pendingPowerUp = {
+              animalId: riding.animalId,
+              animalName: rDef.name,
+              delta: -actualDrop,
+              prevPower: prevPow,
+              newPower: nextPow,
+              sourceLabel: card.title,
+            };
+          }
           matchedAnimalsInfo = {
             label: '🐎 受影响的当前骑行动物',
             animalIds: [riding.animalId],
@@ -2968,9 +3032,17 @@ export class GameEngine {
       }
 
       case 'kill_riding_animal': {
-        const deadDef = this.killPlayerRidingAnimal(state, player);
-        if (deadDef) {
+        const deadInfo = this.killPlayerRidingAnimal(state, player);
+        if (deadInfo) {
+          const { def: deadDef, prevPower, returnedToWild } = deadInfo;
           outcomeText = `💀 噩耗传来！你的骑行动物【${deadDef.name}】不幸阵亡，对应格子已恢复为无主状态！`;
+          pendingKillMount = {
+            animalId: deadDef.id,
+            animalName: deadDef.name,
+            prevPower,
+            sourceLabel: card.title,
+            returnedToWild,
+          };
         } else {
           outcomeText = '😅 虚惊一场！你当前没有骑行动物，本次完全无事发生！';
         }
@@ -3029,6 +3101,7 @@ export class GameEngine {
       pendingTargetKind,
       pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
+      killMountSummary: pendingKillMount,
       pendingStrategyCard,
       matchedAnimalsInfo,
     };
@@ -3039,10 +3112,17 @@ export class GameEngine {
       `🃏 ${player.avatarEmoji} ${player.name} 抽中【${card.title}】：${outcomeText}`,
       player.id
     );
-    this.setBroadcast(player, `🃏 抽中奇遇卡【${card.title}】`, outcomeText, 'chance', {
-      animalId: pendingPowerUp?.animalId,
-      powerUpSummary: pendingPowerUp,
-    });
+    this.setBroadcast(
+      player,
+      `🃏 抽中奇遇卡【${card.title}】`,
+      outcomeText,
+      pendingKillMount || (pendingPowerUp && pendingPowerUp.delta < 0) ? 'bad' : 'chance',
+      {
+        animalId: pendingPowerUp?.animalId ?? pendingKillMount?.animalId,
+        powerUpSummary: pendingPowerUp,
+        killMountSummary: pendingKillMount,
+      }
+    );
     return state;
   }
 
@@ -3289,18 +3369,36 @@ export class GameEngine {
       return state;
     }
 
-    // 若抽中直接强化坐骑攻击力的奇遇卡，确认关闭弹窗时补发高能觉醒播报，确保操作玩家本视角也能完整欣赏 3D 加攻舞台
+    // 若抽中直接强化/削弱坐骑攻击力的奇遇卡，确认关闭弹窗时补发高能 3D 播报，确保操作玩家本视角也能完整欣赏 3D 舞台
     if (pending.powerUpSummary) {
       const pu = pending.powerUpSummary;
+      const isDebuff = pu.delta < 0;
       this.setBroadcast(
         player,
-        `⚡ ${pu.sourceLabel}`,
-        `你的【${pu.animalName}】神力觉醒！攻击力永久 +${pu.delta}（当前 ${pu.newPower}）`,
-        'good',
+        `${isDebuff ? '💥' : '⚡'} ${pu.sourceLabel}`,
+        isDebuff
+          ? `你的【${pu.animalName}】受到暗伤！攻击力 ${pu.delta}（当前 ${pu.newPower}）`
+          : `你的【${pu.animalName}】神力觉醒！攻击力永久 +${pu.delta}（当前 ${pu.newPower}）`,
+        isDebuff ? 'bad' : 'good',
         {
           animalId: pu.animalId,
           audiencePlayerIds: [player.id],
           powerUpSummary: pu,
+        }
+      );
+    }
+
+    if (pending.killMountSummary) {
+      const km = pending.killMountSummary;
+      this.setBroadcast(
+        player,
+        `💀 坐骑不幸阵亡！`,
+        `【${km.sourceLabel}】生效，你的骑行动物【${km.animalName}】不幸阵亡（领地恢复无主）！`,
+        'bad',
+        {
+          animalId: km.animalId,
+          audiencePlayerIds: [player.id],
+          killMountSummary: km,
         }
       );
     }
@@ -3428,10 +3526,25 @@ export class GameEngine {
         );
         this.setBroadcast(
           player,
-          `🎯 ${pending.cardTitle}`,
+          `💥 ${pending.cardTitle}`,
           `${player.name} 削弱了 ${target.name} 的【${tgtDef.name}】攻击力 -${actualDrop}（当前战力 ${nextPow}）！`,
-          'chance',
-          { animalId: tgtDef.id }
+          'bad',
+          {
+            animalId: tgtDef.id,
+            powerUpSummary:
+              actualDrop > 0
+                ? {
+                    animalId: tgtDef.id,
+                    animalName: tgtDef.name,
+                    delta: -actualDrop,
+                    prevPower: prevPow,
+                    newPower: nextPow,
+                    sourceLabel: pending.cardTitle,
+                    targetPlayerId: target.id,
+                    targetPlayerName: target.name,
+                  }
+                : undefined,
+          }
         );
       }
     }
@@ -3440,35 +3553,79 @@ export class GameEngine {
   }
 
   private handleDebtSellAnimal(state: GameState, player: PlayerState, animalInstanceId: string): GameState {
+    return this.handleDebtSellAnimals(state, player, [animalInstanceId]);
+  }
+
+  private handleDebtSellAnimals(
+    state: GameState,
+    player: PlayerState,
+    animalInstanceIds: string[]
+  ): GameState {
     if (state.phase !== 'DEBT_SETTLE' || state.pendingAction?.type !== 'DEBT_SETTLE') {
       throw new Error('当前不在抵债阶段');
     }
 
-    const idx = player.animals.findIndex((a) => a.instanceId === animalInstanceId);
-    if (idx === -1) {
-      throw new Error('未找到该动物');
+    const uniqueIds = Array.from(new Set(animalInstanceIds));
+    if (uniqueIds.length === 0) {
+      throw new Error('请至少选择 1 只动物进行变卖');
     }
 
-    const owned = player.animals[idx];
-    const def = getAnimalDef(owned.animalId);
-    const refund = Math.floor(def.attack * state.config.sellRefundRate);
-
-    player.animals.splice(idx, 1);
-    if (player.ridingAnimalId === owned.instanceId) {
-      // 失去骑行动物不自动切换，置为空
-      player.ridingAnimalId = null;
+    const soldList: Array<{ ownedIndex: number; def: AnimalDef; refund: number }> = [];
+    for (const id of uniqueIds) {
+      const idx = player.animals.findIndex((a) => a.instanceId === id);
+      if (idx === -1) {
+        throw new Error('未找到该动物');
+      }
+      const owned = player.animals[idx];
+      const def = getAnimalDef(owned.animalId);
+      const refund = Math.floor(def.attack * state.config.sellRefundRate);
+      soldList.push({ ownedIndex: idx, def, refund });
     }
 
-    // 动物格恢复无主
-    if (state.board[owned.tileId]) {
-      state.board[owned.tileId].ownerId = null;
+    let totalRefund = 0;
+    const soldNames: string[] = [];
+    let lastAnimalId = soldList[soldList.length - 1].def.id;
+    for (const id of uniqueIds) {
+      const idx = player.animals.findIndex((a) => a.instanceId === id);
+      if (idx === -1) continue;
+      const owned = player.animals[idx];
+      const def = getAnimalDef(owned.animalId);
+      const refund = Math.floor(def.attack * state.config.sellRefundRate);
+
+      player.animals.splice(idx, 1);
+      if (player.ridingAnimalId === owned.instanceId) {
+        // 失去骑行动物不自动切换，置为空
+        player.ridingAnimalId = null;
+      }
+      if (state.board[owned.tileId]) {
+        state.board[owned.tileId].ownerId = null;
+      }
+      if (state.config.bankruptBuyback) {
+        const list = (player.bankruptBuybacks ?? []).filter((b) => b.tileId !== owned.tileId);
+        list.push({
+          tileId: owned.tileId,
+          animalId: owned.animalId,
+          soldRound: state.round,
+          expiresAtRound: state.round + BANKRUPT_BUYBACK_MAX_ROUNDS,
+        });
+        player.bankruptBuybacks = list;
+      }
+
+      this.changeCash(player, refund, `折价变卖【${def.name}】`);
+      totalRefund += refund;
+      soldNames.push(def.name);
+      lastAnimalId = def.id;
     }
 
-    this.changeCash(player, refund, `折价变卖【${def.name}】`);
+    const soldSummaryText =
+      soldNames.length === 1
+        ? `【${soldNames[0]}】`
+        : `${soldNames.length} 只动物（${soldNames.map((n) => `【${n}】`).join('、')}）`;
+
     this.addLog(
       state,
       'debt',
-      `💸 ${player.avatarEmoji} ${player.name} 折价变卖了【${def.name}】，收回 ${refund} 金币（当前现金 ${player.cash}）。`
+      `💸 ${player.avatarEmoji} ${player.name} 折价变卖了${soldSummaryText}，收回 ${totalRefund} 金币（当前现金 ${player.cash}）。`
     );
 
     const pending = state.pendingAction;
@@ -3492,9 +3649,9 @@ export class GameEngine {
       this.setBroadcast(
         player,
         '✅ 还清全部债务！',
-        `你变卖【${def.name}】后凑足资金，已还清 ${pending.amountOwed} 金币欠款！`,
+        `你变卖${soldSummaryText}后凑足资金，已还清 ${pending.amountOwed} 金币欠款！`,
         'good',
-        { animalId: def.id }
+        { animalId: lastAnimalId }
       );
       state.pendingAction = null;
       return this.endTurn(state);
@@ -3503,9 +3660,9 @@ export class GameEngine {
     this.setBroadcast(
       player,
       '💸 变卖动物抵债',
-      `你折价变卖了【${def.name}】收回 ${refund} 金币（当前 ${player.cash} / 需还 ${pending.amountOwed}）`,
+      `你折价变卖了${soldSummaryText}收回 ${totalRefund} 金币（当前 ${player.cash} / 需还 ${pending.amountOwed}）`,
       'bad',
-      { animalId: def.id }
+      { animalId: lastAnimalId }
     );
     return state;
   }
@@ -3524,6 +3681,7 @@ export class GameEngine {
     }
     player.animals = [];
     player.ridingAnimalId = null;
+    player.bankruptBuybacks = undefined;
 
     if (pending.creditorId && player.cash > 0) {
       const creditor = this.getPlayer(state, pending.creditorId);
@@ -3578,6 +3736,14 @@ export class GameEngine {
         if (oldOwner.ridingAnimalId === removed.instanceId) {
           oldOwner.ridingAnimalId = null;
         }
+      }
+    }
+
+    // 该动物格位已产生新归属（他人抢买/夺取/原主购回/赎回），同步作废所有玩家对该格的破产回购权
+    for (const p of state.players) {
+      if (p.bankruptBuybacks?.some((b) => b.tileId === tileId)) {
+        const nextOffers = p.bankruptBuybacks.filter((b) => b.tileId !== tileId);
+        p.bankruptBuybacks = nextOffers.length > 0 ? nextOffers : undefined;
       }
     }
 
@@ -3795,6 +3961,152 @@ export class GameEngine {
       return state;
     }
 
+    return this.enterWaitRollOrBuyback(state, nextPlayer);
+  }
+
+  /**
+   * 玩家即将开始正常掷骰回合前：清理已过期或已被买走的回购权，
+   * 若存在仍在有效期内（最多 8 个全局大轮次）且当前至少买得起 1 只的可回购动物，则进入 BUYBACK_PROMPT。
+   */
+  private enterWaitRollOrBuyback(state: GameState, player: PlayerState): GameState {
+    if (!state.config.bankruptBuyback || !player.bankruptBuybacks?.length) {
+      if (!state.config.bankruptBuyback && player.bankruptBuybacks) {
+        player.bankruptBuybacks = undefined;
+      }
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      return state;
+    }
+
+    const keptOffers: BankruptBuybackOffer[] = [];
+    const promptItems: BankruptBuybackPromptItem[] = [];
+
+    for (const offer of player.bankruptBuybacks) {
+      const tile = state.board[offer.tileId];
+      // 已被其他人购买或夺走，或格子无动物，回购权立即作废
+      if (!tile || tile.ownerId !== null || tile.animalId !== offer.animalId) {
+        continue;
+      }
+      // 超过 8 个全局大轮次（即 currentRound > soldRound + 8），过期清除
+      if (state.round > offer.expiresAtRound) {
+        continue;
+      }
+
+      keptOffers.push(offer);
+
+      // 与卖出发生在同一全局大轮次（如 extra_turn）不弹出，保留待后续大轮次开始触发
+      if (state.round <= offer.soldRound) {
+        continue;
+      }
+
+      const def = getAnimalDef(offer.animalId);
+      const quote = calcBankruptBuybackQuote(def.attack, offer.soldRound, state.round);
+      if (!quote) continue;
+
+      promptItems.push({
+        tileId: offer.tileId,
+        animalId: offer.animalId,
+        basePrice: def.attack,
+        rate: quote.rate,
+        ratePercent: quote.ratePercent,
+        buybackPrice: quote.buybackPrice,
+        soldRound: offer.soldRound,
+        expiresAtRound: offer.expiresAtRound,
+        remainingRounds: quote.remainingRounds,
+        canAfford: player.cash >= quote.buybackPrice,
+      });
+    }
+
+    player.bankruptBuybacks = keptOffers.length > 0 ? keptOffers : undefined;
+
+    if (promptItems.length > 0 && promptItems.some((item) => item.canAfford)) {
+      state.phase = 'BUYBACK_PROMPT';
+      state.pendingAction = {
+        type: 'BUYBACK_PROMPT',
+        playerId: player.id,
+        round: state.round,
+        items: promptItems,
+      };
+      return state;
+    }
+
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    return state;
+  }
+
+  private handleBankruptBuybackDecision(
+    state: GameState,
+    player: PlayerState,
+    tileIds: string[]
+  ): GameState {
+    if (state.phase !== 'BUYBACK_PROMPT' || state.pendingAction?.type !== 'BUYBACK_PROMPT') {
+      throw new Error('当前不在破产回购阶段');
+    }
+
+    const pending = state.pendingAction;
+    const uniqueTileIds = Array.from(new Set(tileIds));
+
+    if (uniqueTileIds.length === 0) {
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      return state;
+    }
+
+    const itemByTile = new Map(pending.items.map((item) => [item.tileId, item]));
+    const selectedItems: BankruptBuybackPromptItem[] = [];
+    let totalCost = 0;
+
+    for (const tileId of uniqueTileIds) {
+      const item = itemByTile.get(tileId);
+      if (!item) {
+        throw new Error('所选动物不在当前可回购列表中');
+      }
+      const tile = state.board[tileId];
+      if (!tile || tile.ownerId !== null || tile.animalId !== item.animalId) {
+        throw new Error('该动物已被其他玩家拥有，无法再回购');
+      }
+      selectedItems.push(item);
+      totalCost += item.buybackPrice;
+    }
+
+    if (player.cash < totalCost) {
+      throw new Error(`金币不足，赎回所选动物需要 ${totalCost} 金币（当前 ${player.cash}）`);
+    }
+
+    const animalNames = selectedItems.map((item) => getAnimalDef(item.animalId).name);
+    const namesSummary =
+      animalNames.length === 1
+        ? `【${animalNames[0]}】`
+        : `${animalNames.length} 只动物（${animalNames.map((n) => `【${n}】`).join('、')}）`;
+
+    this.changeCash(player, -totalCost, `破产回购${namesSummary}`);
+    for (const item of selectedItems) {
+      this.grantAnimalToPlayer(state, item.tileId, player.id);
+    }
+
+    const rateNote =
+      selectedItems.length === 1
+        ? `（${selectedItems[0].ratePercent}% 赎回价）`
+        : `（合计 ${totalCost} 金币）`;
+
+    this.addLog(
+      state,
+      'buy',
+      `🔄 ${player.avatarEmoji} ${player.name} 花费 ${totalCost} 金币成功回购了${namesSummary}${rateNote}！`
+    );
+    this.setBroadcast(
+      player,
+      '🔄 破产动物回购成功！',
+      `你花费 ${totalCost} 金币成功赎回${namesSummary}！`,
+      'good',
+      { animalId: selectedItems[selectedItems.length - 1].animalId }
+    );
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+
     state.phase = 'WAIT_ROLL';
     state.pendingAction = null;
     return state;
@@ -3849,15 +4161,13 @@ export class GameEngine {
       }
       player.jailFreeCards -= 1;
       player.jailTurnsLeft = 0;
-      state.pendingAction = null;
-      state.phase = 'WAIT_ROLL';
       this.addLog(
         state,
         'chance',
         `🎫 ${player.avatarEmoji} ${player.name} 使用了手中的【出狱券】，立即恢复自由，本回合可正常掷骰！`
       );
       this.setBroadcast(player, '🎫 使用出狱券自由！', '你凭手中【出狱券】立即释放，本回合可正常掷骰！', 'good');
-      return state;
+      return this.enterWaitRollOrBuyback(state, player);
     }
 
     if (choice === 'buy_from_player') {
@@ -3954,8 +4264,6 @@ export class GameEngine {
       this.changeCash(seller, price, `向 ${buyer.name} 售出【出狱券】`);
       seller.jailFreeCards -= 1;
       buyer.jailTurnsLeft = 0;
-      state.pendingAction = null;
-      state.phase = 'WAIT_ROLL';
       this.addLog(
         state,
         'buy',
@@ -3967,7 +4275,7 @@ export class GameEngine {
         `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
         'good'
       );
-      return state;
+      return this.enterWaitRollOrBuyback(state, buyer);
     }
 
     // 卖家拒绝出售：记录该卖家并退回 JAIL_TURN 让狱中玩家选择其他持券人或等待
@@ -4056,7 +4364,10 @@ export class GameEngine {
   /**
    * 处死玩家当前骑行动物（从兽栏移除、骑行位置空、对应棋盘领地恢复无主）；若未骑行则返回 null
    */
-  private killPlayerRidingAnimal(state: GameState, player: PlayerState): AnimalDef | null {
+  private killPlayerRidingAnimal(
+    state: GameState,
+    player: PlayerState
+  ): { def: AnimalDef; prevPower: number; returnedToWild: boolean } | null {
     if (!player.ridingAnimalId) return null;
     const idx = player.animals.findIndex((a) => a.instanceId === player.ridingAnimalId);
     if (idx === -1) {
@@ -4064,11 +4375,18 @@ export class GameEngine {
       return null;
     }
     const [removed] = player.animals.splice(idx, 1);
+    const prevPower = this.getAnimalPower(removed);
     player.ridingAnimalId = null;
+    let returnedToWild = false;
     if (state.board[removed.tileId]?.ownerId === player.id) {
       state.board[removed.tileId].ownerId = null;
+      returnedToWild = true;
     }
-    return getAnimalDef(removed.animalId);
+    return {
+      def: getAnimalDef(removed.animalId),
+      prevPower,
+      returnedToWild,
+    };
   }
 
   private appendSpecialMove(

@@ -6,10 +6,13 @@ import {
   DEFAULT_GAME_CONFIG,
   getAnimalDef,
   getRankRewardScore,
+  resolveAnimalAvatarByName,
   sanitizeGameConfig,
   type AchievementId,
   type GameConfig,
   type GameState,
+  type LeaderboardPeriod,
+  type LeaderboardSortBy,
   type MatchAnimalSnapshot,
   type MatchDetailRecord,
   type MatchPlayerDetail,
@@ -91,6 +94,8 @@ interface LeaderboardRow {
   fourth_count: number;
   last_score_gain: number;
   updated_at: number;
+  avatar_emoji?: string | null;
+  avatar_image?: string | null;
 }
 
 interface MatchHistoryRow {
@@ -151,9 +156,14 @@ export function normalizeClientIp(raw?: string | string[] | null): string {
 }
 
 function rowToHistoryRecord(row: LeaderboardRow): PlayerHistoryRecord {
+  const isAI = Boolean(row.is_ai);
+  const avatarEmoji =
+    row.avatar_emoji || (isAI ? resolveAnimalAvatarByName(row.name, '🤖') : '🐾');
   return {
     name: row.name,
-    isAI: Boolean(row.is_ai),
+    isAI,
+    avatarEmoji,
+    avatarImage: row.avatar_image ?? null,
     totalScore: row.total_score,
     gamesPlayed: row.games_played,
     firstCount: row.first_count,
@@ -163,6 +173,77 @@ function rowToHistoryRecord(row: LeaderboardRow): PlayerHistoryRecord {
     lastScoreGain: row.last_score_gain,
     updatedAt: row.updated_at,
   };
+}
+
+function resolveLeaderboardTimeRange(
+  period: LeaderboardPeriod,
+  nowMs: number
+): { startMs: number; endMs: number | null } | null {
+  if (period === 'all') return null;
+
+  const base = new Date(nowMs);
+  const startOfToday = new Date(base.getFullYear(), base.getMonth(), base.getDate()).getTime();
+  const DAY_MS = 24 * 60 * 60 * 1000;
+
+  switch (period) {
+    case 'today':
+      return { startMs: startOfToday, endMs: null };
+    case 'yesterday':
+      return { startMs: startOfToday - DAY_MS, endMs: startOfToday };
+    case 'last3d':
+      return { startMs: startOfToday - 2 * DAY_MS, endMs: null };
+    case 'last7d':
+      return { startMs: startOfToday - 6 * DAY_MS, endMs: null };
+    case 'thisWeek': {
+      // 以周一为每周起点
+      const offsetFromMonday = (base.getDay() + 6) % 7;
+      return { startMs: startOfToday - offsetFromMonday * DAY_MS, endMs: null };
+    }
+    case 'thisMonth': {
+      const startOfMonth = new Date(base.getFullYear(), base.getMonth(), 1).getTime();
+      return { startMs: startOfMonth, endMs: null };
+    }
+    default:
+      return null;
+  }
+}
+
+function sortLeaderboardRecords(
+  records: PlayerHistoryRecord[],
+  sortBy: LeaderboardSortBy
+): PlayerHistoryRecord[] {
+  const winRateOf = (r: PlayerHistoryRecord) => (r.gamesPlayed > 0 ? r.firstCount / r.gamesPlayed : 0);
+  const avgScoreOf = (r: PlayerHistoryRecord) => (r.gamesPlayed > 0 ? r.totalScore / r.gamesPlayed : 0);
+
+  return [...records].sort((a, b) => {
+    if (sortBy === 'wins') {
+      if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      const wrDiff = winRateOf(b) - winRateOf(a);
+      if (Math.abs(wrDiff) > 1e-9) return wrDiff > 0 ? 1 : -1;
+    } else if (sortBy === 'winRate') {
+      const wrDiff = winRateOf(b) - winRateOf(a);
+      if (Math.abs(wrDiff) > 1e-9) return wrDiff > 0 ? 1 : -1;
+      if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    } else if (sortBy === 'avgScore') {
+      const avgDiff = avgScoreOf(b) - avgScoreOf(a);
+      if (Math.abs(avgDiff) > 1e-9) return avgDiff > 0 ? 1 : -1;
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;
+    } else if (sortBy === 'games') {
+      if (b.gamesPlayed !== a.gamesPlayed) return b.gamesPlayed - a.gamesPlayed;
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;
+    } else {
+      if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+      if (b.firstCount !== a.firstCount) return b.firstCount - a.firstCount;
+      if (a.gamesPlayed !== b.gamesPlayed) return a.gamesPlayed - b.gamesPlayed;
+    }
+
+    if (b.totalScore !== a.totalScore) return b.totalScore - a.totalScore;
+    return b.updatedAt - a.updatedAt;
+  });
 }
 
 /**
@@ -263,6 +344,9 @@ export class ProfileStore {
 
       CREATE INDEX IF NOT EXISTS idx_match_participants_player
         ON match_participants (player_name, finished_at DESC);
+
+      CREATE INDEX IF NOT EXISTS idx_match_participants_finished_at
+        ON match_participants (finished_at DESC, is_ai);
 
       CREATE TABLE IF NOT EXISTS player_dex_profiles (
         name TEXT PRIMARY KEY,
@@ -567,7 +651,7 @@ export class ProfileStore {
 
   /**
    * 对局结束时以 SQLite 事务结算成长积分并保存单局详情：
-   * - 按排名发放：第 1 名 +10、第 2 名 +5、第 3 名 +2、第 4 名 +1、其余不计分；
+   * - 按开局人数及排名动态发放积分（破产淘汰者固定 0 分）；
    * - 真人玩家与 AI 均按昵称累计写入 player_leaderboard；
    * - 写入 match_history（包含每位玩家详细动物列表、资产与核心战报）及 match_participants 索引。
    */
@@ -629,6 +713,13 @@ export class ProfileStore {
         updated_at = excluded.updated_at
     `);
 
+    const ensureAvatarProfile = this.db.prepare(`
+      INSERT INTO player_profiles (name, avatar_emoji, avatar_image, updated_at)
+      VALUES (?, ?, ?, ?)
+      ON CONFLICT(name) DO UPDATE SET
+        avatar_emoji = COALESCE(player_profiles.avatar_emoji, excluded.avatar_emoji),
+        avatar_image = COALESCE(player_profiles.avatar_image, excluded.avatar_image)
+    `);
     const detailedPlayers: MatchPlayerDetail[] = [];
 
     this.runInTransaction(() => {
@@ -640,7 +731,18 @@ export class ProfileStore {
         const name = entry.playerName.trim();
         if (!name) continue;
 
-        const scoreEarned = getRankRewardScore(entry.rank);
+        const fallbackEmoji =
+          entry.avatarEmoji || player?.avatarEmoji || (isAI ? resolveAnimalAvatarByName(name, '🤖') : null);
+        const fallbackImg = sanitizeAvatarImage(player?.avatarImage) ?? null;
+        if (fallbackEmoji || fallbackImg) {
+          ensureAvatarProfile.run(name, fallbackEmoji, fallbackImg, now);
+        }
+
+        const scoreEarned = getRankRewardScore(
+          entry.rank,
+          game.players.length,
+          entry.bankrupt
+        );
         const prev = selectExisting.get(name) as
           | {
               is_ai: number;
@@ -788,22 +890,74 @@ export class ProfileStore {
     });
   }
 
-  /** 查询按玩家名字累计的成长积分排行榜（支持筛选总榜或只看真人） */
-  public getLeaderboard(limit = 50, filter: 'all' | 'human' = 'all'): PlayerHistoryRecord[] {
-    const sql =
-      filter === 'human'
-        ? `SELECT name, is_ai, total_score, games_played, first_count, second_count, third_count, fourth_count, last_score_gain, updated_at
-           FROM player_leaderboard
-           WHERE is_ai = 0
-           ORDER BY total_score DESC, first_count DESC, games_played ASC, updated_at DESC
-           LIMIT ?`
-        : `SELECT name, is_ai, total_score, games_played, first_count, second_count, third_count, fourth_count, last_score_gain, updated_at
-           FROM player_leaderboard
-           ORDER BY total_score DESC, first_count DESC, games_played ASC, updated_at DESC
-           LIMIT ?`;
+  /** 查询按玩家名字累计的成长积分排行榜（支持筛选含AI/仅真人、时间段与多种排序维度） */
+  public getLeaderboard(
+    limit = 50,
+    filter: 'all' | 'human' = 'all',
+    period: LeaderboardPeriod = 'all',
+    sortBy: LeaderboardSortBy = 'score',
+    nowMs = Date.now()
+  ): PlayerHistoryRecord[] {
+    const range = resolveLeaderboardTimeRange(period, nowMs);
 
-    const rows = this.db.prepare(sql).all(limit) as unknown as LeaderboardRow[];
-    return rows.map(rowToHistoryRecord);
+    let records: PlayerHistoryRecord[];
+    if (!range) {
+      const sql =
+        filter === 'human'
+          ? `SELECT
+               pl.name, pl.is_ai, pl.total_score, pl.games_played,
+               pl.first_count, pl.second_count, pl.third_count, pl.fourth_count,
+               pl.last_score_gain, pl.updated_at,
+               pp.avatar_emoji, pp.avatar_image
+             FROM player_leaderboard pl
+             LEFT JOIN player_profiles pp ON pp.name = pl.name
+             WHERE pl.is_ai = 0`
+          : `SELECT
+               pl.name, pl.is_ai, pl.total_score, pl.games_played,
+               pl.first_count, pl.second_count, pl.third_count, pl.fourth_count,
+               pl.last_score_gain, pl.updated_at,
+               pp.avatar_emoji, pp.avatar_image
+             FROM player_leaderboard pl
+             LEFT JOIN player_profiles pp ON pp.name = pl.name`;
+
+      const rows = this.db.prepare(sql).all() as unknown as LeaderboardRow[];
+      records = rows.map(rowToHistoryRecord);
+    } else {
+      const conditions = ['mp.finished_at >= ?'];
+      const params: Array<number> = [range.startMs];
+      if (range.endMs !== null) {
+        conditions.push('mp.finished_at < ?');
+        params.push(range.endMs);
+      }
+      if (filter === 'human') {
+        conditions.push('mp.is_ai = 0');
+      }
+
+      const sql = `
+        SELECT
+          mp.player_name AS name,
+          MAX(mp.is_ai) AS is_ai,
+          COALESCE(SUM(mp.score_earned), 0) AS total_score,
+          COUNT(*) AS games_played,
+          SUM(CASE WHEN mp.rank = 1 THEN 1 ELSE 0 END) AS first_count,
+          SUM(CASE WHEN mp.rank = 2 THEN 1 ELSE 0 END) AS second_count,
+          SUM(CASE WHEN mp.rank = 3 THEN 1 ELSE 0 END) AS third_count,
+          SUM(CASE WHEN mp.rank = 4 THEN 1 ELSE 0 END) AS fourth_count,
+          0 AS last_score_gain,
+          MAX(mp.finished_at) AS updated_at,
+          MAX(pp.avatar_emoji) AS avatar_emoji,
+          MAX(pp.avatar_image) AS avatar_image
+        FROM match_participants mp
+        LEFT JOIN player_profiles pp ON pp.name = mp.player_name
+        WHERE ${conditions.join(' AND ')}
+        GROUP BY mp.player_name
+      `;
+
+      const rows = this.db.prepare(sql).all(...params) as unknown as LeaderboardRow[];
+      records = rows.map(rowToHistoryRecord);
+    }
+
+    return sortLeaderboardRecords(records, sortBy).slice(0, Math.max(1, limit));
   }
 
   /** 根据玩家名字查询单项战绩 */
@@ -812,8 +966,14 @@ export class ProfileStore {
     if (!clean) return null;
     const row = this.db
       .prepare(
-        `SELECT name, is_ai, total_score, games_played, first_count, second_count, third_count, fourth_count, last_score_gain, updated_at
-         FROM player_leaderboard WHERE name = ?`
+        `SELECT
+           pl.name, pl.is_ai, pl.total_score, pl.games_played,
+           pl.first_count, pl.second_count, pl.third_count, pl.fourth_count,
+           pl.last_score_gain, pl.updated_at,
+           pp.avatar_emoji, pp.avatar_image
+         FROM player_leaderboard pl
+         LEFT JOIN player_profiles pp ON pp.name = pl.name
+         WHERE pl.name = ?`
       )
       .get(clean) as unknown as LeaderboardRow | undefined;
 

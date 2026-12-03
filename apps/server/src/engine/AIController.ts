@@ -4,6 +4,7 @@ import {
   START_CORNERS,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
+  evaluateDebtSellOptions,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
@@ -322,20 +323,74 @@ export class AIController {
         return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: threat.playerId };
       }
 
+      case 'BUYBACK_PROMPT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'BUYBACK_PROMPT') return null;
+
+        const personality = currentPlayer.aiPersonality ?? 'steady';
+        const affordable = pending.items.filter((item) => item.canAfford);
+        if (affordable.length === 0) {
+          return { type: 'BANKRUPT_BUYBACK_DECISION', tileIds: [] };
+        }
+
+        // 优先赎回高战力 / 即将凑齐生态羁绊 / 或临近过期高价值动物
+        const currentCounts = getPlayerBiomeCounts(currentPlayer.animals);
+        const scored = [...affordable].sort((a, b) => {
+          const defA = getAnimalDef(a.animalId);
+          const defB = getAnimalDef(b.animalId);
+          const synergyA =
+            state.config.ecosystemSynergy &&
+            currentCounts[defA.biome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+              ? 350
+              : 0;
+          const synergyB =
+            state.config.ecosystemSynergy &&
+            currentCounts[defB.biome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+              ? 350
+              : 0;
+          const urgentA = a.remainingRounds <= 2 ? 120 : 0;
+          const urgentB = b.remainingRounds <= 2 ? 120 : 0;
+          const valA = defA.attack + synergyA + urgentA - (a.ratePercent - 120) * 15;
+          const valB = defB.attack + synergyB + urgentB - (b.ratePercent - 120) * 15;
+          return valB - valA;
+        });
+
+        const needToWin = Math.max(0, state.config.winAnimalCount - currentPlayer.animals.length);
+        const safetyFloor =
+          personality === 'hoarder' ? 150 : personality === 'hunter' ? 250 : 450;
+
+        const chosenTileIds: string[] = [];
+        let remainingCash = currentPlayer.cash;
+
+        for (const item of scored) {
+          if (remainingCash < item.buybackPrice) continue;
+          const willWinNow = chosenTileIds.length + 1 >= needToWin;
+          const def = getAnimalDef(item.animalId);
+          const nearWin = chosenTileIds.length + currentPlayer.animals.length >= state.config.winAnimalCount - 2;
+          const floor = willWinNow ? 0 : nearWin ? 80 : safetyFloor;
+          const worthIt =
+            willWinNow ||
+            nearWin ||
+            def.attack >= 500 ||
+            item.ratePercent <= 125 ||
+            personality === 'hoarder';
+
+          if (worthIt && remainingCash - item.buybackPrice >= floor) {
+            chosenTileIds.push(item.tileId);
+            remainingCash -= item.buybackPrice;
+          }
+        }
+
+        return { type: 'BANKRUPT_BUYBACK_DECISION', tileIds: chosenTileIds };
+      }
+
       case 'DEBT_SETTLE': {
         if (currentPlayer.animals.length === 0) {
           return { type: 'DEBT_DECLARE_BANKRUPT' };
         }
-        // 优先卖掉非当前骑行、且价值较低的动物；实在不行再卖骑行动物
-        const sorted = [...currentPlayer.animals].sort((a, b) => {
-          const aRiding = a.instanceId === currentPlayer.ridingAnimalId ? 1 : 0;
-          const bRiding = b.instanceId === currentPlayer.ridingAnimalId ? 1 : 0;
-          if (aRiding !== bRiding) return aRiding - bRiding;
-          const pa = getAnimalDef(a.animalId).attack + a.bonusAttack;
-          const pb = getAnimalDef(b.animalId).attack + b.bonusAttack;
-          return pa - pb;
-        });
-        return { type: 'DEBT_SELL_ANIMAL', animalInstanceId: sorted[0].instanceId };
+        // 使用增强版 15 步威胁与保留价值评估：优先卖掉踩中率最低且非核心羁绊/主力的动物
+        const ranked = evaluateDebtSellOptions(state, currentPlayer);
+        return { type: 'DEBT_SELL_ANIMAL', animalInstanceId: ranked[0].instanceId };
       }
 
       default:

@@ -514,7 +514,7 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '脚下一滑！被迫倒退 2 步！',
     effect: { kind: 'move_steps', delta: -2 },
   },
-  // ================= 五色星辰奇遇卡（严格按稀有度配比：蓝1 / 黄1 / 红4 / 绿3 / 黑3） =================
+  // ================= 五色星辰奇遇卡（严格按稀有度配比：蓝1 / 黄1 / 红4 / 绿3 / 黑6） =================
   {
     id: 'c_star_blue_1',
     title: '星辰降临 · 传说蓝星（极稀有）',
@@ -597,6 +597,27 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     title: '星辰降临 · 坐骑点兵',
     category: 'reward',
     description: '触发黑星调遣！确认后立即切换备战动物，为接下来的决斗做足准备！',
+    effect: { kind: 'trigger_star', starColor: 'black' },
+  },
+  {
+    id: 'c_star_black_4',
+    title: '星辰降临 · 驭兽整编',
+    category: 'reward',
+    description: '重整阵脚！确认后可立即从已有动物中重新任命当前骑行战兽！',
+    effect: { kind: 'trigger_star', starColor: 'black' },
+  },
+  {
+    id: 'c_star_black_5',
+    title: '星辰降临 · 暗星变阵',
+    category: 'reward',
+    description: '触发黑星变阵！确认后立即切换出战坐骑，灵活应对各类擂台与强敌！',
+    effect: { kind: 'trigger_star', starColor: 'black' },
+  },
+  {
+    id: 'c_star_black_6',
+    title: '星辰降临 · 兽栏轮换',
+    category: 'reward',
+    description: '召唤黑星指引！确认后可从名下动物中自由替换当前骑行坐骑！',
     effect: { kind: 'trigger_star', starColor: 'black' },
   },
   // ================= 十二生肖主题奇遇卡 =================
@@ -1035,16 +1056,19 @@ export function pickChanceCardByMode(
       // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.2%）
       return card.strategyPoolOnly ? 0.65 : 1.0;
     }
+    const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
     const punitive = isPunitiveEffect(card);
     if (mode === 'hardcore') {
       if (card.hardcoreOnly) return 5.5;
       if (punitive) return 4.2;
       if (card.strategyPoolOnly) return 1.0;
+      if (isBlackStar) return 1.0;
       if (card.category === 'interact') return 1.0;
       return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
     }
     if (mode === 'chaos') {
       if (card.strategyPoolOnly) return 1.25;
+      if (isBlackStar) return 1.0;
       if (card.category === 'interact') return 4.5;
       if (punitive) return 1.1;
       return 0.65;

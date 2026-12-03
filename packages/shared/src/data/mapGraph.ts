@@ -249,6 +249,18 @@ function assignCoords(
   }));
 }
 
+const BRANCH_A1_IDS: string[] = [
+  ...Array.from({ length: 12 }, (_, i) => `branch_a1_${i + 1}`),
+  'n_black_star_north',
+  ...Array.from({ length: 6 }, (_, i) => `branch_a1_${i + 14}`),
+];
+
+const BRANCH_B2_SOUTH_IDS: string[] = [
+  ...Array.from({ length: 7 }, (_, i) => `branch_b2_${i + 8}`),
+  'n_black_star_east',
+  ...Array.from({ length: 8 }, (_, i) => `branch_b2_${i + 15}`),
+];
+
 export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[] {
   const crossEnabled = options?.crossStartLoop !== false;
   const specs: SpecTile[] = [];
@@ -264,7 +276,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     y: 2740,
   });
 
-  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> n_diamond_west -> ext_forest_1..2 -> n_red_star_west -> ext_forest_3..4 -> seg_forest_11..14)
+  // 2. 翠绿森林主路：左侧蜿蜒向上 (seg_forest_1..10 -> n_black_star_west -> n_diamond_west -> ext_forest_1..2 -> n_red_star_west -> ext_forest_3..4 -> seg_forest_11..14)
   const forestArcPts = sampleCatmullRomUniform(
     [
       [185, 2600],
@@ -273,7 +285,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       [355, 580],
       [195, 325],
     ],
-    19
+    20
   );
   const segForestFirst10 = assignCoords(
     [
@@ -291,14 +303,23 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     'seg_forest',
     forestArcPts.slice(0, 10)
   );
+  const blackStarWest: SpecTile = {
+    id: 'n_black_star_west',
+    type: 'star',
+    biome: 'forest',
+    starColor: 'black',
+    name: '黑星·森林换乘',
+    x: forestArcPts[10][0],
+    y: forestArcPts[10][1],
+  };
   const diamondWest: SpecTile = {
     id: 'n_diamond_west',
     type: 'tax',
     biome: 'forest',
     name: '西翼璀璨钻石',
     cashDelta: 1000,
-    x: forestArcPts[10][0],
-    y: forestArcPts[10][1],
+    x: forestArcPts[11][0],
+    y: forestArcPts[11][1],
   };
   const extForestFirst2 = assignCoords(
     [
@@ -306,7 +327,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'forest' },
     ],
     'ext_forest',
-    forestArcPts.slice(11, 13)
+    forestArcPts.slice(12, 14)
   );
   const redStarWest: SpecTile = {
     id: 'n_red_star_west',
@@ -314,8 +335,8 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     biome: 'forest',
     starColor: 'red',
     name: '红星·西林擂台',
-    x: forestArcPts[13][0],
-    y: forestArcPts[13][1],
+    x: forestArcPts[14][0],
+    y: forestArcPts[14][1],
   };
   const extForestLast2 = assignCoords(
     [
@@ -323,7 +344,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'forest' },
     ],
     'ext_forest_b',
-    forestArcPts.slice(14, 16)
+    forestArcPts.slice(15, 17)
   ).map((item, idx) => ({ ...item, id: `ext_forest_${idx + 3}` }));
   const extForest = [...extForestFirst2, ...extForestLast2];
   const segForest11To13 = assignCoords(
@@ -333,7 +354,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'chance', biome: 'forest', name: '林间风信' },
     ],
     'seg_forest_tail',
-    forestArcPts.slice(16, 19)
+    forestArcPts.slice(17, 20)
   ).map((item, idx) => ({ ...item, id: `seg_forest_${11 + idx}` }));
   const segForest14: SpecTile = {
     id: 'seg_forest_14',
@@ -343,7 +364,16 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     x: 185,
     y: 195,
   };
-  specs.push(...segForestFirst10, diamondWest, ...extForestFirst2, redStarWest, ...extForestLast2, ...segForest11To13, segForest14);
+  specs.push(
+    ...segForestFirst10,
+    blackStarWest,
+    diamondWest,
+    ...extForestFirst2,
+    redStarWest,
+    ...extForestLast2,
+    ...segForest11To13,
+    segForest14
+  );
 
   // 3. 岔路口 A（静态图保持分岔；动态随机切换为单行或分岔）
   specs.push({
@@ -369,8 +399,18 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     ],
   });
 
-  // 岔路 A 分支 1（外环草原大道，19 格，+3 动物格）
-  const branchA1 = assignCoords(
+  // 岔路 A 分支 1（外环草原大道，19 格：减掉 1 个冗余抽卡格给新增黑星，间距宽松柔和）
+  const branchA1Pts = sampleCatmullRomUniform(
+    [
+      [455, 155],
+      [855, 98],
+      [1290, 235],
+      [1745, 98],
+      [2120, 155],
+    ],
+    19
+  );
+  const branchA1Part1 = assignCoords(
     [
       { type: 'animal', biome: 'savanna' },
       { type: 'animal', biome: 'savanna' },
@@ -384,7 +424,21 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'goto_jail', biome: 'savanna', name: '非法狩猎警戒(坐牢)' },
       { type: 'animal', biome: 'savanna' },
       { type: 'animal', biome: 'savanna' },
-      { type: 'chance', biome: 'savanna', name: '大迁徙抽卡' },
+    ],
+    'branch_a1',
+    branchA1Pts.slice(0, 12)
+  );
+  const blackStarNorth: SpecTile = {
+    id: 'n_black_star_north',
+    type: 'star',
+    biome: 'savanna',
+    starColor: 'black',
+    name: '黑星·草原换乘',
+    x: branchA1Pts[12][0],
+    y: branchA1Pts[12][1],
+  };
+  const branchA1Part2 = assignCoords(
+    [
       { type: 'animal', biome: 'savanna' },
       { type: 'chance', biome: 'savanna', name: '草原幸运抽奖' },
       { type: 'animal', biome: 'savanna' },
@@ -392,17 +446,10 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'savanna' },
       { type: 'animal', biome: 'savanna' },
     ],
-    'branch_a1',
-    sampleCatmullRomUniform(
-      [
-        [455, 135],
-        [980, 195],
-        [1560, 115],
-        [2110, 145],
-      ],
-      19
-    )
-  );
+    'branch_a1_tail',
+    branchA1Pts.slice(13, 19)
+  ).map((item, idx) => ({ ...item, id: `branch_a1_${idx + 14}` }));
+  const branchA1 = [...branchA1Part1, blackStarNorth, ...branchA1Part2];
   specs.push(...branchA1);
 
   // 岔路 A 分支 2（内环雨林秘径，19 格，+3 动物格）
@@ -644,9 +691,9 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       [2685, 2005],
       [2235, 1905],
     ],
-    15
+    16
   );
-  const branchB2b = assignCoords(
+  const branchB2bPart1 = assignCoords(
     [
       { type: 'animal', biome: 'wetland' },
       { type: 'chance', biome: 'wetland', name: '潮间带盲盒' },
@@ -655,6 +702,24 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'ocean' },
       { type: 'chance', biome: 'wetland', name: '灯塔馈赠' },
       { type: 'animal', biome: 'ocean' },
+    ],
+    'branch_b2_tail_a',
+    seBottomPts.slice(0, 7)
+  ).map((item, idx) => ({
+    ...item,
+    id: `branch_b2_${idx + 8}`,
+  }));
+  const blackStarEast: SpecTile = {
+    id: 'n_black_star_east',
+    type: 'star',
+    biome: 'ocean',
+    starColor: 'black',
+    name: '黑星·海岸换乘',
+    x: seBottomPts[7][0],
+    y: seBottomPts[7][1],
+  };
+  const branchB2bPart2 = assignCoords(
+    [
       { type: 'animal', biome: 'wetland' },
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'ocean' },
@@ -664,12 +729,13 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'wetland' },
     ],
-    'branch_b2_tail',
-    seBottomPts
+    'branch_b2_tail_b',
+    seBottomPts.slice(8, 16)
   ).map((item, idx) => ({
     ...item,
-    id: `branch_b2_${idx + 8}`,
+    id: `branch_b2_${idx + 15}`,
   }));
+  const branchB2b = [...branchB2bPart1, blackStarEast, ...branchB2bPart2];
   specs.push(...branchB2a, diamondEast, ...extB2a, branchB2Corner7, ...branchB2b);
 
   // 汇合点 B-C
@@ -820,6 +886,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
   chain([
     'n_start',
     ...segForestFirst10.map((n) => n.id),
+    blackStarWest.id,
     diamondWest.id,
     ...extForestFirst2.map((n) => n.id),
     redStarWest.id,
@@ -967,6 +1034,7 @@ const CHANCE_NAMES_BY_BIOME: Record<BiomeType, string[]> = {
 function getZoneIndex(nodeId: string): number {
   if (
     nodeId === 'n_start' ||
+    nodeId === 'n_black_star_west' ||
     nodeId === 'n_diamond_west' ||
     nodeId === 'n_red_star_west' ||
     nodeId.startsWith('seg_forest_') ||
@@ -975,7 +1043,9 @@ function getZoneIndex(nodeId: string): number {
   ) {
     return 0;
   }
-  if (nodeId === 'n_fork_a' || nodeId.startsWith('branch_a1_')) return 1;
+  if (nodeId === 'n_fork_a' || nodeId === 'n_black_star_north' || nodeId.startsWith('branch_a1_')) {
+    return 1;
+  }
   if (nodeId.startsWith('branch_a2_')) return 2;
   if (
     nodeId === JAIL_NODE_ID ||
@@ -990,6 +1060,7 @@ function getZoneIndex(nodeId: string): number {
   if (
     nodeId === 'n_fork_b' ||
     nodeId === 'n_diamond_east' ||
+    nodeId === 'n_black_star_east' ||
     nodeId.startsWith('branch_b1_') ||
     nodeId.startsWith('branch_b2_') ||
     nodeId.startsWith('ext_b2a_')
@@ -1104,7 +1175,7 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
   const singleSide: 'A' | 'B' = rng() < 0.5 ? 'A' : 'B';
 
   if (singleSide === 'A') {
-    const a1Ids = Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`);
+    const a1Ids = BRANCH_A1_IDS;
     const a2Ids = Array.from({ length: 19 }, (_, i) => `branch_a2_${i + 1}`);
     const aOrderPick = Math.floor(rng() * 4);
     let singleAIds: string[];
@@ -1132,7 +1203,7 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
     'ext_b2a_2',
     'ext_b2a_3',
     'branch_b2_7',
-    ...Array.from({ length: 15 }, (_, i) => `branch_b2_${i + 8}`),
+    ...BRANCH_B2_SOUTH_IDS,
   ];
   const bMode: 0 | 1 = rng() < 0.5 ? 0 : 1;
   const singleBIds = bMode === 0 ? [...b1Ids, ...b2Ids] : [...b2Ids, ...b1Ids];
@@ -1149,9 +1220,10 @@ function configureRandomSingleAndFork(nodes: MapNode[], rng: () => number): Dyna
 }
 
 function clampAndProtectWheel(node: MapNode, crossEnabled: boolean): void {
+  const minY = 92;
   const maxY = 2785;
   node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
-  node.y = Math.max(110, Math.min(maxY, node.y));
+  node.y = Math.max(minY, Math.min(maxY, node.y));
 
   // 绝不允许任何非转盘节点侵入下方【南境魔鬼转盘】安全圆环
   const dx = node.x - WHEEL_CENTER_X;
@@ -1162,7 +1234,7 @@ function clampAndProtectWheel(node: MapNode, crossEnabled: boolean): void {
     node.x = Math.round(WHEEL_CENTER_X + (dist > 0.001 ? dx * scale : 0));
     node.y = Math.round(WHEEL_CENTER_Y + (dist > 0.001 ? dy * scale : -WHEEL_SAFE_RADIUS));
     node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
-    node.y = Math.max(110, Math.min(maxY, node.y));
+    node.y = Math.max(minY, Math.min(maxY, node.y));
   }
 
   // 若启用左下「十字起点」，绝不允许其它非十字节点侵入十字盘区
@@ -1175,7 +1247,7 @@ function clampAndProtectWheel(node: MapNode, crossEnabled: boolean): void {
       node.x = Math.round(CROSS_CENTER_X + (cdist > 0.001 ? cx * scale : CROSS_SAFE_RADIUS));
       node.y = Math.round(CROSS_CENTER_Y + (cdist > 0.001 ? cy * scale : 0));
       node.x = Math.max(125, Math.min(BOARD_WIDTH - 125, node.x));
-      node.y = Math.max(110, Math.min(maxY, node.y));
+      node.y = Math.max(minY, Math.min(maxY, node.y));
     }
   }
 }
@@ -1203,7 +1275,7 @@ function deformNonWheelGeometry(
     }
   };
 
-  // 1. 左侧纵道 seg_forest_1..10 -> ext_forest_1..4 -> seg_forest_11..13 (从底部西南角 y=2600 到西北 y=325，共 17 格宽敞铺开)
+  // 1. 左侧纵道 seg_forest_1..10 -> n_black_star_west -> n_diamond_west -> ext_forest_1..4 -> seg_forest_11..13 (共 20 格宽敞铺开)
   const forestStyle = Math.floor(rng() * 4);
   const fBulge = 90 + Math.round(rng() * 110);
   const forestWaypoints: Array<[number, number]> =
@@ -1217,6 +1289,7 @@ function deformNonWheelGeometry(
   setPath(
     [
       ...Array.from({ length: 10 }, (_, i) => `seg_forest_${i + 1}`),
+      'n_black_star_west',
       'n_diamond_west',
       'ext_forest_1',
       'ext_forest_2',
@@ -1227,7 +1300,7 @@ function deformNonWheelGeometry(
       'seg_forest_12',
       'seg_forest_13',
     ],
-    sampleCatmullRomUniform(forestWaypoints, 19)
+    sampleCatmullRomUniform(forestWaypoints, 20)
   );
 
   // 2. 北境与上中庭 A 区（x: 455..2175, y: 125..915）
@@ -1272,13 +1345,13 @@ function deformNonWheelGeometry(
     const a1Style = Math.floor(rng() * 3);
     const a1Waypoints: Array<[number, number]> =
       a1Style === 0
-        ? [[455, 140], [1020, 200], [1590, 120], [2115, 150]]
+        ? [[455, 155], [855, 98], [1290, 235], [1745, 98], [2120, 155]]
         : a1Style === 1
-          ? [[455, 145], [1295, 225], [2115, 145]]
-          : [[455, 165], [1030, 115], [1600, 210], [2115, 145]];
+          ? [[455, 150], [820, 230], [1290, 96], [1760, 230], [2120, 150]]
+          : [[455, 155], [790, 98], [1135, 225], [1500, 98], [1835, 225], [2120, 155]];
     setPath(
-      Array.from({ length: 19 }, (_, i) => `branch_a1_${i + 1}`),
-      sampleCatmullRomUniform(a1Waypoints, 19)
+      BRANCH_A1_IDS,
+      sampleCatmullRomUniform(a1Waypoints, BRANCH_A1_IDS.length)
     );
 
     const a2Style = Math.floor(rng() * 3);
@@ -1343,7 +1416,7 @@ function deformNonWheelGeometry(
     'ext_b2a_2',
     'ext_b2a_3',
   ];
-  const b2SouthIds = Array.from({ length: 15 }, (_, i) => `branch_b2_${i + 8}`);
+  const b2SouthIds = BRANCH_B2_SOUTH_IDS;
 
   if (plan.singleSide === 'A') {
     const b1Pts = sampleCatmullRomUniform(
@@ -1368,7 +1441,7 @@ function deformNonWheelGeometry(
         : bSeStyle === 1
           ? [[3045, 2710], [2595, 2685], [2485, 2375], [2145, 2410], [2185, 2115], [2225, 1905]]
           : [[3045, 2705], [2865, 2245], [2555, 2255], [2515, 2610], [2150, 2485], [2185, 1905]],
-      15
+      b2SouthIds.length
     );
     setPath(b2SouthIds, b2PtsSouth);
   } else if (plan.bMode === 0) {
@@ -1390,7 +1463,7 @@ function deformNonWheelGeometry(
       bSeStyle === 0
         ? [[3045, 2710], [2525, 2705], [2145, 2480], [2565, 2315], [2685, 2005], [2235, 1905]]
         : [[3045, 2705], [2865, 2245], [2555, 2255], [2515, 2610], [2150, 2485], [2185, 1905]],
-      15
+      b2SouthIds.length
     );
     setPath(b2SouthIds, b2PtsSouth);
   } else {
@@ -1404,7 +1477,7 @@ function deformNonWheelGeometry(
       bSeStyle === 0
         ? [[3045, 2710], [2525, 2705], [2145, 2465], [2575, 2305], [2705, 1995], [2715, 1735]]
         : [[3045, 2710], [2555, 2690], [2165, 2495], [2485, 2175], [2185, 2015], [2720, 1740]],
-      15
+      b2SouthIds.length
     );
     setPath(b2SouthIds, b2PtsSouth);
 

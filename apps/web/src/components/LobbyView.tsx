@@ -5,10 +5,15 @@ import {
   CHANCE_MODE_LABELS,
   DEFAULT_GAME_CONFIG,
   GAME_CONFIG_PRESETS,
+  LEADERBOARD_PERIOD_OPTIONS,
+  LEADERBOARD_SORT_OPTIONS,
   MAP_NODES,
   PLAYER_AVATARS,
+  RANK_SCORE_BY_PLAYERS,
   type ChanceCardMode,
   type GameConfig,
+  type LeaderboardPeriod,
+  type LeaderboardSortBy,
   type PlayerDexProgress,
   type PlayerHistoryRecord,
   type PlayerProfileInfo,
@@ -27,6 +32,7 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
+  SlidersHorizontal,
   Trash2,
   Trophy,
   UserCheck,
@@ -100,7 +106,11 @@ export function LobbyView({
   const [copied, setCopied] = useState(false);
   const [recognizedIp, setRecognizedIp] = useState<string | null>(null);
   const [leaderboard, setLeaderboard] = useState<PlayerHistoryRecord[]>([]);
+  const [allTimeLeaderboard, setAllTimeLeaderboard] = useState<PlayerHistoryRecord[]>([]);
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
+  const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('all');
+  const [leaderboardSortBy, setLeaderboardSortBy] = useState<LeaderboardSortBy>('score');
+  const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
@@ -122,12 +132,31 @@ export function LobbyView({
     }
   };
 
-  const fetchLeaderboard = async () => {
+  const fetchLeaderboard = async (
+    period: LeaderboardPeriod = leaderboardPeriod,
+    sortBy: LeaderboardSortBy = leaderboardSortBy
+  ) => {
     try {
-      const res = await fetch('/api/leaderboard');
+      const params = new URLSearchParams({
+        period,
+        sortBy,
+      });
+      const res = await fetch(`/api/leaderboard?${params.toString()}`);
       if (res.ok) {
         const data = (await res.json()) as { leaderboard: PlayerHistoryRecord[] };
-        setLeaderboard(data.leaderboard ?? []);
+        const nextList = data.leaderboard ?? [];
+        setLeaderboard(nextList);
+        if (period === 'all' && sortBy === 'score') {
+          setAllTimeLeaderboard(nextList);
+        }
+      }
+      // 当处于非默认筛选时，若还没缓存全部总榜，补拉一次以维持上方个人名片累计总分准确
+      if ((period !== 'all' || sortBy !== 'score') && allTimeLeaderboard.length === 0) {
+        const allRes = await fetch('/api/leaderboard');
+        if (allRes.ok) {
+          const allData = (await allRes.json()) as { leaderboard: PlayerHistoryRecord[] };
+          setAllTimeLeaderboard(allData.leaderboard ?? []);
+        }
       }
     } catch {
       // ignore
@@ -306,13 +335,18 @@ export function LobbyView({
     if (!room) {
       void fetchRooms();
       void fetchIpProfile();
-      void fetchLeaderboard();
       const timer = window.setInterval(() => {
         void fetchRooms();
       }, 4000);
       return () => window.clearInterval(timer);
     }
   }, [room]);
+
+  useEffect(() => {
+    if (!room) {
+      void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy);
+    }
+  }, [room, leaderboardPeriod, leaderboardSortBy]);
 
   useEffect(() => {
     return () => {
@@ -332,9 +366,13 @@ export function LobbyView({
     onDisbandRoom();
   };
 
-  const currentHistory = leaderboard.find((h) => h.name === playerName.trim()) ?? null;
+  const historySource = allTimeLeaderboard.length > 0 ? allTimeLeaderboard : leaderboard;
+  const currentHistory = historySource.find((h) => h.name === playerName.trim()) ?? null;
   const visibleLeaderboard =
     leaderboardFilter === 'human' ? leaderboard.filter((item) => !item.isAI) : leaderboard;
+  const currentPeriodMeta =
+    LEADERBOARD_PERIOD_OPTIONS.find((opt) => opt.value === leaderboardPeriod) ??
+    LEADERBOARD_PERIOD_OPTIONS[0];
 
   const isHost = Boolean(room && mySlotId === room.hostSlotId);
 
@@ -519,7 +557,7 @@ export function LobbyView({
                       <Plus className="h-5 w-5" /> 创建新房间
                     </div>
                     <p className="mt-1 text-xs text-amber-50">
-                      支持 1人单机、加AI电脑、本地热座多人、或分享房间码给好友联机
+                      支持加AI电脑、本地热座多人、或分享房间码给好友联机（至少 2 人开局）
                     </p>
                   </button>
 
@@ -669,7 +707,7 @@ export function LobbyView({
 
                 {rightTab === 'leaderboard' && (
                   <button
-                    onClick={fetchLeaderboard}
+                    onClick={() => void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy)}
                     className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:underline"
                   >
                     <RefreshCw className="h-3 w-3" /> 刷新
@@ -680,63 +718,228 @@ export function LobbyView({
               {rightTab === 'leaderboard' ? (
                 <div className="mt-4 flex flex-1 flex-col justify-between">
                   <div>
-                    <div className="mb-2.5 flex items-center justify-start gap-2">
-                      <div className="inline-flex rounded-lg border border-amber-200 bg-amber-50/70 p-0.5">
-                        <button
-                          onClick={() => setLeaderboardFilter('all')}
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
-                            leaderboardFilter === 'all'
-                              ? 'bg-amber-500 text-white shadow-2xs'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          总榜（含AI）
-                        </button>
-                        <button
-                          onClick={() => setLeaderboardFilter('human')}
-                          className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
-                            leaderboardFilter === 'human'
-                              ? 'bg-amber-500 text-white shadow-2xs'
-                              : 'text-slate-500 hover:text-slate-800'
-                          }`}
-                        >
-                          只看真人
-                        </button>
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="inline-flex rounded-lg border border-amber-200 bg-amber-50/70 p-0.5">
+                          <button
+                            onClick={() => setLeaderboardFilter('all')}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
+                              leaderboardFilter === 'all'
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            总榜（含AI）
+                          </button>
+                          <button
+                            onClick={() => setLeaderboardFilter('human')}
+                            className={`rounded-md px-2 py-0.5 text-[10px] font-black transition ${
+                              leaderboardFilter === 'human'
+                                ? 'bg-amber-500 text-white shadow-2xs'
+                                : 'text-slate-500 hover:text-slate-800'
+                            }`}
+                          >
+                            只看真人
+                          </button>
+                        </div>
+                        <span title="积分规则说明" className="inline-flex items-center">
+                          <HelpCircle
+                            role="button"
+                            tabIndex={0}
+                            onClick={() => setScoreRuleOpen(true)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' || e.key === ' ') {
+                                e.preventDefault();
+                                setScoreRuleOpen(true);
+                              }
+                            }}
+                            aria-label="查看积分规则说明"
+                            className="h-4 w-4 cursor-pointer text-amber-500 transition hover:scale-110 hover:text-amber-700"
+                          />
+                        </span>
                       </div>
-                      <span title="积分规则说明" className="inline-flex items-center">
-                        <HelpCircle
-                          role="button"
-                          tabIndex={0}
-                          onClick={() => setScoreRuleOpen(true)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
-                              setScoreRuleOpen(true);
-                            }
-                          }}
-                          aria-label="查看积分规则说明"
-                          className="h-4 w-4 cursor-pointer text-amber-500 transition hover:scale-110 hover:text-amber-700"
-                        />
-                      </span>
+
+                      {(() => {
+                        const currentSortMeta =
+                          LEADERBOARD_SORT_OPTIONS.find((opt) => opt.value === leaderboardSortBy) ??
+                          LEADERBOARD_SORT_OPTIONS[0];
+                        const hasActiveFilter =
+                          leaderboardPeriod !== 'all' || leaderboardSortBy !== 'score';
+                        const compactSummary = [
+                          leaderboardPeriod !== 'all' ? currentPeriodMeta.label : null,
+                          leaderboardSortBy !== 'score' ? currentSortMeta.label : null,
+                        ]
+                          .filter(Boolean)
+                          .join('·');
+
+                        return (
+                          <div className="relative flex items-center">
+                            {filterPopoverOpen && (
+                              <div
+                                className="fixed inset-0 z-20"
+                                onClick={() => setFilterPopoverOpen(false)}
+                              />
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => setFilterPopoverOpen((v) => !v)}
+                              aria-label="打开排行榜筛选与排序面板"
+                              aria-expanded={filterPopoverOpen}
+                              className={`relative z-30 inline-flex h-7 items-center gap-1 rounded-lg border px-2 text-[11px] font-black transition ${
+                                hasActiveFilter
+                                  ? 'border-amber-500 bg-amber-500 text-white shadow-xs hover:brightness-105'
+                                  : 'border-amber-200 bg-amber-50/80 text-amber-800 hover:border-amber-400 hover:bg-amber-100/70'
+                              }`}
+                            >
+                              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                              <span className="max-w-[76px] truncate sm:max-w-[120px]">
+                                {hasActiveFilter ? compactSummary : '筛选'}
+                              </span>
+                            </button>
+
+                            {filterPopoverOpen && (
+                              <div className="absolute right-0 top-full z-30 mt-1.5 w-[264px] rounded-2xl border border-amber-200 bg-white p-3.5 shadow-xl sm:w-[292px]">
+                                <div className="mb-2.5 flex items-center justify-between">
+                                  <span className="text-xs font-black text-slate-800">
+                                    排行榜筛选
+                                  </span>
+                                  <div className="flex items-center gap-2">
+                                    {hasActiveFilter && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setLeaderboardPeriod('all');
+                                          setLeaderboardSortBy('score');
+                                        }}
+                                        className="text-[11px] font-bold text-amber-700 hover:underline"
+                                      >
+                                        重置默认
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => setFilterPopoverOpen(false)}
+                                      aria-label="关闭筛选面板"
+                                      className="rounded-md p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                                    >
+                                      <X className="h-3.5 w-3.5" />
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="space-y-3">
+                                  <div>
+                                    <div className="mb-1.5 text-[11px] font-bold text-slate-500">
+                                      时间范围
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-1.5">
+                                      {LEADERBOARD_PERIOD_OPTIONS.map((opt) => {
+                                        const active = leaderboardPeriod === opt.value;
+                                        return (
+                                          <button
+                                            key={opt.value}
+                                            type="button"
+                                            onClick={() => setLeaderboardPeriod(opt.value)}
+                                            className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                              active
+                                                ? 'bg-amber-500 text-white shadow-2xs'
+                                                : 'bg-amber-50/70 text-slate-700 hover:bg-amber-100'
+                                            }`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
+                                  <div>
+                                    <div className="mb-1.5 text-[11px] font-bold text-slate-500">
+                                      排序依据
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-1.5">
+                                      {LEADERBOARD_SORT_OPTIONS.map((opt) => {
+                                        const active = leaderboardSortBy === opt.value;
+                                        return (
+                                          <button
+                                            key={opt.value}
+                                            type="button"
+                                            onClick={() => setLeaderboardSortBy(opt.value)}
+                                            className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                              active
+                                                ? 'bg-amber-500 text-white shadow-2xs'
+                                                : 'bg-amber-50/70 text-slate-700 hover:bg-amber-100'
+                                            }`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     {visibleLeaderboard.length === 0 ? (
                       <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/30 px-4 py-10 text-center">
                         <div className="text-3xl">🏆</div>
                         <div className="mt-2 text-sm font-black text-slate-700">
-                          {leaderboardFilter === 'human' && leaderboard.length > 0
-                            ? '暂无真人玩家历史积分记录'
-                            : '暂无历史积分记录'}
+                          {leaderboardPeriod !== 'all'
+                            ? `「${currentPeriodMeta.label}」暂无${leaderboardFilter === 'human' ? '真人' : ''}完赛记录`
+                            : leaderboardFilter === 'human' && leaderboard.length > 0
+                              ? '暂无真人玩家历史积分记录'
+                              : '暂无历史积分记录'}
                         </div>
                         <div className="mt-1 text-xs text-slate-400">
-                          完成一局游戏后，系统将自动按昵称记录历次积分与冠亚季成绩！
+                          {leaderboardPeriod !== 'all'
+                            ? '可切换其它时间范围，或完成新对局后自动上榜'
+                            : '完成一局游戏后，系统将自动按昵称记录历次积分与冠亚季成绩！'}
                         </div>
+                        {leaderboardPeriod !== 'all' && (
+                          <button
+                            type="button"
+                            onClick={() => setLeaderboardPeriod('all')}
+                            className="mt-3 rounded-lg bg-amber-100 px-3 py-1 text-xs font-black text-amber-800 transition hover:bg-amber-200"
+                          >
+                            切回全部时间
+                          </button>
+                        )}
                       </div>
                     ) : (
                       <div className="max-h-[380px] space-y-2 overflow-y-auto pr-1">
                         {visibleLeaderboard.map((item, index) => {
                           const rank = index + 1;
                           const isMe = !item.isAI && item.name === playerName.trim();
+                          const winRatePct =
+                            item.gamesPlayed > 0
+                              ? Math.round((item.firstCount / item.gamesPlayed) * 100)
+                              : 0;
+                          const avgScoreStr =
+                            item.gamesPlayed > 0
+                              ? (item.totalScore / item.gamesPlayed).toFixed(1)
+                              : '0.0';
+
+                          let primaryMetricValue = `${item.totalScore}`;
+                          let primaryMetricLabel = currentPeriodMeta.scoreLabel;
+                          if (leaderboardSortBy === 'winRate') {
+                            primaryMetricValue = `${winRatePct}%`;
+                            primaryMetricLabel = `胜率 · ${item.totalScore}分`;
+                          } else if (leaderboardSortBy === 'avgScore') {
+                            primaryMetricValue = avgScoreStr;
+                            primaryMetricLabel = `场均 · ${item.totalScore}分`;
+                          } else if (leaderboardSortBy === 'wins') {
+                            primaryMetricValue = `${item.firstCount}冠`;
+                            primaryMetricLabel = `${item.totalScore}分 · ${item.gamesPlayed}场`;
+                          } else if (leaderboardSortBy === 'games') {
+                            primaryMetricValue = `${item.gamesPlayed}场`;
+                            primaryMetricLabel = `${item.totalScore}分 · ${item.firstCount}冠`;
+                          }
+
                           return (
                             <button
                               type="button"
@@ -753,6 +956,15 @@ export function LobbyView({
                                 <RankCrownBadge rank={rank} size="sm" />
                                 <div className="min-w-0">
                                   <div className="flex items-center gap-1.5 text-sm font-black text-slate-900">
+                                    <PlayerAvatar
+                                      avatarEmoji={item.avatarEmoji}
+                                      avatarImage={item.avatarImage}
+                                      alt={item.name}
+                                      className={`h-5 w-5 border bg-white ${
+                                        isMe ? 'border-amber-400' : 'border-amber-200/80'
+                                      }`}
+                                      emojiClassName="text-xs leading-none"
+                                    />
                                     <span className="truncate">{item.name}</span>
                                     {item.isAI && (
                                       <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
@@ -766,14 +978,18 @@ export function LobbyView({
                                     )}
                                   </div>
                                   <div className="text-[11px] font-medium text-slate-500">
-                                    {item.gamesPlayed} 场 · {item.firstCount}冠 {item.secondCount}亚 {item.thirdCount}季
+                                    {item.gamesPlayed} 场 · {item.firstCount}冠 {item.secondCount}亚 {item.thirdCount}季 · 胜率 {winRatePct}%
                                   </div>
                                 </div>
                               </div>
                               <div className="flex shrink-0 items-center gap-1.5">
                                 <div className="text-right">
-                                  <div className="text-base font-black text-amber-700">{item.totalScore}</div>
-                                  <div className="text-[10px] font-bold text-slate-400">总积分</div>
+                                  <div className="text-base font-black text-amber-700">
+                                    {primaryMetricValue}
+                                  </div>
+                                  <div className="text-[10px] font-bold text-slate-400">
+                                    {primaryMetricLabel}
+                                  </div>
                                 </div>
                                 <ChevronRight className="h-4 w-4 text-slate-300" />
                               </div>
@@ -806,7 +1022,7 @@ export function LobbyView({
                   </li>
                   <li className="rounded-2xl bg-sky-50/80 p-3">
                     <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>
-                    开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>10 只动物</b> 立即获胜，其余按「现金 + 动物买入价」排序！
+                    开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>规定动物数目(比如:15只)</b> 立即获胜，其余按「现金 + 动物买入价」排序！
                   </li>
                 </ul>
               )}
@@ -1278,6 +1494,17 @@ export function LobbyView({
                       </label>
                     )}
 
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🔄 破产回购动物（抵债卖出保留8轮回购权，120%起每2轮+5%）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.bankruptBuyback)}
+                        onChange={(e) => onUpdateConfig({ bankruptBuyback: e.target.checked })}
+                        className="h-4 w-4 accent-emerald-600"
+                      />
+                    </label>
+
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50/80 px-3 py-2 text-[11px] font-bold text-slate-700">
                       <span>✨ 扣款/过路费落币雨特效（仅控制天降落币，默认关闭）</span>
                       <input
@@ -1317,12 +1544,21 @@ export function LobbyView({
 
               <div className="mt-4">
                 {isHost ? (
-                  <button
-                    onClick={onStartGame}
-                    className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105"
-                  >
-                    <Dices className="h-5 w-5" /> 开始动物大富翁！
-                  </button>
+                  <div className="space-y-1.5">
+                    <button
+                      onClick={onStartGame}
+                      disabled={room.slots.length < 2}
+                      className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Dices className="h-5 w-5" />
+                      {room.slots.length < 2 ? '至少需要 2 名玩家才能开始' : '开始动物大富翁！'}
+                    </button>
+                    {room.slots.length < 2 && (
+                      <p className="text-center text-xs font-semibold text-amber-700">
+                        请先在上方添加至少 1 位 AI 对手，或将房间码分享给好友加入后再开局
+                      </p>
+                    )}
+                  </div>
                 ) : (
                   <div className="rounded-2xl bg-slate-100 py-3.5 text-center text-sm font-bold text-slate-600">
                     等待房主开始游戏...
@@ -1363,27 +1599,35 @@ export function LobbyView({
 
             <div className="mt-4 space-y-3 text-xs text-slate-600">
               <div className="rounded-2xl bg-amber-50/80 p-3">
-                <div className="mb-2 font-black text-amber-900">🏅 单局终局名次加分</div>
-                <div className="grid grid-cols-2 gap-1.5 font-bold">
-                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
-                    <span>🥇 第 1 名</span>
-                    <span className="font-black text-amber-600">+10 分</span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
-                    <span>🥈 第 2 名</span>
-                    <span className="font-black text-slate-600">+5 分</span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
-                    <span>🥉 第 3 名</span>
-                    <span className="font-black text-orange-600">+2 分</span>
-                  </div>
-                  <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5 text-slate-800">
-                    <span>🎖️ 第 4 名</span>
-                    <span className="font-black text-slate-500">+1 分</span>
-                  </div>
+                <div className="mb-2 font-black text-amber-900">🏅 按开局人数动态计算名次积分</div>
+                <div className="space-y-1.5 font-bold">
+                  {Object.entries(RANK_SCORE_BY_PLAYERS).map(([count, scores]) => (
+                    <div
+                      key={count}
+                      className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-slate-800"
+                    >
+                      <span className="shrink-0 font-black text-amber-900">{count} 人局</span>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {scores.map((s, idx) => (
+                          <span
+                            key={`${count}-${idx}`}
+                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                              idx === 0
+                                ? 'bg-amber-100 text-amber-700'
+                                : idx === 1
+                                  ? 'bg-slate-100 text-slate-700'
+                                  : 'bg-orange-50 text-orange-700'
+                            }`}
+                          >
+                            第{idx + 1} +{s}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
-                <div className="mt-2 text-[11px] text-slate-500">
-                  第 5 名及以后不计分（+0）；排名优先按是否冠军、未破产淘汰顺序、总资产与动物数量排序。
+                <div className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                  未上榜名次及破产淘汰玩家固定记 0 分（+0）；至少需 2 人开局，排名按冠军优先、未破产淘汰顺序、总资产与动物数量排序。
                 </div>
               </div>
 

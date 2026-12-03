@@ -3,6 +3,7 @@ import {
   PLAYER_AVATARS,
   PLAYER_COLORS,
   getPendingActorId,
+  resolveAnimalAvatarByName,
   sanitizeGameConfig,
   type AIPersonality,
   type GameActionPayload,
@@ -27,35 +28,6 @@ const AI_PRESETS: Array<{ name: string; avatarEmoji: string }> = [
   { name: '碧池青蛙AI', avatarEmoji: '🐸' },
 ];
 
-const ANIMAL_NAME_AVATAR_HINTS: Array<{ keywords: string[]; emoji: string }> = [
-  { keywords: ['熊猫', '大熊猫'], emoji: '🐼' },
-  { keywords: ['狐狸', '狐'], emoji: '🦊' },
-  { keywords: ['雄狮', '狮子', '狮'], emoji: '🦁' },
-  { keywords: ['鲸灵', '鲸鱼', '鲸'], emoji: '🐳' },
-  { keywords: ['雪鸮', '猫头鹰', '鸮'], emoji: '🦉' },
-  { keywords: ['猎豹', '豹'], emoji: '🐆' },
-  { keywords: ['螳螂'], emoji: '🦗' },
-  { keywords: ['猛虎', '老虎', '虎'], emoji: '🐯' },
-  { keywords: ['青蛙', '蛙'], emoji: '🐸' },
-  { keywords: ['独角兽'], emoji: '🦄' },
-  { keywords: ['龙'], emoji: '🐉' },
-  { keywords: ['狼'], emoji: '🐺' },
-  { keywords: ['熊'], emoji: '🐻' },
-  { keywords: ['猫', '喵'], emoji: '🐱' },
-  { keywords: ['狗', '犬', '汪'], emoji: '🐶' },
-  { keywords: ['兔'], emoji: '🐰' },
-  { keywords: ['鹰'], emoji: '🦅' },
-  { keywords: ['企鹅'], emoji: '🐧' },
-];
-
-function resolveAnimalAvatarByName(name: string, fallbackEmoji: string): string {
-  for (const rule of ANIMAL_NAME_AVATAR_HINTS) {
-    if (rule.keywords.some((kw) => name.includes(kw))) {
-      return rule.emoji;
-    }
-  }
-  return fallbackEmoji;
-}
 const AI_PERSONALITIES: AIPersonality[] = ['hunter', 'hoarder', 'steady'];
 
 function getAIPersonalityLine(
@@ -453,8 +425,8 @@ export class RoomManager {
     if (room.hostSlotId !== slotId) {
       throw new Error('只有房主可以开始游戏');
     }
-    if (room.slots.length < 1 || room.slots.length > 8) {
-      throw new Error('游戏支持 1 到 8 名玩家');
+    if (room.slots.length < 2 || room.slots.length > 8) {
+      throw new Error('至少需要 2 名玩家（可添加 AI 对手）才能开始游戏');
     }
 
     const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
@@ -826,11 +798,11 @@ export class RoomManager {
     if (isNewStep) {
       const inChanceDraw = room.game.phase === 'CHANCE_DRAW';
       if (hasDiceAnim) {
-        // 前端：0~1300ms骰子演出 -> 每360ms快步走1格 -> 落脚停稳；踩到抽奖格后紧凑衔接开抽，不干等
+        // 前端：0~1300ms骰子演出 -> 每460ms从容滑步走1格 -> 落脚停稳；踩到抽奖格后紧凑衔接开抽，不干等
         const settlePad = inChanceDraw ? 760 : 1350;
-        delayMs = (stepCount > 0 ? 1340 + stepCount * 360 + settlePad : 2100) + effectExtraMs;
+        delayMs = (stepCount > 0 ? 1340 + stepCount * 460 + settlePad : 2100) + effectExtraMs;
       } else if (stepCount > 0) {
-        delayMs = 120 + stepCount * 340 + (inChanceDraw ? 680 : 1200) + effectExtraMs;
+        delayMs = 140 + stepCount * 440 + (inChanceDraw ? 680 : 1200) + effectExtraMs;
       } else {
         delayMs = (inChanceDraw ? 850 : 1500) + effectExtraMs;
       }
@@ -855,13 +827,18 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
-    // 拼点阶段、AI 抽奖转盘/卡面展示、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
+    const stepWalkFloorMs =
+      isNewStep && stepCount > 0
+        ? (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + powerUpExtraMs
+        : 0;
+    // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
     const duelFloor = Math.max(
       room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
       room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
       room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
       hasFreshPowerUp ? 1800 : 0,
-      specialMoveFloorMs
+      specialMoveFloorMs,
+      stepWalkFloorMs
     );
     const scaledDelayMs =
       speed === 3

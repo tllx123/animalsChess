@@ -299,6 +299,7 @@ interface BoardCanvasProps {
   mySlotId?: string | null;
   visualPositions?: Record<string, string>;
   activeStepNodeId?: string | null;
+  stepDurationMs?: number;
   focusPlayerId?: string | null;
   focusTarget?: { nodeId: string; seq: number } | null;
   starScanUi?: StarScanUiState | null;
@@ -317,6 +318,7 @@ export function BoardCanvas({
   mySlotId = null,
   visualPositions,
   activeStepNodeId,
+  stepDurationMs = 460,
   focusPlayerId,
   focusTarget,
   starScanUi,
@@ -347,6 +349,7 @@ export function BoardCanvas({
   const [pingNodeId, setPingNodeId] = useState<string | null>(null);
   const pingTimerRef = useRef<number | null>(null);
   const [camTransitionMs, setCamTransitionMs] = useState(0);
+  const [camLinear, setCamLinear] = useState(false);
   const hasMountedCamRef = useRef(false);
   const prevFocusPlayerIdRef = useRef<string | null>(null);
   const [turnCue, setTurnCue] = useState<{
@@ -485,7 +488,7 @@ export function BoardCanvas({
   const centerOnNode = (
     nodeId: string,
     targetScale?: number,
-    options?: { transitionMs?: number; isActorSwitch?: boolean }
+    options?: { transitionMs?: number; isActorSwitch?: boolean; linear?: boolean }
   ) => {
     isOverviewRef.current = false;
     const container = containerRef.current;
@@ -500,6 +503,7 @@ export function BoardCanvas({
         ? options.transitionMs
         : computeGlideDuration(node.x, node.y, Boolean(options?.isActorSwitch));
     hasMountedCamRef.current = true;
+    setCamLinear(Boolean(options?.linear));
     setCamTransitionMs(dur);
     if (s !== scale) {
       setScale(s);
@@ -575,9 +579,17 @@ export function BoardCanvas({
           flightGlideMs = 620;
         }
       }
+      // 步进连走期间：将相机过渡锁定为步频时长并采用 linear 线性接力，彻底消除每步被打断的卡顿顿挫感
+      const isContinuousWalk = Boolean(
+        activeStepNodeId && !isActorSwitch && !flightFocusNodeId && !starScanUi
+      );
       centerOnNode(currentVisualPos, Math.max(scale, initScale), {
         isActorSwitch,
-        ...(flightGlideMs !== undefined ? { transitionMs: flightGlideMs } : {}),
+        ...(flightGlideMs !== undefined
+          ? { transitionMs: flightGlideMs }
+          : isContinuousWalk
+            ? { transitionMs: Math.max(180, stepDurationMs), linear: true }
+            : {}),
       });
     } else if (!hasMountedCamRef.current) {
       fitAll();
@@ -1125,12 +1137,14 @@ export function BoardCanvas({
             width: BOARD_W,
             height: BOARD_H,
             transformStyle: is3D ? 'preserve-3d' : 'flat',
-            willChange: is3D || dragging ? 'transform' : 'auto',
+            willChange: is3D || dragging || Boolean(activeStepNodeId) ? 'transform' : 'auto',
             transform: `translate3d(${offset.x}px, ${offset.y}px, 0) scale3d(${scale}, ${scale}, ${scale})`,
             transition:
               dragging || camTransitionMs <= 0
                 ? 'none'
-                : `transform ${camTransitionMs}ms cubic-bezier(0.25, 0.9, 0.3, 1)`,
+                : `transform ${camTransitionMs}ms ${
+                    camLinear ? 'linear' : 'cubic-bezier(0.25, 0.9, 0.3, 1)'
+                  }`,
           }}
         >
         {/* 桌游立体木框生态大底板（随生态天气平滑切换季节表面色调） */}
@@ -1623,6 +1637,16 @@ export function BoardCanvas({
                 borderColor,
                 borderStyle: 'solid',
                 borderWidth: '3px',
+                ...(is3D
+                  ? {
+                      transform:
+                        activeStepNodeId === node.id
+                          ? 'translateZ(6px) scale(1.08)'
+                          : isPingTarget || isScanLocked
+                            ? 'translateZ(6px) scale(1.12)'
+                            : 'translateZ(2px)',
+                    }
+                  : {}),
                 boxShadow: is3D
                   ? node.type === 'animal' && !owner
                     ? '0 3px 0 #EAE2D0, 0 6px 14px rgba(15, 23, 42, 0.08)'
@@ -1645,10 +1669,10 @@ export function BoardCanvas({
               className={`absolute flex cursor-pointer flex-col items-center justify-between rounded-2xl border-[2.5px] p-1.5 transition hover:z-20 hover:brightness-105 ${
                 isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
               } ${
-                activeStepNodeId === node.id ? 'z-20 scale-110' : ''
+                activeStepNodeId === node.id ? 'z-20' : ''
               } ${
                 isPingTarget
-                  ? 'z-30 scale-115 ring-4 ring-fuchsia-500 shadow-[0_0_24px_rgba(217,70,239,0.85)]'
+                  ? 'z-30 ring-4 ring-fuchsia-500 shadow-[0_0_24px_rgba(217,70,239,0.85)]'
                   : ''
               } ${scanRingCls} ${
                 node.type === 'star' && (node.starColor === 'blue' || node.starColor === 'yellow')
@@ -1726,38 +1750,47 @@ export function BoardCanvas({
                       </span>
                     )}
                   </div>
-                  <div className="flex w-full items-center justify-center gap-1.5">
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center">
-                      <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />
-                    </div>
-                    <div
-                      title={`生态属性：${BIOME_LABELS[animal.biome]}`}
-                      className={`flex shrink-0 flex-col items-center justify-center rounded-lg px-1 py-0.5 leading-none ${
-                        owner
-                          ? 'bg-white/75 text-slate-700'
-                          : 'bg-amber-950/[0.05] text-slate-600'
-                      }`}
-                    >
-                      <span className="text-[10px] leading-none">{BIOME_ICONS[animal.biome]}</span>
-                      <span className="mt-0.5 text-[8px] leading-none font-bold">
-                        {BIOME_SHORT_LABELS[animal.biome]}
-                      </span>
-                    </div>
-                  </div>
+                  {(() => {
+                    const weatherBadge = activeWeatherId
+                      ? getAnimalTileWeatherBadge(animal, Boolean(owner), activeWeatherId, weatherAdj)
+                      : null;
+                    return (
+                      <div className="flex w-full items-center justify-center gap-1">
+                        <div className="flex h-8 w-8 shrink-0 items-center justify-center">
+                          <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />
+                        </div>
+                        <div className="flex shrink-0 flex-col items-center justify-center gap-0.5">
+                          <div
+                            title={`生态属性：${BIOME_LABELS[animal.biome]}`}
+                            className={`flex items-center justify-center rounded-md px-1 py-[1.5px] leading-none ${
+                              owner
+                                ? 'bg-white/75 text-slate-700'
+                                : 'bg-amber-950/[0.05] text-slate-600'
+                            } ${weatherBadge ? 'flex-row gap-0.5' : 'flex-col'}`}
+                          >
+                            <span className={weatherBadge ? 'text-[8.5px] leading-none' : 'text-[10px] leading-none'}>
+                              {BIOME_ICONS[animal.biome]}
+                            </span>
+                            <span
+                              className={`${weatherBadge ? '' : 'mt-0.5'} text-[8px] leading-none font-bold`}
+                            >
+                              {BIOME_SHORT_LABELS[animal.biome]}
+                            </span>
+                          </div>
+                          {weatherBadge && (
+                            <span
+                              className={`rounded-full px-1 py-[1.5px] text-[7.5px] leading-none font-black whitespace-nowrap shadow-2xs ${weatherBadge.cls}`}
+                            >
+                              {weatherBadge.label}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                   <div className="w-full truncate text-center text-[11px] leading-tight font-extrabold text-slate-900">
                     {animal.name}
                   </div>
-                  {activeWeatherId && (() => {
-                    const badge = getAnimalTileWeatherBadge(animal, Boolean(owner), activeWeatherId, weatherAdj);
-                    if (!badge) return null;
-                    return (
-                      <span
-                        className={`pointer-events-none absolute -bottom-2 right-0.5 z-10 rounded-full px-1.5 py-0.2 text-[8px] font-black whitespace-nowrap shadow-sm ring-1 ring-white ${badge.cls}`}
-                      >
-                        {badge.label}
-                      </span>
-                    );
-                  })()}
                 </>
               )}
 
@@ -1947,10 +1980,20 @@ export function BoardCanvas({
           );
         })}
 
-        {/* 独立棋子立牌层：直接挂于 3D 画布之下，绕开格子 hover filter 与动态扁平化，确保移动端/iOS Safari 始终挺拔竖立 */}
-        {Object.entries(playersAtNode).map(([nodeId, occupants]) => {
-          const node = activeNodeMap[nodeId];
-          if (!node || occupants.length === 0) return null;
+        {/* 独立棋子立牌层：按玩家 ID 持久化挂载并带坐标过渡，彻底告别按格卸载导致的闪现卡顿 */}
+        {game.players.map((p) => {
+          if (p.bankrupt || flyingPlayerIds.has(p.id)) return null;
+          const posId = visualPositions?.[p.id] ?? p.position;
+          const node = activeNodeMap[posId];
+          if (!node) return null;
+          const occupants = playersAtNode[posId] ?? [p];
+          const sameIdx = Math.max(
+            0,
+            occupants.findIndex((o) => o.id === p.id)
+          );
+          const offsetX =
+            occupants.length > 1 ? (sameIdx - (occupants.length - 1) / 2) * 20 : 0;
+
           const isSpecialLarge =
             node.type === 'start' ||
             node.type === 'fork' ||
@@ -1961,107 +2004,120 @@ export function BoardCanvas({
             node.type === 'trap_fly' ||
             node.type === 'kill_mount';
           const h = isSpecialLarge || node.type === 'animal' ? 84 : 76;
+
+          const activeActorId = focusPlayer?.id ?? currentPlayer?.id;
+          const isTurn = activeActorId === p.id;
+          const isWalkingThisPiece = Boolean(activeStepNodeId && isTurn);
+          const isTurnCueActive = turnCue?.id === p.id;
+          const isScanRefTarget = starScanUi?.refPlayerId === p.id;
+          const activeEmote = activeEmotes?.[p.id];
+          const slideMs = isWalkingThisPiece
+            ? Math.max(170, Math.round(stepDurationMs * 0.92))
+            : 260;
+
           return (
             <div
-              key={`pieces_${nodeId}`}
+              key={`piece_${p.id}`}
               className="pointer-events-none absolute z-30"
               style={{
-                left: node.x,
+                left: node.x + offsetX,
                 top: node.y + h / 2 + 8,
                 width: 0,
                 height: 0,
                 transformStyle: is3D ? 'preserve-3d' : 'flat',
+                willChange: isWalkingThisPiece ? 'left, top' : 'auto',
+                transition: `left ${slideMs}ms ${
+                  isWalkingThisPiece ? 'linear' : 'cubic-bezier(0.22, 1, 0.36, 1)'
+                }, top ${slideMs}ms ${
+                  isWalkingThisPiece ? 'linear' : 'cubic-bezier(0.22, 1, 0.36, 1)'
+                }`,
               }}
             >
               <div
-                className="pointer-events-none absolute bottom-0 left-0 flex items-end -space-x-2"
+                className="pointer-events-none absolute bottom-0 left-0 flex flex-col items-center"
                 style={{
                   transformStyle: is3D ? 'preserve-3d' : 'flat',
                   willChange: is3D ? 'transform' : 'auto',
                   transform: is3D
-                    ? `translate3d(-50%, 0, 20px) rotateZ(${-yawDeg}deg) rotateX(${-tiltDeg}deg)`
+                    ? `translate3d(-50%, 0, 28px) rotateZ(${-yawDeg}deg) rotateX(${-tiltDeg}deg)`
                     : 'translate(-50%, 10px)',
                   transformOrigin: 'bottom center',
                 }}
               >
-                {occupants.map((p) => {
-                  const isTurn = (focusPlayer?.id ?? currentPlayer?.id) === p.id;
-                  const isTurnCueActive = turnCue?.id === p.id;
-                  const isScanRefTarget = starScanUi?.refPlayerId === p.id;
-                  const activeEmote = activeEmotes?.[p.id];
-                  return (
-                    <div key={p.id} className="relative flex flex-col items-center">
-                      {isTurnCueActive && (
-                        <span
-                          className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
-                          style={{ backgroundColor: p.color }}
-                        />
-                      )}
-                      {activeEmote && (
-                        <div
-                          key={activeEmote.id}
-                          className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
-                        >
-                          <span className="text-sm">{activeEmote.emote}</span>
-                          <span>{activeEmote.label}</span>
-                        </div>
-                      )}
-                      <div
-                        style={{ borderColor: p.color }}
-                        className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg ${
-                          p.isAI
-                            ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
-                            : 'rounded-full bg-white ring-2 ring-amber-300/60'
-                        } ${isTurn ? 'scale-120 ring-3 ring-amber-400 animate-bounce' : ''} ${
-                          isScanRefTarget
-                            ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
-                            : ''
-                        }`}
-                      >
-                        <PlayerAvatar
-                          avatarEmoji={p.avatarEmoji}
-                          avatarImage={p.avatarImage}
-                          alt={p.name}
-                          className={p.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
-                          emojiClassName="text-lg"
-                        />
-                        {p.isAI && (
-                          <span
-                            title="AI 电脑玩家"
-                            className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
-                          >
-                            🤖
-                          </span>
-                        )}
-                        {!p.isAI && (
-                          <span
-                            title={p.id === mySlotId ? '我（自己）' : '真人玩家'}
-                            className={`absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ${
-                              p.id === mySlotId ? 'ring-2 ring-white/90' : ''
-                            }`}
-                            style={{ backgroundColor: p.color }}
-                          >
-                            {p.id === mySlotId ? '我' : '人'}
-                          </span>
-                        )}
-                        {p.jailTurnsLeft > 0 && (
-                          <span
-                            title={`坐牢余 ${p.jailTurnsLeft} 回合`}
-                            className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white shadow"
-                          >
-                            ⛓️
-                          </span>
-                        )}
-                      </div>
-                      {is3D && (
-                        <div
-                          className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
-                          style={{ backgroundColor: p.color }}
-                        />
-                      )}
-                    </div>
-                  );
-                })}
+                {isTurnCueActive && (
+                  <span
+                    className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
+                    style={{ backgroundColor: p.color }}
+                  />
+                )}
+                {activeEmote && (
+                  <div
+                    key={activeEmote.id}
+                    className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
+                  >
+                    <span className="text-sm">{activeEmote.emote}</span>
+                    <span>{activeEmote.label}</span>
+                  </div>
+                )}
+                <div
+                  style={{ borderColor: p.color }}
+                  className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg ${
+                    p.isAI
+                      ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
+                      : 'rounded-full bg-white ring-2 ring-amber-300/60'
+                  } ${
+                    isTurn
+                      ? isWalkingThisPiece
+                        ? 'scale-120 ring-3 ring-amber-400'
+                        : 'scale-120 ring-3 ring-amber-400 animate-bounce'
+                      : ''
+                  } ${
+                    isScanRefTarget
+                      ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
+                      : ''
+                  }`}
+                >
+                  <PlayerAvatar
+                    avatarEmoji={p.avatarEmoji}
+                    avatarImage={p.avatarImage}
+                    alt={p.name}
+                    className={p.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
+                    emojiClassName="text-lg"
+                  />
+                  {p.isAI && (
+                    <span
+                      title="AI 电脑玩家"
+                      className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
+                    >
+                      🤖
+                    </span>
+                  )}
+                  {!p.isAI && (
+                    <span
+                      title={p.id === mySlotId ? '我（自己）' : '真人玩家'}
+                      className={`absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ${
+                        p.id === mySlotId ? 'ring-2 ring-white/90' : ''
+                      }`}
+                      style={{ backgroundColor: p.color }}
+                    >
+                      {p.id === mySlotId ? '我' : '人'}
+                    </span>
+                  )}
+                  {p.jailTurnsLeft > 0 && (
+                    <span
+                      title={`坐牢余 ${p.jailTurnsLeft} 回合`}
+                      className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-slate-800 text-[10px] text-white shadow"
+                    >
+                      ⛓️
+                    </span>
+                  )}
+                </div>
+                {is3D && (
+                  <div
+                    className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
+                    style={{ backgroundColor: p.color }}
+                  />
+                )}
               </div>
             </div>
           );

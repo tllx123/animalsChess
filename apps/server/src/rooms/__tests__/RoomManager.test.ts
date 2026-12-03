@@ -10,6 +10,8 @@ import {
 } from '../../storage/ProfileStore.js';
 import {
   DEFAULT_GAME_CONFIG,
+  getRankRewardList,
+  getRankRewardScore,
   type GameState,
 } from '@animal-monopoly/shared';
 
@@ -128,8 +130,10 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     tmp.cleanup();
   });
 
-  it('ProfileStore 按 IP 持久化记住改名后的昵称，且终局按名次(10/5/2/1/0)累计人类积分榜', () => {
+  it('ProfileStore 按 IP 持久化记住改名后的昵称，且终局按开局人数动态名次(5人局 6/3/1/0/0)累计人类积分榜', () => {
     const tmp = createTempStore();
+    let reloaded: ProfileStore | null = null;
+    let storeAfter: ProfileStore | null = null;
     try {
       expect(normalizeClientIp('::ffff:192.168.1.88')).toBe('192.168.1.88');
       expect(normalizeClientIp('::1')).toBe('127.0.0.1');
@@ -138,12 +142,12 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.store.saveNicknameForIp('::ffff:192.168.1.88', '初代探险家', '🦊');
       tmp.store.saveNicknameForIp('192.168.1.88', '霸气虎王', '🐯');
 
-      const reloaded = new ProfileStore(tmp.filePath);
+      reloaded = new ProfileStore(tmp.filePath);
       const profile = reloaded.getProfileByIp('192.168.1.88');
       expect(profile.nickname).toBe('霸气虎王');
       expect(profile.avatarEmoji).toBe('🐯');
 
-      // 模拟 6 人对局（第1/2/3/4/5真人 + 1名AI）：第1名+10, 第2名(AI不计历史榜), 第3名+2, 第4名+1, 第5名0
+      // 模拟 5 人对局（4名真人 + 1名AI）：5 人局第1名+6, 第2名+3(AI也累计总榜), 第3名+1, 第4名0, 第5名0
       const mockGame = {
         roomId: 'RANK1',
         round: 5,
@@ -179,31 +183,30 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       } as GameState;
 
       reloaded.recordGameResult(mockGame);
-      expect(mockGame.rankings![0].scoreEarned).toBe(10);
-      expect(mockGame.rankings![0].totalScore).toBe(10);
+      expect(mockGame.rankings![0].scoreEarned).toBe(6);
+      expect(mockGame.rankings![0].totalScore).toBe(6);
       expect(mockGame.rankings![1].isAI).toBe(true);
-      expect(mockGame.rankings![1].scoreEarned).toBe(5);
-      expect(mockGame.rankings![1].totalScore).toBe(5);
-      expect(mockGame.rankings![2].scoreEarned).toBe(2);
-      expect(mockGame.rankings![3].scoreEarned).toBe(1);
+      expect(mockGame.rankings![1].scoreEarned).toBe(3);
+      expect(mockGame.rankings![1].totalScore).toBe(3);
+      expect(mockGame.rankings![2].scoreEarned).toBe(1);
+      expect(mockGame.rankings![3].scoreEarned).toBe(0);
       expect(mockGame.rankings![4].scoreEarned).toBe(0);
 
-      // 霸气虎王再赢一局第 2 名 (+5)，总分累计为 15
+      // 霸气虎王在 5 人局再赢第 2 名 (+3)，总分累计为 9
       const mockGame2 = {
         ...mockGame,
         roomId: 'RANK2',
-        players: [{ id: 'p1', name: '霸气虎王', isAI: false }] as GameState['players'],
         rankings: [
           { rank: 2, playerId: 'p1', playerName: '霸气虎王', avatarEmoji: '🐯', color: '#E11D48', animalCount: 5, cash: 900, animalValue: 1500, totalAssets: 2400, isWinner: false, bankrupt: false },
         ],
       } as GameState;
       reloaded.recordGameResult(mockGame2);
 
-      const storeAfter = new ProfileStore(tmp.filePath);
+      storeAfter = new ProfileStore(tmp.filePath);
       const lbAll = storeAfter.getLeaderboard(50, 'all');
       expect(lbAll.map((x) => x.name)).toContain('机灵狐狸AI');
       expect(lbAll.find((x) => x.name === '机灵狐狸AI')).toEqual(
-        expect.objectContaining({ isAI: true, totalScore: 5, secondCount: 1 })
+        expect.objectContaining({ isAI: true, avatarEmoji: '🦊', totalScore: 3, secondCount: 1 })
       );
 
       const lbHuman = storeAfter.getLeaderboard(50, 'human');
@@ -212,20 +215,22 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
         expect.objectContaining({
           name: '霸气虎王',
           isAI: false,
-          totalScore: 15,
+          avatarEmoji: '🐯',
+          totalScore: 9,
           gamesPlayed: 2,
           firstCount: 1,
           secondCount: 1,
         })
       );
-      expect(lbHuman.find((x) => x.name === '雪域狼王')?.totalScore).toBe(2);
-      expect(lbHuman.find((x) => x.name === '闪电兔')?.totalScore).toBe(1);
+      expect(lbHuman.find((x) => x.name === '雪域狼王')?.avatarEmoji).toBe('🐺');
+      expect(lbHuman.find((x) => x.name === '雪域狼王')?.totalScore).toBe(1);
+      expect(lbHuman.find((x) => x.name === '闪电兔')?.totalScore).toBe(0);
       expect(lbHuman.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
       expect(storeAfter.getMatchHistory()).toHaveLength(2);
 
       // 校验单玩家每局历史与单局详情查询
       const tigerMatches = storeAfter.getPlayerMatches('霸气虎王');
-      expect(tigerMatches.history?.totalScore).toBe(15);
+      expect(tigerMatches.history?.totalScore).toBe(9);
       expect(tigerMatches.matches).toHaveLength(2);
       expect(tigerMatches.matches.map((m) => m.roomId)).toEqual(['RANK2', 'RANK1']);
 
@@ -239,10 +244,17 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       );
       expect(detail?.players[0].ridingAnimalName).toBeDefined();
       expect(detail?.highlights[0]).toContain('霸气虎王率先集齐');
-
-      reloaded.close();
-      storeAfter.close();
     } finally {
+      try {
+        storeAfter?.close();
+      } catch {
+        // ignore
+      }
+      try {
+        reloaded?.close();
+      } catch {
+        // ignore
+      }
       tmp.cleanup();
     }
   });
@@ -666,6 +678,291 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(otherRoom.config).toEqual(DEFAULT_GAME_CONFIG);
     } finally {
       reopenedStore?.close();
+      tmp.cleanup();
+    }
+  });
+
+  it('至少需要 2 名玩家才可开局：1 人房间拦截开局，加入 AI 后成功开局', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      manager.createRoom('s_solo', '单人房主');
+
+      expect(() => manager.startGame('s_solo')).toThrow('至少需要 2 名玩家');
+
+      manager.addBotOrLocalPlayer('s_solo', 'ai', 'AI对手');
+      const started = manager.startGame('s_solo');
+      expect(started.status).toBe('playing');
+      expect(started.game?.players).toHaveLength(2);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('按开局人数动态计算获胜名次积分，且破产淘汰固定记 0 分', () => {
+    // 2 人局：+2 / 0
+    expect(getRankRewardList(2)).toEqual([{ rank: 1, score: 2 }]);
+    expect(getRankRewardScore(1, 2, false)).toBe(2);
+    expect(getRankRewardScore(2, 2, false)).toBe(0);
+
+    // 4 人局：+5 / +2 / +1 / 0
+    expect(getRankRewardList(4)).toEqual([
+      { rank: 1, score: 5 },
+      { rank: 2, score: 2 },
+      { rank: 3, score: 1 },
+    ]);
+    expect(getRankRewardScore(1, 4, false)).toBe(5);
+    expect(getRankRewardScore(2, 4, false)).toBe(2);
+    expect(getRankRewardScore(3, 4, false)).toBe(1);
+    expect(getRankRewardScore(4, 4, false)).toBe(0);
+    // 即便排名第 2 但属于破产淘汰，也应记 0 分
+    expect(getRankRewardScore(2, 4, true)).toBe(0);
+
+    // 8 人局：+10 / +6 / +3 / +2 / +1 / 0
+    expect(getRankRewardScore(1, 8, false)).toBe(10);
+    expect(getRankRewardScore(5, 8, false)).toBe(1);
+    expect(getRankRewardScore(6, 8, false)).toBe(0);
+
+    // 持久化落库校验：2 人局第 1 名写入 +2 分，破产第 2 名写入 0 分
+    const tmp = createTempStore();
+    try {
+      const mockGame = {
+        roomId: 'ROOM2P',
+        phase: 'GAME_OVER',
+        round: 12,
+        logs: [],
+        config: DEFAULT_GAME_CONFIG,
+        players: [
+          {
+            id: 'p1',
+            name: '冠军A',
+            avatar: '🦁',
+            isAI: false,
+            corner: 'sw',
+            position: 0,
+            cash: 3200,
+            animals: [],
+            skipNextTurn: false,
+            jailTurnsRemaining: 0,
+            totalTurns: 6,
+            bankrupt: false,
+          },
+          {
+            id: 'p2',
+            name: '破产B',
+            avatar: '🦊',
+            isAI: false,
+            corner: 'ne',
+            position: 0,
+            cash: 0,
+            animals: [],
+            skipNextTurn: false,
+            jailTurnsRemaining: 0,
+            totalTurns: 5,
+            bankrupt: true,
+          },
+        ],
+        rankings: [
+          {
+            playerId: 'p1',
+            playerName: '冠军A',
+            avatar: '🦁',
+            isAI: false,
+            rank: 1,
+            isWinner: true,
+            bankrupt: false,
+            cash: 3200,
+            animalCount: 2,
+            animalValue: 1800,
+            totalAssets: 5000,
+          },
+          {
+            playerId: 'p2',
+            playerName: '破产B',
+            avatar: '🦊',
+            isAI: false,
+            rank: 2,
+            isWinner: false,
+            bankrupt: true,
+            cash: 0,
+            animalCount: 0,
+            animalValue: 0,
+            totalAssets: 0,
+          },
+        ],
+      } as unknown as GameState;
+
+      tmp.store.recordGameResult(mockGame);
+      expect(mockGame.rankings?.[0]?.scoreEarned).toBe(2);
+      expect(mockGame.rankings?.[1]?.scoreEarned).toBe(0);
+      expect(tmp.store.getHistoryByName('冠军A')?.totalScore).toBe(2);
+      expect(tmp.store.getHistoryByName('破产B')?.totalScore).toBe(0);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('排行榜支持按时间范围(今天/昨天/近三天/近七天/本周/本月/全部)及多排序维度查询', () => {
+    const tmp = createTempStore();
+    vi.useFakeTimers();
+    try {
+      const makeMatch = (
+        roomId: string,
+        rankings: Array<{ id: string; name: string; isAI?: boolean; rank: number }>
+      ) =>
+        ({
+          roomId,
+          phase: 'GAME_OVER',
+          round: 8,
+          logs: [],
+          config: DEFAULT_GAME_CONFIG,
+          players: rankings.map((r) => ({
+            id: r.id,
+            name: r.name,
+            avatar: '🐾',
+            isAI: Boolean(r.isAI),
+            corner: 'sw',
+            position: 0,
+            cash: 1000,
+            animals: [],
+            skipNextTurn: false,
+            jailTurnsRemaining: 0,
+            totalTurns: 4,
+            bankrupt: false,
+          })),
+          rankings: rankings.map((r) => ({
+            playerId: r.id,
+            playerName: r.name,
+            avatarEmoji: '🐾',
+            isAI: Boolean(r.isAI),
+            rank: r.rank,
+            isWinner: r.rank === 1,
+            bankrupt: false,
+            cash: 1000,
+            animalCount: 2,
+            animalValue: 500,
+            totalAssets: 1500,
+          })),
+        }) as unknown as GameState;
+
+      // 基准当前时间：2026-12-03 14:00:00 (周四)
+      const anchor = new Date(2026, 11, 3, 14, 0, 0).getTime();
+
+      // 1) 10天前 (11-23)：仅全部时间可见
+      vi.setSystemTime(new Date(2026, 10, 23, 15, 0, 0));
+      tmp.store.recordGameResult(
+        makeMatch('M_OLD', [
+          { id: 'p_old', name: '远古巨象', rank: 1 },
+          { id: 'p_ai', name: '机器狐AI', isAI: true, rank: 2 },
+        ])
+      );
+
+      // 2) 6天前 (11-27 周五)：last7d & all 可见，本周(11-30周一)与本月(12-01)不可见
+      vi.setSystemTime(new Date(2026, 10, 27, 15, 0, 0));
+      tmp.store.recordGameResult(
+        makeMatch('M_7D', [
+          { id: 'p_wolf', name: '七日狼', rank: 1 }, // 2人局 +2
+          { id: 'p_d1', name: '勤奋海豚', rank: 2 }, // 0
+        ])
+      );
+
+      // 3) 昨天 (12-02)：yesterday / last3d / last7d / thisWeek / thisMonth / all 可见
+      vi.setSystemTime(new Date(2026, 11, 2, 16, 0, 0));
+      tmp.store.recordGameResult(
+        makeMatch('M_YEST1', [
+          { id: 'p_tiger', name: '霸气猛虎', rank: 1 }, // 3人局 +4
+          { id: 'p_d2', name: '勤奋海豚', rank: 2 }, // +1
+          { id: 'p_ai', name: '机器狐AI', isAI: true, rank: 3 },
+        ])
+      );
+
+      // 4) 前天 (12-01)：last3d / last7d / thisWeek / thisMonth / all 可见（非今天/昨天）
+      vi.setSystemTime(new Date(2026, 11, 1, 18, 0, 0));
+      tmp.store.recordGameResult(
+        makeMatch('M_3D', [
+          { id: 'p_tiger', name: '霸气猛虎', rank: 1 }, // 2人局 +2 (共6分 2冠)
+          { id: 'p_d3', name: '勤奋海豚', rank: 2 }, // 0
+        ])
+      );
+
+      // 5) 今天 (12-03)：神准老鹰 4人第1(+5)，霸气猛虎 第3(+1，累计共7分/2冠/3场)，勤奋海豚 第2(+2，累计共3分/0冠/4场)
+      vi.setSystemTime(new Date(2026, 11, 3, 10, 30, 0));
+      tmp.store.recordGameResult(
+        makeMatch('M_TODAY', [
+          { id: 'p_eagle', name: '神准老鹰', rank: 1 }, // +5
+          { id: 'p_d4', name: '勤奋海豚', rank: 2 }, // +2
+          { id: 'p_tiger', name: '霸气猛虎', rank: 3 }, // +1
+          { id: 'p_ai', name: '机器狐AI', isAI: true, rank: 4 },
+        ])
+      );
+
+      // 今天积分榜
+      const todayRows = tmp.store.getLeaderboard(50, 'human', 'today', 'score', anchor);
+      expect(todayRows.map((r) => [r.name, r.totalScore])).toEqual([
+        ['神准老鹰', 5],
+        ['勤奋海豚', 2],
+        ['霸气猛虎', 1],
+      ]);
+
+      // 昨天积分榜（不含前天与今天）
+      const yesterdayRows = tmp.store.getLeaderboard(50, 'human', 'yesterday', 'score', anchor);
+      expect(yesterdayRows.map((r) => [r.name, r.totalScore])).toEqual([
+        ['霸气猛虎', 4],
+        ['勤奋海豚', 1],
+      ]);
+
+      // 近三天（含 12-01 ~ 12-03）：不含七日狼与远古巨象
+      const last3dRows = tmp.store.getLeaderboard(50, 'human', 'last3d', 'score', anchor);
+      expect(last3dRows.map((r) => [r.name, r.totalScore])).toEqual([
+        ['霸气猛虎', 7],
+        ['神准老鹰', 5],
+        ['勤奋海豚', 3],
+      ]);
+
+      // 近七天：包含七日狼，不含远古巨象
+      const last7dNames = tmp.store
+        .getLeaderboard(50, 'human', 'last7d', 'score', anchor)
+        .map((r) => r.name);
+      expect(last7dNames).toContain('七日狼');
+      expect(last7dNames).not.toContain('远古巨象');
+
+      // 本月 (12月)：不含 11-27 七日狼
+      const monthNames = tmp.store
+        .getLeaderboard(50, 'human', 'thisMonth', 'score', anchor)
+        .map((r) => r.name);
+      expect(monthNames).not.toContain('七日狼');
+      expect(monthNames).toContain('神准老鹰');
+
+      // 全部时间：包含远古巨象与AI
+      const allNames = tmp.store
+        .getLeaderboard(50, 'all', 'all', 'score', anchor)
+        .map((r) => r.name);
+      expect(allNames).toContain('远古巨象');
+      expect(allNames).toContain('机器狐AI');
+
+      // 多排序维度验证（在近3天数据集下对比：霸气猛虎 7分/2冠/3场/66.7%/均2.33, 神准老鹰 5分/1冠/1场/100%/均5.0, 勤奋海豚 3分/0冠/4场/0%/均0.75）
+      expect(
+        tmp.store.getLeaderboard(50, 'human', 'last3d', 'wins', anchor).map((r) => r.name)
+      ).toEqual(['霸气猛虎', '神准老鹰', '勤奋海豚']);
+
+      expect(
+        tmp.store.getLeaderboard(50, 'human', 'last3d', 'winRate', anchor).map((r) => r.name)
+      ).toEqual(['神准老鹰', '霸气猛虎', '勤奋海豚']);
+
+      expect(
+        tmp.store.getLeaderboard(50, 'human', 'last3d', 'avgScore', anchor).map((r) => r.name)
+      ).toEqual(['神准老鹰', '霸气猛虎', '勤奋海豚']);
+
+      // 同为 3 场时（近3天内均3场）按积分降序，7天内勤奋海豚共 4 场则排第 1
+      expect(
+        tmp.store.getLeaderboard(50, 'human', 'last3d', 'games', anchor).map((r) => r.name)
+      ).toEqual(['霸气猛虎', '勤奋海豚', '神准老鹰']);
+
+      expect(
+        tmp.store.getLeaderboard(50, 'human', 'last7d', 'games', anchor).map((r) => r.name)
+      ).toEqual(['勤奋海豚', '霸气猛虎', '神准老鹰', '七日狼']);
+    } finally {
+      vi.useRealTimers();
       tmp.cleanup();
     }
   });

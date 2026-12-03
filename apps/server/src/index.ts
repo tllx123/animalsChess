@@ -90,12 +90,23 @@ app.get('/api/players/:name/profile', (req, res) => {
   res.json({ profile: profileStore.getProfileByName(playerName) });
 });
 
-// 查询按名字累计的历史积分排行榜（filter=all|human）
+// 查询按名字累计的历史积分排行榜（支持 filter=all|human、period=all|today|yesterday|last3d|last7d|thisWeek|thisMonth、sortBy=score|wins|winRate|avgScore|games）
+const VALID_PERIODS = new Set(['all', 'today', 'yesterday', 'last3d', 'last7d', 'thisWeek', 'thisMonth']);
+const VALID_SORT_BY = new Set(['score', 'wins', 'winRate', 'avgScore', 'games']);
+
 app.get('/api/leaderboard', (req, res) => {
   const limitRaw = Number(req.query.limit ?? 50);
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, limitRaw)) : 50;
   const filter = req.query.filter === 'human' ? 'human' : 'all';
-  res.json({ leaderboard: profileStore.getLeaderboard(limit, filter) });
+  const rawPeriod = typeof req.query.period === 'string' ? req.query.period : 'all';
+  const rawSortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'score';
+  const period = (VALID_PERIODS.has(rawPeriod) ? rawPeriod : 'all') as Parameters<
+    typeof profileStore.getLeaderboard
+  >[2];
+  const sortBy = (VALID_SORT_BY.has(rawSortBy) ? rawSortBy : 'score') as Parameters<
+    typeof profileStore.getLeaderboard
+  >[3];
+  res.json({ leaderboard: profileStore.getLeaderboard(limit, filter, period, sortBy) });
 });
 
 // 查询最近对局历史记录

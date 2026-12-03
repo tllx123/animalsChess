@@ -101,10 +101,10 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '暗夜狩猎季',
     emoji: '🌙',
     shortTag: '狩猎季',
-    summary: '肉食 / 夜行 / 斗兽棋决斗战力 +150；会爬树防守反制 +120（不加路费）',
+    summary: '肉食 / 夜行 / 斗兽棋决斗攻击 +150；会爬树被挑战迎战时攻击 +120',
     effects: [
-      '【肉食 / 夜行 / 斗兽棋】出战：红星/战帖决斗攻击力 +150',
-      '【会爬树】防守迎战：依托树冠地形额外获得 +120 防守战力',
+      '【肉食 / 夜行 / 斗兽棋】出战：红星/战帖决斗攻击 +150',
+      '【会爬树】被挑战迎战：受他人发起决斗挑战时，攻击力额外 +120（不加过路费）',
       '本季无额外过路费改动，鼓励主动决斗夺兽',
     ],
     benefitedTags: ['carnivore', 'nocturnal', 'douShouQi', 'climb'],
@@ -223,34 +223,47 @@ export function calcWeatherMoveDelta(
   return { delta: 0, reason: null };
 }
 
-/** 计算动物在红星/战帖决斗中的天气战力加成（同一只动物同一属性仅加一次，防守树冠可叠加） */
+/** 拆分计算动物在红星/战帖决斗中的天气战力加成（区分普通天气加攻与“会爬树被挑战迎战+120”） */
+export function getWeatherDuelBonusBreakdown(
+  animalTags: AnimalTag[],
+  role: 'attacker' | 'defender',
+  weatherId?: EcoWeatherId | null
+): { totalBonus: number; baseTagBonus: number; climbDefendBonus: number } {
+  if (!weatherId) {
+    return { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+  }
+  if (weatherId === 'blizzard') {
+    const baseTagBonus = animalTags.includes('polar') || animalTags.includes('giant') ? 100 : 0;
+    return { totalBonus: baseTagBonus, baseTagBonus, climbDefendBonus: 0 };
+  }
+  if (weatherId === 'drought') {
+    const baseTagBonus = animalTags.includes('desert') || animalTags.includes('venom') ? 120 : 0;
+    return { totalBonus: baseTagBonus, baseTagBonus, climbDefendBonus: 0 };
+  }
+  if (weatherId === 'night_hunt') {
+    const baseTagBonus =
+      animalTags.includes('carnivore') ||
+      animalTags.includes('nocturnal') ||
+      animalTags.includes('douShouQi')
+        ? 150
+        : 0;
+    const climbDefendBonus = role === 'defender' && animalTags.includes('climb') ? 120 : 0;
+    return {
+      totalBonus: baseTagBonus + climbDefendBonus,
+      baseTagBonus,
+      climbDefendBonus,
+    };
+  }
+  return { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+}
+
+/** 计算动物在红星/战帖决斗中的天气战力加成（同一只动物同一属性仅加一次，爬树被挑战迎战可叠加） */
 export function calcWeatherDuelPowerBonus(
   animalTags: AnimalTag[],
   role: 'attacker' | 'defender',
   weatherId?: EcoWeatherId | null
 ): number {
-  if (!weatherId) return 0;
-  if (weatherId === 'blizzard') {
-    return animalTags.includes('polar') || animalTags.includes('giant') ? 100 : 0;
-  }
-  if (weatherId === 'drought') {
-    return animalTags.includes('desert') || animalTags.includes('venom') ? 120 : 0;
-  }
-  if (weatherId === 'night_hunt') {
-    let bonus = 0;
-    if (
-      animalTags.includes('carnivore') ||
-      animalTags.includes('nocturnal') ||
-      animalTags.includes('douShouQi')
-    ) {
-      bonus += 150;
-    }
-    if (role === 'defender' && animalTags.includes('climb')) {
-      bonus += 120;
-    }
-    return bonus;
-  }
-  return 0;
+  return getWeatherDuelBonusBreakdown(animalTags, role, weatherId).totalBonus;
 }
 
 /** 计算金秋丰收祭经过/停靠起点时的草/杂食动物持有补贴 */

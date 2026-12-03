@@ -5,6 +5,7 @@ import {
   STRATEGY_HAND_LIMIT,
   calcWeatherDuelPowerBonus,
   getAnimalDef,
+  getWeatherDuelBonusBreakdown,
   type GameActionPayload,
   type GameState,
   type PlayerState,
@@ -301,12 +302,15 @@ export function StrategyCardModal({
                                 ? c.animals.find((a) => a.instanceId === c.ridingAnimalId)
                                 : undefined;
                               const cDef = cMount ? getAnimalDef(cMount.animalId) : null;
+                              const defWeather = cDef
+                                ? getWeatherDuelBonusBreakdown(cDef.tags, 'defender', weatherId)
+                                : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
                               const cPower =
                                 cMount && cDef
                                   ? cDef.attack +
                                     cMount.bonusAttack +
                                     (c.tempAttackBoost ?? 0) +
-                                    calcWeatherDuelPowerBonus(cDef.tags, 'defender', weatherId)
+                                    defWeather.totalBonus
                                   : 0;
                               const posName = nodeMap.get(c.position)?.name ?? c.position;
                               const selected = targetId === c.id;
@@ -345,13 +349,21 @@ export function StrategyCardModal({
                                       </div>
                                       <div className="truncate text-[10px] font-medium text-slate-500">
                                         {kind === 'duel_challenge' && cDef ? (
-                                          <span className="inline-flex items-center gap-1 font-bold text-rose-700">
+                                          <span className="inline-flex flex-wrap items-center gap-1 font-bold text-rose-700">
                                             <AnimalAvatar
                                               animalId={cDef.id}
                                               className="h-3.5 w-3.5"
                                               emojiClassName="text-[10px]"
                                             />
-                                            {cDef.name} (战力 {cPower})
+                                            <span>
+                                              {cDef.name} (战力 {cPower}
+                                              {defWeather.baseTagBonus > 0 ? ` · 含天气+${defWeather.baseTagBonus}` : ''})
+                                            </span>
+                                            {defWeather.climbDefendBonus > 0 && (
+                                              <span className="rounded bg-violet-100 px-1 py-0.2 text-[9.5px] font-black text-violet-800">
+                                                🌙 被挑战迎战+{defWeather.climbDefendBonus}
+                                              </span>
+                                            )}
                                           </span>
                                         ) : (
                                           <span>

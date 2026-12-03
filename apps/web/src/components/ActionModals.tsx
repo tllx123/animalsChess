@@ -12,9 +12,13 @@ import {
   WORD_SETS,
   calcEffectiveAnimalToll,
   calcWeatherTollAdjust,
+  evaluateDebtSellOptions,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
+  getRankRewardList,
+  getRankRewardScore,
+  getWeatherDuelBonusBreakdown,
   resolveChanceWheelCategory,
   type ChanceCardDef,
   type ChanceWheelCategory,
@@ -26,6 +30,7 @@ import {
   Compass,
   Dices,
   GitFork,
+  RotateCcw,
   Skull,
   Sparkles,
   Swords,
@@ -162,6 +167,8 @@ export function ActionModals({
   const [lockedSlotIdx, setLockedSlotIdx] = useState<number | null>(null);
   const [revealBurst, setRevealBurst] = useState(false);
   const [replaceStrategyIdx, setReplaceStrategyIdx] = useState<number | null>(null);
+  const [selectedDebtAnimalIds, setSelectedDebtAnimalIds] = useState<string[]>([]);
+  const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
@@ -197,6 +204,11 @@ export function ActionModals({
   useEffect(() => {
     setReplaceStrategyIdx(null);
   }, [pending?.type, pending?.type === 'CHANCE_DISPLAY' ? pending.pendingStrategyCard : undefined]);
+
+  useEffect(() => {
+    setSelectedDebtAnimalIds([]);
+    setSelectedBuybackTileIds([]);
+  }, [pending?.type, currentPlayer?.id, currentPlayer?.animals.length, game.round]);
 
   useEffect(() => {
     return () => {
@@ -514,16 +526,19 @@ export function ActionModals({
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:p-6">
             <div className="mb-3 space-y-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
-              <p className="leading-snug">其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名</p>
+              <p className="leading-snug">其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 {game.players.length} 人）</p>
               <div className="flex flex-wrap gap-1">
-                {[10, 5, 2, 1].map((s, i) => (
+                {getRankRewardList(game.players.length).map(({ rank, score }) => (
                   <span
-                    key={s}
+                    key={rank}
                     className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
                   >
-                    第{i + 1}名 +{s}
+                    第{rank}名 +{score}
                   </span>
                 ))}
+                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                  破产淘汰 +0
+                </span>
               </div>
             </div>
 
@@ -594,23 +609,28 @@ export function ActionModals({
                       </div>
                     </div>
 
-                    {/* 第二行：资产明细与积分（铺满整行，避免手机端被挤成多行碎字） */}
-                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px] font-semibold">
-                      <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-700">
-                        🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
-                      </span>
-                      <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">💰 现金 {r.cash}</span>
-                      {(r.scoreEarned ?? 0) > 0 && (
-                        <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
-                          +{r.scoreEarned} 积分
-                        </span>
-                      )}
-                      {r.totalScore !== undefined && (
-                        <span className="rounded-lg bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
-                          历史总分 {r.totalScore}
-                        </span>
-                      )}
-                    </div>
+                    {(() => {
+                      const earned =
+                        r.scoreEarned ?? getRankRewardScore(r.rank, game.players.length, r.bankrupt);
+                      return (
+                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px] font-semibold">
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                            🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                          </span>
+                          <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">💰 现金 {r.cash}</span>
+                          {earned > 0 && (
+                            <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
+                              +{earned} 积分
+                            </span>
+                          )}
+                          {r.totalScore !== undefined && (
+                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                              历史总分 {r.totalScore}
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
                   </div>
                 );
               })}
@@ -1182,6 +1202,152 @@ export function ActionModals({
           </div>
         )}
 
+        {/* 0.6 回合开始：破产抵债变卖动物限时回购（支持多选，120%~135%阶梯溢价） */}
+        {pending.type === 'BUYBACK_PROMPT' && (() => {
+          const selectedSet = new Set(selectedBuybackTileIds);
+          const totalSelectedCost = pending.items.reduce(
+            (sum, item) => (selectedSet.has(item.tileId) ? sum + item.buybackPrice : sum),
+            0
+          );
+          const remainingCashAfter = currentPlayer.cash - totalSelectedCost;
+          const canConfirmBuyback =
+            selectedBuybackTileIds.length > 0 && remainingCashAfter >= 0;
+
+          const toggleSelectBuyback = (tileId: string) => {
+            setSelectedBuybackTileIds((prev) =>
+              prev.includes(tileId) ? prev.filter((id) => id !== tileId) : [...prev, tileId]
+            );
+          };
+
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-700">
+                  <RotateCcw className="h-5 w-5" />
+                  <h3 className="text-lg font-black sm:text-xl">破产动物限时回购</h3>
+                </div>
+                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
+                  第 {pending.round} 轮 · 可多选
+                </span>
+              </div>
+              <p className="mt-1 text-xs font-semibold text-slate-600">
+                以下是你抵债卖出且尚未被他人买走的动物（每 2 轮上涨 5%，最多保留 8 轮）；可同时勾选多只赎回或直接跳过投骰。
+              </p>
+
+              <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-bold">
+                <span className="text-slate-700">当前现金：{currentPlayer.cash}</span>
+                <span className="text-emerald-800">
+                  已选 <b className="text-sm">{selectedBuybackTileIds.length}</b> 只 · 合计{' '}
+                  <b className="text-sm text-rose-600">{totalSelectedCost}</b> · 剩{' '}
+                  <b className="text-sm">{Math.max(0, remainingCashAfter)}</b>
+                </span>
+              </div>
+
+              <div className="mt-3 max-h-64 space-y-2 overflow-y-auto pr-1">
+                {pending.items.map((item) => {
+                  const def = getAnimalDef(item.animalId);
+                  const isSelected = selectedSet.has(item.tileId);
+                  const canAdd = isSelected || remainingCashAfter >= item.buybackPrice;
+                  return (
+                    <button
+                      key={item.tileId}
+                      type="button"
+                      disabled={!canAdd}
+                      onClick={() => toggleSelectBuyback(item.tileId)}
+                      className={`flex w-full items-center justify-between gap-2 rounded-2xl border p-2.5 text-left transition ${
+                        isSelected
+                          ? 'border-emerald-500 bg-emerald-50/90 shadow-xs ring-2 ring-emerald-400/50'
+                          : canAdd
+                            ? 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40'
+                            : 'cursor-not-allowed border-slate-100 bg-slate-50 opacity-55'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <div
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-black transition ${
+                            isSelected
+                              ? 'border-emerald-600 bg-emerald-600 text-white'
+                              : 'border-slate-300 bg-white text-transparent'
+                          }`}
+                        >
+                          ✓
+                        </div>
+                        <AnimalAvatar animalId={def.id} className="h-9 w-9 shrink-0" emojiClassName="text-2xl" />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="text-sm font-black text-slate-900">{def.name}</span>
+                            <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                              {BIOME_ICONS[def.biome]} {BIOME_SHORT_LABELS[def.biome]}
+                            </span>
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-800">
+                              {item.ratePercent}%
+                            </span>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                item.remainingRounds <= 2
+                                  ? 'bg-rose-100 text-rose-700'
+                                  : 'bg-sky-100 text-sky-700'
+                              }`}
+                            >
+                              余 {item.remainingRounds}/8 轮
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
+                            攻 {def.attack} · 防 {def.defense} · 原价 {item.basePrice}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="shrink-0 text-right">
+                        <div
+                          className={`rounded-xl px-2.5 py-1 text-xs font-black ${
+                            isSelected
+                              ? 'bg-emerald-600 text-white'
+                              : canAdd
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-slate-200 text-slate-500'
+                          }`}
+                        >
+                          -{item.buybackPrice}
+                        </div>
+                        {!canAdd && (
+                          <div className="mt-0.5 text-[10px] font-bold text-rose-500">余额不足</div>
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 space-y-2">
+                <button
+                  type="button"
+                  disabled={!canConfirmBuyback}
+                  onClick={() => {
+                    soundService.playCoin();
+                    send({
+                      type: 'BANKRUPT_BUYBACK_DECISION',
+                      tileIds: selectedBuybackTileIds,
+                    });
+                  }}
+                  className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-green-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:bg-none disabled:text-slate-400 disabled:shadow-none"
+                >
+                  {canConfirmBuyback
+                    ? `✅ 确认赎回所选 ${selectedBuybackTileIds.length} 只（-${totalSelectedCost} 金币）`
+                    : '请勾选要赎回的动物'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => send({ type: 'BANKRUPT_BUYBACK_DECISION', tileIds: [] })}
+                  className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-xs font-extrabold text-slate-700 transition hover:bg-slate-50"
+                >
+                  🎲 暂不赎回，直接进入掷骰
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 1. 购买动物询问（支持自选使用半价驯兽券或原价留券；开启生态羁绊时给出凑套/截胡提醒） */}
         {pending.type === 'BUY_PROMPT' && (() => {
           const buyDef = getAnimalDef(pending.animalId);
@@ -1499,15 +1665,30 @@ export function ActionModals({
         )}
 
         {/* 3. 红星战斗选对手 */}
-        {pending.type === 'STAR_RED_SELECT' && (
+        {pending.type === 'STAR_RED_SELECT' && (() => {
+          const activeWeatherId = game.config.ecoWeather ? game.ecoWeather?.currentId : null;
+          const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
+          const myDef = getAnimalDef(pending.myRidingAnimal.animalId);
+          const myWeatherAtk = getWeatherDuelBonusBreakdown(
+            myDef.tags,
+            'attacker',
+            activeWeatherId
+          );
+          return (
           <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
               <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
               <h3 className="text-lg font-black sm:text-xl">红星 · 动物擂台决斗</h3>
             </div>
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
-              我方出战骑行：<b>{getAnimalDef(pending.myRidingAnimal.animalId).name}</b>（总攻{' '}
-              <b className="text-rose-600">{pending.myAttack}</b>）。
+              我方出战骑行：<b>{myDef.name}</b>（总攻{' '}
+              <b className="text-rose-600">{pending.myAttack}</b>
+              {myWeatherAtk.baseTagBonus > 0 && activeWeatherMeta && (
+                <span className="ml-1 font-bold text-violet-700">
+                  · 含{activeWeatherMeta.shortTag}+{myWeatherAtk.baseTagBonus}
+                </span>
+              )}
+              ）。
               {game.config.redStarDuelDice
                 ? ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 ≤ 250 皆可爆冷！'
                 : ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'}
@@ -1517,6 +1698,11 @@ export function ActionModals({
               {pending.candidates.map((c) => {
                 const targetDef = getAnimalDef(c.ridingAnimal.animalId);
                 const targetPlayer = game.players.find((p) => p.id === c.playerId);
+                const defWeather = getWeatherDuelBonusBreakdown(
+                  targetDef.tags,
+                  'defender',
+                  activeWeatherId
+                );
                 const diff = pending.myAttack - c.attack;
                 const status = game.config.redStarDuelDice
                   ? diff >= 250
@@ -1571,7 +1757,16 @@ export function ActionModals({
                         <span className="text-rose-600">
                           ⚔️ 攻 {c.attack}
                           {c.ridingAnimal.bonusAttack > 0 && ` (含绿星+${c.ridingAnimal.bonusAttack})`}
+                          {defWeather.baseTagBonus > 0 && activeWeatherMeta && ` (含${activeWeatherMeta.shortTag}+${defWeather.baseTagBonus})`}
                         </span>
+                        {defWeather.climbDefendBonus > 0 && (
+                          <span
+                            title="暗夜狩猎季【会爬树】：仅在被他人发起挑战迎战时额外获得 +120 攻击（已计入上方总攻）"
+                            className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black text-violet-800"
+                          >
+                            🌙 被挑战迎战+{defWeather.climbDefendBonus}
+                          </span>
+                        )}
                       </div>
                     </div>
                   </button>
@@ -1579,7 +1774,8 @@ export function ActionModals({
               })}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* 4. 蓝星确认 */}
         {pending.type === 'STAR_BLUE_CONFIRM' && (
@@ -2251,8 +2447,42 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 8. 抵债变卖资产 */}
-        {pending.type === 'DEBT_SETTLE' && (
+        {/* 8. 抵债变卖资产（多选勾选 + 15步身后踩中概率评估 + 凑齐欠款才可点绿色确认） */}
+        {pending.type === 'DEBT_SETTLE' && (() => {
+          const adviceList = evaluateDebtSellOptions(game, currentPlayer);
+          const selectedSet = new Set(selectedDebtAnimalIds);
+          const selectedRefund = adviceList.reduce(
+            (sum, item) => (selectedSet.has(item.instanceId) ? sum + item.sellRefund : sum),
+            0
+          );
+          const maxSellRefund = adviceList.reduce((sum, item) => sum + item.sellRefund, 0);
+          const projectedCash = currentPlayer.cash + selectedRefund;
+          const shortfall = Math.max(0, pending.amountOwed - projectedCash);
+          const remainingAfterPay = Math.max(0, projectedCash - pending.amountOwed);
+          const canConfirmSettle =
+            selectedDebtAnimalIds.length > 0 && projectedCash >= pending.amountOwed;
+          const canEverAfford = currentPlayer.cash + maxSellRefund >= pending.amountOwed;
+
+          const toggleSelectAnimal = (instanceId: string) => {
+            setSelectedDebtAnimalIds((prev) =>
+              prev.includes(instanceId)
+                ? prev.filter((id) => id !== instanceId)
+                : [...prev, instanceId]
+            );
+          };
+
+          const handleAutoPickRecommended = () => {
+            const picked: string[] = [];
+            let acc = currentPlayer.cash;
+            for (const item of adviceList) {
+              if (acc >= pending.amountOwed) break;
+              picked.push(item.instanceId);
+              acc += item.sellRefund;
+            }
+            setSelectedDebtAnimalIds(picked);
+          };
+
+          return (
           <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
               <Skull className="h-6 w-6" />
@@ -2260,45 +2490,164 @@ export function ActionModals({
             </div>
             <p className="mt-1 text-xs font-semibold text-slate-600">{pending.reason}</p>
 
-            <div className="mt-3 flex items-center justify-between rounded-2xl bg-rose-50 px-4 py-3 text-sm font-bold">
-              <span className="text-slate-700">当前现金：{currentPlayer.cash}</span>
-              <span className="text-rose-700">
-                需偿还：{pending.amountOwed}（还差 {Math.max(0, pending.amountOwed - currentPlayer.cash)}）
-              </span>
+            {/* 资金与已选汇总看板 */}
+            <div className="mt-3 space-y-1.5 rounded-2xl border border-rose-200 bg-rose-50/90 px-3.5 py-2.5 text-xs font-bold">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-slate-700">当前现金：{currentPlayer.cash}</span>
+                <span className="text-rose-700">
+                  需偿还：<b className="text-sm">{pending.amountOwed}</b>（总缺口{' '}
+                  {Math.max(0, pending.amountOwed - currentPlayer.cash)}）
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-rose-200/70 pt-1.5">
+                <span className="text-emerald-800">
+                  已选 {selectedDebtAnimalIds.length} 只 · 预计变卖{' '}
+                  <b className="text-emerald-700">+{selectedRefund}</b>
+                </span>
+                {canConfirmSettle ? (
+                  <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[11px] font-black text-emerald-800">
+                    ✅ 已凑够还债（剩 {remainingAfterPay} 金币）
+                  </span>
+                ) : (
+                  <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[11px] font-black text-amber-800">
+                    还差 {shortfall} 金币
+                  </span>
+                )}
+              </div>
             </div>
 
-            <div className="mt-4 max-h-60 space-y-2 overflow-y-auto">
-              {currentPlayer.animals.map((a) => {
-                const def = getAnimalDef(a.animalId);
-                const refund = Math.floor(def.attack * game.config.sellRefundRate);
+            {!canEverAfford && currentPlayer.animals.length > 0 && (
+              <div className="mt-2.5 rounded-xl border border-rose-300 bg-rose-100/80 px-3 py-2 text-[11px] font-extrabold text-rose-800">
+                ⚠️ 即使全部动物一起变卖（共可凑 {currentPlayer.cash + maxSellRefund} 金币）仍不足偿还{' '}
+                {pending.amountOwed}，只能点击下方宣布破产淘汰。
+              </div>
+            )}
+
+            {/* 快捷筛选栏 */}
+            {adviceList.length > 0 && (
+              <div className="mt-3 flex items-center justify-between gap-2 text-[11px]">
+                <span className="font-bold text-slate-500">
+                  已按「15步内被踩概率与保留价值」由低到高排序：
+                </span>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {canEverAfford && (
+                    <button
+                      type="button"
+                      onClick={handleAutoPickRecommended}
+                      className="rounded-lg bg-emerald-100 px-2 py-1 font-extrabold text-emerald-800 transition hover:bg-emerald-200"
+                    >
+                      ✨ 按推荐选够
+                    </button>
+                  )}
+                  {selectedDebtAnimalIds.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setSelectedDebtAnimalIds([])}
+                      className="rounded-lg bg-slate-100 px-2 py-1 font-bold text-slate-600 transition hover:bg-slate-200"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-2.5 max-h-64 space-y-2 overflow-y-auto pr-0.5">
+              {adviceList.map((item) => {
+                const isSelected = selectedSet.has(item.instanceId);
+                const def = getAnimalDef(item.animalId);
+                const tierCls =
+                  item.tier === 'avoid_sell'
+                    ? 'bg-rose-100 text-rose-800 border-rose-200'
+                    : item.tier === 'neutral'
+                      ? 'bg-amber-100 text-amber-800 border-amber-200'
+                      : 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                const probTone =
+                  item.hitProbabilityPct >= 30
+                    ? 'text-rose-700'
+                    : item.hitProbabilityPct >= 12
+                      ? 'text-amber-700'
+                      : 'text-emerald-700';
+
                 return (
-                  <div
-                    key={a.instanceId}
-                    className="flex items-center justify-between rounded-2xl border border-amber-200 bg-white p-2.5"
+                  <button
+                    key={item.instanceId}
+                    type="button"
+                    onClick={() => toggleSelectAnimal(item.instanceId)}
+                    className={`flex w-full items-center justify-between gap-2.5 rounded-2xl border-2 p-2.5 text-left transition ${
+                      isSelected
+                        ? 'border-emerald-500 bg-emerald-50/75 ring-2 ring-emerald-200 shadow-xs'
+                        : 'border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/30'
+                    }`}
                   >
-                    <div className="flex items-center gap-2.5">
-                      <AnimalAvatar animalId={def.id} className="h-9 w-9 shrink-0" emojiClassName="text-2xl" />
-                      <div>
-                        <div className="text-sm font-extrabold text-slate-900">
-                          {def.name}
-                          {a.instanceId === currentPlayer.ridingAnimalId && (
-                            <span className="ml-1.5 rounded bg-amber-100 px-1.5 py-0.5 text-[10px] text-amber-800">
-                              骑行中
+                    <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                      <span
+                        className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border-2 text-xs font-black transition ${
+                          isSelected
+                            ? 'border-emerald-600 bg-emerald-600 text-white'
+                            : 'border-slate-300 bg-white text-transparent'
+                        }`}
+                      >
+                        ✓
+                      </span>
+                      <AnimalAvatar
+                        animalId={item.animalId}
+                        className="h-9 w-9 shrink-0"
+                        emojiClassName="text-2xl"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-sm font-extrabold text-slate-900">{item.name}</span>
+                          {item.isRiding && (
+                            <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              🐎 骑行中
                             </span>
                           )}
+                          <span
+                            className={`rounded-full border px-1.5 py-0.2 text-[10px] font-black ${tierCls}`}
+                          >
+                            {item.tierLabel}
+                          </span>
                         </div>
-                        <div className="text-xs text-slate-500">原价 {def.attack}</div>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold">
+                          <span className={probTone}>
+                            {item.threatCount > 0 && item.nearestThreatSteps !== null
+                              ? `🎯 15步内踩中率 ${item.hitProbabilityPct}%（身后${item.threatCount}人·最近${item.nearestThreatSteps}步）`
+                              : '🕊️ 15步内踩中率 0%（身后无人）'}
+                          </span>
+                          <span className="text-sky-700">· 过路费 {item.effectiveToll}</span>
+                          {item.expectedTollGain > 0 && (
+                            <span className="text-indigo-700">· 期望收益 +{item.expectedTollGain}</span>
+                          )}
+                        </div>
+                        {(item.breaksSynergy || item.weatherBoosted) && (
+                          <div className="mt-0.5 flex flex-wrap gap-1.5 text-[10px] font-extrabold">
+                            {item.breaksSynergy && (
+                              <span className="text-rose-600">⚠️ 卖出将拆断同生态套装！</span>
+                            )}
+                            {item.weatherBoosted && (
+                              <span className="text-sky-600">🌤️ 当前享受生态天气路费加成</span>
+                            )}
+                          </div>
+                        )}
                       </div>
                     </div>
-                    <button
-                      onClick={() =>
-                        send({ type: 'DEBT_SELL_ANIMAL', animalInstanceId: a.instanceId })
-                      }
-                      className="shrink-0 whitespace-nowrap rounded-xl bg-amber-500 px-2.5 py-1.5 text-xs font-extrabold text-white hover:bg-amber-600 sm:px-3"
-                    >
-                      变卖 +{refund}
-                    </button>
-                  </div>
+
+                    <div className="shrink-0 text-right">
+                      <div
+                        className={`rounded-xl px-2.5 py-1 text-xs font-extrabold ${
+                          isSelected
+                            ? 'bg-emerald-600 text-white shadow-2xs'
+                            : 'bg-amber-100 text-amber-900'
+                        }`}
+                      >
+                        +{item.sellRefund}
+                      </div>
+                      <div className="mt-0.5 text-[10px] font-medium text-slate-400">
+                        原价 {def.attack}
+                      </div>
+                    </div>
+                  </button>
                 );
               })}
               {currentPlayer.animals.length === 0 && (
@@ -2308,14 +2657,34 @@ export function ActionModals({
               )}
             </div>
 
-            <button
-              onClick={() => send({ type: 'DEBT_DECLARE_BANKRUPT' })}
-              className="mt-4 w-full rounded-2xl bg-rose-600 py-3 text-sm font-extrabold text-white hover:bg-rose-700"
-            >
-              无力偿还 · 宣布破产淘汰
-            </button>
+            <div className="mt-4 space-y-2">
+              <button
+                type="button"
+                disabled={!canConfirmSettle}
+                onClick={() => {
+                  soundService.playCoin();
+                  send({ type: 'DEBT_SELL_ANIMALS', animalInstanceIds: selectedDebtAnimalIds });
+                }}
+                className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-green-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:bg-none disabled:text-slate-400 disabled:shadow-none"
+              >
+                {canConfirmSettle
+                  ? `✅ 确认变卖所选 ${selectedDebtAnimalIds.length} 只（+${selectedRefund}）并还债`
+                  : selectedDebtAnimalIds.length === 0
+                    ? `请先勾选要变卖的动物（还差 ${shortfall} 金币）`
+                    : `金额不足还差 ${shortfall} 金币（需凑够 ${pending.amountOwed}）`}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => send({ type: 'DEBT_DECLARE_BANKRUPT' })}
+                className="w-full rounded-2xl border border-rose-300 bg-rose-50 py-2.5 text-xs font-extrabold text-rose-700 transition hover:bg-rose-100"
+              >
+                💀 无力偿还 · 宣布破产淘汰
+              </button>
+            </div>
           </div>
-        )}
+          );
+        })()}
           </>
         )}
       </div>

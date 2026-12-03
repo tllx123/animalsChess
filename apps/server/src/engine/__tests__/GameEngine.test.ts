@@ -13,13 +13,16 @@ import {
   TAG_LABELS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
+  calcBankruptBuybackQuote,
   calcDefense,
   calcEffectiveAnimalToll,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
+  getWeatherDuelBonusBreakdown,
   calcWeatherMoveDelta,
   calcWeatherPassStartBonus,
   calcWeatherTollAdjust,
+  evaluateDebtSellOptions,
   findNearestAnimalTile,
   findStarTargetFromNeighborPlayer,
   getAnimalDef,
@@ -97,8 +100,7 @@ describe('动物图鉴与大地图基础校验', () => {
     expect(starCounts.red).toBe(5);
     expect(starCounts.green).toBeGreaterThanOrEqual(1);
     expect(starCounts.green).toBeLessThanOrEqual(3);
-    expect(starCounts.black).toBeGreaterThanOrEqual(1);
-    expect(starCounts.black).toBeLessThanOrEqual(3);
+    expect(starCounts.black).toBe(5);
   });
 });
 
@@ -288,6 +290,15 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'STAR_BLUE_CONFIRM' });
     expect(state.board[blueNearestFromP2].ownerId).toBe('p1');
     expect(state.players[1].ridingAnimalId).toBeNull();
+    expect(state.publicBroadcast?.stealAnimalSummary).toEqual(
+      expect.objectContaining({
+        starColor: 'blue',
+        animalId: state.board[blueNearestFromP2].animalId,
+        victimId: 'p2',
+        victimName: '玩家2',
+        paidPrice: 0,
+      })
+    );
 
     // 2) 若再次踩蓝星且目标格已属于自己（p1），则无事发生
     state.currentPlayerIndex = 0;
@@ -329,6 +340,15 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.board[yellowNearestFromP2].ownerId).toBe('p1');
     expect(state.players[0].cash).toBe(p1CashBefore - halfPrice);
     expect(state.players[1].cash).toBe(p2CashBefore + halfPrice);
+    expect(state.publicBroadcast?.stealAnimalSummary).toEqual(
+      expect.objectContaining({
+        starColor: 'yellow',
+        animalId: yAnimalDef.id,
+        victimId: 'p2',
+        victimName: '玩家2',
+        paidPrice: halfPrice,
+      })
+    );
   });
 
   it('绿星使当前骑行动物攻击力 +200；未骑行时无效；黑星可换乘', () => {
@@ -723,7 +743,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.lastStep?.pathTaken).toContain(exitNode.id);
   });
 
-  it('奇遇卡五色星辰：卡池权重蓝1/黄1/红4/绿3/黑3，抽中确认后触发对应星格事件', () => {
+  it('奇遇卡五色星辰：卡池权重蓝1/黄1/红4/绿3/黑6，抽中确认后触发对应星格事件', () => {
     const starCards = CHANCE_CARDS.filter((c) => c.effect.kind === 'trigger_star');
     const countByColor = (color: string) =>
       starCards.filter((c) => c.effect.kind === 'trigger_star' && c.effect.starColor === color).length;
@@ -732,7 +752,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(countByColor('yellow')).toBe(1);
     expect(countByColor('red')).toBe(4);
     expect(countByColor('green')).toBe(3);
-    expect(countByColor('black')).toBe(3);
+    expect(countByColor('black')).toBe(6);
 
     // 先用默认引擎初始化棋盘，再用精确固定骰子+抽卡索引的 engine 推进回合
     const setupEngine = new GameEngine();
@@ -1169,7 +1189,20 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].ridingAnimalId).toBeNull();
     expect(state.players[0].animals).toHaveLength(0);
     expect(state.board['seg_forest_1'].ownerId).toBeNull();
+    expect(state.publicBroadcast?.killMountSummary).toEqual(
+      expect.objectContaining({
+        animalId: state.board['seg_forest_1'].animalId,
+        returnedToWild: true,
+      })
+    );
     e2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.publicBroadcast?.killMountSummary).toEqual(
+      expect.objectContaining({
+        animalId: state.board['seg_forest_1'].animalId,
+        returnedToWild: true,
+      })
+    );
+    expect(state.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
 
     // 3) 棋盘踩 n_trap_arrow -> 沿着箭头飞到 n_kill_mount 并处死当前骑行动物
     const trapNode = MAP_NODE_MAP['n_trap_arrow'];
@@ -1196,6 +1229,13 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[0].ridingAnimalId).toBeNull();
     expect(state.players[0].animals).toHaveLength(0);
     expect(state.board['seg_forest_4'].ownerId).toBeNull();
+    expect(state.publicBroadcast?.killMountSummary).toEqual(
+      expect.objectContaining({
+        animalId: state.board['seg_forest_4'].animalId,
+        sourceLabel: MAP_NODE_MAP['n_kill_mount'].name,
+        returnedToWild: true,
+      })
+    );
   });
 
   it('每局动态随机地形与随机飞跃陷阱：除南境魔鬼转盘保持固定外，全图生态与陷阱箭头每局重排且全AI稳定完赛', () => {
@@ -1206,8 +1246,13 @@ describe('GameEngine 核心规则引擎', () => {
 
     expect(sA.mapNodes).toBeDefined();
     expect(sB.mapNodes).toBeDefined();
-    expect(MAP_NODES).toHaveLength(178);
+    expect(MAP_NODES).toHaveLength(180);
     expect(MAP_NODES.filter((n) => n.starColor === 'red')).toHaveLength(5);
+    expect(MAP_NODES.filter((n) => n.starColor === 'black')).toHaveLength(5);
+    expect(MAP_NODES.filter((n) => n.id.startsWith('branch_c2_') && n.starColor === 'black')).toHaveLength(0);
+    expect(MAP_NODES.map((n) => n.id)).toEqual(
+      expect.arrayContaining(['n_black_star_west', 'n_black_star_north', 'n_black_star_east'])
+    );
     expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(90);
     expect(sA.mapNodes!).toHaveLength(MAP_NODES.length);
     expect(sB.mapNodes!).toHaveLength(MAP_NODES.length);
@@ -1259,6 +1304,13 @@ describe('GameEngine 核心规则引擎', () => {
     expect(visitedB).toContain('ext_b2a_3');
     expect(visitedB).toContain('branch_b2_7');
     expect(visitedB).toContain('branch_b2_22');
+
+    // 动态地形下 5 个黑星锚点（不含转盘区）也应全部保留且不重样
+    expect(sA.mapNodes!.filter((n) => n.starColor === 'black')).toHaveLength(5);
+    expect(sB.mapNodes!.filter((n) => n.starColor === 'black')).toHaveLength(5);
+    expect(
+      CHANCE_CARDS.filter((c) => c.effect.kind === 'trigger_star' && c.effect.starColor === 'black')
+    ).toHaveLength(6);
 
     // 1) 南境魔鬼大转盘 branch_c2_* 在两局之间及与默认静态图必须 100% 固定不变
     const loopBase = MAP_NODES.filter((n) => n.id.startsWith('branch_c2_'));
@@ -2397,6 +2449,16 @@ describe('GameEngine 核心规则引擎', () => {
     expect(calcWeatherPassStartBonus([['herbivore'], ['omnivore']], 'harvest')).toBe(200);
     expect(calcWeatherDuelPowerBonus(['carnivore', 'climb'], 'defender', 'night_hunt')).toBe(270);
     expect(calcWeatherDuelPowerBonus(['climb'], 'attacker', 'night_hunt')).toBe(0);
+    expect(getWeatherDuelBonusBreakdown(['carnivore', 'climb'], 'defender', 'night_hunt')).toEqual({
+      totalBonus: 270,
+      baseTagBonus: 150,
+      climbDefendBonus: 120,
+    });
+    expect(getWeatherDuelBonusBreakdown(['climb'], 'attacker', 'night_hunt')).toEqual({
+      totalBonus: 0,
+      baseTagBonus: 0,
+      climbDefendBonus: 0,
+    });
 
     // 5) 开启 ecoWeather 的完整对局流：初始触发 + 每 5 轮（第 6 轮）换季 + 丰收买兽 85 折实付
     const engine = new GameEngine(fixedRng([0.01]));
@@ -2761,5 +2823,365 @@ describe('GameEngine 核心规则引擎', () => {
       eCard.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
       expect(st.players[1].cash).toBe(5000);
     }
+  });
+
+  it('破产抵债评估与批量变卖：身后15步内对手越多踩中概率越高且越不推荐卖，确认勾选多只后一次还清债务', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('DEBT_BATCH', makeSlots(4), FIXED_START_CFG);
+
+    // p1 拥有两只动物：seg_forest_4（身后5步内有 p2、p3 两名活跃对手逼近，且坐骑中）与 seg_mount_4（身后15步内无人且非坐骑）
+    st.board['seg_forest_4'].animalId = 'm_lion';
+    st.board['seg_forest_4'].ownerId = 'p1';
+    st.board['seg_mount_4'].animalId = 'm_goat';
+    st.board['seg_mount_4'].ownerId = 'p1';
+    st.board['seg_forest_5'].animalId = 'm_cat';
+    st.board['seg_forest_5'].ownerId = 'p1';
+    st.players[0].animals = [
+      { instanceId: 'a_lion', animalId: 'm_lion', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a_goat', animalId: 'm_goat', tileId: 'seg_mount_4', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a_cat', animalId: 'm_cat', tileId: 'seg_forest_5', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[0].ridingAnimalId = 'a_lion';
+
+    st.players[1].position = 'n_start'; // 距 seg_forest_4 仅 4 步
+    st.players[2].position = 'seg_forest_1'; // 距 seg_forest_4 仅 3 步
+    st.players[3].position = 'n_start';
+    st.players[3].jailTurnsLeft = 2; // 坐牢中，不应计入威胁人数
+
+    const advice = evaluateDebtSellOptions(st, st.players[0]);
+    const lionAdvice = advice.find((x) => x.instanceId === 'a_lion')!;
+    const goatAdvice = advice.find((x) => x.instanceId === 'a_goat')!;
+
+    // seg_forest_4 后面有 p2、p3 两人逼近（跳过坐牢的 p4），因此 threatCount=2 且概率显著高于身后无人的 goat
+    expect(lionAdvice.threatCount).toBe(2);
+    expect(lionAdvice.hitProbabilityPct).toBeGreaterThan(25);
+    expect(lionAdvice.tier).toBe('avoid_sell');
+    expect(goatAdvice.threatCount).toBe(0);
+    expect(goatAdvice.hitProbabilityPct).toBe(0);
+    expect(goatAdvice.tier).toBe('prefer_sell');
+    // 推荐优先卖掉的 goat 应排在 avoid_sell 的 lion 前面
+    expect(advice.indexOf(goatAdvice)).toBeLessThan(advice.indexOf(lionAdvice));
+
+    // 触发批量抵债：p1 欠 p2 450 金币，一次性勾选卖掉 goat + cat
+    const sellGoat = Math.floor(getAnimalDef('m_goat').attack * st.config.sellRefundRate);
+    const sellCat = Math.floor(getAnimalDef('m_cat').attack * st.config.sellRefundRate);
+    const totalRefund = sellGoat + sellCat;
+    st.players[0].cash = 50;
+    st.players[1].cash = 1000;
+    st.currentPlayerIndex = 0;
+    st.phase = 'DEBT_SETTLE';
+    st.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: 'p1',
+      amountOwed: totalRefund,
+      creditorId: 'p2',
+      reason: '测试批量抵债',
+    };
+
+    engine.applyAction(st, 'p1', {
+      type: 'DEBT_SELL_ANIMALS',
+      animalInstanceIds: ['a_goat', 'a_cat'],
+    });
+    expect(st.players[0].cash).toBe(50);
+    expect(st.players[1].cash).toBe(1000 + totalRefund);
+    expect(st.players[0].animals.map((a) => a.instanceId)).toEqual(['a_lion']);
+    expect(st.board['seg_mount_4'].ownerId).toBeNull();
+    expect(st.board['seg_forest_5'].ownerId).toBeNull();
+    expect(st.pendingAction).toBeNull();
+  });
+
+  it('破产回购动物（可选开关，默认关）：抵债卖出保留8大轮回购权，120%~135%每2轮+5%，支持多选赎回、抢购作废、过期清除及AI决策', () => {
+    expect(DEFAULT_GAME_CONFIG.bankruptBuyback).toBe(false);
+
+    // 1) 校验 8 大轮阶梯报价纯函数：1-2轮 120%，3-4轮 125%，5-6轮 130%，7-8轮 135%，第9轮失效
+    expect(calcBankruptBuybackQuote(500, 1, 2)).toEqual({
+      elapsedRounds: 1,
+      remainingRounds: 8,
+      rate: 1.2,
+      ratePercent: 120,
+      buybackPrice: 600,
+    });
+    expect(calcBankruptBuybackQuote(500, 1, 3)?.ratePercent).toBe(120);
+    expect(calcBankruptBuybackQuote(500, 1, 4)?.ratePercent).toBe(125);
+    expect(calcBankruptBuybackQuote(500, 1, 5)?.ratePercent).toBe(125);
+    expect(calcBankruptBuybackQuote(500, 1, 6)?.ratePercent).toBe(130);
+    expect(calcBankruptBuybackQuote(500, 1, 7)?.ratePercent).toBe(130);
+    expect(calcBankruptBuybackQuote(500, 1, 8)?.ratePercent).toBe(135);
+    expect(calcBankruptBuybackQuote(500, 1, 9)).toEqual({
+      elapsedRounds: 8,
+      remainingRounds: 1,
+      rate: 1.35,
+      ratePercent: 135,
+      buybackPrice: 675,
+    });
+    expect(calcBankruptBuybackQuote(500, 1, 10)).toBeNull();
+
+    // 2) 未开启 bankruptBuyback 时抵债卖出不记录回购权
+    const engineOff = new GameEngine(fixedRng([0.01]));
+    const stOff = engineOff.createInitialGameState('BB_OFF', makeSlots(2), FIXED_START_CFG);
+    stOff.board['seg_forest_1'].animalId = 'm_goat';
+    stOff.board['seg_forest_1'].ownerId = 'p1';
+    stOff.players[0].animals = [
+      { instanceId: 'a1', animalId: 'm_goat', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    stOff.players[0].cash = 0;
+    stOff.phase = 'DEBT_SETTLE';
+    stOff.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: 'p1',
+      amountOwed: 100,
+      creditorId: 'p2',
+      reason: '开关关闭测试',
+    };
+    engineOff.applyAction(stOff, 'p1', { type: 'DEBT_SELL_ANIMALS', animalInstanceIds: ['a1'] });
+    expect(stOff.players[0].bankruptBuybacks).toBeUndefined();
+
+    // 3) 开启 bankruptBuyback：p1 在第 1 轮卖出 3 只动物，验证他人抢买作废、资金不足静默跳过、第 3 轮 125% 多选赎回以及第 9 轮过期清除
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('BB_ON', makeSlots(2), {
+      ...FIXED_START_CFG,
+      bankruptBuyback: true,
+    });
+    st.round = 1;
+    st.currentPlayerIndex = 0;
+    st.board['seg_forest_1'].animalId = 'm_goat';
+    st.board['seg_forest_1'].ownerId = 'p1';
+    st.board['seg_forest_2'].animalId = 'm_cat';
+    st.board['seg_forest_2'].ownerId = 'p1';
+    st.board['seg_forest_4'].animalId = 'm_wolf';
+    st.board['seg_forest_4'].ownerId = 'p1';
+    st.players[0].animals = [
+      { instanceId: 'b_goat', animalId: 'm_goat', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'b_cat', animalId: 'm_cat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'b_wolf', animalId: 'm_wolf', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+
+    const sellGoat = Math.floor(getAnimalDef('m_goat').attack * st.config.sellRefundRate);
+    const sellCat = Math.floor(getAnimalDef('m_cat').attack * st.config.sellRefundRate);
+    const sellWolf = Math.floor(getAnimalDef('m_wolf').attack * st.config.sellRefundRate);
+    st.players[0].cash = 0;
+    st.phase = 'DEBT_SETTLE';
+    st.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: 'p1',
+      amountOwed: sellGoat + sellCat + sellWolf,
+      creditorId: 'p2',
+      reason: '破产回购测试',
+    };
+
+    engine.applyAction(st, 'p1', {
+      type: 'DEBT_SELL_ANIMALS',
+      animalInstanceIds: ['b_goat', 'b_cat', 'b_wolf'],
+    });
+    expect(st.players[0].bankruptBuybacks).toHaveLength(3);
+    // 卖完切给 p2（仍在第1轮）
+    expect(st.currentPlayerIndex).toBe(1);
+    expect(st.phase).toBe('WAIT_ROLL');
+
+    // p2 顺便在自己的回合抢买走 seg_forest_4 (m_wolf) -> p1 对它的回购权应立即失效
+    st.players[1].cash = 5000;
+    st.phase = 'BUY_PROMPT';
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_4',
+      animalId: 'm_wolf',
+      price: getAnimalDef('m_wolf').attack,
+    };
+    engine.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: true });
+    expect(st.players[0].bankruptBuybacks?.map((b) => b.tileId)).not.toContain('seg_forest_4');
+    // p2 结束回合回到 p1 时进入第 2 轮：由于 p1 现金为 0，应静默跳过不弹窗直接进入 WAIT_ROLL
+    expect(st.currentPlayerIndex).toBe(0);
+    expect(st.round).toBe(2);
+    expect(st.phase).toBe('WAIT_ROLL');
+    expect(st.players[0].bankruptBuybacks).toHaveLength(2);
+
+    // 推进到第 4 轮（相对 soldRound=1 已过 3 轮 -> 125%），给 p1 足够资金并由 p2 结束回合切给 p1
+    const goatCost125 = Math.round(getAnimalDef('m_goat').attack * 1.25);
+    const catCost125 = Math.round(getAnimalDef('m_cat').attack * 1.25);
+    st.round = 3;
+    st.currentPlayerIndex = 1;
+    st.players[0].cash = goatCost125 + catCost125 + 100;
+    st.phase = 'BUY_PROMPT';
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_5',
+      animalId: 'm_rabbit',
+      price: getAnimalDef('m_rabbit').attack,
+    };
+    const afterSkip = engine.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: false });
+
+    // 进入第 4 轮轮到 p1：触发 BUYBACK_PROMPT，展示 2 只且倍率 125%，余 6/8 轮
+    expect(afterSkip.currentPlayerIndex).toBe(0);
+    expect(afterSkip.round).toBe(4);
+    expect(afterSkip.phase).toBe('BUYBACK_PROMPT');
+    expect(afterSkip.pendingAction?.type).toBe('BUYBACK_PROMPT');
+    if (afterSkip.pendingAction?.type === 'BUYBACK_PROMPT') {
+      expect(afterSkip.pendingAction.items).toHaveLength(2);
+      expect(afterSkip.pendingAction.items[0].ratePercent).toBe(125);
+      expect(afterSkip.pendingAction.items[0].remainingRounds).toBe(6);
+    }
+
+    // 一次性多选赎回 seg_forest_1 与 seg_forest_2
+    engine.applyAction(st, 'p1', {
+      type: 'BANKRUPT_BUYBACK_DECISION',
+      tileIds: ['seg_forest_1', 'seg_forest_2'],
+    });
+    expect(st.players[0].cash).toBe(100);
+    expect(st.players[0].animals).toHaveLength(2);
+    expect(st.board['seg_forest_1'].ownerId).toBe('p1');
+    expect(st.board['seg_forest_2'].ownerId).toBe('p1');
+    expect(st.players[0].bankruptBuybacks).toBeUndefined();
+    expect(st.phase).toBe('WAIT_ROLL');
+
+    // 4) 验证第 9 轮（超过 8 轮）自动到期清理 + AIController 决策
+    st.players[0].bankruptBuybacks = [
+      { tileId: 'seg_forest_10', animalId: 'm_fox', soldRound: 1, expiresAtRound: 9 },
+    ];
+    st.board['seg_forest_10'].animalId = 'm_fox';
+    st.board['seg_forest_10'].ownerId = null;
+    st.players[0].cash = 5000;
+    st.round = 9; // 第 10 轮 = elapsed 9 > 8，应过期
+    st.currentPlayerIndex = 1;
+    st.phase = 'BUY_PROMPT';
+    st.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_5',
+      animalId: 'm_rabbit',
+      price: getAnimalDef('m_rabbit').attack,
+    };
+    engine.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: false });
+    expect(st.round).toBe(10);
+    expect(st.phase).toBe('WAIT_ROLL');
+    expect(st.players[0].bankruptBuybacks).toBeUndefined();
+
+    // 验证 AIController 在 BUYBACK_PROMPT 自动做出合理决策（赎回或跳过均合法推进）
+    const aiCtrl = new AIController();
+    const aiBuybackState = engine.createInitialGameState('BB_AI', [
+      {
+        id: 'p1',
+        name: 'A1',
+        avatarEmoji: '🦊',
+        color: '#f00',
+        isAI: true,
+        isLocalHuman: false,
+        aiPersonality: 'hoarder',
+        socketId: null,
+        ready: true,
+        connected: true,
+      },
+      {
+        id: 'p2',
+        name: 'H2',
+        avatarEmoji: '🐼',
+        color: '#00f',
+        isAI: false,
+        isLocalHuman: true,
+        socketId: 's2',
+        ready: true,
+        connected: true,
+      },
+    ], { ...FIXED_START_CFG, bankruptBuyback: true });
+    aiBuybackState.currentPlayerIndex = 0;
+    aiBuybackState.round = 2;
+    aiBuybackState.players[0].cash = 3000;
+    aiBuybackState.board['seg_forest_1'].animalId = 'm_lion';
+    aiBuybackState.board['seg_forest_1'].ownerId = null;
+    aiBuybackState.phase = 'BUYBACK_PROMPT';
+    aiBuybackState.pendingAction = {
+      type: 'BUYBACK_PROMPT',
+      playerId: 'p1',
+      round: 2,
+      items: [
+        {
+          tileId: 'seg_forest_1',
+          animalId: 'm_lion',
+          basePrice: 800,
+          rate: 1.2,
+          ratePercent: 120,
+          buybackPrice: 960,
+          soldRound: 1,
+          expiresAtRound: 9,
+          remainingRounds: 8,
+          canAfford: true,
+        },
+      ],
+    };
+    const aiDecision = aiCtrl.decideAction(aiBuybackState);
+    expect(aiDecision).toEqual({ type: 'BANKRUPT_BUYBACK_DECISION', tileIds: ['seg_forest_1'] });
+  });
+
+  it('减攻击力奇遇（自伤与狙击对手）均输出负向 powerUpSummary 供 3D 削弱下跌舞台呈现', () => {
+    // 1) 自伤降攻卡（debuff_riding_attack）：抽中及确认阶段均带出负向 delta 与前后战力
+    const selfDebuffIdx = CHANCE_CARDS.findIndex((c) => c.effect.kind === 'debuff_riding_attack');
+    expect(selfDebuffIdx).toBeGreaterThanOrEqual(0);
+    const debuffCard = CHANCE_CARDS[selfDebuffIdx];
+    const dropAmt = debuffCard.effect.kind === 'debuff_riding_attack' ? debuffCard.effect.amount : 100;
+
+    const eSelf = new GameEngine(fixedRng([0.01, (selfDebuffIdx + 0.5) / CHANCE_CARDS.length]));
+    const st = eSelf.createInitialGameState('DEBUFF_3D', makeSlots(2), FIXED_START_CFG);
+    const lionDef = getAnimalDef('m_lion');
+    st.board['seg_forest_1'].animalId = 'm_lion';
+    st.board['seg_forest_1'].ownerId = 'p1';
+    st.players[0].animals = [
+      { instanceId: 'a_p1', animalId: 'm_lion', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[0].ridingAnimalId = 'a_p1';
+    st.players[0].position = 'seg_forest_2'; // 下1步 seg_forest_3 (chance)
+
+    eSelf.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    eSelf.applyAction(st, 'p1', { type: 'CHANCE_DRAW' });
+    expect(st.publicBroadcast?.powerUpSummary).toEqual({
+      animalId: 'm_lion',
+      animalName: lionDef.name,
+      delta: -dropAmt,
+      prevPower: lionDef.attack,
+      newPower: lionDef.attack - dropAmt,
+      sourceLabel: debuffCard.title,
+    });
+
+    eSelf.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+    expect(st.publicBroadcast?.powerUpSummary?.delta).toBe(-dropAmt);
+    expect(st.publicBroadcast?.powerUpSummary?.newPower).toBe(lionDef.attack - dropAmt);
+
+    // 2) 指定对手降攻卡（debuff_opponent_riding_target）：选中 p2 后输出带 targetPlayer 的负向 powerUpSummary
+    const targetDebuffIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'debuff_opponent_riding_target'
+    );
+    expect(targetDebuffIdx).toBeGreaterThanOrEqual(0);
+    const targetCard = CHANCE_CARDS[targetDebuffIdx];
+    const targetDrop =
+      targetCard.effect.kind === 'debuff_opponent_riding_target' ? targetCard.effect.amount : 150;
+
+    const eTarget = new GameEngine(fixedRng([0.01, (targetDebuffIdx + 0.5) / CHANCE_CARDS.length]));
+    const st2 = eTarget.createInitialGameState('DEBUFF_TGT_3D', makeSlots(2), FIXED_START_CFG);
+    const tigerDef = getAnimalDef('m_tiger');
+    st2.board['seg_forest_4'].animalId = 'm_tiger';
+    st2.board['seg_forest_4'].ownerId = 'p2';
+    st2.players[1].animals = [
+      { instanceId: 'a_p2', animalId: 'm_tiger', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st2.players[1].ridingAnimalId = 'a_p2';
+    st2.players[0].position = 'seg_forest_2';
+
+    eTarget.applyAction(st2, 'p1', { type: 'ROLL_DICE' });
+    eTarget.applyAction(st2, 'p1', { type: 'CHANCE_DRAW' });
+    eTarget.applyAction(st2, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st2.phase).toBe('CHANCE_TARGET_SELECT');
+    eTarget.applyAction(st2, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p2' });
+
+    expect(st2.publicBroadcast?.powerUpSummary).toEqual({
+      animalId: 'm_tiger',
+      animalName: tigerDef.name,
+      delta: -targetDrop,
+      prevPower: tigerDef.attack,
+      newPower: tigerDef.attack - targetDrop,
+      sourceLabel: targetCard.title,
+      targetPlayerId: 'p2',
+      targetPlayerName: '玩家2',
+    });
   });
 });

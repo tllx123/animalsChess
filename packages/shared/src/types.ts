@@ -273,8 +273,67 @@ export interface PlayerState {
   };
   bankrupt: boolean;
   bankruptOrder: number | null; // 淘汰顺序（越晚淘汰越大）
+  /** 开启“破产回购动物”时，抵债变卖保留的待赎回动物权益列表 */
+  bankruptBuybacks?: BankruptBuybackOffer[];
   connected: boolean;
   autoManaged?: boolean; // 是否处于 AI 托管状态（手动开启或超时触发）
+}
+
+export interface BankruptBuybackOffer {
+  tileId: string;
+  animalId: string;
+  soldRound: number;
+  expiresAtRound: number;
+}
+
+export interface BankruptBuybackPromptItem {
+  tileId: string;
+  animalId: string;
+  basePrice: number;
+  rate: number;
+  ratePercent: number;
+  buybackPrice: number;
+  soldRound: number;
+  expiresAtRound: number;
+  remainingRounds: number;
+  canAfford: boolean;
+}
+
+export const BANKRUPT_BUYBACK_MAX_ROUNDS = 8;
+
+/**
+ * 计算破产抵债变卖动物在指定大轮次下的赎回报价（按市场原价 120% 起，每 2 轮 +5%，最多保留 8 轮）：
+ * - 第 1~2 轮：120%
+ * - 第 3~4 轮：125%
+ * - 第 5~6 轮：130%
+ * - 第 7~8 轮：135%
+ * - 超过第 8 轮返回 null 表示已过期失效
+ */
+export function calcBankruptBuybackQuote(
+  basePrice: number,
+  soldRound: number,
+  currentRound: number
+): {
+  elapsedRounds: number;
+  remainingRounds: number;
+  rate: number;
+  ratePercent: number;
+  buybackPrice: number;
+} | null {
+  const elapsedRounds = currentRound - soldRound;
+  if (elapsedRounds < 1 || elapsedRounds > BANKRUPT_BUYBACK_MAX_ROUNDS) {
+    return null;
+  }
+  const step = Math.floor((elapsedRounds - 1) / 2);
+  const ratePercent = 120 + step * 5;
+  const rate = ratePercent / 100;
+  return {
+    elapsedRounds,
+    remainingRounds: BANKRUPT_BUYBACK_MAX_ROUNDS - elapsedRounds + 1,
+    rate,
+    ratePercent,
+    buybackPrice: Math.round(basePrice * rate),
+  };
 }
 
 export type TurnPhase =
@@ -282,6 +341,7 @@ export type TurnPhase =
   | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
+  | 'BUYBACK_PROMPT'     // 回合开始前：破产抵债卖出动物回购决策
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
@@ -449,6 +509,8 @@ export interface PendingChance {
   pendingTargetAmount?: number;
   /** 本次抽卡直接触发了坐骑加攻（用于确认关闭卡面后展示 3D 加攻舞台） */
   powerUpSummary?: PowerUpSummary;
+  /** 本次抽卡直接触发了坐骑阵亡（用于确认关闭卡面后展示 3D 陨落舞台） */
+  killMountSummary?: KillMountSummary;
   /** 满 3 张策略手牌时抽中待决定的新策略卡（玩家可自选替换或放弃） */
   pendingStrategyCard?: StrategyCardKind;
   /** 条件奖励/缺失惩罚/按兽计费卡涉及到的具体动物明细，供抽卡面板直观列出 */
@@ -535,11 +597,19 @@ export interface PendingJailPassOffer {
   declinedSellerIds: string[];
 }
 
+export interface PendingBankruptBuyback {
+  type: 'BUYBACK_PROMPT';
+  playerId: string;
+  round: number;
+  items: BankruptBuybackPromptItem[];
+}
+
 export type PendingAction =
   | PendingStartCornerRoll
   | PendingStartCornerPick
   | PendingJailTurn
   | PendingJailPassOffer
+  | PendingBankruptBuyback
   | PendingBuy
   | PendingTollChoice
   | PendingFork
@@ -590,6 +660,8 @@ export interface RankingEntry {
 export interface PlayerHistoryRecord {
   name: string;
   isAI?: boolean;
+  avatarEmoji?: string | null;
+  avatarImage?: string | null;
   totalScore: number;
   gamesPlayed: number;
   firstCount: number;
@@ -599,6 +671,77 @@ export interface PlayerHistoryRecord {
   lastScoreGain: number;
   updatedAt: number;
 }
+
+const ANIMAL_NAME_AVATAR_HINTS: Array<{ keywords: string[]; emoji: string }> = [
+  { keywords: ['熊猫', '大熊猫'], emoji: '🐼' },
+  { keywords: ['狐狸', '狐'], emoji: '🦊' },
+  { keywords: ['雄狮', '狮子', '狮'], emoji: '🦁' },
+  { keywords: ['鲸灵', '鲸鱼', '鲸'], emoji: '🐳' },
+  { keywords: ['雪鸮', '猫头鹰', '鸮'], emoji: '🦉' },
+  { keywords: ['猎豹', '豹'], emoji: '🐆' },
+  { keywords: ['螳螂'], emoji: '🦗' },
+  { keywords: ['猛虎', '老虎', '虎'], emoji: '🐯' },
+  { keywords: ['青蛙', '蛙'], emoji: '🐸' },
+  { keywords: ['独角兽'], emoji: '🦄' },
+  { keywords: ['龙'], emoji: '🐉' },
+  { keywords: ['狼'], emoji: '🐺' },
+  { keywords: ['熊'], emoji: '🐻' },
+  { keywords: ['猫', '喵'], emoji: '🐱' },
+  { keywords: ['狗', '犬', '汪'], emoji: '🐶' },
+  { keywords: ['兔'], emoji: '🐰' },
+  { keywords: ['鹰'], emoji: '🦅' },
+  { keywords: ['企鹅'], emoji: '🐧' },
+];
+
+/** 根据玩家/AI名称关键词推断匹配的动物 Emoji 头像 */
+export function resolveAnimalAvatarByName(name: string, fallbackEmoji = '🐾'): string {
+  for (const rule of ANIMAL_NAME_AVATAR_HINTS) {
+    if (rule.keywords.some((kw) => name.includes(kw))) {
+      return rule.emoji;
+    }
+  }
+  return fallbackEmoji;
+}
+
+/** 排行榜时间筛选范围 */
+export type LeaderboardPeriod =
+  | 'all'
+  | 'today'
+  | 'yesterday'
+  | 'last3d'
+  | 'last7d'
+  | 'thisWeek'
+  | 'thisMonth';
+
+/** 排行榜排序维度 */
+export type LeaderboardSortBy = 'score' | 'wins' | 'winRate' | 'avgScore' | 'games';
+
+/** 排行榜时间筛选展示选项 */
+export const LEADERBOARD_PERIOD_OPTIONS: Array<{
+  value: LeaderboardPeriod;
+  label: string;
+  scoreLabel: string;
+}> = [
+  { value: 'all', label: '全部时间', scoreLabel: '总积分' },
+  { value: 'today', label: '今天', scoreLabel: '今日积分' },
+  { value: 'yesterday', label: '昨天', scoreLabel: '昨日积分' },
+  { value: 'last3d', label: '近三天', scoreLabel: '近3天积分' },
+  { value: 'last7d', label: '近七天', scoreLabel: '近7天积分' },
+  { value: 'thisWeek', label: '本周', scoreLabel: '本周积分' },
+  { value: 'thisMonth', label: '本月', scoreLabel: '本月积分' },
+];
+
+/** 排行榜排序维度展示选项 */
+export const LEADERBOARD_SORT_OPTIONS: Array<{
+  value: LeaderboardSortBy;
+  label: string;
+}> = [
+  { value: 'score', label: '按积分' },
+  { value: 'wins', label: '按冠数' },
+  { value: 'winRate', label: '按胜率' },
+  { value: 'avgScore', label: '按场均' },
+  { value: 'games', label: '按场次' },
+];
 
 /** 根据客户端 IP 记住的玩家个人资料 */
 export interface PlayerProfileInfo {
@@ -610,16 +753,41 @@ export interface PlayerProfileInfo {
   dex?: PlayerDexProgress | null;
 }
 
-/** 终局名次积分奖励规则：1->10, 2->5, 3->2, 4->1, 其余不计分 */
-export const RANK_SCORE_REWARDS: Record<number, number> = {
-  1: 10,
-  2: 5,
-  3: 2,
-  4: 1,
+/** 终局按开局玩家人数 (2~8) 动态结算的名次积分表（数组下标 0 对应第 1 名，未上榜及破产淘汰均计 0 分） */
+export const RANK_SCORE_BY_PLAYERS: Record<number, number[]> = {
+  2: [2],
+  3: [4, 1],
+  4: [5, 2, 1],
+  5: [6, 3, 1],
+  6: [8, 4, 2, 1],
+  7: [9, 5, 2, 1],
+  8: [10, 6, 3, 2, 1],
 };
 
-export function getRankRewardScore(rank: number): number {
-  return RANK_SCORE_REWARDS[rank] ?? 0;
+/** 默认最高档位（8 人满员局）名次积分映射，保留用于兼容引用 */
+export const RANK_SCORE_REWARDS: Record<number, number> = {
+  1: 10,
+  2: 6,
+  3: 3,
+  4: 2,
+  5: 1,
+};
+
+export function getRankRewardList(playerCount: number): Array<{ rank: number; score: number }> {
+  const clamped = Math.max(2, Math.min(8, Math.round(playerCount)));
+  const arr = RANK_SCORE_BY_PLAYERS[clamped] ?? RANK_SCORE_BY_PLAYERS[8];
+  return arr.map((score, idx) => ({ rank: idx + 1, score }));
+}
+
+export function getRankRewardScore(
+  rank: number,
+  playerCount = 8,
+  bankrupt = false
+): number {
+  if (bankrupt || rank < 1) return 0;
+  const clamped = Math.max(2, Math.min(8, Math.round(playerCount)));
+  const arr = RANK_SCORE_BY_PLAYERS[clamped] ?? RANK_SCORE_BY_PLAYERS[8];
+  return arr[rank - 1] ?? 0;
 }
 
 /** 单局结束时玩家所持有的单只动物快照 */
@@ -695,6 +863,7 @@ export interface GameConfig {
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
   ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
   ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
+  bankruptBuyback?: boolean;   // 默认 false：启用“破产回购动物”（抵债卖出的动物保留8轮回购权，120%起每2轮+5%）
   enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
 }
 
@@ -733,6 +902,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   strategyCards: false,
   ecoWeather: false,
   ecoWeatherRandom: true,
+  bankruptBuyback: false,
   enableCashEffectAnim: false,
 };
 
@@ -784,6 +954,7 @@ export function sanitizeGameConfig(
     strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
     ecoWeather: Boolean(src.ecoWeather ?? base.ecoWeather ?? false),
     ecoWeatherRandom: (src.ecoWeatherRandom ?? base.ecoWeatherRandom ?? true) !== false,
+    bankruptBuyback: Boolean(src.bankruptBuyback ?? base.bankruptBuyback ?? false),
     enableCashEffectAnim: Boolean(
       src.enableCashEffectAnim ?? base.enableCashEffectAnim ?? false
     ),
@@ -1019,6 +1190,32 @@ export interface PowerUpSummary {
   prevPower: number;
   newPower: number;
   sourceLabel: string;
+  /** 若由他人指定狙击削弱，标注受击玩家 */
+  targetPlayerId?: string;
+  targetPlayerName?: string;
+}
+
+export interface StealAnimalSummary {
+  starColor: 'blue' | 'yellow';
+  animalId: string;
+  animalName: string;
+  animalAttack: number;
+  animalDefense: number;
+  victimId?: string;
+  victimName?: string;
+  victimEmoji?: string;
+  victimAvatarImage?: string;
+  victimColor?: string;
+  paidPrice: number;
+  sourceLabel: string;
+}
+
+export interface KillMountSummary {
+  animalId: string;
+  animalName: string;
+  prevPower: number;
+  sourceLabel: string;
+  returnedToWild: boolean;
 }
 
 export interface PublicBroadcast {
@@ -1040,6 +1237,8 @@ export interface PublicBroadcast {
   audiencePlayerIds?: string[];
   battleSummary?: LastStepResult['battleSummary'];
   powerUpSummary?: PowerUpSummary;
+  stealAnimalSummary?: StealAnimalSummary;
+  killMountSummary?: KillMountSummary;
 }
 
 export interface GameState {
@@ -1099,6 +1298,7 @@ export type GameActionPayload =
   | { type: 'PICK_START_CORNER'; cornerNodeId: string }
   | { type: 'JAIL_DECISION'; choice: 'use_own' | 'buy_from_player' | 'wait'; sellerId?: string }
   | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
+  | { type: 'BANKRUPT_BUYBACK_DECISION'; tileIds: string[] }
   | { type: 'ROLL_DICE' }
   | {
       type: 'USE_STRATEGY_CARD';
@@ -1119,6 +1319,7 @@ export type GameActionPayload =
   | { type: 'CHANCE_CONFIRM'; replaceStrategyIndex?: number | null }
   | { type: 'CHANCE_CHOOSE_TARGET'; targetPlayerId: string }
   | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
+  | { type: 'DEBT_SELL_ANIMALS'; animalInstanceIds: string[] }
   | { type: 'DEBT_DECLARE_BANKRUPT' };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
