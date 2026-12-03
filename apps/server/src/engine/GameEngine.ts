@@ -665,8 +665,8 @@ export class GameEngine {
         throw new Error('请选择寒冰拖步咒的目标对手');
       }
       const target = this.getPlayer(state, action.targetPlayerId);
-      if (target.id === player.id || target.bankrupt) {
-        throw new Error('无效的诅咒目标');
+      if (target.id === player.id || !this.isActiveOnBoard(target)) {
+        throw new Error('请选择活跃且未处于监狱中的对手施放诅咒');
       }
       hand.splice(cardIdx, 1);
       player.strategyCards = hand;
@@ -745,8 +745,8 @@ export class GameEngine {
         throw new Error('请选择擂台战帖的挑战目标');
       }
       const target = this.getPlayer(state, action.targetPlayerId);
-      if (target.id === player.id || target.bankrupt || !target.ridingAnimalId) {
-        throw new Error('请选择拥有骑行动物的活跃对手发起挑战');
+      if (target.id === player.id || !this.isActiveOnBoard(target) || !target.ridingAnimalId) {
+        throw new Error('请选择拥有骑行动物且未在监狱中的活跃对手发起挑战');
       }
       const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
       if (!targetAnimal) {
@@ -1264,8 +1264,23 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物：先按生态羁绊（若开启）及临时领地暴击印计算总过路费；若持有免路费护身符，交由玩家自选
+      // 他人动物：若领地主人正在监狱服刑，视为暂离场上，免收一切过路费
       const owner = this.getPlayer(state, tile.ownerId);
+      if (owner.jailTurnsLeft > 0) {
+        this.addLog(
+          state,
+          'toll',
+          `⛓️ ${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，但对方正在监狱服刑，免缴过路费！`
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `主人狱中服刑 · 免缴过路费！`,
+          'good',
+          `${player.name} 踏入 ${owner.name} 的【${animal.name}】（对方在狱·免路费）`
+        );
+        return this.endTurn(state);
+      }
       const ownerBiomeCount = state.config.ecosystemSynergy
         ? getPlayerBiomeCounts(owner.animals)[animal.biome]
         : 0;
@@ -1595,7 +1610,7 @@ export class GameEngine {
 
         const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
         const candidates = state.players
-          .filter((p) => p.id !== player.id && !p.bankrupt && p.ridingAnimalId !== null)
+          .filter((p) => p.id !== player.id && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
           .map((p) => {
             const pRiding = p.animals.find((a) => a.instanceId === p.ridingAnimalId)!;
             return {
@@ -2003,7 +2018,17 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
-    const oldOwnerName = pending.ownerId ? this.getPlayer(state, pending.ownerId).name : null;
+    const blueOwner = pending.ownerId ? this.getPlayer(state, pending.ownerId) : null;
+    if (blueOwner && !this.isActiveOnBoard(blueOwner)) {
+      this.addLog(
+        state,
+        'star',
+        `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星，但【${animal.name}】主人当前处于监狱服刑，免受强夺影响。`
+      );
+      return this.endTurn(state);
+    }
+
+    const oldOwnerName = blueOwner ? blueOwner.name : null;
     this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
 
     this.addLog(
@@ -2043,6 +2068,16 @@ export class GameEngine {
         `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但后方最近动物【${animal.name}】已归自己所有，无事发生。`
       );
       this.setActorFloatingNotice(state, player, `黄星：${animal.name} 已归己有`, 'neutral', `${player.name} 黄星：${animal.name} 已归其所有`);
+      return this.endTurn(state);
+    }
+
+    const yellowOwner = pending.ownerId ? this.getPlayer(state, pending.ownerId) : null;
+    if (yellowOwner && !this.isActiveOnBoard(yellowOwner)) {
+      this.addLog(
+        state,
+        'star',
+        `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但【${animal.name}】主人当前处于监狱服刑，免受强夺影响。`
+      );
       return this.endTurn(state);
     }
 
@@ -2586,7 +2621,7 @@ export class GameEngine {
       }
 
       case 'each_player_gives_you': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         let gained = 0;
         for (const other of others) {
           const paid = Math.min(other.cash, eff.amount);
@@ -2597,16 +2632,16 @@ export class GameEngine {
         cashDelta = gained;
         outcomeText =
           others.length > 0
-            ? `其他 ${others.length} 位玩家为你送上礼金，共收到 +${gained} 金币！`
-            : '场上暂无其他对手。';
+            ? `其他 ${others.length} 位在场玩家为你送上礼金，共收到 +${gained} 金币！`
+            : '场上暂无其他活跃对手。';
         break;
       }
 
       case 'you_give_each_player': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         const totalNeed = others.length * eff.amount;
         if (others.length === 0) {
-          outcomeText = '场上暂无其他玩家。';
+          outcomeText = '场上暂无其他活跃玩家。';
         } else if (player.cash >= totalNeed) {
           this.changeCash(player, -totalNeed, `请客派发红包（${card.title}）`);
           for (const other of others) {
@@ -2614,23 +2649,23 @@ export class GameEngine {
           }
           cashDelta = -totalNeed;
           cashLossAlreadyApplied = true;
-          outcomeText = `已向其他 ${others.length} 位玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
+          outcomeText = `已向其他 ${others.length} 位在场玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
         } else {
           cashDelta = -totalNeed;
           cashLossAlreadyApplied = true;
           needsDebtSettle = true;
           splitCreditorIds = others.map((o) => o.id);
-          outcomeText = `需支付其他 ${others.length} 位玩家共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
+          outcomeText = `需支付其他 ${others.length} 位在场玩家共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
         }
         break;
       }
 
       case 'steal_from_richest': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         const maxCash = Math.max(0, ...others.map((o) => o.cash));
         const richest = others.find((o) => o.cash === maxCash);
         if (!richest || player.cash >= richest.cash) {
-          outcomeText = '你已经是全场首富（或无人现金超过你），未征收资金。';
+          outcomeText = '你已经是场上首富（或无人现金超过你），未征收资金。';
         } else {
           const taken = Math.min(richest.cash, eff.amount);
           this.changeCash(richest, -taken, `被 ${player.name} 征收资金（${card.title}）`);
@@ -2643,15 +2678,15 @@ export class GameEngine {
 
       case 'all_players_bonus': {
         for (const p of state.players) {
-          if (!p.bankrupt) this.changeCash(p, eff.amount, `奇遇卡【${card.title}】`);
+          if (this.isActiveOnBoard(p)) this.changeCash(p, eff.amount, `奇遇卡【${card.title}】`);
         }
         cashDelta = eff.amount;
-        outcomeText = `全员普惠！所有未破产玩家每人获得 +${eff.amount} 金币！`;
+        outcomeText = `全员普惠！所有在场未入狱玩家每人获得 +${eff.amount} 金币！`;
         break;
       }
 
       case 'swap_position_random': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         if (others.length === 0) {
           outcomeText = '场上暂无可换位对手。';
         } else {
@@ -2733,6 +2768,8 @@ export class GameEngine {
             outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】的「${aDef.name}」（价格 ${aDef.attack} · 无主空地）！确认后直飞落地可立即购买！`;
           } else if (owner.id === player.id) {
             outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】自家「${aDef.name}」！确认后直飞回巢休息！`;
+          } else if (owner.jailTurnsLeft > 0) {
+            outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】的「${aDef.name}」（归属 ${owner.name} · 对方狱中免过路费）！确认后直飞落地免缴路费！`;
           } else {
             outcomeText = `✈️ 专机锁定【${eff.cornerLabel}】的「${aDef.name}」（归属 ${owner.name} · 过路费 ${aDef.defense}）！确认后直飞落地并支付过路费！`;
           }
@@ -2744,7 +2781,7 @@ export class GameEngine {
 
       case 'redistribute_wealth': {
         cashLossAlreadyApplied = true;
-        const activePlayers = state.players.filter((p) => !p.bankrupt);
+        const activePlayers = state.players.filter((p) => this.isActiveOnBoard(p));
         if (activePlayers.length <= 1) {
           outcomeText = '场上仅余一名活跃玩家，无需重新分配现金。';
           break;
@@ -2798,7 +2835,7 @@ export class GameEngine {
         const candidates = state.players.filter(
           (p) =>
             p.id !== player.id &&
-            !p.bankrupt &&
+            this.isActiveOnBoard(p) &&
             (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
         );
         if (!myMount || candidates.length === 0) {
@@ -2807,7 +2844,7 @@ export class GameEngine {
           cashDelta = bonus;
           outcomeText = !myMount
             ? `你当前名下还没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
-            : `场上其他对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
+            : `场上其他在场对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
           break;
         }
         const target = candidates[Math.floor(this.rng() * candidates.length)];
@@ -2830,7 +2867,7 @@ export class GameEngine {
         const candidates = state.players.filter(
           (p) =>
             p.id !== player.id &&
-            !p.bankrupt &&
+            this.isActiveOnBoard(p) &&
             (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
         );
         if (!myMount || candidates.length === 0) {
@@ -2839,7 +2876,7 @@ export class GameEngine {
           cashDelta = bonus;
           outcomeText = !myMount
             ? `你当前没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
-            : `其他对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
+            : `其他在场对手暂无坐骑可换，改发 +${bonus} 金币补贴！`;
         } else {
           pendingTargetKind = 'swap_riding';
           outcomeText = '🎯 精准点名生效！确认后可亲手选择一位对手，强行交换彼此的骑行动物！';
@@ -2848,7 +2885,7 @@ export class GameEngine {
       }
 
       case 'send_opponent_loop_target': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
         } else {
@@ -2859,7 +2896,7 @@ export class GameEngine {
       }
 
       case 'steal_cash_target': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
         } else {
@@ -2874,11 +2911,11 @@ export class GameEngine {
         const candidates = state.players.filter(
           (p) =>
             p.id !== player.id &&
-            !p.bankrupt &&
+            this.isActiveOnBoard(p) &&
             (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
         );
         if (candidates.length === 0) {
-          outcomeText = '场上其他对手当前均未骑行动物，本次战术削弱未能命中。';
+          outcomeText = '场上其他在场对手当前均未骑行动物，本次战术削弱未能命中。';
         } else {
           pendingTargetKind = 'debuff_riding';
           pendingTargetAmount = eff.amount;
@@ -2888,7 +2925,7 @@ export class GameEngine {
       }
 
       case 'send_opponent_loop': {
-        const others = state.players.filter((p) => p.id !== player.id && !p.bankrupt);
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
           break;
@@ -3139,7 +3176,7 @@ export class GameEngine {
 
     if (pending.pendingSwapRandomTargetId) {
       const target = state.players.find(
-        (p) => p.id === pending.pendingSwapRandomTargetId && !p.bankrupt
+        (p) => p.id === pending.pendingSwapRandomTargetId && this.isActiveOnBoard(p)
       );
       if (target && target.id !== player.id) {
         const myPos = player.position;
@@ -3173,7 +3210,7 @@ export class GameEngine {
 
     if (pending.pendingSendLoopTargetId) {
       const target = state.players.find(
-        (p) => p.id === pending.pendingSendLoopTargetId && !p.bankrupt
+        (p) => p.id === pending.pendingSendLoopTargetId && this.isActiveOnBoard(p)
       );
       if (target) {
         const prevPos = target.position;
@@ -3202,7 +3239,7 @@ export class GameEngine {
       const targetKind = pending.pendingTargetKind;
       const candidates = state.players
         .filter((p) => {
-          if (p.id === player.id || p.bankrupt) return false;
+          if (p.id === player.id || !this.isActiveOnBoard(p)) return false;
           if (targetKind === 'swap_riding' || targetKind === 'debuff_riding') {
             return p.ridingAnimalId
               ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
@@ -4053,6 +4090,11 @@ export class GameEngine {
       actionSeq: state.lastStep.actionSeq ?? this.nextSeq(),
       specialMoves: [...(state.lastStep.specialMoves ?? []), move],
     };
+  }
+
+  /** 是否处于可参与棋盘互动的正常在场状态（未破产且未正在监狱服刑） */
+  private isActiveOnBoard(p: PlayerState): boolean {
+    return !p.bankrupt && p.jailTurnsLeft === 0;
   }
 
   private getStateNode(state: GameState, nodeId: string): MapNode {

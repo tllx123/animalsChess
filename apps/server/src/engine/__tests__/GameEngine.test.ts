@@ -21,6 +21,7 @@ import {
   calcWeatherPassStartBonus,
   calcWeatherTollAdjust,
   findNearestAnimalTile,
+  findStarTargetFromNeighborPlayer,
   getAnimalDef,
   getPendingActorId,
   pickChanceCardByMode,
@@ -2650,5 +2651,115 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(st.publicBroadcast?.powerUpSummary?.animalId).toBe('m_lion');
     expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+  });
+
+  it('坐牢玩家全场隔离：踩其动物格免收过路费，且每人给钱/均贫富/蓝星夺兽/红星决斗/策略卡均完全绕开坐牢者', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const st = engine.createInitialGameState('JAIL_ISOLATION', makeSlots(3), FIXED_START_CFG);
+
+    // 令 p2 坐牢（拥有高防动物、骑行坐骑并携带 5000 现金），p1 与 p3 为正常场上玩家
+    st.players[1].jailTurnsLeft = 3;
+    st.players[1].position = 'n_jail';
+    st.players[1].cash = 5000;
+    st.board['seg_forest_1'].animalId = 'm_lion';
+    st.board['seg_forest_1'].ownerId = 'p2';
+    st.players[1].animals = [
+      { instanceId: 'j_lion', animalId: 'm_lion', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[1].ridingAnimalId = 'j_lion';
+
+    st.players[0].cash = 3000;
+    st.players[2].cash = 1000;
+    st.board['seg_forest_2'].animalId = 'm_cat';
+    st.board['seg_forest_2'].ownerId = null;
+    st.board['seg_forest_4'].animalId = 'm_goat';
+    st.board['seg_forest_4'].ownerId = 'p3';
+    st.players[2].animals = [
+      { instanceId: 'p3_goat', animalId: 'm_goat', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[2].ridingAnimalId = 'p3_goat';
+
+    // 1) p1 踩中坐牢者 p2 的动物格 seg_forest_1：应免缴过路费且双方现金不变
+    st.currentPlayerIndex = 0;
+    st.phase = 'WAIT_ROLL';
+    st.players[0].position = 'n_start';
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.players[0].position).toBe('seg_forest_1');
+    expect(st.players[0].cash).toBe(3000);
+    expect(st.players[1].cash).toBe(5000);
+
+    // 2) 蓝星搜寻与夺取：不得把坐牢者 p2 作为参考，且跳过 p2 拥有的 seg_forest_1，找到下一个活跃/无主动物 seg_forest_2
+    const plan = findStarTargetFromNeighborPlayer(
+      st.board,
+      st.players,
+      'p1',
+      'forward',
+      'blue',
+      st.mapNodes
+    );
+    expect(plan?.refPlayerId).toBe('p3');
+    expect(plan?.targetTileId).not.toBe('seg_forest_1');
+
+    // 3) 踩红星时候选列表中绝不能出现坐牢者 p2
+    const redStarNode = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'red')!;
+    st.players[0].animals.push({
+      instanceId: 'p1_wolf',
+      animalId: 'm_wolf',
+      tileId: 'seg_forest_5',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    st.players[0].ridingAnimalId = 'p1_wolf';
+    st.currentPlayerIndex = 0;
+    st.phase = 'WAIT_ROLL';
+    st.players[0].position = redStarNode.prev[0];
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('STAR_RED_SELECT');
+    if (st.pendingAction?.type === 'STAR_RED_SELECT') {
+      expect(st.pendingAction.candidates.some((c) => c.playerId === 'p2')).toBe(false);
+    }
+
+    // 4) 策略卡：不可对坐牢者 p2 发起擂台战帖或施放寒冰拖步咒
+    st.currentPlayerIndex = 0;
+    st.phase = 'WAIT_ROLL';
+    st.pendingAction = null;
+    st.players[0].strategyCards = ['duel_challenge', 'slow_curse'];
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'duel_challenge',
+        targetPlayerId: 'p2',
+      })
+    ).toThrow();
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'slow_curse',
+        targetPlayerId: 'p2',
+      })
+    ).toThrow();
+
+    // 5) 奇遇卡：每人给你钱、全员发奖、均贫富均完全绕过坐牢者 p2（现金始终保持 5000）
+    const giveYouIdx = CHANCE_CARDS.findIndex((c) => c.effect.kind === 'each_player_gives_you');
+    const bonusAllIdx = CHANCE_CARDS.findIndex((c) => c.effect.kind === 'all_players_bonus');
+    const avgIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'redistribute_wealth' && c.effect.mode === 'average_all'
+    );
+    expect(giveYouIdx).toBeGreaterThanOrEqual(0);
+    expect(bonusAllIdx).toBeGreaterThanOrEqual(0);
+    expect(avgIdx).toBeGreaterThanOrEqual(0);
+
+    for (const idx of [giveYouIdx, bonusAllIdx, avgIdx]) {
+      const eCard = new GameEngine(fixedRng([0.01, (idx + 0.5) / CHANCE_CARDS.length]));
+      st.currentPlayerIndex = 0;
+      st.phase = 'WAIT_ROLL';
+      st.pendingAction = null;
+      st.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
+      eCard.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+      eCard.applyAction(st, 'p1', { type: 'CHANCE_DRAW' });
+      expect(st.players[1].cash).toBe(5000);
+      eCard.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+      expect(st.players[1].cash).toBe(5000);
+    }
   });
 });

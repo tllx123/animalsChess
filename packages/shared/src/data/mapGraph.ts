@@ -1647,7 +1647,8 @@ export function findNearestAnimalWithPath(
   board: Record<string, BoardTileState>,
   startNodeId: string,
   direction: 'forward' | 'backward',
-  mapNodes?: MapNode[]
+  mapNodes?: MapNode[],
+  excludeOwnerIds?: Set<string>
 ): { targetTileId: string; path: string[] } | null {
   const visited = new Set<string>([startNodeId]);
   const parentMap: Record<string, string> = {};
@@ -1667,7 +1668,10 @@ export function findNearestAnimalWithPath(
     const currentId = queue.shift()!;
     const tileState = board[currentId];
     const node = getMapNode(currentId, mapNodes);
-    if (node.type === 'animal' && tileState?.animalId) {
+    const isExcludedOwner = Boolean(
+      excludeOwnerIds && tileState?.ownerId && excludeOwnerIds.has(tileState.ownerId)
+    );
+    if (node.type === 'animal' && tileState?.animalId && !isExcludedOwner) {
       const path: string[] = [];
       let cur: string | undefined = currentId;
       while (cur) {
@@ -1714,7 +1718,10 @@ export function findStarTargetFromNeighborPlayer(
   const actor = players.find((p) => p.id === actorPlayerId);
   if (!actor) return null;
 
-  const opponents = players.filter((p) => p.id !== actorPlayerId && !p.bankrupt);
+  const opponents = players.filter(
+    (p) => p.id !== actorPlayerId && !p.bankrupt && p.jailTurnsLeft === 0
+  );
+  const jailedOwnerIds = new Set(players.filter((p) => p.jailTurnsLeft > 0).map((p) => p.id));
   let refPlayer: PlayerState | undefined;
   let playerSearchPath: string[] = [actor.position];
 
@@ -1767,7 +1774,13 @@ export function findStarTargetFromNeighborPlayer(
     refPlayer = actor;
   }
 
-  const animalRes = findNearestAnimalWithPath(board, refPlayer.position, direction, mapNodes);
+  const animalRes = findNearestAnimalWithPath(
+    board,
+    refPlayer.position,
+    direction,
+    mapNodes,
+    jailedOwnerIds
+  );
   if (!animalRes) return null;
 
   const tileState = board[animalRes.targetTileId];

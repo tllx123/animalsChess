@@ -837,9 +837,9 @@ export class RoomManager {
     } else {
       delayMs =
         (room.game.phase === 'CHANCE_DISPLAY'
-          ? 1250
+          ? 2850
           : room.game.phase === 'CHANCE_DRAW'
-            ? 240
+            ? 450
             : room.game.phase === 'JAIL_PASS_OFFER'
               ? 360
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
@@ -855,9 +855,11 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
-    // 拼点阶段、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
+    // 拼点阶段、AI 抽奖转盘/卡面展示、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
     const duelFloor = Math.max(
       room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
+      room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
+      room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
       hasFreshPowerUp ? 1800 : 0,
       specialMoveFloorMs
     );

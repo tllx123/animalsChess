@@ -429,7 +429,7 @@ export class AIController {
       const myPow = getEffPower(player);
       const margin = state.config.redStarDuelDice ? 100 : 1;
       const target = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && p.ridingAnimalId)
+        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => myPow >= x.pow + margin)
         .sort((a, b) => b.pow - a.pow)[0];

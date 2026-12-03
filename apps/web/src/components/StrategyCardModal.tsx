@@ -58,12 +58,11 @@ export function StrategyCardModal({
       : 0;
 
   const getCandidatesFor = (kind: StrategyCardKind) => {
-    const others = game.players.filter((p) => p.id !== player.id && !p.bankrupt);
+    const others = game.players.filter(
+      (p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0
+    );
     if (kind === 'duel_challenge') {
       return others.filter((p) => p.ridingAnimalId !== null);
-    }
-    if (kind === 'swap_position') {
-      return others.filter((p) => p.jailTurnsLeft === 0);
     }
     return others;
   };

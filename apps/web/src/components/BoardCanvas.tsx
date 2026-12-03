@@ -1,6 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BIOME_ICONS,
   BIOME_LABELS,
+  BIOME_SHORT_LABELS,
   BOARD_HEIGHT,
   BOARD_WIDTH,
   CROSS_ARM,
@@ -1520,11 +1522,16 @@ export function BoardCanvas({
             node.type === 'loop_exit' ||
             node.type === 'trap_fly' ||
             node.type === 'kill_mount';
-          const w = isSpecialLarge ? 90 : 82;
-          const h = isSpecialLarge ? 84 : 76;
+          const w = isSpecialLarge ? 90 : node.type === 'animal' ? 86 : 82;
+          const h = isSpecialLarge || node.type === 'animal' ? 84 : 76;
 
-          let bg = BIOME_TILE_BG[node.biome];
-          let borderColor = owner ? owner.color : BIOME_RING[node.biome];
+          let bg = node.type === 'animal' ? '#FFFFFF' : BIOME_TILE_BG[node.biome];
+          let borderColor =
+            node.type === 'animal'
+              ? owner
+                ? owner.color
+                : '#E6DEC8'
+              : BIOME_RING[node.biome];
           if (node.type === 'star' && node.starColor) {
             bg = STAR_STYLE[node.starColor].bg;
             borderColor = STAR_STYLE[node.starColor].border;
@@ -1604,17 +1611,32 @@ export function BoardCanvas({
                 width: w,
                 height: h,
                 backgroundColor: bg,
+                ...(node.type === 'animal'
+                  ? owner
+                    ? {
+                        backgroundImage: `linear-gradient(180deg, ${owner.color}42 0%, ${owner.color}20 60%, #FFFFFF 100%)`,
+                      }
+                    : {
+                        backgroundImage: 'linear-gradient(180deg, #FFFFFF 0%, #FDF9F0 100%)',
+                      }
+                  : {}),
                 borderColor,
+                borderStyle: 'solid',
+                borderWidth: '3px',
                 boxShadow: is3D
-                  ? `0 5px 0 ${borderColor}, 0 6px 10px rgba(15, 23, 42, 0.14)`
-                  : '0 2px 5px rgba(15, 23, 42, 0.08)',
+                  ? node.type === 'animal' && !owner
+                    ? '0 3px 0 #EAE2D0, 0 6px 14px rgba(15, 23, 42, 0.08)'
+                    : `0 5px 0 ${borderColor}, 0 6px 10px rgba(15, 23, 42, 0.16)`
+                  : '0 2px 6px rgba(15, 23, 42, 0.08)',
               }}
               title={
                 animal
                   ? `${animal.name}（攻 ${animal.attack} / 防 ${tollInfo?.totalToll ?? animal.defense}${
                       tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
                     }${tollInfo?.tollBoostActive ? ` 暴击印+${tollInfo.tollBoostExtra}` : ''}）${
-                      owner ? ` - 归属：${owner.name}` : ' - 无主'
+                      owner
+                        ? ` - 归属：${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
+                        : ' - 无主'
                     }`
                   : node.type === 'star' && node.starColor
                     ? `${STAR_LABELS[node.starColor].name}：${STAR_LABELS[node.starColor].desc}`
@@ -1653,14 +1675,14 @@ export function BoardCanvas({
                       : `🔍 第${starScanUi.stepIdx}格`}
                 </div>
               )}
-              {/* 顶部归属旗帜 */}
+              {/* 顶部归属旗帜（严格跟随所属玩家棋子颜色，加亮白边与未买格子形成强烈反差） */}
               {owner && (
                 <div
-                  className={`absolute -top-3 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full py-0.5 pl-0.5 pr-1.5 text-[9px] font-black whitespace-nowrap text-white shadow ${
-                    owner.id === mySlotId ? 'ring-2 ring-blue-300' : ''
+                  className={`absolute -top-3.5 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/95 py-0.5 pl-0.5 pr-1.5 text-[9px] font-black whitespace-nowrap text-white shadow-md ${
+                    owner.id === mySlotId ? 'ring-2 ring-amber-300/90' : ''
                   }`}
                   style={{
-                    backgroundColor: owner.id === mySlotId ? '#1D4ED8' : owner.color,
+                    backgroundColor: owner.color,
                     textShadow: '0 1px 1px rgba(0,0,0,0.45)',
                   }}
                 >
@@ -1673,31 +1695,56 @@ export function BoardCanvas({
                   />
                   <span>
                     {owner.id === mySlotId ? '我' : getDisplayPlayerName(owner.id, owner.name, mySlotId).slice(0, 4)}
+                    {owner.jailTurnsLeft > 0 ? '⛓️' : ''}
                   </span>
                 </div>
               )}
 
               {node.type === 'animal' && animal && (
                 <>
-                  <div className="flex w-full items-center justify-between px-0.5 text-[10px] font-black">
+                  <div className="flex w-full items-center justify-between px-0.5 text-[10px] leading-none font-black">
                     <span className="text-rose-600">⚔{animal.attack}</span>
-                    <span
-                      className={
-                        tollInfo?.tollBoostActive
-                          ? 'font-black text-fuchsia-700'
-                          : tollInfo?.synergyActive
-                            ? 'font-black text-teal-700'
-                            : 'text-sky-600'
-                      }
+                    {owner && owner.jailTurnsLeft > 0 ? (
+                      <span
+                        title="主人正在监狱服刑，踩中免收过路费"
+                        className="font-black text-emerald-700"
+                      >
+                        🛡免
+                      </span>
+                    ) : (
+                      <span
+                        className={
+                          tollInfo?.tollBoostActive
+                            ? 'font-black text-fuchsia-700'
+                            : tollInfo?.synergyActive
+                              ? 'font-black text-teal-700'
+                              : 'text-sky-600'
+                        }
+                      >
+                        🛡{tollInfo?.totalToll ?? animal.defense}
+                        {tollInfo?.tollBoostActive ? '🔥' : tollInfo?.synergyActive ? '↑' : ''}
+                      </span>
+                    )}
+                  </div>
+                  <div className="flex w-full items-center justify-center gap-1.5">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center">
+                      <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />
+                    </div>
+                    <div
+                      title={`生态属性：${BIOME_LABELS[animal.biome]}`}
+                      className={`flex shrink-0 flex-col items-center justify-center rounded-lg px-1 py-0.5 leading-none ${
+                        owner
+                          ? 'bg-white/75 text-slate-700'
+                          : 'bg-amber-950/[0.05] text-slate-600'
+                      }`}
                     >
-                      🛡{tollInfo?.totalToll ?? animal.defense}
-                      {tollInfo?.tollBoostActive ? '🔥' : tollInfo?.synergyActive ? '↑' : ''}
-                    </span>
+                      <span className="text-[10px] leading-none">{BIOME_ICONS[animal.biome]}</span>
+                      <span className="mt-0.5 text-[8px] leading-none font-bold">
+                        {BIOME_SHORT_LABELS[animal.biome]}
+                      </span>
+                    </div>
                   </div>
-                  <div className="flex h-8 w-8 items-center justify-center">
-                    <AnimalAvatar animalId={animal.id} className="h-8 w-8" emojiClassName="text-2xl" />
-                  </div>
-                  <div className="w-full truncate text-center text-[11px] font-extrabold text-slate-900">
+                  <div className="w-full truncate text-center text-[11px] leading-tight font-extrabold text-slate-900">
                     {animal.name}
                   </div>
                   {activeWeatherId && (() => {
@@ -1913,7 +1960,7 @@ export function BoardCanvas({
             node.type === 'loop_exit' ||
             node.type === 'trap_fly' ||
             node.type === 'kill_mount';
-          const h = isSpecialLarge ? 84 : 76;
+          const h = isSpecialLarge || node.type === 'animal' ? 84 : 76;
           return (
             <div
               key={`pieces_${nodeId}`}
@@ -1990,9 +2037,9 @@ export function BoardCanvas({
                           <span
                             title={p.id === mySlotId ? '我（自己）' : '真人玩家'}
                             className={`absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ${
-                              p.id === mySlotId ? 'ring-2 ring-blue-200' : ''
+                              p.id === mySlotId ? 'ring-2 ring-white/90' : ''
                             }`}
-                            style={{ backgroundColor: p.id === mySlotId ? '#1D4ED8' : p.color }}
+                            style={{ backgroundColor: p.color }}
                           >
                             {p.id === mySlotId ? '我' : '人'}
                           </span>

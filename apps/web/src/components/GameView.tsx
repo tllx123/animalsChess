@@ -1369,7 +1369,7 @@ export function GameView({
 
   const visibleBroadcast = useMemo(() => {
     if (!activeBroadcast) return null;
-    if (canOperateCurrent && (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW')) {
+    if (game.phase === 'CHANCE_DISPLAY' || game.phase === 'CHANCE_DRAW') {
       return null;
     }
     const canRender =
@@ -2237,31 +2237,41 @@ export function GameView({
                       ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
                       : undefined;
                   return (
-                    <AnimalCard
-                      animalId={inspectTileInfo.tile.animalId}
-                      effectiveDefense={inspectToll.totalToll}
-                      synergyExtra={inspectToll.synergyExtra}
-                      tollBoostExtra={inspectToll.tollBoostExtra}
-                      weatherExtra={inspectToll.weatherExtra}
-                      weatherLabel={weatherLabel}
-                      tollMultiplier={game.config.tollMultiplier}
-                      showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
-                      ownerBadge={
-                        inspectTileInfo.owner
-                          ? {
-                              name: getDisplayPlayerName(
-                                inspectTileInfo.owner.id,
-                                inspectTileInfo.owner.name,
-                                mySlotId
-                              ),
-                              color:
-                                inspectTileInfo.owner.id === mySlotId
-                                  ? '#1D4ED8'
-                                  : inspectTileInfo.owner.color,
-                            }
-                          : undefined
-                      }
-                    />
+                    <>
+                      {inspectTileInfo.owner && inspectTileInfo.owner.jailTurnsLeft > 0 && (
+                        <div className="mb-2.5 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-extrabold text-emerald-800">
+                          ⛓️ 领地主人【
+                          {getDisplayPlayerName(
+                            inspectTileInfo.owner.id,
+                            inspectTileInfo.owner.name,
+                            mySlotId
+                          )}
+                          】当前正在监狱服刑，他人踩中该格免收过路费！
+                        </div>
+                      )}
+                      <AnimalCard
+                        animalId={inspectTileInfo.tile.animalId}
+                        effectiveDefense={inspectToll.totalToll}
+                        synergyExtra={inspectToll.synergyExtra}
+                        tollBoostExtra={inspectToll.tollBoostExtra}
+                        weatherExtra={inspectToll.weatherExtra}
+                        weatherLabel={weatherLabel}
+                        tollMultiplier={game.config.tollMultiplier}
+                        showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+                        ownerBadge={
+                          inspectTileInfo.owner
+                            ? {
+                                name: getDisplayPlayerName(
+                                  inspectTileInfo.owner.id,
+                                  inspectTileInfo.owner.name,
+                                  mySlotId
+                                ),
+                                color: inspectTileInfo.owner.color,
+                              }
+                            : undefined
+                        }
+                      />
+                    </>
                   );
                 })() : inspectTileInfo.node.type === 'star' && inspectTileInfo.node.starColor ? (
                   <div className="text-xs leading-relaxed text-slate-700">

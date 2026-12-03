@@ -165,6 +165,9 @@ export function ActionModals({
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
+  const lastWatchedChanceKeyRef = useRef<string | null>(null);
+  const drawSpinningRef = useRef(false);
+  drawSpinningRef.current = drawSpinning;
 
   // 红星决斗轮流拼点：内嵌立体骰子翻滚 -> 定格出点数动画状态
   const [duelRollAnim, setDuelRollAnim] = useState<{
@@ -287,74 +290,89 @@ export function ActionModals({
       : CHANCE_CARDS.length) + (enableStrategyCards ? STRATEGY_CHANCE_CARDS.length : 0);
 
   const chanceDisplayCardId = pending?.type === 'CHANCE_DISPLAY' ? pending.card.id : '';
+  const latestChanceLogId = game.logs[0]?.id ?? '';
+  const isAIActor = Boolean(currentPlayer?.isAI || currentPlayer?.autoManaged);
+  const watchedChanceKey =
+    pending?.type === 'CHANCE_DISPLAY'
+      ? `${currentPlayer?.id ?? ''}_${chanceDisplayCardId}_${latestChanceLogId}`
+      : null;
 
-  // 记录服务端返回卡面所属槽位，供转盘精确停格；离开抽奖阶段则复位状态
-  useEffect(() => {
-    if (pending?.type === 'CHANCE_DISPLAY') {
-      targetSlotRef.current = resolveWheelSlotByCard(pending.card, wheelSlots);
-      resultSoundBadRef.current =
-        pending.cashDelta < 0 || Boolean(pending.pendingGotoJail) || (pending.pendingMoveDelta ?? 0) < 0;
-    } else {
-      targetSlotRef.current = null;
-      resultSoundBadRef.current = false;
-    }
-
-    if (pending?.type === 'CHANCE_DRAW' && !drawSpinning) {
-      setLockedSlotIdx(null);
-      setActiveSlotIdx(null);
-      setRevealBurst(false);
-    }
-    if (pending?.type !== 'CHANCE_DRAW' && pending?.type !== 'CHANCE_DISPLAY') {
-      clearSpinTimers();
-      setDrawSpinning(false);
-      setActiveSlotIdx(null);
-      setLockedSlotIdx(null);
-      setRevealBurst(false);
-    }
-  }, [pending?.type, chanceDisplayCardId, enableStrategyCards]);
-
-  const triggerInteractiveChanceDraw = (startIndex = 0) => {
-    if (!currentPlayer || drawSpinning) return;
+  const runChanceWheelSpin = ({
+    autoSendDraw,
+    fastAI,
+    startIndex = 0,
+  }: {
+    autoSendDraw: boolean;
+    fastAI: boolean;
+    startIndex?: number;
+  }) => {
+    if (!currentPlayer || drawSpinningRef.current) return;
     const slotCount = wheelSlots.length;
+    const aiSpeed = game.config.aiSpeed ?? 1;
+    // AI 抽奖比真人略微加快但保持节奏清晰：1x 约 1.05s，更高 AI 倍速略紧凑但不糊眼
+    const aiScale =
+      !fastAI
+        ? 1
+        : aiSpeed >= 3
+          ? 0.56
+          : aiSpeed === 2
+            ? 0.64
+            : aiSpeed === 1.5
+              ? 0.72
+              : 0.78;
+    const scaleSpinMs = (ms: number, floor = 22) => Math.max(floor, Math.round(ms * aiScale));
+
     clearSpinTimers();
+    drawSpinningRef.current = true;
     setDrawSpinning(true);
     setLockedSlotIdx(null);
     setRevealBurst(false);
     setActiveSlotIdx(startIndex);
 
-    // 提交服务器真抽卡
-    const sendTimer = window.setTimeout(() => {
-      onAction(currentPlayer.id, { type: 'CHANCE_DRAW' });
-    }, 90);
-    spinTimersRef.current.push(sendTimer);
+    if (autoSendDraw) {
+      // 提交服务器真抽卡
+      const sendTimer = window.setTimeout(() => {
+        onAction(currentPlayer.id, { type: 'CHANCE_DRAW' });
+      }, 90);
+      spinTimersRef.current.push(sendTimer);
+    }
 
-    let current = startIndex;
+    const minLoops = fastAI ? 7 : slotCount;
+    // 对 AI 观看模式已知目标格时，从目标往前倒推固定总步数，确保转盘耗时恒定(约0.7~0.95s)并把剩余>=1.3s留给抽中卡详情展示
+    const fixedAISteps = 12;
+    const effectiveStart =
+      fastAI && !autoSendDraw && targetSlotRef.current !== null
+        ? (targetSlotRef.current - fixedAISteps + slotCount * 4) % slotCount
+        : startIndex;
+    let current = effectiveStart;
     let stepsDone = 0;
     let decelerateQueue: number[] | null = null;
+    setActiveSlotIdx(effectiveStart);
 
     const tickNext = () => {
-      // 如果还没转满至少一圈（slotCount 步），或服务端还没返回目标格，继续快速轮转
-      if (stepsDone < slotCount || targetSlotRef.current === null) {
+      // 如果还没转满最低轮转步数，或服务端还没返回目标格，继续快速轮转
+      if (stepsDone < minLoops || targetSlotRef.current === null) {
         current = (current + 1) % slotCount;
         stepsDone += 1;
         setActiveSlotIdx(current);
         soundService.playSpinTick(stepsDone);
-        const gap = stepsDone < 6 ? 45 : 52;
+        const gap = scaleSpinMs(fastAI ? 38 : stepsDone < 6 ? 45 : 52, 22);
         spinTimersRef.current.push(window.setTimeout(tickNext, gap));
         return;
       }
 
-      // 已经拿到目标槽位且转满至少一圈，计算剩余平滑减速步数精确停靠
+      // 已经拿到目标槽位且转满最低步数，计算剩余平滑减速步数精确停靠
       if (decelerateQueue === null) {
         const dist = (targetSlotRef.current - current + slotCount) % slotCount;
-        const totalTail = dist < 4 ? dist + slotCount : dist;
+        const minTail = fastAI ? 3 : 4;
+        const totalTail = fastAI ? dist : dist < minTail ? dist + slotCount : dist;
         decelerateQueue = Array.from({ length: totalTail }, (_, i) => {
           const left = totalTail - i;
-          if (left === 1) return 240;
-          if (left === 2) return 180;
-          if (left === 3) return 140;
-          if (left === 4) return 110;
-          return 72;
+          if (left === 1) return scaleSpinMs(fastAI ? 190 : 240, 105);
+          if (left === 2) return scaleSpinMs(fastAI ? 145 : 180, 80);
+          if (left === 3) return scaleSpinMs(fastAI ? 110 : 140, 60);
+          if (left === 4) return scaleSpinMs(fastAI ? 82 : 110, 46);
+          return scaleSpinMs(fastAI ? 60 : 72, 34);
         });
       }
 
@@ -368,10 +386,11 @@ export function ActionModals({
         return;
       }
 
-      // 精准停在目标格！锁定并闪烁 420ms 后揭晓完整卡片
+      // 精准停在目标格！锁定并闪烁后揭晓完整卡片
       setLockedSlotIdx(current);
       soundService.playCoin();
       const finishTimer = window.setTimeout(() => {
+        drawSpinningRef.current = false;
         setDrawSpinning(false);
         setRevealBurst(true);
         if (resultSoundBadRef.current) {
@@ -379,11 +398,68 @@ export function ActionModals({
         } else {
           soundService.playStar();
         }
-      }, 420);
+      }, scaleSpinMs(fastAI ? 260 : 420, 160));
       spinTimersRef.current.push(finishTimer);
     };
 
-    spinTimersRef.current.push(window.setTimeout(tickNext, 60));
+    spinTimersRef.current.push(window.setTimeout(tickNext, scaleSpinMs(fastAI ? 40 : 60, 22)));
+  };
+
+  // 记录服务端返回卡面所属槽位，并在观战他人/AI 抽奖时于棋盘动画结束后自动同步播放转盘演出
+  useEffect(() => {
+    if (pending?.type === 'CHANCE_DISPLAY') {
+      targetSlotRef.current = resolveWheelSlotByCard(pending.card, wheelSlots);
+      resultSoundBadRef.current =
+        pending.cashDelta < 0 || Boolean(pending.pendingGotoJail) || (pending.pendingMoveDelta ?? 0) < 0;
+
+      if (
+        !suppressModal &&
+        !canControlCurrent &&
+        watchedChanceKey &&
+        lastWatchedChanceKeyRef.current !== watchedChanceKey
+      ) {
+        lastWatchedChanceKeyRef.current = watchedChanceKey;
+        if (!drawSpinningRef.current) {
+          runChanceWheelSpin({
+            autoSendDraw: false,
+            fastAI: isAIActor,
+            startIndex: 0,
+          });
+        }
+      } else if (canControlCurrent && watchedChanceKey) {
+        lastWatchedChanceKeyRef.current = watchedChanceKey;
+      }
+      return;
+    }
+
+    targetSlotRef.current = null;
+    resultSoundBadRef.current = false;
+
+    if (pending?.type === 'CHANCE_DRAW') {
+      if (!drawSpinningRef.current) {
+        setLockedSlotIdx(null);
+        setActiveSlotIdx(null);
+        setRevealBurst(false);
+      }
+    } else {
+      lastWatchedChanceKeyRef.current = null;
+      clearSpinTimers();
+      drawSpinningRef.current = false;
+      setDrawSpinning(false);
+      setActiveSlotIdx(null);
+      setLockedSlotIdx(null);
+      setRevealBurst(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pending?.type, chanceDisplayCardId, watchedChanceKey, enableStrategyCards, suppressModal, canControlCurrent, isAIActor]);
+
+  const triggerInteractiveChanceDraw = (startIndex = 0) => {
+    if (!canControlCurrent) return;
+    runChanceWheelSpin({
+      autoSendDraw: true,
+      fastAI: false,
+      startIndex,
+    });
   };
 
   // 终局结算弹窗
@@ -562,15 +638,18 @@ export function ActionModals({
 
   const hasActiveDuelModal =
     Boolean(duelOutro) || (!suppressModal && pending?.type === 'STAR_RED_DUEL_ROLL');
+  // 幸运抽奖转盘与结果揭晓对全房间玩家及观战者同步公开展示，仅当事人本人可点击操纵
+  const hasActiveChanceModal =
+    !suppressModal && (pending?.type === 'CHANCE_DRAW' || pending?.type === 'CHANCE_DISPLAY');
+  const isSharedLiveModal = hasActiveDuelModal || hasActiveChanceModal;
 
   if (!hasActiveDuelModal && (suppressModal || !pending || !currentPlayer)) return null;
 
   // 开局掷骰选角直接通过底部主按钮操作，不遮挡棋盘
   if (!hasActiveDuelModal && pending?.type === 'START_CORNER_ROLL') return null;
 
-  // 若当前正在行动的是其他在线玩家或 AI，仅在操作台提示，不锁死屏幕观察地图！
-  // 例外：红星决斗轮流拼点时，双方与观战玩家均可看到对峙进度与真骰子翻滚，非投骰方展示只读等待态
-  if (!hasActiveDuelModal && !canControlCurrent) {
+  // 若当前正在行动的是其他在线玩家或 AI，仅共享直播类弹窗（红星决斗、幸运大抽奖）面向所有人展示只读态
+  if (!isSharedLiveModal && !canControlCurrent) {
     return null;
   }
 
@@ -1552,7 +1631,7 @@ export function ActionModals({
                       return o
                         ? {
                             name: getDisplayPlayerName(o.id, o.name, mySlotId),
-                            color: o.id === mySlotId ? '#1D4ED8' : o.color,
+                            color: o.color,
                           }
                         : undefined;
                     })()
@@ -1625,7 +1704,7 @@ export function ActionModals({
                       return o
                         ? {
                             name: getDisplayPlayerName(o.id, o.name, mySlotId),
-                            color: o.id === mySlotId ? '#1D4ED8' : o.color,
+                            color: o.color,
                           }
                         : undefined;
                     })()
@@ -1689,17 +1768,17 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 7. 抽奖卡展示（4x4 12格全品类精准停格转盘 + 开奖破茧特效） */}
+        {/* 7. 抽奖卡展示（全员可见：自己可互动抽奖，其余真人或 AI 抽奖实时同步转盘并标注身份） */}
         {(pending.type === 'CHANCE_DRAW' || (pending.type === 'CHANCE_DISPLAY' && drawSpinning)) && (
           <div className="relative overflow-hidden p-4 text-center sm:p-6">
-            <div className="mb-2 flex flex-wrap items-center justify-center gap-1.5">
-              <div className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3.5 py-1 text-xs font-black text-white shadow">
-                <Sparkles className="h-3.5 w-3.5" />
-                {pending.type === 'CHANCE_DRAW' ? pending.tileName : '幸运转盘正在定格...'}
+            <div className="mb-2 flex flex-nowrap items-center justify-center gap-1.5">
+              <div className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-violet-600 to-fuchsia-600 px-3 py-1 text-xs font-black whitespace-nowrap text-white shadow">
+                <Sparkles className="h-3.5 w-3.5 shrink-0" />
+                <span>{pending.type === 'CHANCE_DRAW' ? pending.tileName : '转盘开奖定格中'}</span>
               </div>
               {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
                 <span
-                  className={`inline-flex items-center rounded-full px-2.5 py-1 text-[11px] font-black shadow-2xs ${
+                  className={`inline-flex shrink-0 items-center rounded-full px-2.5 py-1 text-[11px] font-black whitespace-nowrap shadow-2xs ${
                     game.config.chanceCardMode === 'hardcore'
                       ? 'bg-rose-600 text-white'
                       : game.config.chanceCardMode === 'chaos'
@@ -1746,7 +1825,7 @@ export function ActionModals({
                       <button
                         key={item.label}
                         type="button"
-                        disabled={drawSpinning}
+                        disabled={drawSpinning || !canControlCurrent}
                         style={coord}
                         onClick={() => triggerInteractiveChanceDraw(slotIdx)}
                         className={`flex min-h-[42px] flex-col items-center justify-center rounded-xl border-2 bg-gradient-to-br px-0.5 py-1 transition-all duration-75 sm:min-h-[48px] sm:rounded-2xl sm:px-1 ${
@@ -1758,7 +1837,9 @@ export function ActionModals({
                               ? 'z-10 scale-105 ring-4 ring-amber-300 brightness-110 shadow-xl'
                               : drawSpinning
                                 ? 'opacity-65'
-                                : 'cursor-pointer shadow hover:scale-[1.04]'
+                                : canControlCurrent
+                                  ? 'cursor-pointer shadow hover:scale-[1.04]'
+                                  : 'cursor-default opacity-90 shadow'
                         }`}
                       >
                         <span className="text-base leading-none sm:text-xl">{item.icon}</span>
@@ -1769,17 +1850,19 @@ export function ActionModals({
                     );
                   })}
 
-                  {/* 中央 3x4 / 3x5 点击抽奖核心按钮 */}
+                  {/* 中央 3x4 / 3x5 点击抽奖核心按钮（他人/AI 抽奖时自动切换只读等待态） */}
                   <button
                     type="button"
-                    disabled={drawSpinning}
+                    disabled={drawSpinning || !canControlCurrent}
                     onClick={() => triggerInteractiveChanceDraw(0)}
                     className={`col-start-2 col-span-3 row-start-2 ${
                       enableStrategyCards ? 'row-span-5' : 'row-span-4'
-                    } flex flex-col items-center justify-center rounded-2xl border-2 text-white shadow-xl transition-all ${
+                    } flex flex-col items-center justify-center rounded-2xl border-2 px-2 py-2 text-white shadow-xl transition-all ${
                       drawSpinning
                         ? 'cursor-wait border-amber-200 bg-gradient-to-br from-amber-500 via-orange-500 to-rose-500 scale-95'
-                        : 'animate-pulse-ring cursor-pointer border-yellow-200 bg-gradient-to-br from-violet-600 via-fuchsia-600 to-amber-500 hover:scale-[1.02] active:scale-95'
+                        : canControlCurrent
+                          ? 'animate-pulse-ring cursor-pointer border-yellow-200 bg-gradient-to-br from-violet-600 via-fuchsia-600 to-amber-500 hover:scale-[1.02] active:scale-95'
+                          : 'cursor-default border-slate-200 bg-gradient-to-br from-slate-600 via-indigo-600 to-violet-600 opacity-95'
                     }`}
                   >
                     <span className="text-3xl leading-none sm:text-4xl">
@@ -1787,14 +1870,22 @@ export function ActionModals({
                         ? wheelSlots[lockedSlotIdx].icon
                         : drawSpinning
                           ? '🌀'
-                          : '🎰'}
+                          : isAIActor
+                            ? '🤖'
+                            : '🎰'}
                     </span>
                     <span className="mt-1.5 text-sm font-black tracking-wide sm:text-base">
                       {lockedSlotIdx !== null && wheelSlots[lockedSlotIdx]
                         ? wheelSlots[lockedSlotIdx].label
                         : drawSpinning
-                          ? '高速开奖中...'
-                          : '点击立即抽奖'}
+                          ? canControlCurrent
+                            ? '高速开奖中...'
+                            : `${currentPlayer.name} 开奖中...`
+                          : canControlCurrent
+                            ? '点击立即抽奖'
+                            : isAIActor
+                              ? 'AI 即将开启转盘...'
+                              : `等待 ${currentPlayer.name} 抽奖`}
                     </span>
                     {!drawSpinning && (
                       <span className="mt-0.5 text-[10px] font-bold text-amber-100">
@@ -1806,13 +1897,20 @@ export function ActionModals({
               );
             })()}
 
-            {!drawSpinning && (
+            {!drawSpinning && canControlCurrent && (
               <button
                 onClick={() => triggerInteractiveChanceDraw(0)}
                 className="mt-4 w-full rounded-2xl bg-gradient-to-r from-violet-600 via-fuchsia-600 to-amber-500 py-3 text-sm font-black text-white shadow-lg transition hover:brightness-110 active:scale-98"
               >
                 ✨ 点击启动转盘，揭晓你的本轮奇遇！
               </button>
+            )}
+            {!drawSpinning && !canControlCurrent && (
+              <div className="mt-4 w-full rounded-2xl border border-slate-200 bg-white/90 py-2.5 text-xs font-extrabold text-slate-600 shadow-2xs">
+                {isAIActor
+                  ? `🤖 正在观看 ${currentPlayer.name} 抽奖（AI 快捷节奏）...`
+                  : `⏳ 等待真实玩家【${currentPlayer.name}】启动抽奖转盘...`}
+              </div>
             )}
           </div>
         )}
@@ -1825,38 +1923,38 @@ export function ActionModals({
             {revealBurst && (
               <div className="animate-chance-burst pointer-events-none absolute inset-4 rounded-3xl border-4 border-amber-400/70 bg-gradient-to-tr from-amber-300/25 via-transparent to-fuchsia-300/25" />
             )}
-            <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
-              <div
-                className={`inline-flex rounded-full px-3.5 py-1 text-xs font-extrabold ${
-                  isStrategyChance
-                    ? 'bg-violet-100 text-violet-800'
-                    : pending.card.category === 'reward'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : pending.card.category === 'penalty'
-                        ? 'bg-rose-100 text-rose-800'
-                        : pending.card.category === 'collect'
-                          ? 'bg-amber-100 text-amber-800'
-                          : 'bg-violet-100 text-violet-800'
-                }`}
-              >
-                {isStrategyChance
-                  ? '🃏 策略手牌卡'
-                  : pending.card.category === 'reward'
-                    ? '🎁 幸运大奖卡'
-                    : pending.card.category === 'penalty'
-                      ? '⚡ 突发事件卡'
-                      : pending.card.category === 'collect'
-                        ? '🀄 极稀有集字卡'
-                        : '🤝 全场互动卡'}
-              </div>
-              {matchedWheelSlot && (
+            <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5">
                 <div
-                  className={`inline-flex items-center gap-1 rounded-full border bg-gradient-to-br px-3 py-1 text-xs font-black shadow-2xs ${matchedWheelSlot.tone}`}
+                  className={`inline-flex rounded-full px-3 py-0.5 text-xs font-extrabold ${
+                    isStrategyChance
+                      ? 'bg-violet-100 text-violet-800'
+                      : pending.card.category === 'reward'
+                        ? 'bg-emerald-100 text-emerald-800'
+                        : pending.card.category === 'penalty'
+                          ? 'bg-rose-100 text-rose-800'
+                          : pending.card.category === 'collect'
+                            ? 'bg-amber-100 text-amber-800'
+                            : 'bg-violet-100 text-violet-800'
+                  }`}
                 >
-                  <span>{matchedWheelSlot.icon}</span>
-                  <span>大类 · {matchedWheelSlot.label}</span>
+                  {isStrategyChance
+                    ? '🃏 策略手牌卡'
+                    : pending.card.category === 'reward'
+                      ? '🎁 幸运大奖卡'
+                      : pending.card.category === 'penalty'
+                        ? '⚡ 突发事件卡'
+                        : pending.card.category === 'collect'
+                          ? '🀄 极稀有集字卡'
+                          : '🤝 全场互动卡'}
                 </div>
-              )}
+                {matchedWheelSlot && (
+                  <div
+                    className={`inline-flex items-center gap-1 rounded-full border bg-gradient-to-br px-3 py-0.5 text-xs font-black shadow-2xs ${matchedWheelSlot.tone}`}
+                  >
+                    <span>{matchedWheelSlot.icon}</span>
+                    <span>{matchedWheelSlot.label}</span>
+                  </div>
+                )}
             </div>
 
             <h3 className="text-2xl font-black text-slate-900">{pending.card.title}</h3>
@@ -1974,7 +2072,13 @@ export function ActionModals({
               {pending.outcomeText}
             </div>
 
-            {pending.pendingStrategyCard ? (() => {
+            {!canControlCurrent ? (
+              <div className="mt-5 w-full rounded-2xl border border-violet-200 bg-violet-50/90 py-3 text-xs font-extrabold text-violet-900">
+                {isAIActor
+                  ? `🤖 ${currentPlayer.name} 正在查看奇遇卡效果并即将继续...`
+                  : `⏳ 等待真实玩家【${currentPlayer.name}】确认奇遇结果...`}
+              </div>
+            ) : pending.pendingStrategyCard ? (() => {
               const newMeta = STRATEGY_CARD_META[pending.pendingStrategyCard];
               const existingHand = currentPlayer.strategyCards ?? [];
               const selectedOldKind =

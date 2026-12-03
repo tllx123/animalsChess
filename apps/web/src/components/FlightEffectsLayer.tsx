@@ -333,10 +333,9 @@ export function FlightEffectsLayer({
                     />
                     {!act.player.isAI && (
                       <span
-                        className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow"
+                        className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ring-1 ring-white/80"
                         style={{
-                          backgroundColor:
-                            act.player.id === mySlotId ? '#1D4ED8' : act.player.color,
+                          backgroundColor: act.player.color,
                         }}
                       >
                         {act.player.id === mySlotId ? '我' : '人'}
