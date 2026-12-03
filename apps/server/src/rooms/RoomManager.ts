@@ -771,9 +771,12 @@ export class RoomManager {
       this.lastPlayedSeqByRoom.set(room.roomId, currentSeq);
     }
 
-    const stepCount = room.game.lastStep?.pathTaken
+    const specialMoves = room.game.lastStep?.specialMoves ?? [];
+    const rawStepCount = room.game.lastStep?.pathTaken
       ? Math.max(0, room.game.lastStep.pathTaken.length - 1)
       : 0;
+    // 从常规走步数中扣除已转为抛物线飞行/换位展示的段落，防止重复叠加耗时
+    const stepCount = Math.max(0, rawStepCount - Math.min(rawStepCount, specialMoves.length));
     const hasDiceAnim = Boolean(
       room.game.lastStep?.diceValue ||
         room.game.lastStep?.forkDiceValue ||
@@ -793,6 +796,14 @@ export class RoomManager {
           Math.max(1, scanPlan.animalSearchPath.length - 1) * 250 +
           950)
       : 0;
+    // 飞行 / 位置互换 / 送进魔鬼转盘 / 押送入狱动画预留时长（含镜头先给起点、>=2s飞行、落地稳停）
+    const specialMoveMs = specialMoves.reduce(
+      (sum, m) => sum + (m.kind === 'swap' ? 3950 : 3750),
+      0
+    );
+    const specialMoveFloorMs = isNewStep
+      ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
+      : 0;
     // 绿星 / 奇遇卡加攻击力会弹出 3D 能量觉醒舞台，需为其预留演出时间，避免下一位 AI 立刻掷骰抢镜
     const broadcastSeq = room.game.publicBroadcast?.seq ?? 0;
     const lastPowerUpSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
@@ -808,6 +819,7 @@ export class RoomManager {
     const effectExtraMs =
       (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +
+      specialMoveMs +
       powerUpExtraMs;
 
     let delayMs: number;
@@ -843,10 +855,11 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
-    // 拼点阶段与加攻 3D 舞台在倍速下仍保底一段演出时长
+    // 拼点阶段、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
     const duelFloor = Math.max(
       room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
-      hasFreshPowerUp ? 1800 : 0
+      hasFreshPowerUp ? 1800 : 0,
+      specialMoveFloorMs
     );
     const scaledDelayMs =
       speed === 3

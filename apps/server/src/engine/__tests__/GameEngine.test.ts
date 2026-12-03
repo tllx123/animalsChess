@@ -1026,8 +1026,9 @@ describe('GameEngine 核心规则引擎', () => {
     state.players[0].position = 'seg_forest_2';
     e3.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     e3.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
-    expect(state.players[1].position).toBe('branch_c2_1');
     e3.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.players[1].position).toBe('branch_c2_1');
+    expect(state.lastStep?.specialMoves?.[0]?.kind).toBe('devil_loop');
 
     // p2 已经在 branch_c2_1，走到 branch_c2_3 (转盘抽奖) 若抽到直升机救援可直接空降出圈到 seg_return_1
     const escapeIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_escape_loop_1');
@@ -1039,6 +1040,7 @@ describe('GameEngine 核心规则引擎', () => {
     eEsc.applyAction(state, 'p2', { type: 'CHANCE_DRAW' });
     const afterEsc = eEsc.applyAction(state, 'p2', { type: 'CHANCE_CONFIRM' });
     expect(afterEsc.players[1].position).toBe('seg_return_1');
+    expect(afterEsc.lastStep?.specialMoves?.[0]?.kind).toBe('fly_animal');
     if (afterEsc.phase === 'BUY_PROMPT') {
       eEsc.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
     }

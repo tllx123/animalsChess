@@ -441,6 +441,8 @@ export interface PendingChance {
   pendingMoveDelta?: number;
   pendingStarColor?: StarColor;
   pendingFlyToTileId?: string;
+  pendingSwapRandomTargetId?: string;
+  pendingSendLoopTargetId?: string;
   pendingExtraTurn?: boolean;
   /** 确认后进入指定对手狙击选择阶段 */
   pendingTargetKind?: ChanceTargetKind;
@@ -935,6 +937,24 @@ export interface TollEvent {
   amount: number;
 }
 
+export type SpecialMoveKind =
+  | 'fly_animal'   // ✈️ 直飞指定动物/主线格
+  | 'trap_fly'     // 🌀 机关/出口凌空飞跃
+  | 'devil_loop'   // 😈 送进南境魔鬼转盘
+  | 'goto_jail'    // 🚔 押送入狱
+  | 'swap';        // 🔄 双人互换位置
+
+export interface SpecialMoveVisual {
+  kind: SpecialMoveKind;
+  playerId: string;
+  fromNodeId: string;
+  toNodeId: string;
+  label?: string;
+  partnerId?: string;
+  partnerFromNodeId?: string;
+  partnerToNodeId?: string;
+}
+
 export interface LastStepResult {
   actionSeq?: number; // 递增序列号，方便前端识别每次新的投骰/移动动画
   dicePlayerId?: string;
@@ -945,6 +965,7 @@ export interface LastStepResult {
   startCornerDiceValue?: number;
   chosenCornerId?: string;
   pathTaken?: string[];
+  specialMoves?: SpecialMoveVisual[];
   starScan?: StarScanPlan;
   tollEvent?: TollEvent;
   battleSummary?: {

@@ -32,6 +32,7 @@ import {
   type PublicBroadcast,
   type RoomEmoteEvent,
   type RoomState,
+  type SpecialMoveVisual,
   type StarScanPlan,
   type TollEvent,
 } from '@animal-monopoly/shared';
@@ -59,7 +60,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import { BoardCanvas, type StarScanUiState } from './BoardCanvas';
+import { BoardCanvas, type ActiveFlightMove, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ActionModals, type DuelOutroState } from './ActionModals';
@@ -278,6 +279,8 @@ export function GameView({
   const [animActorId, setAnimActorId] = useState<string | null>(null);
   const [stepProgress, setStepProgress] = useState<{ current: number; total: number } | null>(null);
   const [starScanUi, setStarScanUi] = useState<StarScanUiState | null>(null);
+  const [activeFlightMoves, setActiveFlightMoves] = useState<ActiveFlightMove[] | null>(null);
+  const [flightFocusNodeId, setFlightFocusNodeId] = useState<string | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
   const lastSeqRef = useRef<number>(0);
@@ -409,6 +412,7 @@ export function GameView({
       subtitle?: string;
       path: string[];
       chosenCornerId?: string;
+      specialMoves?: SpecialMoveVisual[];
       starScan?: StarScanPlan;
       cashItems?: CashChangeItem[];
       tollEvent?: TollEvent;
@@ -595,6 +599,8 @@ export function GameView({
       setAnimActorId(null);
       setStepProgress(null);
       setStarScanUi(null);
+      setActiveFlightMoves(null);
+      setFlightFocusNodeId(null);
       setIsAnimating(false);
       const stillInChance =
         phaseRef.current === 'CHANCE_DRAW' || phaseRef.current === 'CHANCE_DISPLAY';
@@ -636,6 +642,8 @@ export function GameView({
       setActiveStepNodeId(null);
       setStepProgress(null);
       setStarScanUi(null);
+      setActiveFlightMoves(null);
+      setFlightFocusNodeId(null);
 
       // 棋子走步落地后再同步释放这一步产生的战况日志，避免半路提前剧透结果
       if (finishedLogs && finishedLogs.length > 0) {
@@ -681,14 +689,40 @@ export function GameView({
         showPublicBroadcast(finishedBroadcast);
       }
 
-      const nextSameActor = animQueueRef.current.find((q) => q.actorId === item.actorId);
-      setVisualPositions((prev) => {
-        if (nextSameActor) {
-          const nextStart = nextSameActor.kind === 'start' ? 'n_start' : nextSameActor.path[0];
-          return nextStart ? { ...prev, [item.actorId]: nextStart } : prev;
+      const involvedIds = new Set<string>([item.actorId]);
+      if (item.specialMoves) {
+        for (const sm of item.specialMoves) {
+          involvedIds.add(sm.playerId);
+          if (sm.partnerId) involvedIds.add(sm.partnerId);
         }
+      }
+      setVisualPositions((prev) => {
         const copy = { ...prev };
-        delete copy[item.actorId];
+        for (const pid of involvedIds) {
+          const nextForPid = animQueueRef.current.find(
+            (q) =>
+              q.actorId === pid ||
+              q.specialMoves?.some((sm) => sm.playerId === pid || sm.partnerId === pid)
+          );
+          if (nextForPid) {
+            const matchedSm = nextForPid.specialMoves?.find(
+              (sm) => sm.playerId === pid || sm.partnerId === pid
+            );
+            const nextStart =
+              nextForPid.actorId === pid
+                ? nextForPid.kind === 'start'
+                  ? 'n_start'
+                  : nextForPid.path[0] ?? matchedSm?.fromNodeId
+                : matchedSm?.playerId === pid
+                  ? matchedSm.fromNodeId
+                  : matchedSm?.partnerFromNodeId;
+            if (nextStart) {
+              copy[pid] = nextStart;
+              continue;
+            }
+          }
+          delete copy[pid];
+        }
         return copy;
       });
       if (animQueueRef.current.length > 0) {
@@ -795,7 +829,7 @@ export function GameView({
       timers.push(setTimeout(finishCurrentItem, elapsed + 950));
     };
 
-    const completeMovementOrScan = () => {
+    const completeAfterMoves = () => {
       if (item.starScan) {
         runStarScanThenFinish(item.starScan);
       } else {
@@ -803,38 +837,145 @@ export function GameView({
       }
     };
 
+    const specialMoves = item.specialMoves ?? [];
+    const runSpecialMovesThen = (idx: number, done: () => void) => {
+      if (idx >= specialMoves.length) {
+        done();
+        return;
+      }
+      const sm = specialMoves[idx];
+      // 先把镜头给到起飞/换位起点棋子停留看清，再开启 >=2s 的抛物线飞行，最后落地停稳
+      const preFocusWait = Math.max(650, scaleMs(900, 650));
+      const flyDur = Math.max(2100, scaleMs(sm.kind === 'swap' ? 2550 : 2350, 2100));
+      const settleWait = Math.max(380, scaleMs(520, 380));
+
+      setVisualPositions((prev) => ({
+        ...prev,
+        [sm.playerId]: sm.fromNodeId,
+        ...(sm.partnerId && sm.partnerFromNodeId ? { [sm.partnerId]: sm.partnerFromNodeId } : {}),
+      }));
+      setActiveStepNodeId(sm.fromNodeId);
+      setFlightFocusNodeId(sm.fromNodeId);
+
+      // 阶段 1：先给镜头到它（起点聚焦停留） -> 阶段 2：开启 >=2s 抛物线飞行并缓缓跟拍飞向落点
+      timers.push(
+        setTimeout(() => {
+          soundService.playStar();
+          setActiveFlightMoves([
+            {
+              id: `${item.seq}_fly_${idx}`,
+              kind: sm.kind,
+              playerId: sm.playerId,
+              fromNodeId: sm.fromNodeId,
+              toNodeId: sm.toNodeId,
+              label: sm.label,
+              partnerId: sm.partnerId,
+              partnerFromNodeId: sm.partnerFromNodeId,
+              partnerToNodeId: sm.partnerToNodeId,
+              durationMs: flyDur,
+            },
+          ]);
+          timers.push(
+            setTimeout(() => {
+              setFlightFocusNodeId(sm.toNodeId);
+            }, 340)
+          );
+          // 阶段 3：飞行结束落地停稳后再切下一步或下一人
+          timers.push(
+            setTimeout(() => {
+              setActiveFlightMoves(null);
+              setVisualPositions((prev) => ({
+                ...prev,
+                [sm.playerId]: sm.toNodeId,
+                ...(sm.partnerId && sm.partnerToNodeId
+                  ? { [sm.partnerId]: sm.partnerToNodeId }
+                  : {}),
+              }));
+              setActiveStepNodeId(sm.toNodeId);
+              soundService.playCoin();
+              timers.push(
+                setTimeout(() => runSpecialMovesThen(idx + 1, done), settleWait)
+              );
+            }, flyDur)
+          );
+        }, preFocusWait)
+      );
+    };
+
+    const completeMovementOrScan = () => {
+      if (specialMoves.length > 0) {
+        runSpecialMovesThen(0, completeAfterMoves);
+      } else {
+        completeAfterMoves();
+      }
+    };
+
+    // 从 pathTaken 中剥离末尾与 specialMoves 重合的直接跳转段，使前半段先走格、到达起飞格再腾空飞跃
+    const walkPath = [...item.path];
+    if (specialMoves.length > 0 && walkPath.length >= 2) {
+      for (let idx = specialMoves.length - 1; idx >= 0; idx--) {
+        const sm = specialMoves[idx];
+        if (
+          walkPath.length >= 2 &&
+          walkPath[walkPath.length - 1] === sm.toNodeId &&
+          walkPath[walkPath.length - 2] === sm.fromNodeId
+        ) {
+          walkPath.pop();
+        }
+      }
+    }
+
+    // 初始化所有涉及 specialMoves 棋子的视觉起点，防止开飞前先闪烁到终点
+    if (specialMoves.length > 0) {
+      setVisualPositions((prev) => {
+        const next = { ...prev };
+        for (const sm of specialMoves) {
+          if (sm.playerId !== item.actorId || walkPath.length <= 1) {
+            next[sm.playerId] = sm.fromNodeId;
+          }
+          if (sm.partnerId && sm.partnerFromNodeId) {
+            next[sm.partnerId] = sm.partnerFromNodeId;
+          }
+        }
+        return next;
+      });
+    }
+
     // 抽卡/机关纯位移或仅星辰扫描（无骰子点数）
     if (!item.finalVal) {
-      if (item.path.length <= 1) {
+      if (walkPath.length <= 1) {
         completeMovementOrScan();
         return;
       }
-      const startNode = item.path[0];
+      const startNode = walkPath[0];
       if (startNode) {
         setVisualPositions((prev) => ({ ...prev, [item.actorId]: startNode }));
         setActiveStepNodeId(startNode);
       }
-      setStepProgress({ current: 0, total: item.path.length - 1 });
+      setStepProgress({ current: 0, total: walkPath.length - 1 });
       const stepDelay = scaleMs(340, 80);
       const stepOffset = scaleMs(120, 40);
-      for (let i = 1; i < item.path.length; i++) {
-        const nodeId = item.path[i];
+      for (let i = 1; i < walkPath.length; i++) {
+        const nodeId = walkPath[i];
         timers.push(
           setTimeout(() => {
             setVisualPositions((prev) => ({ ...prev, [item.actorId]: nodeId }));
             setActiveStepNodeId(nodeId);
-            setStepProgress({ current: i, total: item.path.length - 1 });
+            setStepProgress({ current: i, total: walkPath.length - 1 });
             soundService.playDice();
           }, stepOffset + (i - 1) * stepDelay)
         );
       }
-      const endAt = stepOffset + (item.path.length - 1) * stepDelay + scaleMs(650, 180);
+      const endAt =
+        stepOffset +
+        (walkPath.length - 1) * stepDelay +
+        (specialMoves.length > 0 ? scaleMs(180, 60) : scaleMs(650, 180));
       timers.push(setTimeout(completeMovementOrScan, endAt));
       return;
     }
 
     // 掷骰流程：滚骰 -> 清晰定格 -> 隐藏骰子 -> 明快走步 -> 落脚停稳（随 AI 倍速自适应缩放）
-    const initNode = item.kind === 'start' ? 'n_start' : item.path[0];
+    const initNode = item.kind === 'start' ? 'n_start' : walkPath[0];
     if (initNode) {
       setVisualPositions((prev) => ({ ...prev, [item.actorId]: initNode }));
       if (item.kind !== 'start') setActiveStepNodeId(initNode);
@@ -869,7 +1010,7 @@ export function GameView({
       }, rollResultAt)
     );
 
-    if (item.path.length > 1) {
+    if (walkPath.length > 1) {
       // 开始走步之前收起骰子弹窗，手机端完全不遮棋盘
       const hideDiceAt = scaleMs(1300, 420);
       const moveStart = scaleMs(1340, 440);
@@ -877,26 +1018,34 @@ export function GameView({
       timers.push(
         setTimeout(() => {
           setDiceAnim(null);
-          setStepProgress({ current: 0, total: item.path.length - 1 });
+          setStepProgress({ current: 0, total: walkPath.length - 1 });
         }, hideDiceAt)
       );
 
-      for (let i = 1; i < item.path.length; i++) {
-        const nodeId = item.path[i];
+      for (let i = 1; i < walkPath.length; i++) {
+        const nodeId = walkPath[i];
         timers.push(
           setTimeout(() => {
             setVisualPositions((prev) => ({ ...prev, [item.actorId]: nodeId }));
             setActiveStepNodeId(nodeId);
-            setStepProgress({ current: i, total: item.path.length - 1 });
+            setStepProgress({ current: i, total: walkPath.length - 1 });
             soundService.playDice();
           }, moveStart + (i - 1) * stepDelay)
         );
       }
 
-      const endAt = moveStart + (item.path.length - 1) * stepDelay + scaleMs(750, 200);
+      const endAt =
+        moveStart +
+        (walkPath.length - 1) * stepDelay +
+        (specialMoves.length > 0 ? scaleMs(200, 60) : scaleMs(750, 200));
       timers.push(setTimeout(completeMovementOrScan, endAt));
     } else {
-      timers.push(setTimeout(completeMovementOrScan, scaleMs(1900, 520)));
+      timers.push(
+        setTimeout(() => {
+          setDiceAnim(null);
+          completeMovementOrScan();
+        }, scaleMs(1900, 520))
+      );
     }
   };
 
@@ -930,7 +1079,8 @@ export function GameView({
       const actor = game.players.find((p) => p.id === step.dicePlayerId);
       lastSeqRef.current = currentActionSeq;
 
-      if (actor && (finalVal || path.length > 1 || step.starScan)) {
+      const hasSpecialMoves = Boolean(step.specialMoves && step.specialMoves.length > 0);
+      if (actor && (finalVal || path.length > 1 || step.starScan || hasSpecialMoves)) {
         const kind: DiceAnimPayload['kind'] = step.startCornerDiceValue
           ? 'start'
           : step.forkDiceValue
@@ -946,8 +1096,22 @@ export function GameView({
             : undefined);
 
         const startNode = kind === 'start' ? 'n_start' : path[0];
-        if (isPlayingRef.current && startNode) {
-          setVisualPositions((prev) => ({ ...prev, [actor.id]: prev[actor.id] ?? startNode }));
+        if (isPlayingRef.current) {
+          setVisualPositions((prev) => {
+            const next = { ...prev };
+            if (step.specialMoves) {
+              for (const sm of step.specialMoves) {
+                if (next[sm.playerId] === undefined) next[sm.playerId] = sm.fromNodeId;
+                if (sm.partnerId && sm.partnerFromNodeId && next[sm.partnerId] === undefined) {
+                  next[sm.partnerId] = sm.partnerFromNodeId;
+                }
+              }
+            }
+            if (startNode && next[actor.id] === undefined) {
+              next[actor.id] = startNode;
+            }
+            return next;
+          });
         }
 
         newlyEnqueued = {
@@ -963,6 +1127,7 @@ export function GameView({
           subtitle,
           path,
           chosenCornerId: step.chosenCornerId,
+          specialMoves: step.specialMoves,
           starScan: step.starScan,
           tollEvent: step.tollEvent,
         };
@@ -1132,7 +1297,8 @@ export function GameView({
       pendingStep.dicePlayerId &&
       ((pendingStep.diceValue ?? pendingStep.forkDiceValue ?? pendingStep.startCornerDiceValue) ||
         (pendingStep.pathTaken && pendingStep.pathTaken.length > 1) ||
-        pendingStep.starScan)
+        pendingStep.starScan ||
+        (pendingStep.specialMoves && pendingStep.specialMoves.length > 0))
   );
   const effectiveVisualPositions: Record<string, string> = { ...visualPositions };
   for (const q of animQueueRef.current) {
@@ -1140,12 +1306,34 @@ export function GameView({
       const qStart = q.kind === 'start' ? 'n_start' : q.path[0] ?? q.starScan?.refPlayerPos;
       if (qStart) effectiveVisualPositions[q.actorId] = qStart;
     }
+    if (q.specialMoves) {
+      for (const sm of q.specialMoves) {
+        if (!effectiveVisualPositions[sm.playerId]) {
+          effectiveVisualPositions[sm.playerId] = sm.fromNodeId;
+        }
+        if (sm.partnerId && sm.partnerFromNodeId && !effectiveVisualPositions[sm.partnerId]) {
+          effectiveVisualPositions[sm.partnerId] = sm.partnerFromNodeId;
+        }
+      }
+    }
   }
-  if (hasPendingStep && pendingStep?.dicePlayerId && !effectiveVisualPositions[pendingStep.dicePlayerId]) {
-    const pStart = pendingStep.startCornerDiceValue
-      ? 'n_start'
-      : pendingStep.pathTaken?.[0] ?? pendingStep.starScan?.refPlayerPos;
-    if (pStart) effectiveVisualPositions[pendingStep.dicePlayerId] = pStart;
+  if (hasPendingStep && pendingStep?.dicePlayerId) {
+    if (!effectiveVisualPositions[pendingStep.dicePlayerId]) {
+      const pStart = pendingStep.startCornerDiceValue
+        ? 'n_start'
+        : pendingStep.pathTaken?.[0] ?? pendingStep.starScan?.refPlayerPos;
+      if (pStart) effectiveVisualPositions[pendingStep.dicePlayerId] = pStart;
+    }
+    if (pendingStep.specialMoves) {
+      for (const sm of pendingStep.specialMoves) {
+        if (!effectiveVisualPositions[sm.playerId]) {
+          effectiveVisualPositions[sm.playerId] = sm.fromNodeId;
+        }
+        if (sm.partnerId && sm.partnerFromNodeId && !effectiveVisualPositions[sm.partnerId]) {
+          effectiveVisualPositions[sm.partnerId] = sm.partnerFromNodeId;
+        }
+      }
+    }
   }
   const effectiveAnimActorId =
     animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
@@ -1840,6 +2028,8 @@ export function GameView({
               focusPlayerId={effectiveAnimActorId}
               focusTarget={focusTarget}
               starScanUi={starScanUi}
+              activeFlightMoves={activeFlightMoves}
+              flightFocusNodeId={flightFocusNodeId}
               activeEmotes={activeEmotes}
               isAnimBlocking={effectiveIsAnimating || Boolean(duelOutro)}
               suppressNotice={
@@ -2318,7 +2508,11 @@ export function GameView({
               ) : effectiveIsAnimating ? (
                 <div className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-black text-amber-800 sm:w-auto sm:px-4 sm:py-2">
                   <Dices className="h-4 w-4 animate-spin" />{' '}
-                  {stepProgress ? `走步 ${stepProgress.current}/${stepProgress.total}` : '掷骰中...'}
+                  {activeFlightMoves?.[0]?.label
+                    ? activeFlightMoves[0].label
+                    : stepProgress
+                      ? `走步 ${stepProgress.current}/${stepProgress.total}`
+                      : '动画演出中...'}
                 </div>
               ) : currentPlayer?.autoManaged && canOperateCurrent && onToggleAuto ? (
                 <button
@@ -3158,12 +3352,15 @@ export function GameView({
       {/* 投骰前主动策略手牌使用弹窗 */}
       {game.config.strategyCards && currentPlayer && (
         <StrategyCardModal
-          open={strategyModalOpen && game.phase === 'WAIT_ROLL' && canOperateCurrent}
+          open={strategyModalOpen && game.phase === 'WAIT_ROLL' && canOperateCurrent && !effectiveIsAnimating}
           game={game}
           player={currentPlayer}
           disabled={isActionPending || effectiveIsAnimating}
           onClose={() => setStrategyModalOpen(false)}
-          onUseCard={(act) => void dispatchAction(currentPlayer.id, act)}
+          onUseCard={(act) => {
+            setStrategyModalOpen(false);
+            void dispatchAction(currentPlayer.id, act);
+          }}
         />
       )}
 

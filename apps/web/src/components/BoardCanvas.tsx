@@ -39,8 +39,11 @@ import {
 } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DynamicTerrainLayer } from './DynamicTerrainLayer';
+import { FlightEffectsLayer, type ActiveFlightMove } from './FlightEffectsLayer';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
+
+export type { ActiveFlightMove };
 
 const BOARD_W = BOARD_WIDTH;
 const BOARD_H = BOARD_HEIGHT;
@@ -297,6 +300,8 @@ interface BoardCanvasProps {
   focusPlayerId?: string | null;
   focusTarget?: { nodeId: string; seq: number } | null;
   starScanUi?: StarScanUiState | null;
+  activeFlightMoves?: ActiveFlightMove[] | null;
+  flightFocusNodeId?: string | null;
   activeEmotes?: Record<string, { id: string; emote: string; label: string }>;
   /** 仅动画进行中暂藏提示（不消费，动画结束即放出） */
   isAnimBlocking?: boolean;
@@ -313,6 +318,8 @@ export function BoardCanvas({
   focusPlayerId,
   focusTarget,
   starScanUi,
+  activeFlightMoves,
+  flightFocusNodeId,
   activeEmotes,
   isAnimBlocking = false,
   suppressNotice = false,
@@ -446,6 +453,7 @@ export function BoardCanvas({
     ? starScanUi.headNodeId ?? starScanUi.refPlayerPos
     : undefined;
   const currentVisualPos =
+    flightFocusNodeId ??
     starScanFollowPos ??
     (focusPlayer ? (visualPositions?.[focusPlayer.id] ?? focusPlayer.position) : undefined);
 
@@ -557,7 +565,18 @@ export function BoardCanvas({
     if (followCurrent && focusPlayer && currentVisualPos) {
       const cw = containerRef.current?.clientWidth ?? 800;
       const initScale = cw < 640 ? 0.36 : 0.48;
-      centerOnNode(currentVisualPos, Math.max(scale, initScale), { isActorSwitch });
+      let flightGlideMs: number | undefined;
+      if (flightFocusNodeId) {
+        if (activeFlightMoves && activeFlightMoves.length > 0 && flightFocusNodeId === activeFlightMoves[0].toNodeId) {
+          flightGlideMs = Math.max(1200, Math.round(activeFlightMoves[0].durationMs * 0.72));
+        } else {
+          flightGlideMs = 620;
+        }
+      }
+      centerOnNode(currentVisualPos, Math.max(scale, initScale), {
+        isActorSwitch,
+        ...(flightGlideMs !== undefined ? { transitionMs: flightGlideMs } : {}),
+      });
     } else if (!hasMountedCamRef.current) {
       fitAll();
     }
@@ -635,16 +654,26 @@ export function BoardCanvas({
     }
   };
 
+  const flyingPlayerIds = useMemo(() => {
+    const set = new Set<string>();
+    if (!activeFlightMoves) return set;
+    for (const m of activeFlightMoves) {
+      set.add(m.playerId);
+      if (m.partnerId) set.add(m.partnerId);
+    }
+    return set;
+  }, [activeFlightMoves]);
+
   const playersAtNode = useMemo(() => {
     const map: Record<string, PlayerState[]> = {};
     for (const p of game.players) {
-      if (p.bankrupt) continue;
+      if (p.bankrupt || flyingPlayerIds.has(p.id)) continue;
       const pos = visualPositions?.[p.id] ?? p.position;
       if (!map[pos]) map[pos] = [];
       map[pos].push(p);
     }
     return map;
-  }, [game.players, visualPositions]);
+  }, [game.players, visualPositions, flyingPlayerIds]);
 
   const ownerLookup = useMemo(() => {
     const m: Record<string, PlayerState> = {};
@@ -1990,6 +2019,18 @@ export function BoardCanvas({
             </div>
           );
         })}
+
+        {activeFlightMoves && activeFlightMoves.length > 0 && (
+          <FlightEffectsLayer
+            moves={activeFlightMoves}
+            players={game.players}
+            nodeMap={activeNodeMap}
+            mySlotId={mySlotId}
+            is3D={is3D}
+            yawDeg={yawDeg}
+            tiltDeg={tiltDeg}
+          />
+        )}
         </div>
       </div>
 

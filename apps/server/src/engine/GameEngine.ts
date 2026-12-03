@@ -48,6 +48,7 @@ import {
   type PlayerState,
   type PublicBroadcast,
   type RankingEntry,
+  type SpecialMoveVisual,
   type StrategyCardKind,
 } from '@animal-monopoly/shared';
 
@@ -697,9 +698,27 @@ export class GameEngine {
       player.strategyCards = hand;
       player.usedStrategyCardThisTurn = true;
       const myPos = player.position;
-      player.position = target.position;
+      const targetPos = target.position;
+      player.position = targetPos;
       target.position = myPos;
       const newTileName = this.getStateNode(state, player.position).name;
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        pathTaken: [myPos, targetPos],
+        specialMoves: [
+          {
+            kind: 'swap',
+            playerId: player.id,
+            fromNodeId: myPos,
+            toNodeId: targetPos,
+            partnerId: target.id,
+            partnerFromNodeId: targetPos,
+            partnerToNodeId: myPos,
+            label: `🔄 ${player.name} ↔ ${target.name} 互换位置`,
+          },
+        ],
+      };
       this.addLog(
         state,
         'chance',
@@ -1094,6 +1113,7 @@ export class GameEngine {
     if (node.type === 'loop_exit' && node.loopExitTargetId) {
       const isCrossExit = node.id.startsWith('cross_loop_');
       const loopLabel = isCrossExit ? '十字起点' : '魔鬼转盘';
+      const targetNode = this.getStateNode(state, node.loopExitTargetId);
       player.position = node.loopExitTargetId;
       if (state.lastStep?.pathTaken) {
         const last = state.lastStep.pathTaken[state.lastStep.pathTaken.length - 1];
@@ -1101,6 +1121,13 @@ export class GameEngine {
           state.lastStep.pathTaken.push(node.loopExitTargetId);
         }
       }
+      this.appendSpecialMove(state, {
+        kind: 'trap_fly',
+        playerId: player.id,
+        fromNodeId: node.id,
+        toNodeId: node.loopExitTargetId,
+        label: `🚪 脱离${loopLabel}飞抵【${targetNode.name}】`,
+      });
       this.addLog(
         state,
         'move',
@@ -1119,6 +1146,13 @@ export class GameEngine {
       if (state.lastStep?.pathTaken) {
         state.lastStep.pathTaken.push(node.flyTargetNodeId);
       }
+      this.appendSpecialMove(state, {
+        kind: 'trap_fly',
+        playerId: player.id,
+        fromNodeId: node.id,
+        toNodeId: node.flyTargetNodeId,
+        label: `🌀 凌空飞抵【${targetNode.name}】`,
+      });
       this.addLog(
         state,
         'chance',
@@ -2126,6 +2160,8 @@ export class GameEngine {
     let needsDebtSettle = false;
     let splitCreditorIds: string[] | undefined;
     let pendingFlyToTileId: string | undefined;
+    let pendingSwapRandomTargetId: string | undefined;
+    let pendingSendLoopTargetId: string | undefined;
     let pendingExtraTurn: boolean | undefined;
     let overrideMoveDelta: number | undefined;
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
@@ -2620,11 +2656,9 @@ export class GameEngine {
           outcomeText = '场上暂无可换位对手。';
         } else {
           const target = others[Math.floor(this.rng() * others.length)];
-          const tempPos = player.position;
-          player.position = target.position;
-          target.position = tempPos;
-          const newTileName = this.getStateNode(state, player.position).name;
-          outcomeText = `时空置换！你与 ${target.name} 互换了位置，你来到了【${newTileName}】！`;
+          pendingSwapRandomTargetId = target.id;
+          const targetTileName = this.getStateNode(state, target.position).name;
+          outcomeText = `时空置换就绪！确认后将与 ${target.name} 互换位置（对方当前位于【${targetTileName}】）！`;
         }
         break;
       }
@@ -2863,9 +2897,8 @@ export class GameEngine {
           eff.targetMode === 'richest'
             ? [...others].sort((a, b) => b.cash - a.cash)[0]
             : others[Math.floor(this.rng() * others.length)];
-        target.position = 'branch_c2_1';
-        this.markEnteredDevilLoop(target);
-        outcomeText = `😈 恶作剧命中！已把 ${target.name} 直接传送到【南境魔鬼转盘】入口处兜圈！`;
+        pendingSendLoopTargetId = target.id;
+        outcomeText = `😈 恶作剧命中！确认后将把 ${target.name} 直接飞送进【南境魔鬼转盘】入口处兜圈！`;
         break;
       }
 
@@ -2953,6 +2986,8 @@ export class GameEngine {
       pendingMoveDelta,
       pendingStarColor,
       pendingFlyToTileId,
+      pendingSwapRandomTargetId,
+      pendingSendLoopTargetId,
       pendingExtraTurn,
       pendingTargetKind,
       pendingTargetAmount,
@@ -3047,7 +3082,7 @@ export class GameEngine {
     }
 
     if (pending.pendingGotoJail) {
-      this.sendPlayerToJail(state, player, `抽中抽奖卡【${pending.card.title}】`);
+      this.sendPlayerToJail(state, player, `抽中抽奖卡【${pending.card.title}】`, true);
       return this.endTurn(state);
     }
 
@@ -3064,21 +3099,103 @@ export class GameEngine {
 
     if (pending.pendingFlyToTileId) {
       const prevPos = player.position;
-      player.position = pending.pendingFlyToTileId;
+      const destId = pending.pendingFlyToTileId;
+      const destNodeName = this.getStateNode(state, destId).name;
+      const isDevilLoop = destId === 'branch_c2_1';
+      player.position = destId;
+      if (isDevilLoop) {
+        this.markEnteredDevilLoop(player);
+      }
       state.lastStep = {
         actionSeq: this.nextSeq(),
         dicePlayerId: player.id,
-        pathTaken: [prevPos, pending.pendingFlyToTileId],
+        pathTaken: [prevPos, destId],
+        specialMoves: [
+          {
+            kind: isDevilLoop ? 'devil_loop' : 'fly_animal',
+            playerId: player.id,
+            fromNodeId: prevPos,
+            toNodeId: destId,
+            label: isDevilLoop ? '😈 堕入南境魔鬼转盘！' : `✈️ 飞往【${destNodeName}】`,
+          },
+        ],
         floatingNotice: {
           id: uid('notice'),
-          text: `✈️ ${player.name} 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`,
-          tone: 'neutral',
+          text: isDevilLoop
+            ? `😈 ${player.name} 飞入【${destNodeName}】！`
+            : `✈️ ${player.name} 直飞【${destNodeName}】！`,
+          tone: isDevilLoop ? 'bad' : 'neutral',
           variants: [
-            { playerId: player.id, text: `✈️ 直飞【${this.getStateNode(state, pending.pendingFlyToTileId).name}】！`, tone: 'gold' },
+            {
+              playerId: player.id,
+              text: isDevilLoop ? `😈 飞入【${destNodeName}】！` : `✈️ 直飞【${destNodeName}】！`,
+              tone: isDevilLoop ? 'bad' : 'gold',
+            },
           ],
         },
       };
       return this.resolveLandingTile(state, player);
+    }
+
+    if (pending.pendingSwapRandomTargetId) {
+      const target = state.players.find(
+        (p) => p.id === pending.pendingSwapRandomTargetId && !p.bankrupt
+      );
+      if (target && target.id !== player.id) {
+        const myPos = player.position;
+        const targetPos = target.position;
+        player.position = targetPos;
+        target.position = myPos;
+        const newTileName = this.getStateNode(state, player.position).name;
+        this.appendSpecialMove(
+          state,
+          {
+            kind: 'swap',
+            playerId: player.id,
+            fromNodeId: myPos,
+            toNodeId: targetPos,
+            partnerId: target.id,
+            partnerFromNodeId: targetPos,
+            partnerToNodeId: myPos,
+            label: `🔄 ${player.name} ↔ ${target.name} 互换位置`,
+          },
+          true
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `🔄 与 ${target.name} 互换来到【${newTileName}】！`,
+          'gold',
+          `🔄 ${player.name} 与 ${target.name} 互换位置`
+        );
+      }
+    }
+
+    if (pending.pendingSendLoopTargetId) {
+      const target = state.players.find(
+        (p) => p.id === pending.pendingSendLoopTargetId && !p.bankrupt
+      );
+      if (target) {
+        const prevPos = target.position;
+        target.position = 'branch_c2_1';
+        this.markEnteredDevilLoop(target);
+        this.appendSpecialMove(
+          state,
+          {
+            kind: 'devil_loop',
+            playerId: target.id,
+            fromNodeId: prevPos,
+            toNodeId: 'branch_c2_1',
+            label: `😈 ${target.name} 飞入南境魔鬼转盘！`,
+          },
+          true
+        );
+        this.setFloatingNotice(
+          state,
+          `😈 ${target.name} 被飞送进【南境魔鬼转盘】！`,
+          'bad'
+        );
+      }
     }
 
     if (pending.pendingTargetKind) {
@@ -3218,8 +3335,20 @@ export class GameEngine {
         );
       }
     } else if (pending.targetKind === 'send_loop') {
+      const prevPos = target.position;
       target.position = 'branch_c2_1';
       this.markEnteredDevilLoop(target);
+      this.appendSpecialMove(
+        state,
+        {
+          kind: 'devil_loop',
+          playerId: target.id,
+          fromNodeId: prevPos,
+          toNodeId: 'branch_c2_1',
+          label: `😈 ${target.name} 被放逐进魔鬼转盘！`,
+        },
+        true
+      );
       this.addLog(
         state,
         'chance',
@@ -3634,10 +3763,29 @@ export class GameEngine {
     return state;
   }
 
-  private sendPlayerToJail(state: GameState, player: PlayerState, reason: string): void {
+  private sendPlayerToJail(
+    state: GameState,
+    player: PlayerState,
+    reason: string,
+    createFreshStep = false
+  ): void {
     const turns = state.config.jailTurns ?? 3;
+    const prevPos = player.position;
     player.position = JAIL_NODE_ID;
     player.jailTurnsLeft = turns;
+    if (prevPos !== JAIL_NODE_ID) {
+      this.appendSpecialMove(
+        state,
+        {
+          kind: 'goto_jail',
+          playerId: player.id,
+          fromNodeId: prevPos,
+          toNodeId: JAIL_NODE_ID,
+          label: `🚔 ${player.name} 押送生态监狱`,
+        },
+        createFreshStep
+      );
+    }
     this.addLog(
       state,
       'chance',
@@ -3884,6 +4032,27 @@ export class GameEngine {
       state.board[removed.tileId].ownerId = null;
     }
     return getAnimalDef(removed.animalId);
+  }
+
+  private appendSpecialMove(
+    state: GameState,
+    move: SpecialMoveVisual,
+    createFreshStep = false
+  ): void {
+    if (createFreshStep || !state.lastStep) {
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: move.playerId,
+        pathTaken: [move.fromNodeId, move.toNodeId],
+        specialMoves: [move],
+      };
+      return;
+    }
+    state.lastStep = {
+      ...state.lastStep,
+      actionSeq: state.lastStep.actionSeq ?? this.nextSeq(),
+      specialMoves: [...(state.lastStep.specialMoves ?? []), move],
+    };
   }
 
   private getStateNode(state: GameState, nodeId: string): MapNode {
