@@ -194,7 +194,11 @@ export function AnimalCard({
             <span className="inline-flex items-center gap-1 text-rose-600">
               <Swords className="h-3.5 w-3.5" />
               {totalAttack}
-              {bonusAttack > 0 && <span className="text-emerald-600">(+{bonusAttack})</span>}
+              {bonusAttack !== 0 && (
+                <span className={bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-500'}>
+                  ({bonusAttack > 0 ? `+${bonusAttack}` : bonusAttack})
+                </span>
+              )}
             </span>
             <span className="inline-flex flex-wrap items-center gap-1 text-sky-700">
               <Shield className="h-3.5 w-3.5" />
@@ -303,7 +307,15 @@ export function AnimalCard({
           </span>
           <span className="text-sm font-extrabold text-rose-700">
             {totalAttack}
-            {bonusAttack > 0 && <span className="ml-0.5 text-[10px] text-emerald-600">+{bonusAttack}</span>}
+            {bonusAttack !== 0 && (
+              <span
+                className={`ml-0.5 text-[10px] ${
+                  bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-500'
+                }`}
+              >
+                {bonusAttack > 0 ? `+${bonusAttack}` : bonusAttack}
+              </span>
+            )}
           </span>
         </div>
 

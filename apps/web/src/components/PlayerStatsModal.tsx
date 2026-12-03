@@ -450,9 +450,13 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                                   <Flame className="h-2.5 w-2.5" />
                                   {a.attack + a.bonusAttack}
                                 </span>
-                                {a.bonusAttack > 0 && (
-                                  <span className="text-[10px] font-black text-emerald-600">
-                                    (+{a.bonusAttack})
+                                {a.bonusAttack !== 0 && (
+                                  <span
+                                    className={`text-[10px] font-black ${
+                                      a.bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-500'
+                                    }`}
+                                  >
+                                    ({a.bonusAttack > 0 ? `+${a.bonusAttack}` : a.bonusAttack})
                                   </span>
                                 )}
                               </div>

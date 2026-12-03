@@ -2853,7 +2853,7 @@ export function GameView({
                                 </span>
                               )}
                               {(p.tempAttackBoost ?? 0) > 0 && (
-                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="临时狂暴药水生效中（下回合开始前决斗战力+300）">
+                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="临时狂暴药水生效中（下回合开始前决斗战力+250）">
                                   🧪攻+{p.tempAttackBoost}
                                 </span>
                               )}
@@ -3020,8 +3020,14 @@ export function GameView({
                                   </span>
                                 )}
                                 {def.name}
-                                {a.bonusAttack > 0 && (
-                                  <span className="text-[10px] text-emerald-600">+{a.bonusAttack}</span>
+                                {a.bonusAttack !== 0 && (
+                                  <span
+                                    className={`text-[10px] ${
+                                      a.bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-600'
+                                    }`}
+                                  >
+                                    {a.bonusAttack > 0 ? `+${a.bonusAttack}` : a.bonusAttack}
+                                  </span>
                                 )}
                               </button>
                             );

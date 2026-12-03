@@ -101,12 +101,12 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '暗夜狩猎季',
     emoji: '🌙',
     shortTag: '狩猎季',
-    summary: '全图临时+5红星/+2黑星，红黑星抽卡大幅提升；肉食/夜行/斗兽棋决斗+150，爬树迎战+120',
+    summary: '全图临时+5红星/+2黑星，红黑星抽卡大幅提升；肉食/夜行/斗兽棋决斗+130，爬树迎战+100',
     effects: [
       '全图非动物奇遇/奖惩格中随机异变 5 格红星 + 2 格黑星（季末统一恢复原貌）',
       '抽奖池红星卡 ×3.5 倍、黑星卡 ×2.5 倍、互换/降攻/战帖战斗卡 ×1.5 倍',
-      '【肉食 / 夜行 / 斗兽棋】出战：红星/战帖决斗攻击 +150',
-      '【会爬树】被挑战迎战：受他人发起决斗挑战时，攻击力额外 +120（不加过路费）',
+      '【肉食 / 夜行 / 斗兽棋】出战：红星/战帖决斗攻击 +130',
+      '【会爬树】被挑战迎战：受他人发起决斗挑战时，攻击力额外 +100（不加过路费）',
     ],
     benefitedTags: ['carnivore', 'nocturnal', 'douShouQi', 'climb'],
     suppressedTags: [],
@@ -224,7 +224,7 @@ export function calcWeatherMoveDelta(
   return { delta: 0, reason: null };
 }
 
-/** 拆分计算动物在红星/战帖决斗中的天气战力加成（区分普通天气加攻与“会爬树被挑战迎战+120”） */
+/** 拆分计算动物在红星/战帖决斗中的天气战力加成（区分普通天气加攻与“会爬树被挑战迎战+100”） */
 export function getWeatherDuelBonusBreakdown(
   animalTags: AnimalTag[],
   role: 'attacker' | 'defender',
@@ -246,9 +246,9 @@ export function getWeatherDuelBonusBreakdown(
       animalTags.includes('carnivore') ||
       animalTags.includes('nocturnal') ||
       animalTags.includes('douShouQi')
-        ? 150
+        ? 130
         : 0;
-    const climbDefendBonus = role === 'defender' && animalTags.includes('climb') ? 120 : 0;
+    const climbDefendBonus = role === 'defender' && animalTags.includes('climb') ? 100 : 0;
     return {
       totalBonus: baseTagBonus + climbDefendBonus,
       baseTagBonus,

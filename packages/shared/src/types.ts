@@ -101,7 +101,7 @@ export type StrategyCardKind =
   | 'nudge_step'     // 精确微调卡（±1 步）
   | 'double_dice'    // 双骰狂飙卡（2~12 步）
   | 'remote_dice'    // 遥控命运骰（自选 1~6 步）
-  | 'power_rage'     // 临时狂暴药水（1 轮内决斗 +300 战力）
+  | 'power_rage'     // 临时狂暴药水（1 轮内决斗 +250 战力）
   | 'toll_boost'     // 领地暴击印（1 轮内过路费 +50%）
   | 'duel_challenge' // 擂台战帖卡（主动发起红星决斗）
   | 'slow_curse'     // 寒冰拖步咒（限对手下次移动最多 2 步）
@@ -854,7 +854,7 @@ export interface GameConfig {
   tollMultiplier?: number;     // 过路费倍率（0.5 / 1 / 1.5 / 2），默认 1
   startWithFreeAnimal?: boolean;// 开局赠送 1 只初级坐骑，默认 false
   crossStartLoop?: boolean;    // 默认 true：在西南起点前接入 4 格无事件「十字起点」小转盘
-  homeTileBonus?: boolean;     // 默认 false：踩到自家动物领地是否获得微小正反馈（+100金币且该动物攻+25）
+  homeTileBonus?: boolean;     // 默认 false：踩到自家动物领地是否获得微小正反馈（+100金币且该动物攻+50）
   aiSpeed?: 1 | 1.5 | 2 | 3;   // 默认 1：AI 行动与动画倍速（1x / 1.5x / 2x / 3x）
   turnTimeoutSeconds?: number; // 默认 0（不限时）：真人回合行动倒计时秒数（0 / 30 / 45 / 60）
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金

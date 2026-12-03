@@ -1417,7 +1417,7 @@ export function LobbyView({
                     </label>
 
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-sky-200 bg-sky-50/60 px-3 py-2 text-[11px] font-bold text-slate-700">
-                      <span>🏠 自家领地补贴（踩自家格+100金币且攻+25）</span>
+                      <span>🏠 自家领地补贴（踩自家格+100金币且攻+50）</span>
                       <input
                         type="checkbox"
                         disabled={!isHost}

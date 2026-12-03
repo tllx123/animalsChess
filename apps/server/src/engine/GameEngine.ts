@@ -604,16 +604,16 @@ export class GameEngine {
       hand.splice(cardIdx, 1);
       player.strategyCards = hand;
       player.usedStrategyCardThisTurn = true;
-      player.tempAttackBoost = (player.tempAttackBoost ?? 0) + 300;
+      player.tempAttackBoost = (player.tempAttackBoost ?? 0) + 250;
       this.addLog(
         state,
         'chance',
-        `🧪 ${player.avatarEmoji} ${player.name} 饮下【${meta.name}】：下回合开始前骑行动物决斗战力临时 +300！`
+        `🧪 ${player.avatarEmoji} ${player.name} 饮下【${meta.name}】：下回合开始前骑行动物决斗战力临时 +250！`
       );
       this.setBroadcast(
         player,
         `🧪 ${meta.name} 生效！`,
-        '你在下回合开始前所有骑行动物决斗战力临时 +300！',
+        '你在下回合开始前所有骑行动物决斗战力临时 +250！',
         'good'
       );
       return state;
@@ -1265,11 +1265,11 @@ export class GameEngine {
 
       if (tile.ownerId === player.id) {
         if (state.config.homeTileBonus === true) {
-          this.changeCash(player, 100, `巡视自家领地【${animal.name}】补贴（攻+25）`);
+          this.changeCash(player, 100, `巡视自家领地【${animal.name}】补贴（攻+50）`);
           const owned = player.animals.find((a) => a.tileId === node.id);
           let mountedNotice = '';
           if (owned) {
-            owned.bonusAttack += 25;
+            owned.bonusAttack += 50;
             if (!player.ridingAnimalId) {
               player.ridingAnimalId = owned.instanceId;
               mountedNotice = '（已自动骑乘）';
@@ -1278,7 +1278,7 @@ export class GameEngine {
           this.addLog(
             state,
             'move',
-            `🏠 ${player.avatarEmoji} ${player.name} 巡视自家领地【${animal.name}】，领取巡游补贴 +100 金币，且该动物攻击 +25${mountedNotice}！`
+            `🏠 ${player.avatarEmoji} ${player.name} 巡视自家领地【${animal.name}】，领取巡游补贴 +100 金币，且该动物攻击 +50${mountedNotice}！`
           );
           return this.endTurn(state);
         }
@@ -3519,7 +3519,7 @@ export class GameEngine {
       if (tgtMount) {
         const tgtDef = getAnimalDef(tgtMount.animalId);
         const prevPow = this.getAnimalPower(tgtMount);
-        const actualDrop = Math.max(0, Math.min(pending.amount ?? 150, prevPow - 100));
+        const actualDrop = Math.max(0, Math.min(pending.amount ?? 200, prevPow - 100));
         tgtMount.bonusAttack -= actualDrop;
         const nextPow = this.getAnimalPower(tgtMount);
         this.addLog(

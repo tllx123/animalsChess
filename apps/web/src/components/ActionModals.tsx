@@ -1756,12 +1756,13 @@ export function ActionModals({
                         <span className="text-slate-700">坐骑：{targetDef.name}</span>
                         <span className="text-rose-600">
                           ⚔️ 攻 {c.attack}
-                          {c.ridingAnimal.bonusAttack > 0 && ` (含绿星+${c.ridingAnimal.bonusAttack})`}
+                          {c.ridingAnimal.bonusAttack > 0 && ` (含强化+${c.ridingAnimal.bonusAttack})`}
+                          {c.ridingAnimal.bonusAttack < 0 && ` (含削弱${c.ridingAnimal.bonusAttack})`}
                           {defWeather.baseTagBonus > 0 && activeWeatherMeta && ` (含${activeWeatherMeta.shortTag}+${defWeather.baseTagBonus})`}
                         </span>
                         {defWeather.climbDefendBonus > 0 && (
                           <span
-                            title="暗夜狩猎季【会爬树】：仅在被他人发起挑战迎战时额外获得 +120 攻击（已计入上方总攻）"
+                            title="暗夜狩猎季【会爬树】：仅在被他人发起挑战迎战时额外获得 +100 攻击（已计入上方总攻）"
                             className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black text-violet-800"
                           >
                             🌙 被挑战迎战+{defWeather.climbDefendBonus}
@@ -2389,7 +2390,7 @@ export function ActionModals({
                 : pending.targetKind === 'send_loop'
                   ? '挑选一名场上对手，立即将他流放进【南境魔鬼转盘】内兜圈！'
                   : pending.targetKind === 'debuff_riding'
-                    ? `挑选一名拥有坐骑的对手，使其当前骑行动物攻击力永久降低 ${pending.amount ?? 150}（保底 100）！`
+                    ? `挑选一名拥有坐骑的对手，使其当前骑行动物攻击力永久降低 ${pending.amount ?? 200}（保底 100）！`
                     : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
             </p>
             <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto">

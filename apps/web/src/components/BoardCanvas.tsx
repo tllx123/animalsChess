@@ -131,7 +131,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#28224D',
     boardBorder: '#6E5BB2',
     boardRimShadow: '#463783',
-    miniHint: '肉/夜/斗+150攻｜+5红星+2黑星·星卡倍增',
+    miniHint: '肉/夜/斗+130攻｜+5红星+2黑星·星卡倍增',
     miniPillCls: 'border-violet-400/80 bg-indigo-950/90 text-violet-100',
   },
 };

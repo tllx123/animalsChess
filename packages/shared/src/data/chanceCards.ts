@@ -945,17 +945,17 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
   },
   {
     id: 'c_debuff_100',
-    title: '🥀 旅途疲惫 · 坐骑攻击 -100',
+    title: '🥀 旅途疲惫 · 坐骑攻击 -120',
     category: 'penalty',
-    description: '连日奔波让你的骑行动物体力透支，攻击力永久降低 100（底线保留 100）！',
-    effect: { kind: 'debuff_riding_attack', amount: 100 },
+    description: '连日奔波让你的骑行动物体力透支，攻击力永久降低 120（底线保留 100）！',
+    effect: { kind: 'debuff_riding_attack', amount: 120 },
   },
   {
     id: 'c_target_debuff_150',
-    title: '🎯 精准削弱 · 对手坐骑 -150',
+    title: '🎯 精准削弱 · 对手坐骑 -200',
     category: 'interact',
-    description: '战术麻痹箭就绪！确认后亲自挑选一位有坐骑的对手，使其骑行动物攻击力永久降低 150（底线保留 100）！',
-    effect: { kind: 'debuff_opponent_riding_target', amount: 150 },
+    description: '战术麻痹箭就绪！确认后亲自挑选一位有坐骑的对手，使其骑行动物攻击力永久降低 200（底线保留 100）！',
+    effect: { kind: 'debuff_opponent_riding_target', amount: 200 },
   },
   // 原「困难炼狱」6 张高压危机卡：已合并入经典 / 混乱 / 困难卡池，困难模式下大幅提高抽取权重
   {

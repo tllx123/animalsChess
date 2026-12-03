@@ -1609,7 +1609,7 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p3' });
     expect(state.players[2].position).toBe('branch_c2_1');
 
-    // 3) 测试自身温和减攻卡 (-100) 与指定削弱对手坐骑卡 (-150)
+    // 3) 测试自身温和减攻卡 (-120) 与指定削弱对手坐骑卡 (-200)
     expect(HARDCORE_CHANCE_CARDS.length).toBeGreaterThanOrEqual(6);
     const selfDebuffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_debuff_100');
     const targetDebuffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_target_debuff_150');
@@ -1641,9 +1641,9 @@ describe('GameEngine 核心规则引擎', () => {
     engineDebuff.applyAction(debuffState, 'p1', { type: 'ROLL_DICE' });
     engineDebuff.applyAction(debuffState, 'p1', { type: 'CHANCE_DRAW' });
     engineDebuff.applyAction(debuffState, 'p1', { type: 'CHANCE_CONFIRM' });
-    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 100);
+    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 120);
 
-    // 轮到 p2 抽指定削弱卡削弱 p1 坐骑 (-150)
+    // 轮到 p2 抽指定削弱卡削弱 p1 坐骑 (-200)
     const engineTargetDebuff = new GameEngine(
       fixedRng([0.01, (targetDebuffIdx + 0.5) / CHANCE_CARDS.length])
     );
@@ -1656,7 +1656,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(debuffState.phase).toBe('CHANCE_TARGET_SELECT');
     expect(debuffState.pendingAction?.type).toBe('CHANCE_TARGET_SELECT');
     engineTargetDebuff.applyAction(debuffState, 'p2', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p1' });
-    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 250);
+    expect(debuffState.players[0].animals[0].bonusAttack).toBe(p1Before - 320);
   });
 
   it('十字起点小转盘(默认启用)：4格无任何事件，路过出口不出圈，唯有恰好踩停在出口才返回起点；关闭则直通起点', () => {
@@ -1704,7 +1704,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(stateOff.players[0].position).toBe('n_start');
   });
 
-  it('自家领地补贴默认关闭（无事发生），开启后踩自家动物获得 +100 金币与 +25 攻击', () => {
+  it('自家领地补贴默认关闭（无事发生），开启后踩自家动物获得 +100 金币与 +50 攻击', () => {
     const firstAnimalNode = MAP_NODES.find((n) => n.type === 'animal' && n.id === 'seg_forest_1')!;
     expect(firstAnimalNode).toBeDefined();
 
@@ -1732,7 +1732,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(stateDefault.players[0].animals[0].bonusAttack).toBe(0);
     expect(stateDefault.players[0].ridingAnimalId).toBeNull();
 
-    // 开启 homeTileBonus=true：踩自家动物格 +100 金币、bonusAttack +25，若未骑行则自动骑乘
+    // 开启 homeTileBonus=true：踩自家动物格 +100 金币、bonusAttack +50，若未骑行则自动骑乘
     const engineOn = new GameEngine(fixedRng([0.01]));
     const stateOn = engineOn.createInitialGameState('HOME_ON', makeSlots(2), {
       ...FIXED_START_CFG,
@@ -1753,7 +1753,7 @@ describe('GameEngine 核心规则引擎', () => {
     engineOn.applyAction(stateOn, 'p1', { type: 'ROLL_DICE' });
     expect(stateOn.players[0].position).toBe('seg_forest_1');
     expect(stateOn.players[0].cash).toBe(cashOnBefore + 100);
-    expect(stateOn.players[0].animals[0].bonusAttack).toBe(25);
+    expect(stateOn.players[0].animals[0].bonusAttack).toBe(50);
     expect(stateOn.players[0].ridingAnimalId).toBe('owned_test_2');
   });
 
@@ -2175,7 +2175,7 @@ describe('GameEngine 核心规则引擎', () => {
     });
     expect(st.lastStep?.pathTaken).toHaveLength(3); // n_start + 2 步
 
-    // 4) 测试临时狂暴药水(+300)、领地暴击印(+50%路费) 与 擂台战帖打完回到 WAIT_ROLL
+    // 4) 测试临时狂暴药水(+250)、领地暴击印(+50%路费) 与 擂台战帖打完回到 WAIT_ROLL
     const eDuel = new GameEngine(fixedRng([0.99, 0.0]));
     const sd = eDuel.createInitialGameState('STRAT_DUEL', makeSlots(2), {
       ...FIXED_START_CFG,
@@ -2224,10 +2224,10 @@ describe('GameEngine 核心规则引擎', () => {
     expect(sd.currentPlayerIndex).toBe(0);
     expect(sd.players[0].tempTollBoostRate).toBe(0);
 
-    // 验证临时狂暴药水(+300) + 擂台战帖打完回到 WAIT_ROLL
+    // 验证临时狂暴药水(+250) + 擂台战帖打完回到 WAIT_ROLL
     sd.players[0].strategyCards = ['power_rage'];
     eDuel.applyAction(sd, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'power_rage' });
-    expect(sd.players[0].tempAttackBoost).toBe(300);
+    expect(sd.players[0].tempAttackBoost).toBe(250);
     sd.players[0].position = 'n_start';
     eDuel.applyAction(sd, 'p1', { type: 'ROLL_DICE' });
     finishIfBuyOrChance(eDuel, sd, 'p1');
@@ -2241,14 +2241,14 @@ describe('GameEngine 核心规则引擎', () => {
     // 验证擂台战帖 + 红星拼点：打完后仍留在 WAIT_ROLL 让 p1 继续投骰
     const eDuelClean = new GameEngine(fixedRng([0.99, 0.0]));
     sd.players[0].strategyCards = ['duel_challenge'];
-    sd.players[0].tempAttackBoost = 300; // 460 + 300 = 760 vs 550
+    sd.players[0].tempAttackBoost = 250; // 460 + 250 = 710 vs 550
     eDuelClean.applyAction(sd, 'p1', {
       type: 'USE_STRATEGY_CARD',
       cardKind: 'duel_challenge',
       targetPlayerId: 'p2',
     });
     expect(sd.phase).toBe('STAR_RED_DUEL_ROLL');
-    eDuelClean.applyAction(sd, 'p1', { type: 'STAR_RED_DUEL_ROLL' }); // p1 投 6(+300)=1060
+    eDuelClean.applyAction(sd, 'p1', { type: 'STAR_RED_DUEL_ROLL' }); // p1 投 6(+300)=1010
     eDuelClean.applyAction(sd, 'p2', { type: 'STAR_RED_DUEL_ROLL' }); // p2 投 1(+50)=600
     expect(sd.lastStep?.battleSummary?.winnerId).toBe('p1');
     expect(sd.phase).toBe('WAIT_ROLL');
@@ -2447,12 +2447,12 @@ describe('GameEngine 核心规则引擎', () => {
     expect(calcWeatherMoveDelta(['fly'], 2, 'monsoon').delta).toBe(1);
     expect(calcWeatherBuyDiscountPrice(1000, ['herbivore'], 'harvest').finalPrice).toBe(850);
     expect(calcWeatherPassStartBonus([['herbivore'], ['omnivore']], 'harvest')).toBe(200);
-    expect(calcWeatherDuelPowerBonus(['carnivore', 'climb'], 'defender', 'night_hunt')).toBe(270);
+    expect(calcWeatherDuelPowerBonus(['carnivore', 'climb'], 'defender', 'night_hunt')).toBe(230);
     expect(calcWeatherDuelPowerBonus(['climb'], 'attacker', 'night_hunt')).toBe(0);
     expect(getWeatherDuelBonusBreakdown(['carnivore', 'climb'], 'defender', 'night_hunt')).toEqual({
-      totalBonus: 270,
-      baseTagBonus: 150,
-      climbDefendBonus: 120,
+      totalBonus: 230,
+      baseTagBonus: 130,
+      climbDefendBonus: 100,
     });
     expect(getWeatherDuelBonusBreakdown(['climb'], 'attacker', 'night_hunt')).toEqual({
       totalBonus: 0,
@@ -3154,7 +3154,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(targetDebuffIdx).toBeGreaterThanOrEqual(0);
     const targetCard = CHANCE_CARDS[targetDebuffIdx];
     const targetDrop =
-      targetCard.effect.kind === 'debuff_opponent_riding_target' ? targetCard.effect.amount : 150;
+      targetCard.effect.kind === 'debuff_opponent_riding_target' ? targetCard.effect.amount : 200;
 
     const eTarget = new GameEngine(fixedRng([0.01, (targetDebuffIdx + 0.5) / CHANCE_CARDS.length]));
     const st2 = eTarget.createInitialGameState('DEBUFF_TGT_3D', makeSlots(2), FIXED_START_CFG);
