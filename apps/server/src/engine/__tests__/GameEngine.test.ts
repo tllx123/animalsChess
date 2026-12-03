@@ -3184,4 +3184,177 @@ describe('GameEngine 核心规则引擎', () => {
       targetPlayerName: '玩家2',
     });
   });
+
+  it('暗夜狩猎季开局直接抽中也会触发 +5红星+2黑星异变，换季退出后全部恢复原状且不污染全局地图', () => {
+    const makePrng = (initialSeed: number) => {
+      let s = initialSeed >>> 0;
+      return () => {
+        s = (s + 0x6d2b79f5) | 0;
+        let t = Math.imul(s ^ (s >>> 15), 1 | s);
+        t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+        return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+      };
+    };
+
+    // 找到一个开局即命中 night_hunt 的确定性种子（含 dynamicMap:false 以验证对 MAP_NODES 的零污染隔离）
+    let hitEngine: GameEngine | null = null;
+    let hitState: ReturnType<GameEngine['createInitialGameState']> | null = null;
+    for (let seed = 1; seed <= 80; seed++) {
+      const candidateEngine = new GameEngine(makePrng(seed));
+      const candidateState = candidateEngine.createInitialGameState(`NH_INIT_${seed}`, makeSlots(2), {
+        ...FIXED_START_CFG,
+        dynamicMap: false,
+        boardAnimalCount: 90,
+        ecoWeather: true,
+        ecoWeatherRandom: true,
+      });
+      if (candidateState.ecoWeather?.currentId === 'night_hunt') {
+        hitEngine = candidateEngine;
+        hitState = candidateState;
+        break;
+      }
+    }
+
+    expect(hitEngine).not.toBeNull();
+    expect(hitState).not.toBeNull();
+    const initHunt = hitState!;
+    const initMutations = initHunt.ecoWeather?.huntingMutations ?? [];
+    expect(initHunt.ecoWeather?.mutationSeq).toBe(1);
+    expect(initMutations).toHaveLength(7);
+    expect(initMutations.filter((m) => m.newStarColor === 'red')).toHaveLength(5);
+    expect(initMutations.filter((m) => m.newStarColor === 'black')).toHaveLength(2);
+    expect(initMutations.map((m) => m.order)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+
+    for (const mut of initMutations) {
+      expect(['chance', 'tax', 'boost', 'slip']).toContain(mut.originalType);
+      expect(mut.nodeId.startsWith('branch_c2_')).toBe(false);
+      expect(mut.nodeId.startsWith('cross_loop_')).toBe(false);
+      expect(['n_diamond_west', 'n_diamond_east']).not.toContain(mut.nodeId);
+
+      // 当前对局状态里该格已变身为星格，但全局共享 MAP_NODES 原样未受污染
+      const stateNode = initHunt.mapNodes?.find((n) => n.id === mut.nodeId);
+      expect(stateNode?.type).toBe('star');
+      expect(stateNode?.starColor).toBe(mut.newStarColor);
+      expect(MAP_NODE_MAP[mut.nodeId].type).toBe(mut.originalType);
+      expect(MAP_NODE_MAP[mut.nodeId].starColor).toBeUndefined();
+    }
+
+    // 固定顺序换季：先切入 night_hunt 再切出，校验还原后 originalType/originalName 与 lastExitedMutations
+    const seqEngine = new GameEngine(makePrng(7));
+    const seqState = seqEngine.createInitialGameState('NH_EXIT', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+    });
+    expect(seqState.ecoWeather?.currentId).toBe('blizzard');
+
+    const triggerEndOfRound = (roundNum: number) => {
+      seqState.round = roundNum;
+      seqState.currentPlayerIndex = 1;
+      seqState.phase = 'BUY_PROMPT';
+      seqState.pendingAction = {
+        type: 'BUY_PROMPT',
+        playerId: 'p2',
+        tileId: 'seg_forest_1',
+        animalId: ANIMALS[0].id,
+        price: ANIMALS[0].attack,
+      };
+      seqEngine.applyAction(seqState, 'p2', { type: 'BUY_DECISION', buy: false });
+    };
+
+    // 第5→6(drought)、10→11(harvest)、15→16(monsoon)、20→21(night_hunt)
+    triggerEndOfRound(5);
+    triggerEndOfRound(10);
+    triggerEndOfRound(15);
+    triggerEndOfRound(20);
+    expect(seqState.ecoWeather?.currentId).toBe('night_hunt');
+    expect(seqState.ecoWeather?.mutationSeq).toBe(1);
+    const activeMuts = seqState.ecoWeather?.huntingMutations ?? [];
+    expect(activeMuts).toHaveLength(7);
+
+    // 换季退出 night_hunt（第25→26 轮切回 blizzard）：7 格应全部恢复原貌
+    triggerEndOfRound(25);
+    expect(seqState.ecoWeather?.currentId).toBe('blizzard');
+    expect(seqState.ecoWeather?.huntingMutations).toBeUndefined();
+    expect(seqState.ecoWeather?.lastExitedMutations).toEqual(activeMuts);
+    expect(seqState.ecoWeather?.mutationSeq).toBe(2);
+
+    for (const mut of activeMuts) {
+      const restoredNode = seqState.mapNodes?.find((n) => n.id === mut.nodeId);
+      expect(restoredNode?.type).toBe(mut.originalType);
+      expect(restoredNode?.name).toBe(mut.originalName);
+      expect(restoredNode?.starColor).toBeUndefined();
+    }
+
+    // 再切一轮到 drought 时，lastExitedMutations 自动清空不重播还原动画
+    triggerEndOfRound(30);
+    expect(seqState.ecoWeather?.currentId).toBe('drought');
+    expect(seqState.ecoWeather?.lastExitedMutations).toBeUndefined();
+
+    // 开启随机四角开局（START_CORNER_ROLL）时，第0轮一开局即初始化天气与狩猎季星格异变，且选角完成不重抽
+    let cornerHuntState: ReturnType<GameEngine['createInitialGameState']> | null = null;
+    for (let seed = 1; seed <= 80; seed++) {
+      const ce = new GameEngine(makePrng(seed));
+      const cs = ce.createInitialGameState(`NH_CORNER_${seed}`, makeSlots(2), {
+        ...FIXED_START_CFG,
+        randomStartCorner: true,
+        ecoWeather: true,
+        ecoWeatherRandom: true,
+      });
+      if (cs.ecoWeather?.currentId === 'night_hunt') {
+        cornerHuntState = cs;
+        break;
+      }
+    }
+    expect(cornerHuntState).not.toBeNull();
+    expect(cornerHuntState!.phase).toBe('START_CORNER_ROLL');
+    expect(cornerHuntState!.round).toBe(0);
+    expect(cornerHuntState!.ecoWeather?.huntingMutations).toHaveLength(7);
+    expect(cornerHuntState!.ecoWeather?.mutationSeq).toBe(1);
+    const cornerRoller = new GameEngine(fixedRng([0.1, 0.25]));
+    cornerRoller.applyAction(cornerHuntState!, 'p1', { type: 'ROLL_START_CORNER' });
+    cornerRoller.applyAction(cornerHuntState!, 'p2', { type: 'ROLL_START_CORNER' });
+    expect(cornerHuntState!.round).toBe(1);
+    expect(cornerHuntState!.ecoWeather?.currentId).toBe('night_hunt');
+    expect(cornerHuntState!.ecoWeather?.mutationSeq).toBe(1);
+  });
+
+  it('暗夜狩猎季下红星/黑星及战斗互动卡抽取概率显著提升', () => {
+    const sampleCount = 4000;
+    const makeSampler = (seed: number) => {
+      let s = seed >>> 0;
+      return () => {
+        s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+        return s / 0x100000000;
+      };
+    };
+
+    const countDrawn = (weatherId: 'blizzard' | 'night_hunt') => {
+      const rng = makeSampler(2026);
+      let redCount = 0;
+      let blackCount = 0;
+      let combatCount = 0;
+      for (let i = 0; i < sampleCount; i++) {
+        const card = pickChanceCardByMode('classic', rng, true, weatherId);
+        if (card.effect.kind === 'trigger_star' && card.effect.starColor === 'red') redCount += 1;
+        else if (card.effect.kind === 'trigger_star' && card.effect.starColor === 'black') blackCount += 1;
+        else if (
+          card.effect.kind === 'swap_riding_random' ||
+          card.effect.kind === 'swap_riding_target' ||
+          card.effect.kind === 'debuff_riding_attack' ||
+          card.effect.kind === 'debuff_opponent_riding_target' ||
+          (card.effect.kind === 'gain_strategy_card' && card.effect.cardKind === 'duel_challenge')
+        ) {
+          combatCount += 1;
+        }
+      }
+      return { redCount, blackCount, combatCount };
+    };
+
+    const normal = countDrawn('blizzard');
+    const hunt = countDrawn('night_hunt');
+    expect(hunt.redCount).toBeGreaterThan(normal.redCount * 2.2);
+    expect(hunt.blackCount).toBeGreaterThan(normal.blackCount * 1.6);
+    expect(hunt.combatCount).toBeGreaterThan(normal.combatCount);
+  });
 });

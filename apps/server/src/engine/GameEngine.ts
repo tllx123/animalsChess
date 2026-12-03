@@ -44,6 +44,7 @@ import {
   type GameConfig,
   type GameLogEntry,
   type GameState,
+  type HuntingStarMutation,
   type LastStepResult,
   type LobbyPlayerSlot,
   type MapNode,
@@ -288,7 +289,7 @@ export class GameEngine {
         : `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}集齐 ${config.winAnimalCount} 只动物即刻获胜！`
     );
 
-    if (!useCornerRoll && state.config.ecoWeather) {
+    if (state.config.ecoWeather && !state.ecoWeather) {
       this.initOrSwitchEcoWeather(state, true);
     }
 
@@ -525,7 +526,7 @@ export class GameEngine {
       'system',
       `🏁 全体玩家落位四大角！第 1 回合正式开始，集齐 ${state.config.winAnimalCount} 只动物获胜！`
     );
-    if (state.config.ecoWeather) {
+    if (state.config.ecoWeather && !state.ecoWeather) {
       this.initOrSwitchEcoWeather(state, true);
     }
     return state;
@@ -2234,10 +2235,12 @@ export class GameEngine {
 
   private resolveChanceTile(state: GameState, player: PlayerState): GameState {
     const mode = state.config.chanceCardMode ?? 'classic';
+    const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
     const card: ChanceCardDef = pickChanceCardByMode(
       mode,
       this.rng,
-      Boolean(state.config.strategyCards)
+      Boolean(state.config.strategyCards),
+      activeWeatherId
     );
     let outcomeText = '';
     let cashDelta = 0;
@@ -3796,16 +3799,110 @@ export class GameEngine {
     return this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0) + weatherBonus;
   }
 
+  /** 确保 state.mapNodes 为当前对局独立可写副本，避免污染全局共享 MAP_NODES */
+  private ensureMutableMapNodes(state: GameState): MapNode[] {
+    if (!state.mapNodes || state.mapNodes === MAP_NODES) {
+      state.mapNodes = MAP_NODES.map((n) => ({
+        ...n,
+        next: [...n.next],
+        prev: [...n.prev],
+      }));
+    }
+    return state.mapNodes;
+  }
+
+  /** 将暗夜狩猎季期间临时异变的星格恢复为原本格子类型与名称 */
+  private restoreHuntingMutations(
+    state: GameState,
+    mutations: HuntingStarMutation[]
+  ): HuntingStarMutation[] {
+    if (!mutations.length) return [];
+    const nodes = this.ensureMutableMapNodes(state);
+    const nodeMap = new Map(nodes.map((n) => [n.id, n]));
+    const restored: HuntingStarMutation[] = [];
+
+    for (const mut of mutations) {
+      const node = nodeMap.get(mut.nodeId);
+      if (node) {
+        node.type = mut.originalType;
+        node.name = mut.originalName;
+        delete node.starColor;
+      }
+      restored.push({ ...mut });
+    }
+    return restored;
+  }
+
+  /** 进入暗夜狩猎季时：随机挑选 7 个非动物非核心格，临时异变为 5 红星 + 2 黑星 */
+  private applyHuntingStarMutations(state: GameState): HuntingStarMutation[] {
+    const nodes = this.ensureMutableMapNodes(state);
+    const mutableTypes = new Set(['chance', 'tax', 'boost', 'slip']);
+    const excludedIds = new Set(['n_diamond_west', 'n_diamond_east']);
+
+    const candidates = nodes.filter(
+      (n) =>
+        mutableTypes.has(n.type) &&
+        !n.id.startsWith('branch_c2_') &&
+        !n.id.startsWith('cross_loop_') &&
+        !excludedIds.has(n.id)
+    );
+    if (!candidates.length) return [];
+
+    const total = Math.min(7, candidates.length);
+    const redTarget = Math.min(5, total);
+    const picked = shuffle(candidates, this.rng).slice(0, total);
+    const mutations: HuntingStarMutation[] = [];
+
+    picked.forEach((node, idx) => {
+      const originalType = node.type;
+      const originalName = node.name;
+      const newStarColor: 'red' | 'black' = idx < redTarget ? 'red' : 'black';
+
+      node.type = 'star';
+      node.starColor = newStarColor;
+      node.name = newStarColor === 'red' ? '暗夜血月·红星' : '暗夜影袭·黑星';
+
+      mutations.push({
+        nodeId: node.id,
+        newStarColor,
+        originalType,
+        originalName,
+        order: idx,
+      });
+    });
+
+    return mutations;
+  }
+
   /** 初始化或每 5 轮切换全图周期生态天气/季度事件 */
   private initOrSwitchEcoWeather(state: GameState, isInitial: boolean): void {
     if (!state.config.ecoWeather) return;
     const isRandom = state.config.ecoWeatherRandom !== false;
     const prevId = state.ecoWeather?.currentId ?? null;
+    const prevMutations = state.ecoWeather?.huntingMutations ?? [];
+    const prevSeq = state.ecoWeather?.mutationSeq ?? 0;
+
+    // 换季先清理并还原上一轮暗夜狩猎季留下的临时星格
+    const restoredMutations =
+      prevMutations.length > 0 ? this.restoreHuntingMutations(state, prevMutations) : [];
+
     const nextId = pickNextEcoWeatherId(prevId, this.rng, isRandom);
     const meta = ECO_WEATHER_META[nextId];
     const startRound = Math.max(1, state.round);
     const nextSwitchRound = startRound + ECO_WEATHER_SWITCH_INTERVAL;
     const prevCycle = state.ecoWeather?.cycleIndex ?? 0;
+
+    let huntingMutations: HuntingStarMutation[] | undefined;
+    let lastExitedMutations: HuntingStarMutation[] | undefined;
+    let mutationSeq = prevSeq;
+
+    if (nextId === 'night_hunt') {
+      huntingMutations = this.applyHuntingStarMutations(state);
+      mutationSeq = prevSeq + 1;
+    } else if (prevId === 'night_hunt' && restoredMutations.length > 0) {
+      lastExitedMutations = restoredMutations;
+      mutationSeq = prevSeq + 1;
+    }
 
     state.ecoWeather = {
       currentId: nextId,
@@ -3813,14 +3910,23 @@ export class GameEngine {
       nextSwitchRound,
       cycleIndex: isInitial ? 1 : prevCycle + 1,
       history: [...(state.ecoWeather?.history ?? []), nextId].slice(-8),
+      ...(huntingMutations ? { huntingMutations } : {}),
+      ...(lastExitedMutations ? { lastExitedMutations } : {}),
+      ...(mutationSeq > 0 ? { mutationSeq } : {}),
     };
 
     const previewMeta = !isRandom ? ECO_WEATHER_META[getSequentialNextEcoWeatherId(nextId)] : null;
     const previewSuffix = previewMeta ? `｜下季预告：${previewMeta.emoji}${previewMeta.shortTag}` : '';
+    const mutationSuffix =
+      nextId === 'night_hunt' && huntingMutations?.length
+        ? `（棋盘 ${huntingMutations.length} 处格子正陆续化为血月红星与影袭黑星！）`
+        : restoredMutations.length > 0
+          ? '（暗夜星格已全部恢复原貌！）'
+          : '';
     this.addLog(
       state,
       'system',
-      `${meta.emoji} ${isInitial ? '初始生态季降临' : `第 ${startRound} 轮换季`}：【${meta.name}】开启！${meta.summary}（持续至第 ${nextSwitchRound - 1} 轮${previewSuffix}）`
+      `${meta.emoji} ${isInitial ? '初始生态季降临' : `第 ${startRound} 轮换季`}：【${meta.name}】开启！${meta.summary}（持续至第 ${nextSwitchRound - 1} 轮${previewSuffix}）${mutationSuffix}`
     );
   }
 

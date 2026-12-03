@@ -869,12 +869,26 @@ export interface GameConfig {
 
 export type EcoWeatherId = 'blizzard' | 'drought' | 'harvest' | 'monsoon' | 'night_hunt';
 
+export interface HuntingStarMutation {
+  nodeId: string;
+  newStarColor: 'red' | 'black';
+  originalType: TileType;
+  originalName: string;
+  order: number;
+}
+
 export interface EcoWeatherState {
   currentId: EcoWeatherId;
   startedRound: number;
   nextSwitchRound: number;
   cycleIndex: number;
   history: EcoWeatherId[];
+  /** 暗夜狩猎季期间全图临时异变的星格清单（换季后即刻还原） */
+  huntingMutations?: HuntingStarMutation[];
+  /** 刚结束暗夜狩猎季切走时记录刚刚被还原的格位列表（供前端播放整体还原动画） */
+  lastExitedMutations?: HuntingStarMutation[];
+  /** 每次进入或退出暗夜狩猎季自增，用于驱动前端一次性变身/恢复演出 */
+  mutationSeq?: number;
 }
 
 /** 全局默认对局配置（供建房初始化、持久化兜底与重置默认复用） */

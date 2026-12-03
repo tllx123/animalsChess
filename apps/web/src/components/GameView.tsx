@@ -245,14 +245,6 @@ export function GameView({
   const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
   const [weatherModalOpen, setWeatherModalOpen] = useState(false);
-  const [weatherBanner, setWeatherBanner] = useState<{
-    cycleIndex: number;
-    emoji: string;
-    name: string;
-    summary: string;
-    isInitial: boolean;
-  } | null>(null);
-  const lastWeatherCycleRef = useRef<number>(0);
   const [enableCashEffectAnim, setEnableCashEffectAnim] = useState<boolean>(() =>
     Boolean(game.config.enableCashEffectAnim)
   );
@@ -260,27 +252,6 @@ export function GameView({
   useEffect(() => {
     setEnableCashEffectAnim(Boolean(game.config.enableCashEffectAnim));
   }, [game.roomId, game.config.enableCashEffectAnim]);
-
-  useEffect(() => {
-    if (!game.config.ecoWeather || !game.ecoWeather) {
-      lastWeatherCycleRef.current = 0;
-      setWeatherBanner(null);
-      return;
-    }
-    const { cycleIndex, currentId } = game.ecoWeather;
-    if (cycleIndex !== lastWeatherCycleRef.current) {
-      const isInitial = lastWeatherCycleRef.current === 0;
-      lastWeatherCycleRef.current = cycleIndex;
-      const meta = ECO_WEATHER_META[currentId];
-      setWeatherBanner({
-        cycleIndex,
-        emoji: meta.emoji,
-        name: meta.name,
-        summary: meta.summary,
-        isInitial,
-      });
-    }
-  }, [game.config.ecoWeather, game.ecoWeather?.cycleIndex, game.ecoWeather?.currentId]);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -292,6 +263,7 @@ export function GameView({
   const [activeFlightMoves, setActiveFlightMoves] = useState<ActiveFlightMove[] | null>(null);
   const [flightFocusNodeId, setFlightFocusNodeId] = useState<string | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
+  const [weatherCinematicLabel, setWeatherCinematicLabel] = useState<string | null>(null);
   const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
   const lastSeqRef = useRef<number>(0);
   const lastCashSeqRef = useRef<number>(0);
@@ -1350,7 +1322,8 @@ export function GameView({
   }
   const effectiveAnimActorId =
     animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
-  const effectiveIsAnimating = isAnimating || hasPendingStep;
+  const isStepAnimating = isAnimating || hasPendingStep;
+  const effectiveIsAnimating = isStepAnimating || weatherCinematicLabel !== null;
 
   const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
 
@@ -1423,24 +1396,6 @@ export function GameView({
       showCashBannerFor(extraGains, 2200);
     }
   }, [activeTollEvent, lossOverlayItems.length]);
-
-  const showWeatherBannerNow = Boolean(
-    weatherBanner &&
-      !effectiveIsAnimating &&
-      !diceAnim &&
-      !activeTollEvent &&
-      lossOverlayItems.length === 0 &&
-      cashBannerItems.length === 0 &&
-      !visibleBroadcast
-  );
-
-  useEffect(() => {
-    if (!showWeatherBannerNow || !weatherBanner) return;
-    const timer = setTimeout(() => {
-      setWeatherBanner(null);
-    }, 2800);
-    return () => clearTimeout(timer);
-  }, [showWeatherBannerNow, weatherBanner?.cycleIndex]);
 
   // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
   useEffect(() => {
@@ -2046,14 +2001,15 @@ export function GameView({
               flightFocusNodeId={flightFocusNodeId}
               activeEmotes={activeEmotes}
               isAnimBlocking={effectiveIsAnimating || Boolean(duelOutro)}
+              isStepAnimBlocking={isStepAnimating || Boolean(duelOutro)}
+              onWeatherCinematicChange={setWeatherCinematicLabel}
               suppressNotice={
                 effectiveIsAnimating ||
                 Boolean(duelOutro) ||
                 cashBannerItems.length > 0 ||
                 Boolean(activeTollEvent) ||
                 lossOverlayItems.length > 0 ||
-                Boolean(visibleBroadcast) ||
-                showWeatherBannerNow
+                Boolean(visibleBroadcast)
               }
               onSelectTile={(id) => setInspectTileId(id)}
               onOpenWeatherModal={() => setWeatherModalOpen(true)}
@@ -2544,11 +2500,13 @@ export function GameView({
               ) : effectiveIsAnimating ? (
                 <div className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-amber-100 px-3 py-1.5 text-xs font-black text-amber-800 sm:w-auto sm:px-4 sm:py-2">
                   <Dices className="h-4 w-4 animate-spin" />{' '}
-                  {activeFlightMoves?.[0]?.label
-                    ? activeFlightMoves[0].label
-                    : stepProgress
-                      ? `走步 ${stepProgress.current}/${stepProgress.total}`
-                      : '动画演出中...'}
+                  {weatherCinematicLabel
+                    ? weatherCinematicLabel
+                    : activeFlightMoves?.[0]?.label
+                      ? activeFlightMoves[0].label
+                      : stepProgress
+                        ? `走步 ${stepProgress.current}/${stepProgress.total}`
+                        : '动画演出中...'}
                 </div>
               ) : currentPlayer?.autoManaged && canOperateCurrent && onToggleAuto ? (
                 <button
@@ -3460,41 +3418,6 @@ export function GameView({
             void dispatchAction(currentPlayer.id, act);
           }}
         />
-      )}
-
-      {/* 换季通知轻量浮条（避开走步/扣款/播报卡片错峰展示，手机端严格居中不偏移） */}
-      {showWeatherBannerNow && weatherBanner && (
-        <div
-          key={`wb_${weatherBanner.cycleIndex}`}
-          className="pointer-events-none fixed inset-x-3 top-14 z-[60] flex justify-center sm:top-16"
-        >
-          <div className="pointer-events-auto flex w-full max-w-md items-start justify-between gap-2 rounded-2xl border-2 border-sky-300 bg-white/95 px-4 py-2.5 text-left shadow-2xl backdrop-blur-md">
-            <div
-              className="min-w-0 flex-1 cursor-pointer text-center"
-              onClick={() => {
-                setWeatherBanner(null);
-                setWeatherModalOpen(true);
-              }}
-            >
-              <div className="text-xs font-black text-sky-900 sm:text-sm">
-                {weatherBanner.emoji}{' '}
-                {weatherBanner.isInitial ? '生态天气开启：' : '全图换季：'}
-                【{weatherBanner.name}】
-              </div>
-              <div className="mt-0.5 text-[11px] font-semibold text-slate-600">
-                {weatherBanner.summary}
-              </div>
-            </div>
-            <button
-              type="button"
-              onClick={() => setWeatherBanner(null)}
-              className="shrink-0 rounded-full p-0.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-              aria-label="关闭"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
       )}
 
       {/* 生态天气 / 季度详情弹窗 */}

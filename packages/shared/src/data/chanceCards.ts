@@ -1,4 +1,4 @@
-import type { ChanceCardDef, ChanceCardMode, WordSetDef } from '../types.js';
+import type { ChanceCardDef, ChanceCardMode, EcoWeatherId, WordSetDef } from '../types.js';
 import { STRATEGY_CARD_LIST } from './strategyCards.js';
 
 export const WORD_SETS: WordSetDef[] = [
@@ -1037,47 +1037,72 @@ function isPunitiveEffect(card: ChanceCardDef): boolean {
   );
 }
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持按房间开关并入策略手牌 */
+const NIGHT_HUNT_COMBAT_KINDS = new Set<ChanceCardDef['effect']['kind']>([
+  'swap_riding_random',
+  'swap_riding_target',
+  'debuff_riding_attack',
+  'debuff_opponent_riding_target',
+]);
+
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌与暗夜狩猎季战斗倍增 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
   rng: () => number = Math.random,
-  enableStrategyCards = false
+  enableStrategyCards = false,
+  weatherId?: EcoWeatherId | null
 ): ChanceCardDef {
   const basePool =
     mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
   const pool = enableStrategyCards ? [...basePool, ...STRATEGY_CHANCE_CARDS] : basePool;
+  const isNightHunt = weatherId === 'night_hunt';
 
-  if (mode === 'classic' && !enableStrategyCards) {
+  if (mode === 'classic' && !enableStrategyCards && !isNightHunt) {
     return pool[Math.floor(rng() * pool.length)];
   }
 
   const weights = pool.map((card) => {
+    const isRedStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'red';
+    const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
+    const isCombatInteract =
+      NIGHT_HUNT_COMBAT_KINDS.has(card.effect.kind) ||
+      (card.effect.kind === 'gain_strategy_card' && card.effect.cardKind === 'duel_challenge');
+
+    let w = 1.0;
     if (mode === 'classic') {
       // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.2%）
-      return card.strategyPoolOnly ? 0.65 : 1.0;
+      w = card.strategyPoolOnly ? 0.65 : 1.0;
+    } else {
+      const punitive = isPunitiveEffect(card);
+      if (mode === 'hardcore') {
+        if (card.hardcoreOnly) w = 5.5;
+        else if (punitive) w = 4.2;
+        else if (card.strategyPoolOnly) w = 1.0;
+        else if (isBlackStar) w = 1.0;
+        else if (card.category === 'interact') w = 1.0;
+        else w = 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
+      } else if (mode === 'chaos') {
+        if (card.strategyPoolOnly) w = 1.25;
+        else if (isBlackStar) w = 1.0;
+        else if (card.category === 'interact') w = 4.5;
+        else if (punitive) w = 1.1;
+        else w = 0.65;
+      } else {
+        // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
+        if (card.strategyPoolOnly) w = 1.25;
+        else if (punitive) w = 0.15;
+        else if (card.category === 'reward' || card.category === 'collect') w = 3.2;
+        else w = 1.0;
+      }
     }
-    const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
-    const punitive = isPunitiveEffect(card);
-    if (mode === 'hardcore') {
-      if (card.hardcoreOnly) return 5.5;
-      if (punitive) return 4.2;
-      if (card.strategyPoolOnly) return 1.0;
-      if (isBlackStar) return 1.0;
-      if (card.category === 'interact') return 1.0;
-      return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
+
+    // 暗夜狩猎季期间增强战斗向抽卡概率：红星 ×3.5、黑星 ×2.5、互换/降攻/战帖等互动卡 ×1.5
+    if (isNightHunt) {
+      if (isRedStar) w *= 3.5;
+      else if (isBlackStar) w *= 2.5;
+      else if (isCombatInteract) w *= 1.5;
     }
-    if (mode === 'chaos') {
-      if (card.strategyPoolOnly) return 1.25;
-      if (isBlackStar) return 1.0;
-      if (card.category === 'interact') return 4.5;
-      if (punitive) return 1.1;
-      return 0.65;
-    }
-    // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
-    if (card.strategyPoolOnly) return 1.25;
-    if (punitive) return 0.15;
-    if (card.category === 'reward' || card.category === 'collect') return 3.2;
-    return 1.0;
+
+    return w;
   });
 
   const totalWeight = weights.reduce((sum, w) => sum + w, 0);

@@ -12,6 +12,7 @@ import {
   MAP_NODE_MAP,
   STAR_LABELS,
   START_CORNER_MAP,
+  TAG_LABELS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   ECO_WEATHER_META,
@@ -24,6 +25,7 @@ import {
   type BiomeType,
   type EcoWeatherId,
   type GameState,
+  type HuntingStarMutation,
   type MapNode,
   type PlayerState,
   type StarColor,
@@ -129,7 +131,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#28224D',
     boardBorder: '#6E5BB2',
     boardRimShadow: '#463783',
-    miniHint: '肉/夜/斗+150攻｜爬树防+120',
+    miniHint: '肉/夜/斗+150攻｜+5红星+2黑星·星卡倍增',
     miniPillCls: 'border-violet-400/80 bg-indigo-950/90 text-violet-100',
   },
 };
@@ -235,6 +237,180 @@ function WeatherAtmosphereOverlay({ weatherId }: { weatherId: EcoWeatherId }) {
   );
 }
 
+const SEASON_INTRO_THEME: Record<
+  EcoWeatherId,
+  {
+    sweepCls: string;
+    cardCls: string;
+    tagCls: string;
+    pillCls: string;
+    subtitle: string;
+  }
+> = {
+  blizzard: {
+    sweepCls: 'bg-gradient-to-br from-sky-900/55 via-cyan-800/45 to-slate-900/60',
+    cardCls: 'border-sky-300/95 bg-gradient-to-br from-sky-950/92 via-cyan-900/90 to-slate-900/95 shadow-[0_0_55px_rgba(56,189,248,0.55)]',
+    tagCls: 'bg-sky-400/25 text-sky-100 border-sky-300/60',
+    pillCls: 'border-sky-300/70 bg-sky-500/30 text-sky-50',
+    subtitle: '极地寒潮席卷全图',
+  },
+  drought: {
+    sweepCls: 'bg-gradient-to-tr from-amber-900/55 via-orange-700/45 to-rose-950/55',
+    cardCls: 'border-amber-300/95 bg-gradient-to-br from-amber-950/92 via-orange-900/90 to-rose-950/95 shadow-[0_0_55px_rgba(251,191,36,0.55)]',
+    tagCls: 'bg-amber-400/25 text-amber-100 border-amber-300/60',
+    pillCls: 'border-amber-300/70 bg-amber-500/30 text-amber-50',
+    subtitle: '烈日炙烤荒漠躁动',
+  },
+  harvest: {
+    sweepCls: 'bg-gradient-to-b from-yellow-800/50 via-amber-700/42 to-amber-950/55',
+    cardCls: 'border-yellow-300/95 bg-gradient-to-br from-amber-950/92 via-yellow-900/88 to-amber-900/95 shadow-[0_0_55px_rgba(234,179,8,0.55)]',
+    tagCls: 'bg-yellow-400/25 text-yellow-100 border-yellow-300/60',
+    pillCls: 'border-yellow-300/70 bg-yellow-500/30 text-yellow-50',
+    subtitle: '金秋沃野丰产降临',
+  },
+  monsoon: {
+    sweepCls: 'bg-gradient-to-r from-teal-900/55 via-emerald-800/45 to-cyan-950/55',
+    cardCls: 'border-teal-300/95 bg-gradient-to-br from-teal-950/92 via-emerald-900/90 to-cyan-950/95 shadow-[0_0_55px_rgba(20,184,166,0.55)]',
+    tagCls: 'bg-teal-400/25 text-teal-100 border-teal-300/60',
+    pillCls: 'border-teal-300/70 bg-teal-500/30 text-teal-50',
+    subtitle: '疾风骤雨席卷山海',
+  },
+  night_hunt: {
+    sweepCls: 'bg-gradient-to-b from-indigo-950/60 via-violet-950/48 to-slate-950/65',
+    cardCls: 'border-violet-300/95 bg-gradient-to-br from-indigo-950/94 via-violet-950/92 to-slate-950/96 shadow-[0_0_55px_rgba(139,92,246,0.62)]',
+    tagCls: 'bg-violet-400/25 text-violet-100 border-violet-300/60',
+    pillCls: 'border-violet-300/70 bg-violet-500/30 text-violet-50',
+    subtitle: '血月升空，猎场开启',
+  },
+};
+
+function WeatherSeasonIntroOverlay({
+  weatherId,
+  isInitial,
+  round,
+  cycleIndex,
+  durationMode,
+}: {
+  weatherId: EcoWeatherId;
+  isInitial: boolean;
+  round: number;
+  cycleIndex: number;
+  durationMode: 'long' | 'mid' | 'quick';
+}) {
+  const meta = ECO_WEATHER_META[weatherId];
+  const theme = SEASON_INTRO_THEME[weatherId];
+  const cardAnimCls =
+    durationMode === 'quick'
+      ? 'animate-season-card-quick'
+      : durationMode === 'mid'
+        ? 'animate-season-card-mid'
+        : 'animate-season-card-long';
+
+  return (
+    <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center overflow-hidden p-4">
+      {/* 全屏季节主题氛围扫光层 */}
+      <div className={`animate-season-sweep absolute inset-0 backdrop-blur-[1.5px] ${theme.sweepCls}`} />
+
+      {/* 极地暴雪季：狂风斜雪颗粒风暴 */}
+      {weatherId === 'blizzard' && (
+        <div className="absolute inset-0 overflow-hidden">
+          {Array.from({ length: 14 }, (_, i) => (
+            <span
+              key={i}
+              className="animate-season-snow-rush absolute -top-8 text-sky-100 drop-shadow-[0_0_8px_rgba(186,230,253,0.9)] select-none"
+              style={{
+                left: `${(i * 8) % 96}%`,
+                animationDelay: `${(i * 0.08).toFixed(2)}s`,
+                fontSize: `${i % 2 === 0 ? 22 : 15}px`,
+              }}
+            >
+              {i % 3 === 0 ? '❄️' : '❅'}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* 烈日旱季：右上巨大日冕爆发 + 底部热浪升腾 */}
+      {weatherId === 'drought' && (
+        <div className="absolute inset-0 overflow-hidden">
+          <div className="animate-season-sun-corona absolute -top-24 -right-24 h-80 w-80 rounded-full bg-radial from-yellow-200/85 via-amber-400/45 to-transparent blur-md" />
+          <div className="animate-season-heat-rise absolute inset-x-0 -bottom-8 h-48 bg-gradient-to-t from-orange-500/45 via-amber-400/20 to-transparent blur-lg" />
+        </div>
+      )}
+
+      {/* 金秋丰收祭：满屏金穗与秋叶祝福 */}
+      {weatherId === 'harvest' && (
+        <div className="absolute inset-0 overflow-hidden">
+          {Array.from({ length: 14 }, (_, i) => (
+            <span
+              key={i}
+              className="animate-season-leaf-shower absolute -top-8 drop-shadow-md select-none"
+              style={{
+                left: `${(i * 7.5 + 3) % 94}%`,
+                animationDelay: `${(i * 0.09).toFixed(2)}s`,
+                fontSize: `${i % 3 === 0 ? 22 : 16}px`,
+              }}
+            >
+              {i % 3 === 0 ? '🌾' : i % 3 === 1 ? '🍂' : '✨'}
+            </span>
+          ))}
+        </div>
+      )}
+
+      {/* 狂风季风季：穿透全屏的疾速青碧风刃 */}
+      {weatherId === 'monsoon' && (
+        <div className="absolute inset-0 overflow-hidden">
+          {Array.from({ length: 10 }, (_, i) => (
+            <div
+              key={i}
+              className="animate-season-wind-slash absolute flex items-center gap-2"
+              style={{
+                left: `${-10 + (i % 3) * 10}%`,
+                top: `${10 + i * 8}%`,
+                animationDelay: `${(i * 0.07).toFixed(2)}s`,
+              }}
+            >
+              <span className="h-1 w-32 rounded-full bg-gradient-to-r from-transparent via-teal-200/90 to-cyan-100 shadow-[0_0_10px_rgba(94,234,212,0.8)]" />
+              <span className="text-base">{i % 2 === 0 ? '🍃' : '🌊'}</span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* 居中季节入场主舞台卡片 */}
+      <div
+        key={`season_intro_${weatherId}_${cycleIndex}`}
+        className={`${cardAnimCls} relative flex w-full max-w-md flex-col items-center rounded-3xl border-2 px-5 py-4 text-center text-white backdrop-blur-md sm:px-7 sm:py-5 ${theme.cardCls}`}
+      >
+        <div className={`rounded-full border px-3 py-0.5 text-[11px] font-black tracking-wide ${theme.tagCls}`}>
+          {isInitial ? '✨ 开局天象降临' : `🔄 第 ${Math.max(1, round)} 轮全图换季`} · {theme.subtitle}
+        </div>
+        <div className="mt-2.5 flex items-center gap-2.5">
+          <span className="text-4xl drop-shadow-[0_2px_10px_rgba(255,255,255,0.45)] sm:text-5xl">
+            {meta.emoji}
+          </span>
+          <h3 className="text-xl font-black tracking-wide sm:text-2xl">{meta.name}</h3>
+        </div>
+        <p className="mt-2 text-xs leading-relaxed font-bold text-white/92 sm:text-sm">
+          {meta.summary}
+        </p>
+        {meta.benefitedTags.length > 0 && (
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-1.5">
+            {meta.benefitedTags.map((tag) => (
+              <span
+                key={tag}
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-black ${theme.pillCls}`}
+              >
+                {TAG_LABELS[tag] ?? tag}
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 function getAnimalTileWeatherBadge(
   animal: AnimalDef,
   hasOwner: boolean,
@@ -308,6 +484,9 @@ interface BoardCanvasProps {
   activeEmotes?: Record<string, { id: string; emote: string; label: string }>;
   /** 仅动画进行中暂藏提示（不消费，动画结束即放出） */
   isAnimBlocking?: boolean;
+  /** 仅常规走步 / 飞行 / 决斗步骤动画播放中（不含季节过场自身，用于排队衔接） */
+  isStepAnimBlocking?: boolean;
+  onWeatherCinematicChange?: (label: string | null) => void;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
   onOpenWeatherModal?: () => void;
@@ -326,6 +505,8 @@ export function BoardCanvas({
   flightFocusNodeId,
   activeEmotes,
   isAnimBlocking = false,
+  isStepAnimBlocking = false,
+  onWeatherCinematicChange,
   suppressNotice = false,
   onSelectTile,
   onOpenWeatherModal,
@@ -361,6 +542,17 @@ export function BoardCanvas({
     isAI: boolean;
   } | null>(null);
   const turnCueTimerRef = useRef<number | null>(null);
+  const [huntCinematicPhase, setHuntCinematicPhase] = useState<'morphing' | 'restoring' | null>(null);
+  const [huntProgressInfo, setHuntProgressInfo] = useState<{
+    mode: 'morphing' | 'restoring';
+    current: number;
+    total: number;
+    starColor?: 'red' | 'black';
+    tileName?: string;
+    orderColors?: Array<'red' | 'black'>;
+    dockPos: 'top' | 'bottom';
+    nextOrder?: number;
+  } | null>(null);
   const [activeNotice, setActiveNotice] = useState<NonNullable<GameState['lastStep']>['floatingNotice'] | null>(null);
   const lastHandledNoticeIdRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -568,6 +760,22 @@ export function BoardCanvas({
       }, cueDuration);
     }
 
+    // 若玩家步进、飞行或蓝黄星扫描开始，立即退出狩猎季全景过场，让位给行动跟拍
+    if ((activeStepNodeId || flightFocusNodeId || starScanUi) && huntCinematicPhase !== null) {
+      setHuntCinematicPhase(null);
+      setHuntProgressInfo(null);
+      onWeatherCinematicChangeRef.current?.(null);
+    }
+
+    if (
+      huntCinematicPhase !== null &&
+      !activeStepNodeId &&
+      !flightFocusNodeId &&
+      !starScanUi
+    ) {
+      return;
+    }
+
     if (followCurrent && focusPlayer && currentVisualPos) {
       const cw = containerRef.current?.clientWidth ?? 800;
       const initScale = cw < 640 ? 0.36 : 0.48;
@@ -595,7 +803,7 @@ export function BoardCanvas({
       fitAll();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusPlayer?.id, currentVisualPos, followCurrent]);
+  }, [focusPlayer?.id, currentVisualPos, followCurrent, huntCinematicPhase]);
 
   // 响应外部点击动物/领地的一键居中与高亮定位（采用柔和滑行过去）
   useEffect(() => {
@@ -925,6 +1133,258 @@ export function BoardCanvas({
   const activeWeatherTheme = activeWeatherId ? WEATHER_CANVAS_THEME[activeWeatherId] : null;
   const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
 
+  // 全 5 大生态季节进场动画 & 暗夜狩猎季星格异变（逐个点亮变星）与换季退出（统一整体恢复原状）动画总控
+  const huntingMutations = game.ecoWeather?.huntingMutations;
+  const lastExitedMutations = game.ecoWeather?.lastExitedMutations;
+  const weatherCycleIndex = game.ecoWeather?.cycleIndex ?? 0;
+  const weatherMutationSeq = game.ecoWeather?.mutationSeq ?? 0;
+
+  const [huntRevealedCount, setHuntRevealedCount] = useState<number>(Infinity);
+  const [morphingOrderMap, setMorphingOrderMap] = useState<Record<string, number>>({});
+  const [restoringNodeIds, setRestoringNodeIds] = useState<Set<string>>(() => new Set());
+  const [weatherIntro, setWeatherIntro] = useState<{
+    weatherId: EcoWeatherId;
+    isInitial: boolean;
+    round: number;
+    cycleIndex: number;
+    durationMode: 'long' | 'mid' | 'quick';
+  } | null>(null);
+  const playedWeatherCycleRef = useRef<number>(0);
+  const onWeatherCinematicChangeRef = useRef(onWeatherCinematicChange);
+  onWeatherCinematicChangeRef.current = onWeatherCinematicChange;
+  const latestNodeMapRef = useRef(activeNodeMap);
+  latestNodeMapRef.current = activeNodeMap;
+  const latestMutationsRef = useRef<{
+    huntingMutations?: HuntingStarMutation[];
+    lastExitedMutations?: HuntingStarMutation[];
+    startedRound?: number;
+  }>({});
+  latestMutationsRef.current = {
+    huntingMutations,
+    lastExitedMutations,
+    startedRound: game.ecoWeather?.startedRound,
+  };
+
+  useEffect(() => {
+    if (
+      !game.config.ecoWeather ||
+      !game.ecoWeather ||
+      !activeWeatherId ||
+      weatherCycleIndex === 0
+    ) {
+      playedWeatherCycleRef.current = 0;
+      setHuntRevealedCount(Infinity);
+      setMorphingOrderMap({});
+      setRestoringNodeIds(new Set());
+      setHuntProgressInfo(null);
+      setHuntCinematicPhase(null);
+      setWeatherIntro(null);
+      onWeatherCinematicChangeRef.current?.(null);
+      return;
+    }
+
+    // 已经完整播放过当前季度的进场演出，无需重复触发
+    if (playedWeatherCycleRef.current === weatherCycleIndex) {
+      return;
+    }
+
+    const { huntingMutations: curHunting, lastExitedMutations: curExited, startedRound } =
+      latestMutationsRef.current;
+
+    // 若上一步走步/飞行/决斗演出尚未结束，先保留未变身原貌等待其收尾再开演
+    if (isStepAnimBlocking) {
+      if (activeWeatherId === 'night_hunt' && curHunting?.length) {
+        setHuntRevealedCount(0);
+      }
+      return;
+    }
+
+    playedWeatherCycleRef.current = weatherCycleIndex;
+    let finished = false;
+    const timers: ReturnType<typeof setTimeout>[] = [];
+    const weatherMeta = ECO_WEATHER_META[activeWeatherId];
+    const isInitialSeason = weatherCycleIndex === 1;
+    const displayRound = startedRound ?? Math.max(1, game.round);
+    // 根据节点所在半区动态决定引导卡片停靠位置：目标在下则提前滑到顶部，目标在上则提前滑到底部
+    const getDockForNode = (nodeId: string): 'top' | 'bottom' => {
+      const targetNode = latestNodeMapRef.current[nodeId];
+      return targetNode && targetNode.y > BOARD_H * 0.46 ? 'top' : 'bottom';
+    };
+
+    if (activeWeatherId === 'night_hunt' && curHunting?.length) {
+      const sorted = [...curHunting].sort((a, b) => a.order - b.order);
+      const orderColors = sorted.map((m) => m.newStarColor);
+      const firstDock = getDockForNode(sorted[0].nodeId);
+      setRestoringNodeIds(new Set());
+      setHuntRevealedCount(0);
+      setMorphingOrderMap({});
+      setHuntCinematicPhase('morphing');
+      onWeatherCinematicChangeRef.current?.('🌙 暗夜狩猎季降临 · 星格依次异变中...');
+      setWeatherIntro({
+        weatherId: 'night_hunt',
+        isInitial: isInitialSeason,
+        round: displayRound,
+        cycleIndex: weatherCycleIndex,
+        durationMode: 'quick',
+      });
+      setHuntProgressInfo({
+        mode: 'morphing',
+        current: 0,
+        total: sorted.length,
+        orderColors,
+        dockPos: firstDock,
+        nextOrder: 1,
+      });
+
+      // 拉远至全盘俯瞰全景，确保分布在地图四方的 7 个格逐一变身全部收入眼底
+      resizeHandlersRef.current.fitAll(undefined, 780);
+
+      const tHideIntro = setTimeout(() => {
+        setWeatherIntro(null);
+      }, 1050);
+      timers.push(tHideIntro);
+
+      const startDelayMs = 1280;
+      const stepIntervalMs = 1000;
+      const preMoveLeadMs = 340;
+      const glowDurationMs = 1550;
+
+      sorted.forEach((mut, idx) => {
+        const revealDelay = startDelayMs + idx * stepIntervalMs;
+        const targetDock = getDockForNode(mut.nodeId);
+
+        // 先把引导卡片平滑移动到无遮挡的一侧，等让出视野后再点亮当前格子的变身特效
+        const tPreMove = setTimeout(() => {
+          setHuntProgressInfo((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  dockPos: targetDock,
+                  nextOrder: idx + 1,
+                }
+              : prev
+          );
+        }, Math.max(0, revealDelay - preMoveLeadMs));
+        timers.push(tPreMove);
+
+        const tReveal = setTimeout(() => {
+          setHuntRevealedCount(idx + 1);
+          setMorphingOrderMap((prev) => ({
+            ...prev,
+            [mut.nodeId]: idx + 1,
+          }));
+          setHuntProgressInfo({
+            mode: 'morphing',
+            current: idx + 1,
+            total: sorted.length,
+            starColor: mut.newStarColor,
+            tileName: mut.originalName,
+            orderColors,
+            dockPos: targetDock,
+          });
+
+          const tClear = setTimeout(() => {
+            setMorphingOrderMap((prev) => {
+              if (!(mut.nodeId in prev)) return prev;
+              const next = { ...prev };
+              delete next[mut.nodeId];
+              return next;
+            });
+          }, glowDurationMs);
+          timers.push(tClear);
+        }, revealDelay);
+        timers.push(tReveal);
+      });
+
+      // 全部 7 格依次点亮完毕后停留收尾，才解锁投骰/选边并将镜头滑回行动玩家
+      const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
+      const tFinish = setTimeout(() => {
+        finished = true;
+        setHuntProgressInfo(null);
+        setHuntCinematicPhase(null);
+        onWeatherCinematicChangeRef.current?.(null);
+      }, finishDelayMs);
+      timers.push(tFinish);
+    } else if (activeWeatherId !== 'night_hunt' && curExited?.length) {
+      // 退出暗夜狩猎季并进入新季节：先全盘展示 7 格整体恢复原状，再衔接播放新季节进场动画
+      setHuntRevealedCount(Infinity);
+      setMorphingOrderMap({});
+      setWeatherIntro(null);
+      setHuntCinematicPhase('restoring');
+      onWeatherCinematicChangeRef.current?.('✨ 暗夜星格恢复原貌中...');
+      setHuntProgressInfo({
+        mode: 'restoring',
+        current: curExited.length,
+        total: curExited.length,
+        dockPos: 'top',
+      });
+      setRestoringNodeIds(new Set(curExited.map((m) => m.nodeId)));
+      resizeHandlersRef.current.fitAll(undefined, 580);
+
+      const tStartNextSeasonIntro = setTimeout(() => {
+        setRestoringNodeIds(new Set());
+        setHuntProgressInfo(null);
+        setHuntCinematicPhase(null);
+        onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
+        setWeatherIntro({
+          weatherId: activeWeatherId,
+          isInitial: false,
+          round: displayRound,
+          cycleIndex: weatherCycleIndex,
+          durationMode: 'mid',
+        });
+      }, 1450);
+      timers.push(tStartNextSeasonIntro);
+
+      const tFinishExited = setTimeout(() => {
+        finished = true;
+        setWeatherIntro(null);
+        onWeatherCinematicChangeRef.current?.(null);
+      }, 3600);
+      timers.push(tFinishExited);
+    } else {
+      // 其余 4 大季节（极地暴雪 / 烈日旱季 / 金秋丰收 / 狂风季风）开局或常规换季：专属进场秀
+      setHuntRevealedCount(Infinity);
+      setMorphingOrderMap({});
+      setRestoringNodeIds(new Set());
+      setHuntProgressInfo(null);
+      setHuntCinematicPhase(null);
+      onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
+      setWeatherIntro({
+        weatherId: activeWeatherId,
+        isInitial: isInitialSeason,
+        round: displayRound,
+        cycleIndex: weatherCycleIndex,
+        durationMode: 'long',
+      });
+
+      const tFinishSeason = setTimeout(() => {
+        finished = true;
+        setWeatherIntro(null);
+        onWeatherCinematicChangeRef.current?.(null);
+      }, 2550);
+      timers.push(tFinishSeason);
+    }
+
+    return () => {
+      timers.forEach((t) => clearTimeout(t));
+      if (!finished) {
+        playedWeatherCycleRef.current = 0;
+        onWeatherCinematicChangeRef.current?.(null);
+      }
+    };
+  }, [game.config.ecoWeather, activeWeatherId, weatherCycleIndex, weatherMutationSeq, isStepAnimBlocking]);
+
+  const huntingMutMap = useMemo(() => {
+    const map = new Map<string, HuntingStarMutation>();
+    if (activeWeatherId === 'night_hunt' && huntingMutations?.length) {
+      for (const m of huntingMutations) {
+        map.set(m.nodeId, m);
+      }
+    }
+    return map;
+  }, [activeWeatherId, huntingMutations]);
+
   return (
     <div
       ref={containerRef}
@@ -953,6 +1413,16 @@ export function BoardCanvas({
     >
       {/* 生态天气环境氛围粒子与光影层 */}
       {activeWeatherId && <WeatherAtmosphereOverlay weatherId={activeWeatherId} />}
+      {/* 5 大生态季节开局 / 换季专属进场演出舞台 */}
+      {weatherIntro && (
+        <WeatherSeasonIntroOverlay
+          weatherId={weatherIntro.weatherId}
+          isInitial={weatherIntro.isInitial}
+          round={weatherIntro.round}
+          cycleIndex={weatherIntro.cycleIndex}
+          durationMode={weatherIntro.durationMode}
+        />
+      )}
       {/* 换人轮转时的柔和视角引导浮条（若当前同屏有轻量飘字，则自动避让下移不重叠） */}
       {!suppressNotice && turnCue && (
         <div
@@ -1526,65 +1996,80 @@ export function BoardCanvas({
               )
             : null;
           const isOnPath = highlightPathSet.has(node.id);
+          const huntMut = huntingMutMap.get(node.id);
+          const isPendingHuntReveal =
+            Boolean(huntMut) && huntMut!.order >= huntRevealedCount;
+          const displayNode: MapNode = isPendingHuntReveal
+            ? {
+                ...node,
+                type: huntMut!.originalType,
+                name: huntMut!.originalName,
+                starColor: undefined,
+              }
+            : node;
+          const isHuntTemporaryStar = Boolean(huntMut) && !isPendingHuntReveal;
+          const morphingOrder = isHuntTemporaryStar ? morphingOrderMap[node.id] : undefined;
+          const isMorphingStar = Boolean(morphingOrder);
+          const isRestoringTile = restoringNodeIds.has(node.id);
 
           const isSpecialLarge =
-            node.type === 'start' ||
-            node.type === 'fork' ||
-            node.type === 'star' ||
-            node.type === 'jail' ||
-            node.type === 'goto_jail' ||
-            node.type === 'loop_exit' ||
-            node.type === 'trap_fly' ||
-            node.type === 'kill_mount';
-          const w = isSpecialLarge ? 90 : node.type === 'animal' ? 86 : 82;
-          const h = isSpecialLarge || node.type === 'animal' ? 84 : 76;
+            displayNode.type === 'start' ||
+            displayNode.type === 'fork' ||
+            displayNode.type === 'star' ||
+            displayNode.type === 'jail' ||
+            displayNode.type === 'goto_jail' ||
+            displayNode.type === 'loop_exit' ||
+            displayNode.type === 'trap_fly' ||
+            displayNode.type === 'kill_mount';
+          const w = isSpecialLarge ? 90 : displayNode.type === 'animal' ? 86 : 82;
+          const h = isSpecialLarge || displayNode.type === 'animal' ? 84 : 76;
 
-          let bg = node.type === 'animal' ? '#FFFFFF' : BIOME_TILE_BG[node.biome];
+          let bg = displayNode.type === 'animal' ? '#FFFFFF' : BIOME_TILE_BG[displayNode.biome];
           let borderColor =
-            node.type === 'animal'
+            displayNode.type === 'animal'
               ? owner
                 ? owner.color
                 : '#E6DEC8'
-              : BIOME_RING[node.biome];
-          if (node.type === 'star' && node.starColor) {
-            bg = STAR_STYLE[node.starColor].bg;
-            borderColor = STAR_STYLE[node.starColor].border;
-          } else if (node.type === 'fork') {
+              : BIOME_RING[displayNode.biome];
+          if (displayNode.type === 'star' && displayNode.starColor) {
+            bg = STAR_STYLE[displayNode.starColor].bg;
+            borderColor = STAR_STYLE[displayNode.starColor].border;
+          } else if (displayNode.type === 'fork') {
             bg = '#FEF3C7';
             borderColor = '#D97706';
-          } else if (node.type === 'start') {
+          } else if (displayNode.type === 'start') {
             bg = '#DCFCE7';
             borderColor = '#16A34A';
-          } else if (node.type === 'chance') {
+          } else if (displayNode.type === 'chance') {
             bg = '#F5F3FF';
             borderColor = '#7C3AED';
-          } else if (node.type === 'jail') {
+          } else if (displayNode.type === 'jail') {
             bg = '#E2E8F0';
             borderColor = '#475569';
-          } else if (node.type === 'goto_jail') {
+          } else if (displayNode.type === 'goto_jail') {
             bg = '#FFE4E6';
             borderColor = '#E11D48';
-          } else if (node.type === 'boost') {
+          } else if (displayNode.type === 'boost') {
             bg = '#CCFBF1';
             borderColor = '#0D9488';
-          } else if (node.type === 'slip') {
+          } else if (displayNode.type === 'slip') {
             bg = '#FFEDD5';
             borderColor = '#EA580C';
-          } else if (node.type === 'tax') {
-            const isDiamond = node.name.includes('钻石');
-            const isGain = (node.cashDelta ?? 0) >= 0;
+          } else if (displayNode.type === 'tax') {
+            const isDiamond = displayNode.name.includes('钻石');
+            const isGain = (displayNode.cashDelta ?? 0) >= 0;
             bg = isDiamond ? '#E0F2FE' : isGain ? '#FEF9C3' : '#FEE2E2';
             borderColor = isDiamond ? '#0284C7' : isGain ? '#CA8A04' : '#DC2626';
-          } else if (node.type === 'loop_exit') {
+          } else if (displayNode.type === 'loop_exit') {
             bg = '#D1FAE5';
             borderColor = '#059669';
-          } else if (node.type === 'cross_blank') {
+          } else if (displayNode.type === 'cross_blank') {
             bg = '#F8FAFC';
             borderColor = '#64748B';
-          } else if (node.type === 'trap_fly') {
+          } else if (displayNode.type === 'trap_fly') {
             bg = '#FFE4E6';
             borderColor = '#BE123C';
-          } else if (node.type === 'kill_mount') {
+          } else if (displayNode.type === 'kill_mount') {
             bg = '#F3E8FF';
             borderColor = '#7E22CE';
           }
@@ -1612,6 +2097,14 @@ export function BoardCanvas({
                     : ''
             : '';
 
+          const huntRingCls = isMorphingStar
+            ? displayNode.starColor === 'red'
+              ? 'z-30 ring-4 ring-rose-500 shadow-[0_0_28px_rgba(244,63,94,0.9)] animate-hunt-tile-pop'
+              : 'z-30 ring-4 ring-violet-400 shadow-[0_0_28px_rgba(139,92,246,0.92)] animate-hunt-tile-pop'
+            : isRestoringTile
+              ? 'z-30 ring-4 ring-sky-300 shadow-[0_0_26px_rgba(56,189,248,0.88)]'
+              : '';
+
           const isPingTarget = pingNodeId === node.id;
           return (
             <div
@@ -1625,7 +2118,7 @@ export function BoardCanvas({
                 width: w,
                 height: h,
                 backgroundColor: bg,
-                ...(node.type === 'animal'
+                ...(displayNode.type === 'animal'
                   ? owner
                     ? {
                         backgroundImage: `linear-gradient(180deg, ${owner.color}42 0%, ${owner.color}20 60%, #FFFFFF 100%)`,
@@ -1648,7 +2141,7 @@ export function BoardCanvas({
                     }
                   : {}),
                 boxShadow: is3D
-                  ? node.type === 'animal' && !owner
+                  ? displayNode.type === 'animal' && !owner
                     ? '0 3px 0 #EAE2D0, 0 6px 14px rgba(15, 23, 42, 0.08)'
                     : `0 5px 0 ${borderColor}, 0 6px 10px rgba(15, 23, 42, 0.16)`
                   : '0 2px 6px rgba(15, 23, 42, 0.08)',
@@ -1662,9 +2155,11 @@ export function BoardCanvas({
                         ? ` - 归属：${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
                         : ' - 无主'
                     }`
-                  : node.type === 'star' && node.starColor
-                    ? `${STAR_LABELS[node.starColor].name}：${STAR_LABELS[node.starColor].desc}`
-                    : `${node.name}（${BIOME_LABELS[node.biome]}）`
+                  : displayNode.type === 'star' && displayNode.starColor
+                    ? `${displayNode.name}：${STAR_LABELS[displayNode.starColor].desc}${
+                        isHuntTemporaryStar ? '（暗夜狩猎季临时异变，换季后恢复原貌）' : ''
+                      }`
+                    : `${displayNode.name}（${BIOME_LABELS[displayNode.biome]}）`
               }
               className={`absolute flex cursor-pointer flex-col items-center justify-between rounded-2xl border-[2.5px] p-1.5 transition hover:z-20 hover:brightness-105 ${
                 isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
@@ -1674,12 +2169,60 @@ export function BoardCanvas({
                 isPingTarget
                   ? 'z-30 ring-4 ring-fuchsia-500 shadow-[0_0_24px_rgba(217,70,239,0.85)]'
                   : ''
-              } ${scanRingCls} ${
-                node.type === 'star' && (node.starColor === 'blue' || node.starColor === 'yellow')
+              } ${scanRingCls} ${huntRingCls} ${
+                displayNode.type === 'star' &&
+                (displayNode.starColor === 'blue' || displayNode.starColor === 'yellow')
                   ? 'animate-pulse-ring'
                   : ''
               }`}
             >
+              {/* 暗夜狩猎季：单格逐一变身时的冲击星芒环 + 全盘可见扩散波纹 */}
+              {isMorphingStar && (
+                <>
+                  <div
+                    className={`animate-hunt-radar pointer-events-none absolute -inset-4 z-25 rounded-3xl border-[4px] ${
+                      displayNode.starColor === 'red'
+                        ? 'border-rose-400/95 bg-rose-500/20 shadow-[0_0_40px_rgba(244,63,94,0.95)]'
+                        : 'border-violet-400/95 bg-violet-500/25 shadow-[0_0_40px_rgba(139,92,246,0.95)]'
+                    }`}
+                  />
+                  <div
+                    className={`animate-hunt-star-morph pointer-events-none absolute -inset-2 z-30 rounded-3xl border-[3px] ${
+                      displayNode.starColor === 'red'
+                        ? 'border-rose-300 bg-rose-500/25 shadow-[0_0_32px_rgba(244,63,94,0.95)]'
+                        : 'border-violet-300 bg-violet-500/30 shadow-[0_0_32px_rgba(139,92,246,0.95)]'
+                    }`}
+                  />
+                  <div
+                    className={`pointer-events-none absolute -top-9 left-1/2 z-40 -translate-x-1/2 rounded-full border border-white/80 px-2.5 py-0.5 text-xs font-black whitespace-nowrap text-white shadow-xl ${
+                      displayNode.starColor === 'red' ? 'bg-rose-600' : 'bg-violet-700'
+                    }`}
+                  >
+                    {displayNode.starColor === 'red'
+                      ? `🔴 #${morphingOrder} 血月红星`
+                      : `⚫ #${morphingOrder} 影袭黑星`}
+                  </div>
+                </>
+              )}
+              {/* 暗夜狩猎季结束：全盘临时星格同时整体恢复光波 */}
+              {isRestoringTile && (
+                <>
+                  <div className="animate-hunt-radar pointer-events-none absolute -inset-4 z-25 rounded-3xl border-[4px] border-sky-300/90 bg-sky-300/15 shadow-[0_0_36px_rgba(56,189,248,0.9)]" />
+                  <div className="animate-hunt-restore pointer-events-none absolute -inset-2 z-30 rounded-3xl border-[3px] border-sky-200 bg-sky-300/25 shadow-[0_0_28px_rgba(56,189,248,0.9)]" />
+                  <div className="pointer-events-none absolute -top-8 left-1/2 z-40 -translate-x-1/2 rounded-full border border-white/80 bg-sky-600 px-2.5 py-0.5 text-xs font-black whitespace-nowrap text-white shadow-xl">
+                    ✨ 恢复原貌
+                  </div>
+                </>
+              )}
+              {/* 暗夜狩猎季持续期间：临时星格角标提示 */}
+              {isHuntTemporaryStar && (
+                <div
+                  title="暗夜狩猎季临时星格（换季后恢复原状）"
+                  className="pointer-events-none absolute -top-1.5 -right-1.5 z-20 flex h-4 w-4 items-center justify-center rounded-full border border-violet-300 bg-indigo-950 text-[9px] shadow"
+                >
+                  🌙
+                </div>
+              )}
               {isPingTarget && (
                 <div className="pointer-events-none absolute -top-7 left-1/2 z-40 -translate-x-1/2 animate-bounce rounded-full bg-fuchsia-600 px-2 py-0.5 text-[10px] font-black whitespace-nowrap text-white shadow-lg">
                   📍 已定位
@@ -1820,91 +2363,91 @@ export function BoardCanvas({
                 </>
               )}
 
-              {node.type === 'chance' && (
+              {displayNode.type === 'chance' && (
                 <>
                   <div className="text-[10px] font-bold text-violet-700">抽奖</div>
                   <div className="text-2xl leading-none">🎴</div>
                   <div className="w-full truncate text-center text-[10px] font-bold text-violet-900">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'jail' && (
+              {displayNode.type === 'jail' && (
                 <>
                   <div className="text-[10px] font-extrabold text-slate-700">停3回合</div>
                   <div className="text-2xl leading-none">⛓️</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-slate-900">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'goto_jail' && (
+              {displayNode.type === 'goto_jail' && (
                 <>
                   <div className="text-[10px] font-extrabold text-rose-700">直接坐牢</div>
                   <div className="text-2xl leading-none">🚨</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-rose-900">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'trap_fly' && (
+              {displayNode.type === 'trap_fly' && (
                 <>
                   <div className="text-[10px] font-extrabold text-rose-700">箭头飞跃</div>
                   <div className="text-2xl leading-none">🌀</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-rose-950">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'kill_mount' && (
+              {displayNode.type === 'kill_mount' && (
                 <>
                   <div className="text-[10px] font-extrabold text-purple-800">死骑行兽</div>
                   <div className="text-2xl leading-none">💀</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-purple-950">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'boost' && (
+              {displayNode.type === 'boost' && (
                 <>
                   <div className="text-[10px] font-extrabold text-teal-700">
-                    +{node.stepDelta ?? 2}步
+                    +{displayNode.stepDelta ?? 2}步
                   </div>
                   <div className="text-2xl leading-none">🚀</div>
                   <div className="w-full truncate text-center text-[10px] font-bold text-teal-950">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'slip' && (
+              {displayNode.type === 'slip' && (
                 <>
                   <div className="text-[10px] font-extrabold text-orange-700">
-                    {node.stepDelta ?? -2}步
+                    {displayNode.stepDelta ?? -2}步
                   </div>
                   <div className="text-2xl leading-none">🕳️</div>
                   <div className="w-full truncate text-center text-[10px] font-bold text-orange-950">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'loop_exit' && (
+              {displayNode.type === 'loop_exit' && (
                 <>
                   <div className="text-[10px] font-extrabold text-emerald-700">停步出圈</div>
                   <div className="text-2xl leading-none">🚪</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-emerald-950">
-                    {node.name}
+                    {displayNode.name}
                   </div>
                 </>
               )}
 
-              {node.type === 'cross_blank' && (
+              {displayNode.type === 'cross_blank' && (
                 <>
                   <div className="text-[9px] font-extrabold text-slate-500">无事件</div>
                   <div className="text-xl leading-none">➕</div>
@@ -1914,10 +2457,10 @@ export function BoardCanvas({
                 </>
               )}
 
-              {node.type === 'tax' && (() => {
-                const delta = node.cashDelta ?? 0;
+              {displayNode.type === 'tax' && (() => {
+                const delta = displayNode.cashDelta ?? 0;
                 const isGain = delta >= 0;
-                const isDiamond = node.name.includes('钻石');
+                const isDiamond = displayNode.name.includes('钻石');
                 return (
                   <>
                     <div
@@ -1933,46 +2476,50 @@ export function BoardCanvas({
                         isDiamond ? 'text-sky-950' : 'text-slate-900'
                       }`}
                     >
-                      {isDiamond ? '钻石' : node.name}
+                      {isDiamond ? '钻石' : displayNode.name}
                     </div>
                   </>
                 );
               })()}
 
-              {node.type === 'star' && node.starColor && (
+              {displayNode.type === 'star' && displayNode.starColor && (
                 <>
                   <div
                     className={`text-[9px] font-extrabold ${
-                      node.starColor === 'black' ? 'text-amber-300' : 'text-slate-700'
+                      displayNode.starColor === 'black' ? 'text-amber-300' : 'text-slate-700'
                     }`}
                   >
-                    {STAR_STYLE[node.starColor].text}
+                    {STAR_STYLE[displayNode.starColor].text}
                   </div>
                   <div className="text-2xl leading-none">
-                    {node.starColor === 'red'
+                    {displayNode.starColor === 'red'
                       ? '🔴'
-                      : node.starColor === 'green'
+                      : displayNode.starColor === 'green'
                         ? '🟢'
-                        : node.starColor === 'blue'
+                        : displayNode.starColor === 'blue'
                           ? '🔵'
-                          : node.starColor === 'yellow'
+                          : displayNode.starColor === 'yellow'
                             ? '🟡'
                             : '⚫'}
                   </div>
                   <div
                     className={`w-full truncate text-center text-[10px] font-bold ${
-                      node.starColor === 'black' ? 'text-white' : 'text-slate-900'
+                      displayNode.starColor === 'black' ? 'text-white' : 'text-slate-900'
                     }`}
                   >
-                    {node.starColor === 'red'
-                      ? '动物擂台'
-                      : node.starColor === 'green'
+                    {displayNode.starColor === 'red'
+                      ? isHuntTemporaryStar
+                        ? '血月·擂台'
+                        : '动物擂台'
+                      : displayNode.starColor === 'green'
                         ? '攻击+200'
-                        : node.starColor === 'blue'
+                        : displayNode.starColor === 'blue'
                           ? '前家前1兽'
-                          : node.starColor === 'yellow'
+                          : displayNode.starColor === 'yellow'
                             ? '后家后1兽'
-                            : '换乘坐骑'}
+                            : isHuntTemporaryStar
+                              ? '影袭·换乘'
+                              : '换乘坐骑'}
                   </div>
                 </>
               )}
@@ -2168,23 +2715,33 @@ export function BoardCanvas({
               />
             );
           })}
-          {activeMapNodes.map((n) => (
-            <circle
-              key={n.id}
-              cx={n.x}
-              cy={n.y}
-              r={n.type === 'star' ? 32 : 16}
-              fill={
-                n.type === 'start'
-                  ? '#16A34A'
-                  : n.type === 'fork'
-                    ? '#D97706'
-                    : n.type === 'star'
-                      ? STAR_STYLE[n.starColor!].border
-                      : '#94A3B8'
-              }
-            />
-          ))}
+          {activeMapNodes.map((n) => {
+            const isMiniMorph = Boolean(morphingOrderMap[n.id]);
+            const isMiniRestore = restoringNodeIds.has(n.id);
+            const showAsStar =
+              n.type === 'star' && (!huntingMutMap.has(n.id) || huntingMutMap.get(n.id)!.order < huntRevealedCount);
+            return (
+              <circle
+                key={n.id}
+                cx={n.x}
+                cy={n.y}
+                r={isMiniMorph || isMiniRestore ? 54 : showAsStar ? 32 : 16}
+                fill={
+                  isMiniRestore
+                    ? '#38BDF8'
+                    : n.type === 'start'
+                      ? '#16A34A'
+                      : n.type === 'fork'
+                        ? '#D97706'
+                        : showAsStar
+                          ? STAR_STYLE[n.starColor!].border
+                          : '#94A3B8'
+                }
+                stroke={isMiniMorph || isMiniRestore ? '#FFFFFF' : undefined}
+                strokeWidth={isMiniMorph || isMiniRestore ? 14 : undefined}
+              />
+            );
+          })}
           {game.players
             .filter((p) => !p.bankrupt)
             .map((p) => {
@@ -2205,13 +2762,86 @@ export function BoardCanvas({
         </svg>
       </div>
 
-      {/* 左下角常驻迷你天气实时铭牌（一眼看到当前天气核心效果，点击打开完整图鉴） */}
+      {/* 暗夜狩猎季星格异变 / 季末还原全景仪式进度浮条（动态避让目标半区，先滑开再放特效） */}
+      {huntProgressInfo && (
+        <div
+          className="pointer-events-none absolute inset-x-2 z-30 flex justify-center transition-[top,transform] duration-300 ease-out"
+          style={{
+            top: huntProgressInfo.dockPos === 'top' ? '8px' : 'calc(100% - 8px)',
+            transform: huntProgressInfo.dockPos === 'top' ? 'translateY(0)' : 'translateY(-100%)',
+          }}
+        >
+          <div
+            className={`flex max-w-[94vw] flex-col items-center gap-1 rounded-2xl border-2 px-3 py-1.5 text-center text-white shadow-2xl backdrop-blur-md sm:px-4 sm:py-2 ${
+              huntProgressInfo.mode === 'restoring'
+                ? 'border-sky-300/90 bg-slate-900/90'
+                : 'border-violet-400/90 bg-indigo-950/92'
+            }`}
+          >
+            <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-black sm:text-sm">
+              <span>{huntProgressInfo.mode === 'restoring' ? '✨' : '🌙'}</span>
+              {huntProgressInfo.mode === 'restoring' ? (
+                <span>
+                  暗夜退散 · {huntProgressInfo.total} 处临时星格正在统一恢复原貌
+                </span>
+              ) : huntProgressInfo.nextOrder ? (
+                <span>
+                  正在让出视野 · 准备点亮第{' '}
+                  <span className="text-amber-300">#{huntProgressInfo.nextOrder}</span> 格...
+                </span>
+              ) : huntProgressInfo.current === 0 ? (
+                <span>暗夜狩猎季降临 · 正在凝聚 {huntProgressInfo.total} 处星格异变...</span>
+              ) : (
+                <span>
+                  星格异变 ({huntProgressInfo.current}/{huntProgressInfo.total})：
+                  {huntProgressInfo.tileName ? `【${huntProgressInfo.tileName}】→ ` : ''}
+                  <span
+                    className={
+                      huntProgressInfo.starColor === 'red' ? 'text-rose-300' : 'text-violet-300'
+                    }
+                  >
+                    {huntProgressInfo.starColor === 'red' ? '🔴 血月红星' : '⚫ 影袭黑星'}
+                  </span>
+                </span>
+              )}
+            </div>
+            {huntProgressInfo.mode === 'morphing' && huntProgressInfo.orderColors && (
+              <div className="flex items-center gap-1.5">
+                {huntProgressInfo.orderColors.map((col, idx) => {
+                  const lit = idx < huntProgressInfo.current;
+                  const active = idx === huntProgressInfo.current - 1;
+                  return (
+                    <span
+                      key={idx}
+                      className={`flex h-4 w-4 items-center justify-center rounded-full border text-[9px] font-black transition-all duration-300 ${
+                        lit
+                          ? col === 'red'
+                            ? 'scale-110 border-rose-200 bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.9)]'
+                            : 'scale-110 border-violet-200 bg-violet-700 text-white shadow-[0_0_8px_rgba(139,92,246,0.9)]'
+                          : 'border-white/30 bg-white/10 text-white/40'
+                      } ${active ? 'ring-2 ring-amber-300' : ''}`}
+                    >
+                      {idx + 1}
+                    </span>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* 左下角常驻迷你天气实时铭牌（暗夜全景变身/还原过场期间暂时淡出，不遮挡手机端左下角格子） */}
       {activeWeatherMeta && activeWeatherTheme && game.ecoWeather && (
         <button
           type="button"
           onClick={onOpenWeatherModal}
           title="点击查看完整 5 大生态天气规则与图鉴"
-          className={`pointer-events-auto absolute bottom-2 left-2 z-20 flex max-w-[calc(100%-9.5rem)] items-center gap-1.5 rounded-xl border px-2 py-1 text-left shadow-md backdrop-blur-md transition hover:scale-[1.02] active:scale-95 sm:bottom-3 sm:left-3 sm:max-w-xs sm:rounded-2xl sm:px-2.5 sm:py-1.5 ${activeWeatherTheme.miniPillCls}`}
+          className={`absolute bottom-2 left-2 z-20 flex max-w-[calc(100%-9.5rem)] items-center gap-1.5 rounded-xl border px-2 py-1 text-left shadow-md backdrop-blur-md transition duration-300 hover:scale-[1.02] active:scale-95 sm:bottom-3 sm:left-3 sm:max-w-xs sm:rounded-2xl sm:px-2.5 sm:py-1.5 ${
+            huntCinematicPhase !== null
+              ? 'pointer-events-none opacity-0'
+              : 'pointer-events-auto opacity-100'
+          } ${activeWeatherTheme.miniPillCls}`}
         >
           <span className="shrink-0 text-base leading-none sm:text-lg">{activeWeatherMeta.emoji}</span>
           <div className="min-w-0 leading-tight">

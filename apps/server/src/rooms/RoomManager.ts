@@ -69,6 +69,9 @@ export class RoomManager {
   private lastPlayedSeqByRoom = new Map<string, number>();
   // 记录已为其预留演出时长的「加攻击力 3D 舞台」播报 seq，避免重复叠加等待
   private lastPowerUpSeqByRoom = new Map<string, number>();
+  // 记录已为其预留演出时长的生态天气季度 cycleIndex 与暗夜异变 seq，确保全季节进场动画播完前 AI 与倒计时不抢跑
+  private lastWeatherCycleByRoom = new Map<string, number>();
+  private lastWeatherMutationSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
@@ -437,6 +440,8 @@ export class RoomManager {
     room.status = 'playing';
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
+    this.lastWeatherCycleByRoom.delete(room.roomId);
+    this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.scheduleAIIfNeeded(room);
@@ -453,6 +458,8 @@ export class RoomManager {
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
+    this.lastWeatherCycleByRoom.delete(room.roomId);
+    this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
@@ -690,6 +697,8 @@ export class RoomManager {
     this.clearTurnTimeoutTimer(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
+    this.lastWeatherCycleByRoom.delete(room.roomId);
+    this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.rooms.delete(room.roomId);
@@ -726,8 +735,41 @@ export class RoomManager {
       this.lastScheduledActorByRoom.set(room.roomId, turnOwnerId);
     }
 
+    // 若本帧开启或切换生态季节（含暴雪/烈日/丰收/季风进场秀与暗夜狩猎季异变/还原），预留完整前端演出时长（与 AI 倍速无关）
+    const weatherCycle = room.game.config.ecoWeather ? (room.game.ecoWeather?.cycleIndex ?? 0) : 0;
+    const lastWeatherCycle = this.lastWeatherCycleByRoom.get(room.roomId) ?? 0;
+    const weatherMutSeq = room.game.config.ecoWeather ? (room.game.ecoWeather?.mutationSeq ?? 0) : 0;
+    const lastWeatherMutSeq = this.lastWeatherMutationSeqByRoom.get(room.roomId) ?? 0;
+    const hasNewCycle = weatherCycle > lastWeatherCycle;
+    const hasNewMut = weatherMutSeq > lastWeatherMutSeq;
+    let huntCinematicMs = 0;
+
+    if (hasNewCycle) {
+      this.lastWeatherCycleByRoom.set(room.roomId, weatherCycle);
+    }
+    if (hasNewMut) {
+      this.lastWeatherMutationSeqByRoom.set(room.roomId, weatherMutSeq);
+    }
+
+    if (hasNewCycle || hasNewMut) {
+      if (
+        hasNewMut &&
+        room.game.ecoWeather?.currentId === 'night_hunt' &&
+        room.game.ecoWeather.huntingMutations?.length
+      ) {
+        // 暗夜狩猎季：紫月开场 + 7 格提前让位逐一异变约 8.95s（留 250ms 缓冲）
+        huntCinematicMs = 9200;
+      } else if (hasNewMut && room.game.ecoWeather?.lastExitedMutations?.length) {
+        // 离开暗夜狩猎季：1.45s 统一还原 + 2.15s 新季节进场秀 ≈ 3.7s
+        huntCinematicMs = 3700;
+      } else if (hasNewCycle) {
+        // 其余 4 大季节（暴雪 / 烈日 / 丰收 / 季风）专属进场秀 ≈ 2.6s
+        huntCinematicMs = 2750;
+      }
+    }
+
     if (!current.isAI && !current.autoManaged) {
-      this.scheduleTurnTimeoutIfNeeded(room);
+      this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs);
       return;
     }
 
@@ -792,7 +834,8 @@ export class RoomManager {
       (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +
       specialMoveMs +
-      powerUpExtraMs;
+      powerUpExtraMs +
+      huntCinematicMs;
 
     let delayMs: number;
     if (isNewStep) {
@@ -818,7 +861,8 @@ export class RoomManager {
                 ? 1500
                 : 1150) +
         (hasBattle ? (hasDuelOutro ? 3400 : 2200) : hasCashLoss ? 900 : 0) +
-        powerUpExtraMs;
+        powerUpExtraMs +
+        huntCinematicMs;
     }
 
     // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手
@@ -831,15 +875,16 @@ export class RoomManager {
       isNewStep && stepCount > 0
         ? (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + powerUpExtraMs
         : 0;
-    // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换动画与加攻 3D 舞台在倍速下仍保底完整演出时长
-    const duelFloor = Math.max(
-      room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
-      room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
-      room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
-      hasFreshPowerUp ? 1800 : 0,
-      specialMoveFloorMs,
-      stepWalkFloorMs
-    );
+    // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换动画、加攻 3D 舞台与暗夜全景变身必须保证完整播完
+    const duelFloor =
+      Math.max(
+        room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
+        room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
+        room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
+        hasFreshPowerUp ? 1800 : 0,
+        specialMoveFloorMs,
+        stepWalkFloorMs
+      ) + huntCinematicMs;
     const scaledDelayMs =
       speed === 3
         ? Math.max(duelFloor || 260, Math.round(totalDelayMs * 0.34))
@@ -885,7 +930,7 @@ export class RoomManager {
   }
 
   /** 为正常人类行动回合配置操作超时定时器，超时后自动切入 AI 托管代打避免卡死全房 */
-  private scheduleTurnTimeoutIfNeeded(room: RoomState): void {
+  private scheduleTurnTimeoutIfNeeded(room: RoomState, extraAnimMs = 0): void {
     this.clearTurnTimeoutTimer(room.roomId);
     if (!room.game || room.game.phase === 'GAME_OVER') {
       if (room.game) room.game.turnDeadlineAt = null;
@@ -900,7 +945,7 @@ export class RoomManager {
       return;
     }
 
-    const timeoutMs = timeoutSec * 1000;
+    const timeoutMs = timeoutSec * 1000 + extraAnimMs;
     room.game.turnDeadlineAt = Date.now() + timeoutMs;
 
     const timer = setTimeout(() => {
