@@ -1,4 +1,5 @@
 import type { BiomeType, BoardTileState, ForkBranch, MapNode, PlayerState, StarColor, StarScanPlan, TileType } from '../types.js';
+import { ANIMALS } from './animals/index.js';
 
 export const JAIL_NODE_ID = 'n_hub_ab';
 
@@ -1612,17 +1613,7 @@ export function generateDynamicMapNodes(
   const plan = configureRandomSingleAndFork(nodes, rng);
   deformNonWheelGeometry(nodes, plan, rng, crossEnabled);
 
-  // 1. 为除转盘外的 6 个生态分区随机分配 6 种生态主题
-  const allBiomes: BiomeType[] = shuffleWithRng(
-    ['forest', 'savanna', 'ocean', 'mountain', 'wetland', 'polar'],
-    rng
-  );
-  for (const node of nodes) {
-    if (node.id.startsWith('branch_c2_')) continue;
-    node.biome = allBiomes[getZoneIndex(node.id)];
-  }
-
-  // 2. 收集除转盘、十字起点与固定锚点外的所有可重排节点索引
+  // 1. 收集除转盘、十字起点与固定锚点外的所有可重排节点索引
   const isAnchor = (n: MapNode) =>
     n.id.startsWith('branch_c2_') ||
     n.id.startsWith('cross_loop_') ||
@@ -1669,7 +1660,7 @@ export function generateDynamicMapNodes(
     }
   }
 
-  // 3. 随机设置本局「断魂兽崖(死坐骑)」与「飞跃陷阱(箭头直飞过去)」的位置，优先拉开跨度 >= 950px
+  // 2. 随机设置本局「断魂兽崖(死坐骑)」与「飞跃陷阱(箭头直飞过去)」的位置，优先拉开跨度 >= 950px
   const shuffledSlotIndices = shuffleWithRng(movableIndices, rng);
   const killSlotIdx = shuffledSlotIndices.shift()!;
   const killNode = nodes[killSlotIdx];
@@ -1689,9 +1680,6 @@ export function generateDynamicMapNodes(
     node.flyTargetNodeId = flyTargetId;
     if (p.type === 'animal') {
       node.name = '动物栖息地';
-    } else if (p.type === 'chance') {
-      const pool = CHANCE_NAMES_BY_BIOME[node.biome];
-      node.name = pool[Math.floor(rng() * pool.length)];
     } else {
       node.name = p.name;
     }
@@ -1704,13 +1692,84 @@ export function generateDynamicMapNodes(
     nodes[killSlotIdx].id
   );
 
-  // 4. 其余非锚点格全部打乱重铺
+  // 3. 其余非锚点格全部打乱重铺
   const shuffledPayloads = shuffleWithRng(normalPayloads, rng);
   for (let i = 0; i < remainingSlotIndices.length; i++) {
     applyPayload(nodes[remainingSlotIndices[i]], shuffledPayloads[i]);
   }
 
+  // 4. 按各分区实际动物格数量，在全部 720 种生态排列中优先随机抽取“零借调/最小缺口”的主题分配，避免极地/山地等池子串台
+  const allBiomes = pickBalancedBiomeAssignment(nodes, rng);
+  for (const node of nodes) {
+    if (node.id.startsWith('branch_c2_')) continue;
+    node.biome = allBiomes[getZoneIndex(node.id)];
+    if (node.type === 'chance') {
+      const pool = CHANCE_NAMES_BY_BIOME[node.biome];
+      node.name = pool[Math.floor(rng() * pool.length)];
+    }
+  }
+
   return nodes;
+}
+
+/**
+ * 为 6 个非转盘分区挑选总动物池缺口最小的随机生态主题排列，防止小容量生态分到大分区时大量借调外部动物
+ */
+function pickBalancedBiomeAssignment(nodes: MapNode[], rng: () => number): BiomeType[] {
+  const biomePool: BiomeType[] = ['forest', 'savanna', 'ocean', 'mountain', 'wetland', 'polar'];
+  const availableCap: Record<BiomeType, number> = {
+    forest: 0,
+    savanna: 0,
+    ocean: 0,
+    mountain: 0,
+    wetland: 0,
+    polar: 0,
+  };
+  for (const animal of ANIMALS) {
+    availableCap[animal.biome] += 1;
+  }
+  const zoneCounts = [0, 0, 0, 0, 0, 0];
+  for (const node of nodes) {
+    if (node.type !== 'animal') continue;
+    if (node.id.startsWith('branch_c2_')) {
+      availableCap[node.biome] -= 1;
+    } else {
+      zoneCounts[getZoneIndex(node.id)] += 1;
+    }
+  }
+
+  let bestDeficit = Infinity;
+  let bestPerms: BiomeType[][] = [];
+  const used = new Array<boolean>(biomePool.length).fill(false);
+  const current: BiomeType[] = new Array<BiomeType>(biomePool.length);
+
+  const dfs = (depth: number, deficitSoFar: number) => {
+    if (deficitSoFar > bestDeficit) return;
+    if (depth === biomePool.length) {
+      if (deficitSoFar < bestDeficit) {
+        bestDeficit = deficitSoFar;
+        bestPerms = [[...current]];
+      } else {
+        bestPerms.push([...current]);
+      }
+      return;
+    }
+    for (let i = 0; i < biomePool.length; i++) {
+      if (used[i]) continue;
+      const b = biomePool[i];
+      const extra = Math.max(0, zoneCounts[depth] - availableCap[b]);
+      used[i] = true;
+      current[depth] = b;
+      dfs(depth + 1, deficitSoFar + extra);
+      used[i] = false;
+    }
+  };
+
+  dfs(0, 0);
+  if (bestPerms.length === 0) {
+    return shuffleWithRng(biomePool, rng);
+  }
+  return bestPerms[Math.floor(rng() * bestPerms.length)];
 }
 
 /**

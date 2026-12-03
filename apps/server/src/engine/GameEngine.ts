@@ -14,6 +14,7 @@ import {
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
+  WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
   calcBankruptBuybackQuote,
@@ -23,6 +24,7 @@ import {
   calcWeatherMoveDelta,
   calcWeatherPassStartBonus,
   calcWeatherTollAdjust,
+  evaluateWordCoopPlan,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
   getAnimalDef,
@@ -213,6 +215,7 @@ export class GameEngine {
       tempAttackBoost: 0,
       tempTollBoostRate: 0,
       tempSlowCurse: false,
+      skipTurnsLeft: 0,
       aiPersonality: slot.aiPersonality,
       stats: {
         acquiredAnimalIds: [],
@@ -228,19 +231,20 @@ export class GameEngine {
       connected: slot.connected,
     }));
 
-    // 若开启「开局自带初始坐骑」，从棋盘未登场的低阶亲民动物池为每位玩家配发 1 只随身坐骑
+    // 若开启「开局自带初始坐骑」，从棋盘未登场的低阶亲民动物池（战力 220 ~ 360）为每位玩家配发 1 只随身坐骑
     if (config.startWithFreeAnimal) {
       const usedBoardAnimalIds = new Set(
         Object.values(board)
           .map((t) => t.animalId)
           .filter((id): id is string => Boolean(id))
       );
+      const isStarterCandidate = (a: AnimalDef) => a.attack >= 220 && a.attack <= 360;
       const starterPool = shuffle(
-        ANIMALS.filter((a) => !usedBoardAnimalIds.has(a.id) && a.attack <= 500),
+        ANIMALS.filter((a) => !usedBoardAnimalIds.has(a.id) && isStarterCandidate(a)),
         this.rng
       );
       const fallbackPool = shuffle(
-        ANIMALS.filter((a) => a.attack <= 500),
+        ANIMALS.filter(isStarterCandidate),
         this.rng
       );
       const pickList = starterPool.length >= players.length ? starterPool : [...starterPool, ...fallbackPool];
@@ -381,6 +385,10 @@ export class GameEngine {
         return this.handleJailDecision(state, currentPlayer, action.choice, action.sellerId);
       case 'JAIL_PASS_RESPONSE':
         return this.handleJailPassResponse(state, currentPlayer, action.accept);
+      case 'WORD_COOP_PROPOSE':
+        return this.handleWordCoopPropose(state, currentPlayer, action.targetPlayerId, action.setId);
+      case 'WORD_COOP_RESPONSE':
+        return this.handleWordCoopResponse(state, currentPlayer, action.accept);
       case 'BANKRUPT_BUYBACK_DECISION':
         return this.handleBankruptBuybackDecision(state, currentPlayer, action.tileIds);
       case 'ROLL_FORK_DICE':
@@ -558,24 +566,22 @@ export class GameEngine {
     }
 
     // 按卡片类型提前校验参数，避免校验失败却误扣卡牌
-    if (action.cardKind === 'nudge_step') {
-      if (action.stepDelta !== 1 && action.stepDelta !== -1) {
-        throw new Error('精确微调卡必须指定 +1 或 -1 步');
-      }
+    if (action.cardKind === 'odd_dice' || action.cardKind === 'even_dice') {
+      const isOdd = action.cardKind === 'odd_dice';
       hand.splice(cardIdx, 1);
       player.strategyCards = hand;
       player.usedStrategyCardThisTurn = true;
-      player.pendingRollModifier = { kind: 'nudge', delta: action.stepDelta };
-      const signText = action.stepDelta > 0 ? '+1' : '-1';
+      player.pendingRollModifier = { kind: action.cardKind };
+      const poolText = isOdd ? '单数 (1 / 3 / 5)' : '双数 (2 / 4 / 6)';
       this.addLog(
         state,
         'chance',
-        `🎯 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】：本次投骰点数将 ${signText} 步！`
+        `${meta.emoji} ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】：本次掷骰必出${poolText}点！`
       );
       this.setBroadcast(
         player,
-        `🎯 ${meta.name} 已就绪`,
-        `你激活了精确微调，本次投骰结果将自动 ${signText} 步！`,
+        `${meta.emoji} ${meta.name} 已就绪`,
+        `你激活了【${meta.name}】，本次掷骰结果必为${poolText}点！`,
         'chance'
       );
       return state;
@@ -699,6 +705,35 @@ export class GameEngine {
       return state;
     }
 
+    if (action.cardKind === 'freeze_turn') {
+      if (!action.targetPlayerId) {
+        throw new Error('请选择禁足封锁令的目标对手');
+      }
+      const target = this.getPlayer(state, action.targetPlayerId);
+      if (target.id === player.id || !this.isActiveOnBoard(target)) {
+        throw new Error('请选择活跃且未处于监狱停赛中的对手施放禁足封锁令');
+      }
+      if ((target.skipTurnsLeft ?? 0) > 0) {
+        throw new Error('该对手已被禁足封锁，无法重复叠加');
+      }
+      hand.splice(cardIdx, 1);
+      player.strategyCards = hand;
+      player.usedStrategyCardThisTurn = true;
+      target.skipTurnsLeft = 1;
+      this.addLog(
+        state,
+        'chance',
+        `🔒 ${player.avatarEmoji} ${player.name} 对 ${target.avatarEmoji} ${target.name} 施放【${meta.name}】：对方下回合将被限制行动并强制跳过！`
+      );
+      this.setBroadcast(
+        player,
+        `🔒 ${meta.name} 锁定！`,
+        `你对 ${target.name} 施放了【${meta.name}】，对方下回合将被限制停赛 1 回合！`,
+        'chance'
+      );
+      return state;
+    }
+
     if (action.cardKind === 'swap_position') {
       if (!action.targetPlayerId) {
         throw new Error('请选择移形换影的目标对手');
@@ -809,23 +844,25 @@ export class GameEngine {
       diceDisplay = steps;
       notes.push(`🚀 双骰狂飙 ${d1}+${d2}=${steps}步`);
       this.addLog(state, 'move', `🚀 ${player.avatarEmoji} ${player.name} 发动双骰狂飙投出 ${d1} + ${d2} = ${steps} 点！`);
+    } else if (mod?.kind === 'odd_dice' || mod?.kind === 'even_dice') {
+      const pool = mod.kind === 'odd_dice' ? [1, 3, 5] : [2, 4, 6];
+      const raw = pool[Math.floor(this.rng() * pool.length)];
+      diceValues = [raw];
+      diceDisplay = raw;
+      steps = raw;
+      const meta = STRATEGY_CARD_META[mod.kind];
+      notes.push(`${meta.emoji} ${meta.name} ${raw}步`);
+      this.addLog(
+        state,
+        'move',
+        `${meta.emoji} ${player.avatarEmoji} ${player.name} 凭【${meta.name}】投出了 ${raw} 点`
+      );
     } else {
       const raw = this.rollD6();
       diceValues = [raw];
       diceDisplay = raw;
-      if (mod?.kind === 'nudge') {
-        steps = Math.max(1, raw + mod.delta);
-        const sign = mod.delta > 0 ? '+1' : '-1';
-        notes.push(`🎯 微调 ${raw}${sign}=${steps}步`);
-        this.addLog(
-          state,
-          'move',
-          `🎯 ${player.avatarEmoji} ${player.name} 投出 ${raw} 点，经精确微调（${sign}）前进 ${steps} 步`
-        );
-      } else {
-        steps = raw;
-        this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${raw} 点`);
-      }
+      steps = raw;
+      this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${raw} 点`);
     }
 
     if (player.tempSlowCurse) {
@@ -2654,35 +2691,87 @@ export class GameEngine {
       }
 
       case 'collect_word_multi': {
-        const setDef = WORD_SET_MAP[eff.setId];
-        let owned = [...(player.wordProgress[setDef.id] ?? [])];
+        // 若未指定 setId，智能锁定当前剩余缺口最少且有进度的套装（并列时优先高奖励套）
+        const targetSetDef = eff.setId
+          ? WORD_SET_MAP[eff.setId]
+          : [...WORD_SETS].sort((a, b) => {
+              const ownedA = (player.wordProgress[a.id] ?? []).length;
+              const ownedB = (player.wordProgress[b.id] ?? []).length;
+              const missA = a.chars.length - ownedA;
+              const missB = b.chars.length - ownedB;
+              if (missA !== missB) return missA - missB;
+              if (ownedA !== ownedB) return ownedB - ownedA;
+              return b.reward - a.reward;
+            })[0];
+        let owned = [...(player.wordProgress[targetSetDef.id] ?? [])];
         const drawnChars: string[] = [];
         let totalReward = 0;
 
         for (let i = 0; i < eff.count; i++) {
-          const missing = setDef.chars.filter((c) => !owned.includes(c));
-          const pool = missing.length > 0 ? missing : setDef.chars;
+          const missing = targetSetDef.chars.filter((c) => !owned.includes(c));
+          const pool = missing.length > 0 ? missing : targetSetDef.chars;
           const char = pool[Math.floor(this.rng() * pool.length)];
           drawnChars.push(char);
           if (!owned.includes(char)) {
             owned.push(char);
           }
-          if (setDef.chars.every((c) => owned.includes(c))) {
-            this.changeCash(player, setDef.reward, `集齐【${setDef.name}】字牌大奖`);
-            totalReward += setDef.reward;
+          if (targetSetDef.chars.every((c) => owned.includes(c))) {
+            this.changeCash(player, targetSetDef.reward, `集齐【${targetSetDef.name}】字牌大奖`);
+            totalReward += targetSetDef.reward;
             owned = [];
             player.completedWordSets += 1;
-            completedSetName = setDef.name;
-            completedSetReward = (completedSetReward ?? 0) + setDef.reward;
+            completedSetName = targetSetDef.name;
+            completedSetReward = (completedSetReward ?? 0) + targetSetDef.reward;
           }
         }
-        player.wordProgress[setDef.id] = owned;
+        player.wordProgress[targetSetDef.id] = owned;
         collectedChar = drawnChars.join('、');
         cashDelta = totalReward;
         if (totalReward > 0) {
-          outcomeText = `连抽「${drawnChars.join('」「')}」字牌并成功集齐【${setDef.name}】！狂揽 +${totalReward} 金币！`;
+          outcomeText = `连抽「${drawnChars.join('」「')}」字牌并成功集齐【${targetSetDef.name}】！狂揽 +${totalReward} 金币！`;
         } else {
-          outcomeText = `连抽字牌「${drawnChars.join('」「')}」！当前【${setDef.name}】进度：${owned.length}/${setDef.chars.length}`;
+          outcomeText = `连抽字牌「${drawnChars.join('」「')}」！当前【${targetSetDef.name}】进度：${owned.length}/${targetSetDef.chars.length}`;
+        }
+        break;
+      }
+
+      case 'collect_word_all_sets': {
+        const countPerSet = Math.max(1, eff.countPerSet ?? 1);
+        const drawnSummary: string[] = [];
+        const completedNames: string[] = [];
+        let totalReward = 0;
+
+        for (const ws of WORD_SETS) {
+          let owned = [...(player.wordProgress[ws.id] ?? [])];
+          const setDrawn: string[] = [];
+          for (let i = 0; i < countPerSet; i++) {
+            const missing = ws.chars.filter((c) => !owned.includes(c));
+            const pool = missing.length > 0 ? missing : ws.chars;
+            const char = pool[Math.floor(this.rng() * pool.length)];
+            setDrawn.push(char);
+            if (!owned.includes(char)) {
+              owned.push(char);
+            }
+            if (ws.chars.every((c) => owned.includes(c))) {
+              this.changeCash(player, ws.reward, `集齐【${ws.name}】字牌大奖`);
+              totalReward += ws.reward;
+              owned = [];
+              player.completedWordSets += 1;
+              completedNames.push(ws.name);
+              completedSetReward = (completedSetReward ?? 0) + ws.reward;
+            }
+          }
+          player.wordProgress[ws.id] = owned;
+          drawnSummary.push(`${ws.name}「${setDrawn.join('')}」(${owned.length}/${ws.chars.length})`);
+        }
+
+        collectedChar = drawnSummary.join(' · ');
+        cashDelta = totalReward;
+        if (completedNames.length > 0) {
+          completedSetName = completedNames.join(' & ');
+          outcomeText = `双线聚字！${drawnSummary.join('，')}，成功集齐【${completedSetName}】狂揽 +${totalReward} 金币！`;
+        } else {
+          outcomeText = `双线聚字！获得 ${drawnSummary.join('、')}！`;
         }
         break;
       }
@@ -4016,33 +4105,61 @@ export class GameEngine {
 
     const total = state.players.length;
     let nextIdx = state.currentPlayerIndex;
-    let wrapped = false;
+    let nextPlayer: PlayerState | null = null;
+    const maxSteps = total * 2 + 1;
 
-    for (let i = 0; i < total; i++) {
+    for (let step = 0; step < maxSteps; step++) {
       nextIdx = (nextIdx + 1) % total;
-      if (nextIdx === 0) wrapped = true;
-      if (!state.players[nextIdx].bankrupt) {
-        break;
+      if (nextIdx === 0) {
+        state.round += 1;
+        if (
+          state.config.ecoWeather &&
+          (!state.ecoWeather || state.round >= state.ecoWeather.nextSwitchRound)
+        ) {
+          this.initOrSwitchEcoWeather(state, !state.ecoWeather);
+        }
       }
+
+      const candidate = state.players[nextIdx];
+      if (candidate.bankrupt) {
+        continue;
+      }
+
+      // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益
+      candidate.usedStrategyCardThisTurn = false;
+      candidate.pendingRollModifier = undefined;
+      candidate.tempAttackBoost = 0;
+      candidate.tempTollBoostRate = 0;
+      candidate.declinedWordCoopTargets = undefined;
+
+      // 若中【禁足封锁令】，直接消耗 1 层封锁并跳过其本回合行动（防止其掷骰或冲线获胜）
+      if ((candidate.skipTurnsLeft ?? 0) > 0 && step < total) {
+        candidate.skipTurnsLeft = Math.max(0, (candidate.skipTurnsLeft ?? 0) - 1);
+        this.addLog(
+          state,
+          'chance',
+          `🔒 【禁足封锁令】生效！${candidate.avatarEmoji} ${candidate.name} 本回合被限制行动，强制跳过！`
+        );
+        this.setBroadcast(
+          candidate,
+          '🔒 禁足封锁生效！',
+          '你因【禁足封锁令】被限制行动，本回合强制跳过！',
+          'bad'
+        );
+        continue;
+      }
+
+      candidate.skipTurnsLeft = 0;
+      nextPlayer = candidate;
+      break;
     }
 
-    if (wrapped) {
-      state.round += 1;
-      if (
-        state.config.ecoWeather &&
-        (!state.ecoWeather || state.round >= state.ecoWeather.nextSwitchRound)
-      ) {
-        this.initOrSwitchEcoWeather(state, !state.ecoWeather);
-      }
+    if (!nextPlayer) {
+      nextPlayer = state.players[nextIdx];
+      nextPlayer.skipTurnsLeft = 0;
     }
 
     state.currentPlayerIndex = nextIdx;
-    const nextPlayer = state.players[nextIdx];
-    // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益
-    nextPlayer.usedStrategyCardThisTurn = false;
-    nextPlayer.pendingRollModifier = undefined;
-    nextPlayer.tempAttackBoost = 0;
-    nextPlayer.tempTollBoostRate = 0;
     if (nextPlayer.jailTurnsLeft > 0) {
       const cardPrice = state.config.jailCardPrice ?? 500;
       const sellers = state.players
@@ -4418,6 +4535,154 @@ export class GameEngine {
     this.setFloatingNotice(state, `${seller.name} 拒绝向 ${buyer.name} 出售出狱券`, 'neutral', [
       { playerId: buyer.id, text: `${seller.name} 拒绝出售出狱券`, tone: 'bad' },
       { playerId: seller.id, text: `已拒绝向 ${buyer.name} 出售出狱券`, tone: 'neutral' },
+    ]);
+    return state;
+  }
+
+  /** 发起方在自己 WAIT_ROLL 阶段主动邀请另一位未破产玩家合作拼字（按贡献字数比例分配奖金） */
+  private handleWordCoopPropose(
+    state: GameState,
+    proposer: PlayerState,
+    targetPlayerId: string,
+    setId: string
+  ): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在投骰前阶段发起拼字合作');
+    }
+    if (proposer.bankrupt || proposer.jailTurnsLeft > 0) {
+      throw new Error('当前状态无法发起拼字合作');
+    }
+
+    const partner = this.getPlayer(state, targetPlayerId);
+    if (partner.id === proposer.id || partner.bankrupt) {
+      throw new Error('无法向该玩家发起拼字合作');
+    }
+
+    const cooldownKey = `${setId}:${partner.id}`;
+    if ((proposer.declinedWordCoopTargets ?? []).includes(cooldownKey)) {
+      throw new Error('对方本回合已婉拒该套拼字请求');
+    }
+
+    const plan = evaluateWordCoopPlan(
+      setId,
+      proposer.wordProgress[setId] ?? [],
+      partner.wordProgress[setId] ?? []
+    );
+    if (!plan) {
+      throw new Error('双方当前字牌暂不足以合力凑齐该套装');
+    }
+
+    state.phase = 'WORD_COOP_OFFER';
+    state.pendingAction = {
+      type: 'WORD_COOP_OFFER',
+      proposerId: proposer.id,
+      proposerName: proposer.name,
+      proposerEmoji: proposer.avatarEmoji,
+      proposerAvatarImage: proposer.avatarImage,
+      partnerId: partner.id,
+      partnerName: partner.name,
+      partnerEmoji: partner.avatarEmoji,
+      partnerAvatarImage: partner.avatarImage,
+      setId: plan.setId,
+      setName: plan.setName,
+      totalReward: plan.totalReward,
+      perCharReward: plan.perCharReward,
+      proposerChars: plan.proposerChars,
+      partnerChars: plan.partnerChars,
+      proposerReward: plan.proposerReward,
+      partnerReward: plan.partnerReward,
+    };
+
+    this.addLog(
+      state,
+      'chance',
+      `🤝 ${proposer.avatarEmoji} ${proposer.name} 邀请 ${partner.avatarEmoji} ${partner.name} 合拼【${plan.setName}】（${proposer.name}出「${plan.proposerChars.join('')}」分 +${plan.proposerReward}，${partner.name}出「${plan.partnerChars.join('')}」分 +${plan.partnerReward}），等待对方回应！`
+    );
+    return state;
+  }
+
+  /** 受邀方回应拼字合作请求：同意后按字扣牌分账，拒绝后记录冷却并恢复发起方 WAIT_ROLL */
+  private handleWordCoopResponse(
+    state: GameState,
+    partner: PlayerState,
+    accept: boolean
+  ): GameState {
+    if (state.phase !== 'WORD_COOP_OFFER' || state.pendingAction?.type !== 'WORD_COOP_OFFER') {
+      throw new Error('当前不在拼字合作确认阶段');
+    }
+
+    const pending = state.pendingAction;
+    if (partner.id !== pending.partnerId) {
+      throw new Error('只有受邀拼字搭档才能回应');
+    }
+
+    const proposer = this.getPlayer(state, pending.proposerId);
+    state.pendingAction = null;
+    state.phase = 'WAIT_ROLL';
+
+    if (accept) {
+      const plan = evaluateWordCoopPlan(
+        pending.setId,
+        proposer.wordProgress[pending.setId] ?? [],
+        partner.wordProgress[pending.setId] ?? []
+      );
+      if (!plan) {
+        throw new Error('双方当前字牌已变更，无法完成拼字兑奖');
+      }
+
+      proposer.wordProgress[plan.setId] = plan.proposerRemaining;
+      partner.wordProgress[plan.setId] = plan.partnerRemaining;
+      proposer.completedWordSets += 1;
+      partner.completedWordSets += 1;
+
+      this.changeCash(
+        proposer,
+        plan.proposerReward,
+        `与 ${partner.name} 合拼【${plan.setName}】(${plan.proposerChars.length}字分红)`
+      );
+      this.changeCash(
+        partner,
+        plan.partnerReward,
+        `与 ${proposer.name} 合拼【${plan.setName}】(${plan.partnerChars.length}字分红)`
+      );
+
+      this.addLog(
+        state,
+        'chance',
+        `🀄🤝 ${proposer.avatarEmoji} ${proposer.name} 与 ${partner.avatarEmoji} ${partner.name} 携手拼齐【${plan.setName}】！${proposer.name}出「${plan.proposerChars.join('')}」进账 +${plan.proposerReward}，${partner.name}出「${plan.partnerChars.join('')}」进账 +${plan.partnerReward}！`
+      );
+      this.setBroadcast(
+        proposer,
+        `🀄 拼字共赢 · ${plan.setName}`,
+        `${proposer.name}（${plan.proposerChars.join('')} +${plan.proposerReward}）× ${partner.name}（${plan.partnerChars.join('')} +${plan.partnerReward}）合力兑奖！`,
+        'good'
+      );
+      this.setFloatingNotice(
+        state,
+        `🤝 ${proposer.name} & ${partner.name} 拼齐【${plan.setName}】分红成功！`,
+        'good',
+        [
+          { playerId: proposer.id, text: `拼齐【${plan.setName}】分红 +${plan.proposerReward}！`, tone: 'gold' },
+          { playerId: partner.id, text: `拼齐【${plan.setName}】分红 +${plan.partnerReward}！`, tone: 'gold' },
+        ]
+      );
+      return state;
+    }
+
+    const cooldownKey = `${pending.setId}:${partner.id}`;
+    proposer.declinedWordCoopTargets = proposer.declinedWordCoopTargets ?? [];
+    if (!proposer.declinedWordCoopTargets.includes(cooldownKey)) {
+      proposer.declinedWordCoopTargets.push(cooldownKey);
+    }
+
+    this.addLog(
+      state,
+      'system',
+      `🚫 ${partner.avatarEmoji} ${partner.name} 婉拒了 ${proposer.name} 的【${pending.setName}】拼字合作邀请，${proposer.name} 继续回合操作。`
+    );
+    this.setFloatingNotice(state, `${partner.name} 婉拒了 ${proposer.name} 的拼字合作`, 'neutral', [
+      { playerId: proposer.id, text: `${partner.name} 婉拒了拼字合作`, tone: 'bad' },
+      { playerId: partner.id, text: `已婉拒 ${proposer.name} 的拼字邀请`, tone: 'neutral' },
     ]);
     return state;
   }

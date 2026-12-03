@@ -1,4 +1,4 @@
-import type { ChanceCardDef, ChanceCardMode, EcoWeatherId, WordSetDef } from '../types.js';
+import type { ChanceCardDef, ChanceCardMode, EcoWeatherId, PlayerState, WordSetDef } from '../types.js';
 import { STRATEGY_CARD_LIST } from './strategyCards.js';
 
 export const WORD_SETS: WordSetDef[] = [
@@ -19,6 +19,139 @@ export const WORD_SETS: WordSetDef[] = [
 export const WORD_SET_MAP: Record<string, WordSetDef> = Object.fromEntries(
   WORD_SETS.map((s) => [s.id, s])
 );
+
+export interface WordCoopPlan {
+  setId: string;
+  setName: string;
+  totalReward: number;
+  perCharReward: number;
+  proposerChars: string[];
+  partnerChars: string[];
+  proposerReward: number;
+  partnerReward: number;
+  proposerRemaining: string[];
+  partnerRemaining: string[];
+}
+
+export interface WordCoopOption extends WordCoopPlan {
+  partnerId: string;
+  partnerName: string;
+  partnerEmoji: string;
+  partnerAvatarImage?: string;
+  partnerColor: string;
+  declinedThisTurn: boolean;
+}
+
+/**
+ * 计算两位玩家针对指定字牌套装的合作拼字方案（按实际贡献字数整除分配奖金）：
+ * - 双方并集必须凑齐该套全部字，且每人至少贡献 1 个有效字；
+ * - 各自独有字必出；两人共有重叠字优先分配给当前贡献较少的一方（平手归发起方）；
+ * - 未消耗的冗余重叠字原样保留在各自进度中。
+ */
+export function evaluateWordCoopPlan(
+  setId: string,
+  proposerOwned: string[],
+  partnerOwned: string[]
+): WordCoopPlan | null {
+  const setDef = WORD_SET_MAP[setId];
+  if (!setDef) return null;
+
+  const pSet = new Set(proposerOwned);
+  const qSet = new Set(partnerOwned);
+
+  if (!setDef.chars.every((c) => pSet.has(c) || qSet.has(c))) {
+    return null;
+  }
+
+  const pOnly = setDef.chars.filter((c) => pSet.has(c) && !qSet.has(c));
+  const qOnly = setDef.chars.filter((c) => qSet.has(c) && !pSet.has(c));
+  const shared = setDef.chars.filter((c) => pSet.has(c) && qSet.has(c));
+
+  const pPicked = [...pOnly];
+  const qPicked = [...qOnly];
+  for (const c of shared) {
+    if (pPicked.length <= qPicked.length) {
+      pPicked.push(c);
+    } else {
+      qPicked.push(c);
+    }
+  }
+
+  if (pPicked.length === 0 || qPicked.length === 0) {
+    return null;
+  }
+
+  const pPickedSet = new Set(pPicked);
+  const qPickedSet = new Set(qPicked);
+  const proposerChars = setDef.chars.filter((c) => pPickedSet.has(c));
+  const partnerChars = setDef.chars.filter((c) => qPickedSet.has(c));
+
+  const perCharReward = Math.round(setDef.reward / setDef.chars.length);
+  const proposerReward = proposerChars.length * perCharReward;
+  const partnerReward = setDef.reward - proposerReward;
+
+  const proposerRemaining = proposerOwned.filter((c) => !pPickedSet.has(c));
+  const partnerRemaining = partnerOwned.filter((c) => !qPickedSet.has(c));
+
+  return {
+    setId: setDef.id,
+    setName: setDef.name,
+    totalReward: setDef.reward,
+    perCharReward,
+    proposerChars,
+    partnerChars,
+    proposerReward,
+    partnerReward,
+    proposerRemaining,
+    partnerRemaining,
+  };
+}
+
+/**
+ * 枚举指定玩家当前场上可发起拼字合作的所有方案列表（按自己收益降序排列）
+ */
+export function getAvailableWordCoopOptions(
+  proposer: Pick<PlayerState, 'id' | 'wordProgress' | 'declinedWordCoopTargets' | 'bankrupt'>,
+  players: Array<
+    Pick<
+      PlayerState,
+      'id' | 'name' | 'avatarEmoji' | 'avatarImage' | 'color' | 'wordProgress' | 'bankrupt'
+    >
+  >
+): WordCoopOption[] {
+  if (proposer.bankrupt) return [];
+  const declined = new Set(proposer.declinedWordCoopTargets ?? []);
+  const options: WordCoopOption[] = [];
+
+  for (const ws of WORD_SETS) {
+    const pOwned = proposer.wordProgress[ws.id] ?? [];
+    if (pOwned.length === 0) continue;
+
+    for (const partner of players) {
+      if (partner.id === proposer.id || partner.bankrupt) continue;
+      const qOwned = partner.wordProgress[ws.id] ?? [];
+      if (qOwned.length === 0) continue;
+
+      const plan = evaluateWordCoopPlan(ws.id, pOwned, qOwned);
+      if (!plan) continue;
+
+      options.push({
+        ...plan,
+        partnerId: partner.id,
+        partnerName: partner.name,
+        partnerEmoji: partner.avatarEmoji,
+        partnerAvatarImage: partner.avatarImage,
+        partnerColor: partner.color,
+        declinedThisTurn: declined.has(`${ws.id}:${partner.id}`),
+      });
+    }
+  }
+
+  return options.sort((a, b) => {
+    if (a.declinedThisTurn !== b.declinedThisTurn) return a.declinedThisTurn ? 1 : -1;
+    return b.proposerReward - a.proposerReward || b.totalReward - a.totalReward;
+  });
+}
 
 export const CHANCE_CARDS: ChanceCardDef[] = [
   // ================= 奖励类（16 张） =================
@@ -729,6 +862,20 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'collect_word_multi', setId: 'set_forest_king', count: 2 },
   },
   {
+    id: 'c_word_all_sets_1',
+    title: '齐心聚字 · 全套各补一字',
+    category: 'collect',
+    description: '幸运字神降临！为「动物大富翁」和「森林之王」两套字牌各智能补齐 1 个缺失字！',
+    effect: { kind: 'collect_word_all_sets', countPerSet: 1 },
+  },
+  {
+    id: 'c_word_smart_double_1',
+    title: '字牌冲刺 · 优选双连抽',
+    category: 'collect',
+    description: '智能锁定你最接近集齐的那套字牌，一口气连抽 2 个缺失字（集齐即刻发奖）！',
+    effect: { kind: 'collect_word_multi', count: 2 },
+  },
+  {
     id: 'c_wind_sprint',
     title: '高空顺风 · 疾速冲刺',
     category: 'reward',
@@ -1011,7 +1158,7 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
 /** 高压惩罚危机卡集合（经典 / 混乱 / 困难卡池均包含，困难模式中权重显著提升） */
 export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = CHANCE_CARDS.filter((c) => c.hardcoreOnly);
 
-/** 开启「策略手牌槽」模式后并入奇遇卡池的 26 张主动策略卡（按 4/4/4/4/3/3/2/2 稀有梯度分布） */
+/** 开启「策略手牌槽」模式后并入奇遇卡池的 30 张主动策略卡（按 4/4/4/4/3/3/2/2/2/2 梯度分布） */
 export const STRATEGY_CHANCE_CARDS: ChanceCardDef[] = STRATEGY_CARD_LIST.flatMap((meta) =>
   Array.from({ length: meta.poolCount }, (_, idx) => ({
     id: `c_strat_${meta.kind}_${idx + 1}`,
@@ -1069,26 +1216,26 @@ export function pickChanceCardByMode(
 
     let w = 1.0;
     if (mode === 'classic') {
-      // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.2%）
-      w = card.strategyPoolOnly ? 0.65 : 1.0;
+      // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.0%）
+      w = card.strategyPoolOnly ? 0.56 : 1.0;
     } else {
       const punitive = isPunitiveEffect(card);
       if (mode === 'hardcore') {
         if (card.hardcoreOnly) w = 5.5;
         else if (punitive) w = 4.2;
-        else if (card.strategyPoolOnly) w = 1.0;
+        else if (card.strategyPoolOnly) w = 0.86;
         else if (isBlackStar) w = 1.0;
         else if (card.category === 'interact') w = 1.0;
         else w = 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
       } else if (mode === 'chaos') {
-        if (card.strategyPoolOnly) w = 1.25;
+        if (card.strategyPoolOnly) w = 1.08;
         else if (isBlackStar) w = 1.0;
         else if (card.category === 'interact') w = 4.5;
         else if (punitive) w = 1.1;
         else w = 0.65;
       } else {
         // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
-        if (card.strategyPoolOnly) w = 1.25;
+        if (card.strategyPoolOnly) w = 1.08;
         else if (punitive) w = 0.15;
         else if (card.category === 'reward' || card.category === 'collect') w = 3.2;
         else w = 1.0;
@@ -1188,6 +1335,7 @@ export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCate
       return eff.delta < 0 ? 'penalty' : 'fly_boost';
     case 'collect_word':
     case 'collect_word_multi':
+    case 'collect_word_all_sets':
       return 'collect_word';
     case 'bonus_if_tag_count':
     case 'bonus_if_riding_tag':

@@ -6,6 +6,7 @@ import {
   calcWeatherMoveDelta,
   evaluateDebtSellOptions,
   getAnimalDef,
+  getAvailableWordCoopOptions,
   getPendingActorId,
   getPlayerBiomeCounts,
   type GameActionPayload,
@@ -46,6 +47,8 @@ export class AIController {
       }
 
       case 'WAIT_ROLL': {
+        const coopAction = this.maybeProposeWordCoop(state, currentPlayer);
+        if (coopAction) return coopAction;
         const stratAction = this.maybeUseStrategyCard(state, currentPlayer);
         if (stratAction) return stratAction;
         return { type: 'ROLL_DICE' };
@@ -98,6 +101,30 @@ export class AIController {
           currentPlayer.cash >= 1600 &&
           Boolean(buyer && buyer.animals.length >= currentPlayer.animals.length);
         return { type: 'JAIL_PASS_RESPONSE', accept: !keepForSelf };
+      }
+
+      case 'WORD_COOP_OFFER': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'WORD_COOP_OFFER') return null;
+        const proposer = state.players.find((p) => p.id === pending.proposerId);
+        const personality = currentPlayer.aiPersonality ?? 'steady';
+        const proposerNearWin = Boolean(
+          proposer && proposer.animals.length >= state.config.winAnimalCount - 1
+        );
+        // 对手只差 1 只动物即赢且自己并不急缺现金时，不给对手送资金
+        if (proposerNearWin && currentPlayer.cash >= 1000) {
+          return { type: 'WORD_COOP_RESPONSE', accept: false };
+        }
+        // 猎杀型：若对方拿的钱明显比自己多得多（> 2倍）且自己手头宽裕，可能拒掉；否则同意拿钱
+        if (personality === 'hunter') {
+          const worth =
+            currentPlayer.cash < 1000 ||
+            pending.partnerReward >= 500 ||
+            pending.partnerReward >= pending.proposerReward;
+          return { type: 'WORD_COOP_RESPONSE', accept: worth };
+        }
+        // 稳健型 / 囤地型：只要不资助即将绝杀的领跑者且有稳定分红，乐意合作双赢
+        return { type: 'WORD_COOP_RESPONSE', accept: !proposerNearWin || currentPlayer.cash < 700 };
       }
 
       case 'FORK_CHOICE':
@@ -272,14 +299,17 @@ export class AIController {
                 return 84;
               case 'slow_curse':
                 return 80;
+              case 'freeze_turn':
+                return 78;
               case 'power_rage':
                 return 74;
               case 'toll_boost':
                 return 72;
               case 'double_dice':
                 return 68;
-              case 'nudge_step':
-                return 60;
+              case 'odd_dice':
+              case 'even_dice':
+                return 64;
             }
           };
           if (hand.length > 0) {
@@ -497,7 +527,30 @@ export class AIController {
       }
     }
 
-    // 4. 寒冰拖步咒：贴给未受诅咒且最具威胁的活跃对手
+    // 4. 禁足封锁令：优先阻截临近获胜或领先的活跃对手，剥夺其下 1 个行动回合
+    if (hand.includes('freeze_turn')) {
+      const candidates = state.players
+        .filter(
+          (p) =>
+            p.id !== player.id &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            (p.skipTurnsLeft ?? 0) === 0
+        )
+        .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash);
+      const topThreat = candidates[0];
+      const winTarget = state.config.winAnimalCount;
+      if (
+        topThreat &&
+        (topThreat.animals.length >= Math.max(2, winTarget - 2) ||
+          topThreat.animals.length >= player.animals.length + 2 ||
+          (topThreat.animals.length >= 3 && topThreat.cash >= 1500))
+      ) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'freeze_turn', targetPlayerId: topThreat.id };
+      }
+    }
+
+    // 5. 寒冰拖步咒：贴给未受诅咒且最具威胁的活跃对手
     if (hand.includes('slow_curse')) {
       const threat = state.players
         .filter((p) => p.id !== player.id && !p.bankrupt && !p.tempSlowCurse && p.jailTurnsLeft === 0)
@@ -517,7 +570,7 @@ export class AIController {
       return { type: 'USE_STRATEGY_CARD', cardKind: 'power_rage' };
     }
 
-    // 7. 双骰狂飙 / 精确微调：前方高危格多用双骰飞跃，否则适当微调方向
+    // 7. 双骰狂飙 / 单双幸运骰：前方高危格多用双骰飞跃，或按落点期望决定使用单数/双数骰
     if (hand.includes('double_dice') && !player.tempSlowCurse) {
       const badCount = [1, 2, 3, 4, 5, 6].filter((s) => scoreStepTarget(s) <= -150).length;
       if (badCount >= 2 || player.cash >= 1800) {
@@ -525,18 +578,45 @@ export class AIController {
       }
     }
 
-    if (hand.includes('nudge_step')) {
-      const avgPlus =
-        [2, 3, 4, 5, 6, 7].reduce((sum, s) => sum + scoreStepTarget(s), 0) / 6;
-      const avgMinus =
-        [1, 1, 2, 3, 4, 5].reduce((sum, s) => sum + scoreStepTarget(s), 0) / 6;
-      return {
-        type: 'USE_STRATEGY_CARD',
-        cardKind: 'nudge_step',
-        stepDelta: avgPlus >= avgMinus ? 1 : -1,
-      };
+    if ((hand.includes('odd_dice') || hand.includes('even_dice')) && !player.tempSlowCurse) {
+      const avgOdd = [1, 3, 5].reduce((sum, s) => sum + scoreStepTarget(s), 0) / 3;
+      const avgEven = [2, 4, 6].reduce((sum, s) => sum + scoreStepTarget(s), 0) / 3;
+      const avgAll = (avgOdd + avgEven) / 2;
+      if (hand.includes('odd_dice') && (!hand.includes('even_dice') || avgOdd >= avgEven) && avgOdd >= avgAll + 15) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'odd_dice' };
+      }
+      if (hand.includes('even_dice') && avgEven >= avgAll + 15) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'even_dice' };
+      }
     }
 
     return null;
+  }
+
+  /**
+   * AI 在自己 WAIT_ROLL 阶段检查是否主动发起拼字合作（按贡献字数分红，且避免无限死循环）
+   */
+  private maybeProposeWordCoop(state: GameState, player: PlayerState): GameActionPayload | null {
+    if (player.jailTurnsLeft > 0 || player.bankrupt) return null;
+    const options = getAvailableWordCoopOptions(player, state.players).filter((o) => !o.declinedThisTurn);
+    if (options.length === 0) return null;
+
+    const personality = player.aiPersonality ?? 'steady';
+    const picked = options.find((opt) => {
+      const partner = state.players.find((p) => p.id === opt.partnerId);
+      const partnerNearWin = Boolean(partner && partner.animals.length >= state.config.winAnimalCount - 1);
+      if (partnerNearWin && player.cash >= 1000) return false;
+      if (personality === 'hunter' && opt.partnerReward > opt.proposerReward * 2 && player.cash >= 1200) {
+        return false;
+      }
+      return opt.proposerReward >= 250;
+    });
+
+    if (!picked) return null;
+    return {
+      type: 'WORD_COOP_PROPOSE',
+      targetPlayerId: picked.partnerId,
+      setId: picked.setId,
+    };
   }
 }

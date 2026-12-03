@@ -98,13 +98,15 @@ export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
 export type ChanceCardMode = 'classic' | 'hardcore' | 'chaos' | 'welfare';
 
 export type StrategyCardKind =
-  | 'nudge_step'     // 精确微调卡（±1 步）
+  | 'odd_dice'       // 单数幸运骰（必出 1/3/5 点）
+  | 'even_dice'      // 双数幸运骰（必出 2/4/6 点）
   | 'double_dice'    // 双骰狂飙卡（2~12 步）
   | 'remote_dice'    // 遥控命运骰（自选 1~6 步）
   | 'power_rage'     // 临时狂暴药水（1 轮内决斗 +250 战力）
   | 'toll_boost'     // 领地暴击印（1 轮内过路费 +50%）
   | 'duel_challenge' // 擂台战帖卡（主动发起红星决斗）
   | 'slow_curse'     // 寒冰拖步咒（限对手下次移动最多 2 步）
+  | 'freeze_turn'    // 禁足封锁令（强制限制指定对手停赛 1 回合）
   | 'swap_position'; // 移形换影卡（与对手互换位置）
 
 export const STRATEGY_HAND_LIMIT = 3;
@@ -130,7 +132,8 @@ export type ChanceEffect =
   | { kind: 'debuff_opponent_riding_target'; amount: number }
   | { kind: 'self_to_loop' }
   | { kind: 'collect_word'; setId: string; char?: string }
-  | { kind: 'collect_word_multi'; setId: string; count: number }
+  | { kind: 'collect_word_multi'; setId?: string; count: number }
+  | { kind: 'collect_word_all_sets'; countPerSet?: number }
   | { kind: 'each_player_gives_you'; amount: number }
   | { kind: 'you_give_each_player'; amount: number }
   | { kind: 'steal_from_richest'; amount: number }
@@ -220,7 +223,7 @@ export const ACHIEVEMENT_DEFS: AchievementDef[] = [
   { id: 'first_win', title: '初露锋芒', emoji: '🌟', desc: '首次在对局中夺得第 1 名', tier: 'bronze' },
   { id: 'dex_30', title: '图鉴探索者', emoji: '📖', desc: '累计收集并点亮 30 种不同动物', tier: 'bronze' },
   { id: 'dex_80', title: '百兽收藏家', emoji: '🦁', desc: '累计收集并点亮 80 种不同动物', tier: 'silver' },
-  { id: 'dex_all', title: '全图鉴大宗师', emoji: '👑', desc: '集齐全部 113 种动物大百科图鉴', tier: 'legend' },
+  { id: 'dex_all', title: '全图鉴大宗师', emoji: '👑', desc: '集齐全部 124 种动物大百科图鉴', tier: 'legend' },
   { id: 'champ_5', title: '常胜将军', emoji: '🏆', desc: '累计获得 5 次第 1 名冠军', tier: 'gold' },
   { id: 'red_duel_king', title: '红星连胜王', emoji: '⚔️', desc: '累计在红星决斗中赢下 5 场对决', tier: 'silver' },
   { id: 'loop_survivor', title: '魔鬼转盘老司机', emoji: '😈', desc: '曾掉入南境魔鬼转盘并最终逆转夺冠', tier: 'gold' },
@@ -261,10 +264,12 @@ export interface PlayerState {
   halfPriceBuyCharges?: number; // 半价购动物优惠券次数
   strategyCards?: StrategyCardKind[]; // 策略手牌列表（上限 3 张）
   usedStrategyCardThisTurn?: boolean; // 本回合投骰前是否已使用过主动策略卡
-  pendingRollModifier?: { kind: 'nudge'; delta: 1 | -1 } | { kind: 'double_dice' };
+  pendingRollModifier?: { kind: 'odd_dice' } | { kind: 'even_dice' } | { kind: 'double_dice' };
   tempAttackBoost?: number;     // 临时狂暴战力加成（持续到自己下回合开始）
   tempTollBoostRate?: number;   // 临时过路费增幅倍率（如 0.5 表示 +50%，持续到自己下回合开始）
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
+  skipTurnsLeft?: number;       // >0 表示被【禁足封锁令】限制，下一次轮到该玩家时跳过并扣减 1 回合
+  declinedWordCoopTargets?: string[]; // 本回合已拒绝过拼字合作的 `${setId}:${partnerId}` 冷却列表
   aiPersonality?: AIPersonality; // AI 人格性格（猎杀/囤地/稳健）
   stats?: {
     acquiredAnimalIds?: string[]; // 本局曾经拥有过的动物 ID（供图鉴收集度结算）
@@ -341,6 +346,7 @@ export type TurnPhase =
   | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
+  | 'WORD_COOP_OFFER'    // 集字合作拼字请求等待搭档同意或拒绝
   | 'BUYBACK_PROMPT'     // 回合开始前：破产抵债卖出动物回购决策
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
@@ -597,6 +603,26 @@ export interface PendingJailPassOffer {
   declinedSellerIds: string[];
 }
 
+export interface PendingWordCoopOffer {
+  type: 'WORD_COOP_OFFER';
+  proposerId: string;
+  proposerName: string;
+  proposerEmoji: string;
+  proposerAvatarImage?: string;
+  partnerId: string;
+  partnerName: string;
+  partnerEmoji: string;
+  partnerAvatarImage?: string;
+  setId: string;
+  setName: string;
+  totalReward: number;
+  perCharReward: number;
+  proposerChars: string[];
+  partnerChars: string[];
+  proposerReward: number;
+  partnerReward: number;
+}
+
 export interface PendingBankruptBuyback {
   type: 'BUYBACK_PROMPT';
   playerId: string;
@@ -609,6 +635,7 @@ export type PendingAction =
   | PendingStartCornerPick
   | PendingJailTurn
   | PendingJailPassOffer
+  | PendingWordCoopOffer
   | PendingBankruptBuyback
   | PendingBuy
   | PendingTollChoice
@@ -1085,7 +1112,7 @@ export const ROOM_QUICK_CHATS: string[] = [
   // 第 2 批：策略博弈与防御
   '收手吧全踩满了！',
   '免路费护身符在手',
-  '留张微调卡防一手',
+  '留张单双骰防一手',
   '敢不敢再掷一次？',
   '生态羁绊已凑齐！',
   '欢迎光临小动物园',
@@ -1312,12 +1339,13 @@ export type GameActionPayload =
   | { type: 'PICK_START_CORNER'; cornerNodeId: string }
   | { type: 'JAIL_DECISION'; choice: 'use_own' | 'buy_from_player' | 'wait'; sellerId?: string }
   | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
+  | { type: 'WORD_COOP_PROPOSE'; targetPlayerId: string; setId: string }
+  | { type: 'WORD_COOP_RESPONSE'; accept: boolean }
   | { type: 'BANKRUPT_BUYBACK_DECISION'; tileIds: string[] }
   | { type: 'ROLL_DICE' }
   | {
       type: 'USE_STRATEGY_CARD';
       cardKind: StrategyCardKind;
-      stepDelta?: 1 | -1;
       remoteSteps?: number;
       targetPlayerId?: string;
     }
@@ -1432,6 +1460,9 @@ export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '
 export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction' | 'players' | 'currentPlayerIndex'>): string | null {
   if (game.phase === 'JAIL_PASS_OFFER' && game.pendingAction?.type === 'JAIL_PASS_OFFER') {
     return game.pendingAction.sellerId;
+  }
+  if (game.phase === 'WORD_COOP_OFFER' && game.pendingAction?.type === 'WORD_COOP_OFFER') {
+    return game.pendingAction.partnerId;
   }
   if (game.phase === 'STAR_RED_DUEL_ROLL' && game.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
     return game.pendingAction.turnRole === 'attacker'

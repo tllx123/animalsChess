@@ -33,7 +33,6 @@ export function StrategyCardModal({
   onUseCard,
 }: StrategyCardModalProps) {
   const [selectedIdx, setSelectedIdx] = useState<number | null>(null);
-  const [nudgeDir, setNudgeDir] = useState<1 | -1>(1);
   const [remoteNum, setRemoteNum] = useState<number>(3);
   const [targetId, setTargetId] = useState<string>('');
 
@@ -65,6 +64,9 @@ export function StrategyCardModal({
     if (kind === 'duel_challenge') {
       return others.filter((p) => p.ridingAnimalId !== null);
     }
+    if (kind === 'freeze_turn') {
+      return others.filter((p) => (p.skipTurnsLeft ?? 0) === 0);
+    }
     return others;
   };
 
@@ -90,11 +92,6 @@ export function StrategyCardModal({
   };
 
   const submitConfigured = (kind: StrategyCardKind) => {
-    if (kind === 'nudge_step') {
-      onClose();
-      onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, stepDelta: nudgeDir });
-      return;
-    }
     if (kind === 'remote_dice') {
       onClose();
       onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, remoteSteps: remoteNum });
@@ -148,7 +145,7 @@ export function StrategyCardModal({
               <div className="text-3xl">🃏</div>
               <div className="mt-2 text-sm font-black text-slate-700">当前手牌空空如也</div>
               <p className="mt-1 text-xs text-slate-500">
-                踩到奇遇抽奖格有机会抽中 8 种主动策略卡！
+                踩到奇遇抽奖格有机会抽中 10 种主动策略卡！
               </p>
             </div>
           ) : (
@@ -227,37 +224,6 @@ export function StrategyCardModal({
                   {/* 参数选择区 */}
                   {isExpanded && !cardBlocked && (
                     <div className="mt-3 space-y-2.5 rounded-xl border border-violet-100 bg-violet-50/70 p-2.5">
-                      {kind === 'nudge_step' && (
-                        <>
-                          <div className="text-[11px] font-bold text-violet-900">
-                            选择本次投骰点数的微调方向：
-                          </div>
-                          <div className="grid grid-cols-2 gap-2">
-                            <button
-                              type="button"
-                              onClick={() => setNudgeDir(1)}
-                              className={`rounded-xl border-2 py-2 text-xs font-black transition ${
-                                nudgeDir === 1
-                                  ? 'border-violet-600 bg-violet-600 text-white'
-                                  : 'border-violet-200 bg-white text-slate-700'
-                              }`}
-                            >
-                              ➕ 骰子点数 +1 步
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setNudgeDir(-1)}
-                              className={`rounded-xl border-2 py-2 text-xs font-black transition ${
-                                nudgeDir === -1
-                                  ? 'border-violet-600 bg-violet-600 text-white'
-                                  : 'border-violet-200 bg-white text-slate-700'
-                              }`}
-                            >
-                              ➖ 骰子点数 -1 步（保底1）
-                            </button>
-                          </div>
-                        </>
-                      )}
 
                       {kind === 'remote_dice' && (
                         <>
@@ -339,10 +305,15 @@ export function StrategyCardModal({
                                       />
                                     </span>
                                     <div className="min-w-0">
-                                      <div className="truncate font-black text-slate-900">
-                                        {c.name}
+                                      <div className="flex flex-wrap items-center gap-1 font-black text-slate-900">
+                                        <span className="truncate">{c.name}</span>
+                                        {game.config.winAnimalCount - c.animals.length <= 2 && (
+                                          <span className="rounded bg-rose-100 px-1 py-0.2 text-[10px] font-black text-rose-700">
+                                            ⚠️ 差{Math.max(1, game.config.winAnimalCount - c.animals.length)}只赢
+                                          </span>
+                                        )}
                                         {c.tempSlowCurse && (
-                                          <span className="ml-1 rounded bg-cyan-100 px-1 py-0.2 text-[10px] text-cyan-800">
+                                          <span className="rounded bg-cyan-100 px-1 py-0.2 text-[10px] text-cyan-800">
                                             🧊已减速
                                           </span>
                                         )}
@@ -396,8 +367,8 @@ export function StrategyCardModal({
                       >
                         {kind === 'remote_dice'
                           ? `🎲 确定走 ${remoteNum} 步并立即出发`
-                          : kind === 'nudge_step'
-                            ? `🎯 确认激活（骰子 ${nudgeDir > 0 ? '+1' : '-1'} 步）`
+                          : kind === 'freeze_turn'
+                            ? '🔒 确认封锁并限制其 1 回合'
                             : '✨ 确认对该对手发动'}
                       </button>
                     </div>

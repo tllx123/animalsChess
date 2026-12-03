@@ -1,7 +1,6 @@
 import type { StrategyCardKind } from '../types.js';
 
 export type StrategyCardTargetType =
-  | 'nudge_dir'
   | 'remote_num'
   | 'opponent_riding'
   | 'opponent_any'
@@ -23,16 +22,28 @@ export interface StrategyCardMeta {
 
 export const STRATEGY_CARD_LIST: StrategyCardMeta[] = [
   {
-    kind: 'nudge_step',
-    name: '精确微调卡',
+    kind: 'odd_dice',
+    name: '单数幸运骰',
     emoji: '🎯',
     tierLabel: '常用战术',
     category: 'reward',
-    poolCount: 4,
-    shortHint: '本次投骰 +1 或 -1 步',
-    description: '使用后选择本次掷骰结果额外 +1 步或 -1 步（保底 1 步），精准卡进星格、避坑或出转盘！',
-    targetType: 'nudge_dir',
+    poolCount: 2,
+    shortHint: '本回合掷骰必出单数 (1/3/5)',
+    description: '使用后锁定本次普通掷骰命运，必定投出单数点数（1、3 或 5 点），精准踩奇遇或闯极地岔路！',
+    targetType: 'none',
     badgeColor: 'sky',
+  },
+  {
+    kind: 'even_dice',
+    name: '双数幸运骰',
+    emoji: '💠',
+    tierLabel: '常用战术',
+    category: 'reward',
+    poolCount: 2,
+    shortHint: '本回合掷骰必出双数 (2/4/6)',
+    description: '使用后锁定本次普通掷骰命运，必定投出双数点数（2、4 或 6 点），稳步推进或避开单数雷区！',
+    targetType: 'none',
+    badgeColor: 'indigo',
   },
   {
     kind: 'double_dice',
@@ -76,7 +87,7 @@ export const STRATEGY_CARD_LIST: StrategyCardMeta[] = [
     emoji: '⚔️',
     tierLabel: '强力对抗',
     category: 'interact',
-    poolCount: 3,
+    poolCount: 4,
     shortHint: '主动选人立刻打一架',
     description: '投骰前点名一名拥有坐骑的对手，立即发起一次红星动物决斗（打完仍可继续本回合掷骰）！',
     targetType: 'opponent_riding',
@@ -93,6 +104,18 @@ export const STRATEGY_CARD_LIST: StrategyCardMeta[] = [
     description: '施放给一名对手，使其下一次移动步数强制封顶最多走 2 步，把他定在你的高价领地前！',
     targetType: 'opponent_any',
     badgeColor: 'cyan',
+  },
+  {
+    kind: 'freeze_turn',
+    name: '禁足封锁令',
+    emoji: '🔒',
+    tierLabel: '强力对抗',
+    category: 'interact',
+    poolCount: 3,
+    shortHint: '限制指定对手停赛 1 回合',
+    description: '点名锁定一名活跃对手，强制剥夺并跳过其下 1 个完整行动回合，强力阻截领跑者冲线获胜！',
+    targetType: 'opponent_non_jail',
+    badgeColor: 'orange',
   },
   {
     kind: 'remote_dice',

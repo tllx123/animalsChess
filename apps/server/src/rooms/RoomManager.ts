@@ -43,7 +43,9 @@ function getAIPersonalityLine(
     if (actionType === 'BUY_DECISION') return { emote: '🐾', text: '全收进我兽栏！' };
     if (actionType === 'CHANCE_DRAW') return { emote: '✨', text: '摸张卡补补货~' };
   } else if (personality === 'steady') {
-    if (actionType === 'JAIL_PASS_RESPONSE') return { emote: '💰', text: '稳赚不赔的买卖！' };
+    if (actionType === 'JAIL_PASS_RESPONSE' || actionType === 'WORD_COOP_RESPONSE') {
+      return { emote: '💰', text: '稳赚不赔的合作！' };
+    }
     if (actionType === 'TOLL_DECISION') return { emote: '🛡️', text: '省钱才是硬道理' };
   }
   return null;
@@ -725,7 +727,9 @@ export class RoomManager {
     const turnOwnerId = room.game.players[room.game.currentPlayerIndex]?.id;
     const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
     const isInteractiveCrossActor =
-      room.game.phase === 'JAIL_PASS_OFFER' || room.game.phase === 'STAR_RED_DUEL_ROLL';
+      room.game.phase === 'JAIL_PASS_OFFER' ||
+      room.game.phase === 'WORD_COOP_OFFER' ||
+      room.game.phase === 'STAR_RED_DUEL_ROLL';
     const isActorChanged =
       !isInteractiveCrossActor &&
       prevActorId !== undefined &&
@@ -855,7 +859,7 @@ export class RoomManager {
           ? 2850
           : room.game.phase === 'CHANCE_DRAW'
             ? 450
-            : room.game.phase === 'JAIL_PASS_OFFER'
+            : room.game.phase === 'JAIL_PASS_OFFER' || room.game.phase === 'WORD_COOP_OFFER'
               ? 360
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
                 ? 1500

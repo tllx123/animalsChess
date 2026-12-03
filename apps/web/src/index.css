@@ -208,23 +208,197 @@
   }
 }
 
+@keyframes battleWinnerHero3D {
+  0% {
+    transform: translate3d(0, 0, 8px) scale(1);
+    filter: brightness(1);
+  }
+  28% {
+    transform: translate3d(0, -10px, 34px) scale(1.08);
+    filter: brightness(1.18) drop-shadow(0 0 18px rgba(251, 191, 36, 0.72));
+  }
+  100% {
+    transform: translate3d(0, -5px, 22px) scale(1.04);
+    filter: brightness(1.06) drop-shadow(0 0 14px rgba(251, 191, 36, 0.45));
+  }
+}
+
 @keyframes battleWinnerFloat3D {
   0%, 100% {
-    transform: translate3d(0, -2px, 14px) scale(1.02);
+    transform: translate3d(0, -5px, 22px) scale(1.04);
   }
   50% {
-    transform: translate3d(0, -5px, 20px) scale(1.03);
+    transform: translate3d(0, -9px, 28px) scale(1.06);
   }
 }
 
 @keyframes battleLoserKnock3D {
   0% {
     transform: translate3d(0, 0, 6px) scale(1);
-    filter: saturate(1);
+    filter: saturate(1) brightness(1);
+  }
+  16% {
+    transform: translate3d(-7px, -2px, 12px) rotateZ(-5deg) scale(1.02);
+    filter: brightness(1.35) contrast(1.25);
+  }
+  32% {
+    transform: translate3d(8px, 2px, 4px) rotateZ(5deg) scale(0.97);
+  }
+  48% {
+    transform: translate3d(-5px, 5px, -8px) rotateZ(-4deg) scale(0.94);
+    filter: grayscale(0.45) brightness(0.92);
   }
   100% {
-    transform: translate3d(0, 6px, -18px) rotateX(-10deg) scale(0.92);
-    filter: saturate(0.55) brightness(0.9);
+    transform: translate3d(0, 10px, -24px) rotateX(14deg) rotateZ(-4deg) scale(0.88);
+    filter: grayscale(0.82) contrast(1.14) brightness(0.76);
+  }
+}
+
+@keyframes battleArenaImpactShake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  18% {
+    transform: translate3d(-5px, 3px, 0) rotate(-0.6deg);
+  }
+  36% {
+    transform: translate3d(5px, -3px, 0) rotate(0.6deg);
+  }
+  54% {
+    transform: translate3d(-4px, -2px, 0) rotate(-0.4deg);
+  }
+  74% {
+    transform: translate3d(3px, 2px, 0) rotate(0.3deg);
+  }
+}
+
+@keyframes battleSlashBurst {
+  0% {
+    opacity: 0;
+    transform: scale(0.2) rotate(-32deg);
+  }
+  28% {
+    opacity: 1;
+    transform: scale(1.25) rotate(8deg);
+  }
+  65% {
+    opacity: 0.75;
+    transform: scale(1.55) rotate(20deg);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.85) rotate(28deg);
+  }
+}
+
+@keyframes battleCrackFlash {
+  0% {
+    opacity: 0;
+    transform: scale(0.55);
+  }
+  25% {
+    opacity: 1;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 0.96;
+    transform: scale(1);
+  }
+}
+
+@keyframes battleShardFly {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 16px) rotate(0deg) scale(0.4);
+  }
+  14% {
+    opacity: 0.96;
+    transform: translate3d(calc(var(--tx, 20px) * 0.35), calc(var(--ty, -20px) * 0.35), 32px) rotate(calc(var(--rot, 120deg) * 0.3)) scale(1.08);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--tx, 20px), calc(var(--ty, -20px) + 34px), -10px) rotate(var(--rot, 120deg)) scale(0.45);
+  }
+}
+
+@keyframes battleDefeatStampPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 56px) scale(2.4) rotate(-24deg);
+  }
+  58% {
+    opacity: 1;
+    transform: translate3d(0, 0, 28px) scale(0.92) rotate(-9deg);
+  }
+  80% {
+    transform: translate3d(0, 0, 32px) scale(1.05) rotate(-11deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 26px) scale(1) rotate(-10deg);
+  }
+}
+
+@keyframes battleCrownSlam {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -24px, 44px) scale(1.9) rotate(-14deg);
+  }
+  55% {
+    opacity: 1;
+    transform: translate3d(0, 2px, 24px) scale(0.92) rotate(5deg);
+  }
+  78% {
+    transform: translate3d(0, -2px, 26px) scale(1.08) rotate(-2deg);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 24px) scale(1) rotate(0deg);
+  }
+}
+
+@keyframes battleWinnerShineSweep {
+  0% {
+    opacity: 0;
+    transform: translateX(-145%) skewX(-24deg);
+  }
+  18% {
+    opacity: 0.8;
+  }
+  45% {
+    opacity: 0;
+    transform: translateX(210%) skewX(-24deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translateX(210%) skewX(-24deg);
+  }
+}
+
+@keyframes battleWinnerRaysSpin {
+  0% {
+    transform: rotate(0deg) scale(0.95);
+  }
+  50% {
+    transform: rotate(180deg) scale(1.06);
+  }
+  100% {
+    transform: rotate(360deg) scale(0.95);
+  }
+}
+
+@keyframes battleWinnerStarPop {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 10px, 20px) scale(0.3) rotate(0deg);
+  }
+  35% {
+    opacity: 1;
+    transform: translate3d(var(--sx, 10px), -14px, 34px) scale(1.15) rotate(60deg);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(calc(var(--sx, 10px) * 1.4), -42px, 12px) scale(0.4) rotate(160deg);
   }
 }
 
@@ -346,11 +520,49 @@
 }
 
 .animate-battle-winner-3d {
-  animation: battleWinnerFloat3D 1.8s ease-in-out 1.18s infinite;
+  animation:
+    battleWinnerHero3D 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.64s forwards,
+    battleWinnerFloat3D 1.8s ease-in-out 1.3s infinite;
 }
 
 .animate-battle-loser-3d {
-  animation: battleLoserKnock3D 0.45s ease-out 0.95s forwards;
+  animation: battleLoserKnock3D 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.64s forwards;
+}
+
+.animate-battle-impact-shake {
+  animation: battleArenaImpactShake 0.36s cubic-bezier(0.36, 0.07, 0.19, 0.97) 0.62s both;
+}
+
+.animate-battle-slash-burst {
+  animation: battleSlashBurst 0.58s ease-out 0.6s both;
+}
+
+.animate-battle-crack-flash {
+  animation: battleCrackFlash 0.35s cubic-bezier(0.16, 1, 0.3, 1) 0.66s both;
+}
+
+.animate-battle-shard-fly {
+  animation: battleShardFly 1.05s cubic-bezier(0.16, 1, 0.3, 1) 0.66s both;
+}
+
+.animate-battle-defeat-stamp {
+  animation: battleDefeatStampPop 0.45s cubic-bezier(0.22, 1, 0.36, 1) 0.8s both;
+}
+
+.animate-battle-crown-slam {
+  animation: battleCrownSlam 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.72s both;
+}
+
+.animate-battle-winner-shine {
+  animation: battleWinnerShineSweep 2.4s ease-in-out 0.78s infinite;
+}
+
+.animate-battle-winner-rays {
+  animation: battleWinnerRaysSpin 9s linear infinite;
+}
+
+.animate-battle-winner-star {
+  animation: battleWinnerStarPop 1.45s ease-out 0.7s infinite;
 }
 
 .animate-battle-clash-3d {

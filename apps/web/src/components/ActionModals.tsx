@@ -732,6 +732,21 @@ export function ActionModals({
               : d.defenderDice;
           const atkTotal = d.attackerBasePower + (atkDiceVisible ? atkDiceVisible * 50 : 0);
           const defTotal = d.defenderBasePower + (defDiceVisible ? defDiceVisible * 50 : 0);
+          const outroResolved = Boolean(duelOutro && defDiceVisible !== undefined);
+          const atkOutroOutcome = outroResolved
+            ? atkTotal > defTotal
+              ? 'win'
+              : atkTotal < defTotal
+                ? 'lose'
+                : 'tie'
+            : null;
+          const defOutroOutcome = outroResolved
+            ? defTotal > atkTotal
+              ? 'win'
+              : defTotal < atkTotal
+                ? 'lose'
+                : 'tie'
+            : null;
           const isAtkTurn = !duelOutro && d.turnRole === 'attacker' && duelRollAnim === null;
           const activeRollerName = d.turnRole === 'attacker' ? d.attackerName : d.defenderName;
           const animActorName =
@@ -769,12 +784,26 @@ export function ActionModals({
               <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2.5">
                 {/* 进攻方 */}
                 <div
-                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
-                    isAtkTurn || duelRollAnim?.role === 'attacker'
-                      ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
-                      : 'border-slate-200 bg-white'
+                  className={`relative flex flex-col items-center overflow-hidden rounded-2xl border-2 p-3 text-center transition-all duration-300 ${
+                    atkOutroOutcome === 'win'
+                      ? 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                      : atkOutroOutcome === 'lose'
+                        ? 'scale-95 border-rose-400/70 bg-slate-200/80 grayscale-[75%] contrast-110'
+                        : isAtkTurn || duelRollAnim?.role === 'attacker'
+                          ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
+                          : 'border-slate-200 bg-white'
                   }`}
                 >
+                  {atkOutroOutcome === 'win' && (
+                    <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                      👑 拼点胜出
+                    </span>
+                  )}
+                  {atkOutroOutcome === 'lose' && (
+                    <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-rose-700 px-2 py-0.5 text-[10px] font-black text-white shadow">
+                      💥 战败碎裂
+                    </span>
+                  )}
                   <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
                     <PlayerAvatar
                       avatarEmoji={d.attackerEmoji}
@@ -826,12 +855,26 @@ export function ActionModals({
 
                 {/* 防守方 */}
                 <div
-                  className={`flex flex-col items-center rounded-2xl border-2 p-3 text-center transition ${
-                    (!isAtkTurn && duelRollAnim === null) || duelRollAnim?.role === 'defender'
-                      ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
-                      : 'border-slate-200 bg-white opacity-85'
+                  className={`relative flex flex-col items-center overflow-hidden rounded-2xl border-2 p-3 text-center transition-all duration-300 ${
+                    defOutroOutcome === 'win'
+                      ? 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                      : defOutroOutcome === 'lose'
+                        ? 'scale-95 border-rose-400/70 bg-slate-200/80 grayscale-[75%] contrast-110'
+                        : (!isAtkTurn && duelRollAnim === null) || duelRollAnim?.role === 'defender'
+                          ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
+                          : 'border-slate-200 bg-white opacity-85'
                   }`}
                 >
+                  {defOutroOutcome === 'win' && (
+                    <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                      👑 拼点胜出
+                    </span>
+                  )}
+                  {defOutroOutcome === 'lose' && (
+                    <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-rose-700 px-2 py-0.5 text-[10px] font-black text-white shadow">
+                      💥 战败碎裂
+                    </span>
+                  )}
                   <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
                     <PlayerAvatar
                       avatarEmoji={d.defenderEmoji}
@@ -1197,6 +1240,90 @@ export function ActionModals({
                 className="rounded-2xl border-2 border-rose-300 bg-rose-50 py-3 text-sm font-black text-rose-700 transition hover:bg-rose-100"
               >
                 ❌ 拒绝出售
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* 0.65 合作拼字分红请求：受邀搭档决定同意拼字分钱或婉拒 */}
+        {pending.type === 'WORD_COOP_OFFER' && (
+          <div className="p-6">
+            <div className="flex items-center justify-between gap-2">
+              <span className="rounded-full bg-emerald-600 px-3 py-1 text-xs font-extrabold text-white">
+                🤝 合作拼字分红邀请
+              </span>
+              <span className="text-xs font-bold text-slate-600">
+                {pending.setName} · {pending.perCharReward}/字
+              </span>
+            </div>
+            <h3 className="mt-3 flex flex-wrap items-center gap-2 text-xl font-black text-slate-900">
+              <PlayerAvatar
+                avatarEmoji={pending.proposerEmoji}
+                avatarImage={pending.proposerAvatarImage}
+                alt={pending.proposerName}
+                className="h-7 w-7 shrink-0 border bg-white"
+                emojiClassName="text-base"
+              />
+              <PlayerNameTag
+                playerId={pending.proposerId}
+                playerName={pending.proposerName}
+                mySlotId={mySlotId}
+              />
+              <span>邀请你合拼【{pending.setName}】</span>
+            </h3>
+            <p className="mt-1.5 text-xs leading-relaxed text-slate-600">
+              双方字牌互补刚好凑齐一整套（总奖 <b className="text-amber-700">{pending.totalReward} 金币</b>
+              ），按各自实际贡献字数分红，重叠多余的字将原样保留！
+            </p>
+
+            <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="rounded-2xl bg-emerald-50 p-3 ring-1 ring-emerald-200">
+                <div className="flex items-center justify-between text-xs font-black text-emerald-900">
+                  <span>你出 {pending.partnerChars.length} 字</span>
+                  <span className="text-emerald-700">可得 +{pending.partnerReward} 金币</span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {pending.partnerChars.map((ch) => (
+                    <span
+                      key={ch}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-emerald-600 text-sm font-black text-white shadow-2xs"
+                    >
+                      {ch}
+                    </span>
+                  ))}
+                </div>
+              </div>
+
+              <div className="rounded-2xl bg-amber-50 p-3 ring-1 ring-amber-200">
+                <div className="flex items-center justify-between text-xs font-black text-amber-900">
+                  <span>对方出 {pending.proposerChars.length} 字</span>
+                  <span className="text-amber-700">可得 +{pending.proposerReward} 金币</span>
+                </div>
+                <div className="mt-2 flex flex-wrap gap-1.5">
+                  {pending.proposerChars.map((ch) => (
+                    <span
+                      key={ch}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg bg-amber-500 text-sm font-black text-white shadow-2xs"
+                    >
+                      {ch}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <button
+                onClick={() => send({ type: 'WORD_COOP_RESPONSE', accept: true })}
+                className="rounded-2xl bg-emerald-600 py-3 text-sm font-black text-white shadow-md transition hover:bg-emerald-700"
+              >
+                ✅ 同意拼字（+{pending.partnerReward} 金币）
+              </button>
+              <button
+                onClick={() => send({ type: 'WORD_COOP_RESPONSE', accept: false })}
+                className="rounded-2xl border-2 border-rose-300 bg-rose-50 py-3 text-sm font-black text-rose-700 transition hover:bg-rose-100"
+              >
+                ❌ 婉拒合作
               </button>
             </div>
           </div>
@@ -2190,7 +2317,7 @@ export function ActionModals({
                       </span>
                       <div className="flex gap-1">
                         {ws.chars.map((ch) => {
-                          const has = owned.includes(ch) || pending.completedSetName === ws.name;
+                          const has = owned.includes(ch) || Boolean(pending.completedSetName?.includes(ws.name));
                           return (
                             <span
                               key={ch}

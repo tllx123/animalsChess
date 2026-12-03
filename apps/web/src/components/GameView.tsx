@@ -22,6 +22,7 @@ import {
   calcWeatherMoveDelta,
   calcWeatherTollAdjust,
   getAnimalDef,
+  getAvailableWordCoopOptions,
   getPendingActorId,
   getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
@@ -67,6 +68,7 @@ import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { ActionModals, type DuelOutroState } from './ActionModals';
 import { StrategyCardModal } from './StrategyCardModal';
+import { WordCoopModal } from './WordCoopModal';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
@@ -244,6 +246,7 @@ export function GameView({
   const [duelOutro, setDuelOutro] = useState<DuelOutroState | null>(null);
   const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
+  const [wordCoopModalOpen, setWordCoopModalOpen] = useState(false);
   const [weatherModalOpen, setWeatherModalOpen] = useState(false);
   const [enableCashEffectAnim, setEnableCashEffectAnim] = useState<boolean>(() =>
     Boolean(game.config.enableCashEffectAnim)
@@ -1336,6 +1339,14 @@ export function GameView({
     currentPlayer;
   const isHost = mySlotId === room.hostSlotId;
   const myPlayer = mySlotId ? game.players.find((p) => p.id === mySlotId) : null;
+
+  // 当前行动玩家在 WAIT_ROLL 阶段可主动发起的合作拼字列表（未在本回合被拒绝过）
+  const activeWordCoopOptions = useMemo(() => {
+    if (!currentPlayer || currentPlayer.bankrupt || currentPlayer.jailTurnsLeft > 0) return [];
+    return getAvailableWordCoopOptions(currentPlayer, game.players).filter(
+      (opt) => !opt.declinedThisTurn
+    );
+  }, [currentPlayer, game.players]);
 
   // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
   const canOperateCurrent = useMemo(() => {
@@ -2541,9 +2552,11 @@ export function GameView({
                           <span className="hidden rounded-lg bg-violet-100 px-2 py-1 text-[11px] font-black text-violet-800 sm:inline">
                             {mod?.kind === 'double_dice'
                               ? '🚀 双骰待投'
-                              : mod?.kind === 'nudge'
-                                ? `🎯 骰子${mod.delta > 0 ? '+1' : '-1'}`
-                                : ''}
+                              : mod?.kind === 'odd_dice'
+                                ? '🎯 必出单数'
+                                : mod?.kind === 'even_dice'
+                                  ? '💠 必出双数'
+                                  : ''}
                             {currentPlayer.tempSlowCurse ? ' 🧊限≤2步' : ''}
                           </span>
                         )}
@@ -2586,7 +2599,11 @@ export function GameView({
                       ? '投掷中...'
                       : currentPlayer.pendingRollModifier?.kind === 'double_dice'
                         ? '双骰投掷！'
-                        : '投掷骰子！'}
+                        : currentPlayer.pendingRollModifier?.kind === 'odd_dice'
+                          ? '单数投掷！'
+                          : currentPlayer.pendingRollModifier?.kind === 'even_dice'
+                            ? '双数投掷！'
+                            : '投掷骰子！'}
                     <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                   </button>
                 </div>
@@ -2599,6 +2616,11 @@ export function GameView({
                       return pendingActor?.isAI
                         ? `🤖 ${pendingActor.name} 考虑出售出狱券`
                         : `⏳ 等 ${pendingActor?.name} 回应出狱券`;
+                    }
+                    if (game.phase === 'WORD_COOP_OFFER') {
+                      return pendingActor?.isAI
+                        ? `🤖 ${pendingActor.name} 考虑拼字合作`
+                        : `⏳ 等 ${pendingActor?.name} 回应拼字合作`;
                     }
                     if (game.phase === 'STAR_RED_DUEL_ROLL') {
                       return `🎲 拼点中：等 ${pendingActor?.name} 投骰`;
@@ -2689,11 +2711,21 @@ export function GameView({
                   setRightTab('deck');
                   if (mobilePanelMode === 'collapsed') setMobilePanelMode('compact');
                 }}
-                className={`inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-extrabold transition sm:py-2 sm:text-xs ${
+                className={`relative inline-flex items-center justify-center gap-1 rounded-xl py-1.5 text-[11px] font-extrabold transition sm:py-2 sm:text-xs ${
                   rightTab === 'deck' ? 'bg-white text-amber-800 shadow-xs' : 'text-slate-500'
                 }`}
               >
                 <PawPrint className="h-3.5 w-3.5" /> 卡组
+                {game.phase === 'WAIT_ROLL' &&
+                  canOperateCurrent &&
+                  activeWordCoopOptions.length > 0 && (
+                    <span
+                      className="inline-flex items-center gap-0.5 rounded-full bg-emerald-500 px-1.5 py-0 text-[9px] font-black text-white shadow-2xs"
+                      title="有可合作的拼字搭档，切到卡组点击「拼字」发起"
+                    >
+                      🤝{activeWordCoopOptions.length}
+                    </span>
+                  )}
               </button>
               <button
                 onClick={() => {
@@ -2865,6 +2897,11 @@ export function GameView({
                               {p.tempSlowCurse && (
                                 <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="寒冰拖步咒：下次移动最多走2步">
                                   🧊限≤2步
+                                </span>
+                              )}
+                              {(p.skipTurnsLeft ?? 0) > 0 && (
+                                <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800" title="禁足封锁令生效中：下一次轮到其行动时将强制跳过 1 回合">
+                                  🔒下轮禁足
                                 </span>
                               )}
                               {notableBiomes.map(([biome, cnt]) => {
@@ -3279,20 +3316,57 @@ export function GameView({
                 })()}
 
                 <div className="rounded-2xl bg-amber-50 p-3">
-                  <div className="flex items-center gap-1.5 text-xs font-black text-amber-900">
-                    <PlayerAvatar
-                      avatarEmoji={deckTargetPlayer.avatarEmoji}
-                      avatarImage={deckTargetPlayer.avatarImage}
-                      alt={deckTargetPlayer.name}
-                      className="h-4 w-4 shrink-0 border bg-white"
-                      emojiClassName="text-xs"
-                    />
-                    <PlayerNameTag
-                      playerId={deckTargetPlayer.id}
-                      playerName={deckTargetPlayer.name}
-                      mySlotId={mySlotId}
-                    />
-                    <span>的集字进度</span>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-1.5 text-xs font-black text-amber-900">
+                      <PlayerAvatar
+                        avatarEmoji={deckTargetPlayer.avatarEmoji}
+                        avatarImage={deckTargetPlayer.avatarImage}
+                        alt={deckTargetPlayer.name}
+                        className="h-4 w-4 shrink-0 border bg-white"
+                        emojiClassName="text-xs"
+                      />
+                      <PlayerNameTag
+                        playerId={deckTargetPlayer.id}
+                        playerName={deckTargetPlayer.name}
+                        mySlotId={mySlotId}
+                      />
+                      <span>的集字进度</span>
+                    </div>
+                    {!isSpectator &&
+                      (deckTargetPlayer.id === mySlotId ||
+                        (deckTargetPlayer.isLocalHuman && isHost)) && (() => {
+                        const isMyTurnReady =
+                          deckTargetPlayer.id === currentPlayer?.id &&
+                          game.phase === 'WAIT_ROLL' &&
+                          canOperateCurrent &&
+                          currentPlayer.jailTurnsLeft === 0;
+                        const canHighlightCoop = isMyTurnReady && activeWordCoopOptions.length > 0;
+                        return (
+                          <button
+                            type="button"
+                            disabled={isActionPending || effectiveIsAnimating}
+                            onClick={() => setWordCoopModalOpen(true)}
+                            title={
+                              canHighlightCoop
+                                ? '场上有玩家与你字牌互补，点击发起拼字合作分红'
+                                : '查看合作拼字分红规则与当前可凑套搭档'
+                            }
+                            className={`inline-flex shrink-0 items-center gap-1 rounded-md px-2 py-0.5 text-[10px] leading-tight font-extrabold transition disabled:opacity-60 ${
+                              canHighlightCoop
+                                ? 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white shadow-2xs ring-1 ring-emerald-300/80 hover:brightness-105 active:scale-95'
+                                : 'border border-amber-300/80 bg-white/80 text-amber-800 hover:bg-amber-100/80 active:scale-95'
+                            }`}
+                          >
+                            <span className="text-[11px] leading-none">🤝</span>
+                            <span>拼字</span>
+                            {canHighlightCoop && (
+                              <span className="rounded-full bg-white/25 px-1 text-[9px] font-black text-white">
+                                {activeWordCoopOptions.length}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })()}
                   </div>
                   <div className="mt-2 space-y-1.5">
                     {WORD_SETS.map((ws) => {
@@ -3425,6 +3499,44 @@ export function GameView({
           }}
         />
       )}
+
+      {/* 手动点选的集字合作弹窗（查看自己集字进度时随时可预览，投骰前可发起） */}
+      {(() => {
+        const coopViewer =
+          (deckTargetPlayer &&
+          (deckTargetPlayer.id === mySlotId || (deckTargetPlayer.isLocalHuman && isHost))
+            ? deckTargetPlayer
+            : myPlayer) ?? currentPlayer;
+        if (!coopViewer) return null;
+        const canProposeNow =
+          !isSpectator &&
+          coopViewer.id === currentPlayer?.id &&
+          game.phase === 'WAIT_ROLL' &&
+          canOperateCurrent &&
+          coopViewer.jailTurnsLeft === 0;
+        const waitReason =
+          coopViewer.jailTurnsLeft > 0
+            ? '坐牢期间暂不可发起拼字合作'
+            : coopViewer.id !== currentPlayer?.id || game.phase !== 'WAIT_ROLL'
+              ? '请等待轮到你回合「投骰前」再发起拼字合作'
+              : undefined;
+        return (
+          <WordCoopModal
+            open={wordCoopModalOpen && !effectiveIsAnimating}
+            game={game}
+            player={coopViewer}
+            mySlotId={mySlotId}
+            canProposeNow={canProposeNow}
+            waitReason={waitReason}
+            disabled={isActionPending || effectiveIsAnimating}
+            onClose={() => setWordCoopModalOpen(false)}
+            onPropose={(act) => {
+              setWordCoopModalOpen(false);
+              void dispatchAction(coopViewer.id, act);
+            }}
+          />
+        );
+      })()}
 
       {/* 生态天气 / 季度详情弹窗 */}
       {weatherModalOpen && game.config.ecoWeather && game.ecoWeather && (() => {

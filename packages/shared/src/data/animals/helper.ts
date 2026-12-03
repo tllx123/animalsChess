@@ -14,13 +14,13 @@ export type CompactAnimalTuple = [
 
 /**
  * 统一防御过路费计算：
- * - attack >= 300 时：attack - 200（如 600->400，300->100）
- * - attack < 300 且 > 50 时：attack / 2（如 200->100，100->50）
+ * - attack > 400 时：attack - 200（如 600->400，450->250）
+ * - attack <= 400 且 > 50 时：Math.floor(attack / 2)（如 400->200，300->150，200->100，100->50）
  * - attack <= 50 时：0（如 50->0）
  */
 export function calcDefense(attack: number): number {
   if (attack <= 50) return 0;
-  if (attack < 300) return Math.floor(attack / 2);
+  if (attack <= 400) return Math.floor(attack / 2);
   return attack - 200;
 }
 

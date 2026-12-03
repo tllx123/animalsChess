@@ -23,6 +23,7 @@ import {
   calcWeatherPassStartBonus,
   calcWeatherTollAdjust,
   evaluateDebtSellOptions,
+  evaluateWordCoopPlan,
   findNearestAnimalTile,
   findStarTargetFromNeighborPlayer,
   getAnimalDef,
@@ -72,7 +73,8 @@ describe('动物图鉴与大地图基础校验', () => {
     }
 
     expect(calcDefense(600)).toBe(400);
-    expect(calcDefense(300)).toBe(100);
+    expect(calcDefense(400)).toBe(200);
+    expect(calcDefense(300)).toBe(150);
     expect(calcDefense(200)).toBe(100);
     expect(calcDefense(100)).toBe(50);
     expect(calcDefense(50)).toBe(0);
@@ -819,9 +821,9 @@ describe('GameEngine 核心规则引擎', () => {
       expect(zodiacIds.has(expectedId)).toBe(true);
     }
 
-    // 精选智能集字卡（两套各2单抽+1双抽共6张），绝大部分仍为直接抽奖/互动玩法
+    // 精选智能集字卡（两套各2单抽+1双抽，再加全套各补1字+优选双连抽共8张），绝大部分仍为直接抽奖/互动玩法
     const collectCards = CHANCE_CARDS.filter((c) => c.category === 'collect');
-    expect(collectCards).toHaveLength(6);
+    expect(collectCards).toHaveLength(8);
     expect(CHANCE_CARDS.length - collectCards.length).toBeGreaterThanOrEqual(105);
     // 互换位置、送钱、收钱等强互动卡占比充裕
     expect(CHANCE_CARDS.filter((c) => c.effect.kind === 'swap_position_random').length).toBeGreaterThanOrEqual(3);
@@ -1535,10 +1537,15 @@ describe('GameEngine 核心规则引擎', () => {
     const activeAnimalTiles = Object.values(state.board).filter((t) => Boolean(t.animalId));
     expect(activeAnimalTiles).toHaveLength(40);
 
-    // 2) 每位玩家开局赠送 1 只亲民初始坐骑并已自动骑行
+    // 2) 每位玩家开局赠送 1 只亲民初始坐骑（战力 220~360）并已自动骑行
     expect(state.players[0].animals).toHaveLength(1);
     expect(state.players[0].ridingAnimalId).toBe(state.players[0].animals[0].instanceId);
     expect(state.players[1].animals).toHaveLength(1);
+    for (const p of state.players) {
+      const starterDef = getAnimalDef(p.animals[0].animalId);
+      expect(starterDef.attack).toBeGreaterThanOrEqual(220);
+      expect(starterDef.attack).toBeLessThanOrEqual(360);
+    }
 
     // 3) 过路费按 2x 倍率收取
     const tileId = activeAnimalTiles[0].nodeId;
@@ -1597,7 +1604,7 @@ describe('GameEngine 核心规则引擎', () => {
     const targetLoopIdx = CHANCE_CARDS.findIndex((c) => c.effect.kind === 'send_opponent_loop_target');
     expect(targetLoopIdx).toBeGreaterThanOrEqual(0);
     const engine = new GameEngine(fixedRng([0.01, (targetLoopIdx + 0.5) / CHANCE_CARDS.length]));
-    const state = engine.createInitialGameState('TARGET_LOOP', makeSlots(3), FIXED_START_CFG);
+    const state = new GameEngine().createInitialGameState('TARGET_LOOP', makeSlots(3), FIXED_START_CFG);
 
     state.players[0].position = 'seg_forest_2';
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
@@ -1617,7 +1624,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(targetDebuffIdx).toBeGreaterThanOrEqual(0);
 
     const engineDebuff = new GameEngine(fixedRng([0.01, (selfDebuffIdx + 0.5) / CHANCE_CARDS.length]));
-    const debuffState = engineDebuff.createInitialGameState('DEBUFF_TEST', makeSlots(2), FIXED_START_CFG);
+    const debuffState = new GameEngine().createInitialGameState('DEBUFF_TEST', makeSlots(2), FIXED_START_CFG);
     // 给 p1 装一只 460 战力的动物并设为主骑行，给 p2 装一只 460 战力动物并设为主骑行
     debuffState.players[0].animals = [{
       instanceId: 'p1_d',
@@ -1782,7 +1789,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 1) 条件发奖命中：拥有带 fly 标签的动物
     const e1 = new GameEngine(fixedRng([0.01, (flyBonusIdx + 0.5) / CHANCE_CARDS.length]));
-    const s1 = e1.createInitialGameState('CHANCE_MATCH_1', makeSlots(2), baseCfg);
+    const s1 = new GameEngine().createInitialGameState('CHANCE_MATCH_1', makeSlots(2), baseCfg);
     s1.players[0].position = 'seg_forest_2'; // +1 步进入 seg_forest_3 (chance)
     s1.players[0].animals.push({
       instanceId: 'a_fly_1',
@@ -1803,7 +1810,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 2) 条件发奖未命中：仅有非 fly 动物
     const e2 = new GameEngine(fixedRng([0.01, (flyBonusIdx + 0.5) / CHANCE_CARDS.length]));
-    const s2 = e2.createInitialGameState('CHANCE_MATCH_2', makeSlots(2), baseCfg);
+    const s2 = new GameEngine().createInitialGameState('CHANCE_MATCH_2', makeSlots(2), baseCfg);
     s2.players[0].position = 'seg_forest_2';
     s2.players[0].animals.push({
       instanceId: 'a_plain_1',
@@ -1823,7 +1830,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 3) 缺少标签惩罚免罚：拥有 swim 动物
     const e3 = new GameEngine(fixedRng([0.01, (swimPenaltyIdx + 0.5) / CHANCE_CARDS.length]));
-    const s3 = e3.createInitialGameState('CHANCE_MATCH_3', makeSlots(2), baseCfg);
+    const s3 = new GameEngine().createInitialGameState('CHANCE_MATCH_3', makeSlots(2), baseCfg);
     s3.players[0].position = 'seg_forest_2';
     s3.players[0].animals.push({
       instanceId: 'a_swim_1',
@@ -1844,7 +1851,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 4) 缺少标签受罚但名下有其他动物：应列出名下现有动物以便核对
     const e4 = new GameEngine(fixedRng([0.01, (swimPenaltyIdx + 0.5) / CHANCE_CARDS.length]));
-    const s4 = e4.createInitialGameState('CHANCE_MATCH_4', makeSlots(2), baseCfg);
+    const s4 = new GameEngine().createInitialGameState('CHANCE_MATCH_4', makeSlots(2), baseCfg);
     s4.players[0].position = 'seg_forest_2';
     s4.players[0].animals.push({
       instanceId: 'a_plain_2',
@@ -2027,13 +2034,17 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBeNull();
   });
 
-  it('策略手牌槽：默认关闭；开启后 26 张按 4/4/4/4/3/3/2/2 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），8 种卡机制与每回合限 1 张完整生效', () => {
+  it('策略手牌槽：默认关闭；开启后 30 张按 4/4/4/4/3/3/2/2/2/2 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），10 种卡机制与每回合限 1 张完整生效', () => {
     expect(DEFAULT_GAME_CONFIG.strategyCards).toBe(false);
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(26);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(30);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'odd_dice')).toHaveLength(2);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'even_dice')).toHaveLength(2);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'duel_challenge')).toHaveLength(4);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'freeze_turn')).toHaveLength(3);
 
     // 1) 未开启时不会抽到策略手牌；开启后满 3 张再抽策略卡不再自动折算 200 金币，支持自选替换旧牌或放弃新牌
     const classicPool = [...CHANCE_CARDS, ...STRATEGY_CHANCE_CARDS];
-    const stratIdx = classicPool.findIndex((c) => c.id === 'c_strat_nudge_step_1');
+    const stratIdx = classicPool.findIndex((c) => c.id === 'c_strat_odd_dice_1');
     expect(stratIdx).toBeGreaterThanOrEqual(CHANCE_CARDS.length);
 
     for (let i = 0; i < 300; i++) {
@@ -2041,13 +2052,13 @@ describe('GameEngine 核心规则引擎', () => {
       expect(cOff.strategyPoolOnly).toBeFalsy();
     }
 
-    // classic 模式下策略卡权重为 0.65，基础卡占 134 / 150.9 ≈ 88.8%，故 rng >= 0.89 稳定命中策略手牌
+    // classic 模式下策略卡权重为 0.56，基础卡占 136 / 152.8 ≈ 89.0%，故 rng >= 0.90 稳定命中策略手牌
     const drawEngine = new GameEngine(fixedRng([0.01, 0.99]));
-    const sDraw = drawEngine.createInitialGameState('STRAT_DRAW', makeSlots(2), {
+    const sDraw = new GameEngine().createInitialGameState('STRAT_DRAW', makeSlots(2), {
       ...FIXED_START_CFG,
       strategyCards: true,
     });
-    sDraw.players[0].strategyCards = ['nudge_step', 'double_dice', 'power_rage']; // 已满 3 张
+    sDraw.players[0].strategyCards = ['odd_dice', 'double_dice', 'power_rage']; // 已满 3 张
     const cashBefore = sDraw.players[0].cash;
     sDraw.players[0].position = 'seg_forest_2'; // 下1步 seg_forest_3 (chance)
     drawEngine.applyAction(sDraw, 'p1', { type: 'ROLL_DICE' });
@@ -2066,7 +2077,7 @@ describe('GameEngine 核心规则引擎', () => {
 
     // 选择替换第 2 张（index 1 -> double_dice）
     drawEngine.applyAction(sDraw, 'p1', { type: 'CHANCE_CONFIRM', replaceStrategyIndex: 1 });
-    expect(sDraw.players[0].strategyCards).toEqual(['nudge_step', newDrawnCard, 'power_rage']);
+    expect(sDraw.players[0].strategyCards).toEqual(['odd_dice', newDrawnCard, 'power_rage']);
     expect(sDraw.players[0].cash).toBe(cashBefore); // 不再发 +200 金币
     expect(sDraw.publicBroadcast?.title).toContain('替换策略手牌');
 
@@ -2084,7 +2095,7 @@ describe('GameEngine 核心规则引擎', () => {
     // 验证 AIController 在满槽抽到高价值遥控骰卡时会替换掉评分最低的手牌
     const aiCtrl = new AIController();
     sDraw.players[0].isAI = true;
-    sDraw.players[0].strategyCards = ['nudge_step', 'double_dice', 'power_rage'];
+    sDraw.players[0].strategyCards = ['odd_dice', 'double_dice', 'power_rage'];
     sDraw.currentPlayerIndex = 0;
     sDraw.phase = 'CHANCE_DISPLAY';
     sDraw.pendingAction = {
@@ -2099,8 +2110,8 @@ describe('GameEngine 核心规则引擎', () => {
     const aiDecision = aiCtrl.decideAction(sDraw);
     expect(aiDecision).toEqual({ type: 'CHANCE_CONFIRM', replaceStrategyIndex: 0 });
 
-    // 2) 测试精确微调卡（1点-1仍保底1步）、每回合限用 1 张、双骰狂飙、遥控命运骰、寒冰拖步咒
-    const ePlay = new GameEngine(fixedRng([0.0])); // 所有 rollD6 均投出 1 点
+    // 2) 测试单数幸运骰（必出1/3/5）、双数幸运骰（必出2/4/6）、每回合限用 1 张、双骰狂飙、遥控命运骰、寒冰拖步咒
+    const ePlay = new GameEngine(fixedRng([0.0])); // 单数幸运骰抽中 [1,3,5][0] = 1 点
     const st = ePlay.createInitialGameState('STRAT_PLAY', makeSlots(2), {
       ...FIXED_START_CFG,
       strategyCards: true,
@@ -2110,17 +2121,38 @@ describe('GameEngine 核心规则引擎', () => {
         engineRef.applyAction(sRef, pid, { type: 'BUY_DECISION', buy: false });
       }
     };
-    st.players[0].strategyCards = ['nudge_step', 'double_dice'];
+    st.players[0].strategyCards = ['odd_dice', 'double_dice'];
     st.players[0].position = 'seg_forest_1';
-    ePlay.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'nudge_step', stepDelta: -1 });
+    ePlay.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'odd_dice' });
     expect(() =>
       ePlay.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'double_dice' })
     ).toThrow(/每回合限用 1 张/);
     ePlay.applyAction(st, 'p1', { type: 'ROLL_DICE' });
-    // 1 点减 1 保底仍前进 1 步到 seg_forest_2
+    // odd_dice 在 rng=0.0 时掷出 1 点，从 seg_forest_1 前进 1 步到 seg_forest_2
+    expect(st.lastStep?.diceValue).toBe(1);
     expect(st.players[0].position).toBe('seg_forest_2');
     finishIfBuyOrChance(ePlay, st, 'p1');
     expect(st.currentPlayerIndex).toBe(1);
+
+    // 独立验证 even_dice（rng=0.0 -> 2点, rng=0.5 -> 4点, rng=0.99 -> 6点）与 odd_dice（rng=0.5 -> 3点, rng=0.99 -> 5点）
+    for (const [cardKind, rngVal, expectedDice] of [
+      ['even_dice', 0.0, 2],
+      ['even_dice', 0.5, 4],
+      ['even_dice', 0.99, 6],
+      ['odd_dice', 0.5, 3],
+      ['odd_dice', 0.99, 5],
+    ] as const) {
+      const eParity = new GameEngine(fixedRng([rngVal]));
+      const sParity = eParity.createInitialGameState('PARITY', makeSlots(2), {
+        ...FIXED_START_CFG,
+        strategyCards: true,
+      });
+      sParity.players[0].strategyCards = [cardKind];
+      sParity.players[0].position = 'seg_forest_1';
+      eParity.applyAction(sParity, 'p1', { type: 'USE_STRATEGY_CARD', cardKind });
+      eParity.applyAction(sParity, 'p1', { type: 'ROLL_DICE' });
+      expect(sParity.lastStep?.diceValue).toBe(expectedDice);
+    }
 
     // 下一位 p2 给 p1 上寒冰拖步咒后投骰
     st.players[1].strategyCards = ['slow_curse', 'remote_dice'];
@@ -2255,6 +2287,99 @@ describe('GameEngine 核心规则引擎', () => {
     expect(sd.currentPlayerIndex).toBe(0);
   });
 
+  it('禁足封锁令 (freeze_turn)：池中 3 张，可锁定对手强制跳过其下 1 个完整回合阻止其获胜，且防重复与坐牢误施放，AI 临危必用', () => {
+    const engine = new GameEngine(fixedRng([0.0])); // 投出 1 点
+    const st = engine.createInitialGameState('FREEZE1', makeSlots(3), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+      winAnimalCount: 8,
+    });
+    // p2 已有 7 只动物差 1 只获胜，p3 在坐牢中
+    st.players[1].animals = Array.from({ length: 7 }, (_, i) => ({
+      instanceId: `p2_a${i}`,
+      animalId: 'm_goat',
+      tileId: `t_${i}`,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }));
+    st.players[2].jailTurnsLeft = 2;
+    st.players[0].strategyCards = ['freeze_turn', 'freeze_turn'];
+
+    // 不得对自己或坐牢者施放
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'freeze_turn',
+        targetPlayerId: 'p1',
+      })
+    ).toThrow(/活跃且未处于监狱/);
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'freeze_turn',
+        targetPlayerId: 'p3',
+      })
+    ).toThrow(/活跃且未处于监狱/);
+
+    // p1 锁定临近获胜的 p2，禁止其下回合行动
+    engine.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[1].skipTurnsLeft).toBe(1);
+
+    // 验证不可对已被禁足的 p2 重复叠加
+    st.players[0].usedStrategyCardThisTurn = false;
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'freeze_turn',
+        targetPlayerId: 'p2',
+      })
+    ).toThrow(/已被禁足封锁/);
+
+    // p1 投骰并放弃购买结束回合 -> p2 应被跳过，p3 在坐牢进入 JAIL_TURN（不消耗 p2 之行动且 p2.skipTurnsLeft 归 0）
+    st.players[0].position = 'seg_forest_1';
+    engine.applyAction(st, 'p1', { type: 'ROLL_DICE' });
+    if (st.phase === 'BUY_PROMPT') {
+      engine.applyAction(st, 'p1', { type: 'BUY_DECISION', buy: false });
+    }
+    expect(st.players[1].skipTurnsLeft).toBe(0);
+    expect(st.currentPlayerIndex).toBe(2); // 跳过了 p2，直接轮到 p3
+    expect(st.phase).toBe('JAIL_TURN');
+    expect(st.logs.some((l) => l.message.includes('【禁足封锁令】生效') && l.message.includes(st.players[1].name))).toBe(true);
+
+    // p3 在狱中等待 1 回合 -> 回到 p1 且进入第 2 大轮
+    engine.applyAction(st, 'p3', { type: 'JAIL_DECISION', choice: 'wait' });
+    expect(st.currentPlayerIndex).toBe(0);
+    expect(st.round).toBe(2);
+    expect(st.phase).toBe('WAIT_ROLL');
+
+    // 验证 AIController 手持 freeze_turn 且对手差 1 只赢棋时主动出手封锁
+    const ai = new AIController();
+    const sAi = engine.createInitialGameState('FREEZE_AI', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+      winAnimalCount: 8,
+    });
+    sAi.players[0].isAI = true;
+    sAi.players[0].strategyCards = ['freeze_turn'];
+    sAi.players[1].animals = Array.from({ length: 7 }, (_, i) => ({
+      instanceId: `ai_t_${i}`,
+      animalId: 'm_goat',
+      tileId: `t_ai_${i}`,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }));
+    const aiAction = ai.decideAction(sAi);
+    expect(aiAction).toEqual({
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: 'p2',
+    });
+  });
+
   it('AI 三种人格分化：面对高安全线动物购买时，囤地型果断入手而稳健型保持高现金垫拒绝购买', () => {
     const ai = new AIController();
     const engine = new GameEngine(fixedRng([0.01]));
@@ -2297,7 +2422,7 @@ describe('GameEngine 核心规则引擎', () => {
     const richCardIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_wealth_tax_rich');
     expect(richCardIdx).toBeGreaterThanOrEqual(0);
     const engine = new GameEngine(fixedRng([0.01, (richCardIdx + 0.5) / CHANCE_CARDS.length]));
-    const st = engine.createInitialGameState('RICH_CARD', makeSlots(2), FIXED_START_CFG);
+    const st = new GameEngine().createInitialGameState('RICH_CARD', makeSlots(2), FIXED_START_CFG);
 
     st.players[0].cash = 1900;
     st.players[1].cash = 500;
@@ -2346,7 +2471,7 @@ describe('GameEngine 核心规则引擎', () => {
   });
 
   it('全量奇遇卡与策略手牌应精确归入对应转盘大类，不误落入现金大奖', () => {
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(26);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(30);
     for (const card of STRATEGY_CHANCE_CARDS) {
       expect(resolveChanceWheelCategory(card)).toBe('strategy');
     }
@@ -2630,18 +2755,18 @@ describe('GameEngine 核心规则引擎', () => {
     expect(st.publicBroadcast?.battleSummary?.winnerId).toBe('p1');
     expect(st.lastStep?.floatingNotice).toBeUndefined();
 
-    // 3) 个人策略卡（微调卡）：统一只发公共播报让全场知晓，且正确区分第三人称（他）与己方（你），不再重复下发 floatingNotice
+    // 3) 个人策略卡（单数幸运骰）：统一只发公共播报让全场知晓，且正确区分第三人称（他）与己方（你），不再重复下发 floatingNotice
     st.currentPlayerIndex = 0;
     st.phase = 'WAIT_ROLL';
-    st.players[0].strategyCards = ['nudge_step'];
+    st.players[0].strategyCards = ['odd_dice'];
     st.players[0].usedStrategyCardThisTurn = false;
     const prevBroadcastSeq = st.publicBroadcast?.seq ?? 0;
-    engine.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'nudge_step', stepDelta: 1 });
+    engine.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'odd_dice' });
     expect(st.publicBroadcast?.seq).toBeGreaterThan(prevBroadcastSeq);
     expect(st.publicBroadcast?.actorId).toBe('p1');
-    expect(st.publicBroadcast?.title).toContain('微调');
-    expect(st.publicBroadcast?.detail).toContain('他激活了精确微调');
-    expect(st.publicBroadcast?.selfDetail).toContain('你激活了精确微调');
+    expect(st.publicBroadcast?.title).toContain('单数幸运骰');
+    expect(st.publicBroadcast?.detail).toContain('他激活了【单数幸运骰】');
+    expect(st.publicBroadcast?.selfDetail).toContain('你激活了【单数幸运骰】');
     expect(st.lastStep?.floatingNotice).toBeUndefined();
   });
 
@@ -3121,7 +3246,7 @@ describe('GameEngine 核心规则引擎', () => {
     const dropAmt = debuffCard.effect.kind === 'debuff_riding_attack' ? debuffCard.effect.amount : 100;
 
     const eSelf = new GameEngine(fixedRng([0.01, (selfDebuffIdx + 0.5) / CHANCE_CARDS.length]));
-    const st = eSelf.createInitialGameState('DEBUFF_3D', makeSlots(2), FIXED_START_CFG);
+    const st = new GameEngine().createInitialGameState('DEBUFF_3D', makeSlots(2), FIXED_START_CFG);
     const lionDef = getAnimalDef('m_lion');
     st.board['seg_forest_1'].animalId = 'm_lion';
     st.board['seg_forest_1'].ownerId = 'p1';
@@ -3157,7 +3282,7 @@ describe('GameEngine 核心规则引擎', () => {
       targetCard.effect.kind === 'debuff_opponent_riding_target' ? targetCard.effect.amount : 200;
 
     const eTarget = new GameEngine(fixedRng([0.01, (targetDebuffIdx + 0.5) / CHANCE_CARDS.length]));
-    const st2 = eTarget.createInitialGameState('DEBUFF_TGT_3D', makeSlots(2), FIXED_START_CFG);
+    const st2 = new GameEngine().createInitialGameState('DEBUFF_TGT_3D', makeSlots(2), FIXED_START_CFG);
     const tigerDef = getAnimalDef('m_tiger');
     st2.board['seg_forest_4'].animalId = 'm_tiger';
     st2.board['seg_forest_4'].ownerId = 'p2';
@@ -3356,5 +3481,111 @@ describe('GameEngine 核心规则引擎', () => {
     expect(hunt.redCount).toBeGreaterThan(normal.redCount * 2.2);
     expect(hunt.blackCount).toBeGreaterThan(normal.blackCount * 1.6);
     expect(hunt.combatCount).toBeGreaterThan(normal.combatCount);
+  });
+
+  it('新增两张集字卡（两套各补1字 & 优选单套双连抽）与主动合作拼字按贡献字数分红完整生效', () => {
+    // 1) 全套各补1字：两套同步各补 1 个未收集字，若刚好补齐某套则自动发奖
+    const allSetsIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_word_all_sets_1');
+    expect(allSetsIdx).toBeGreaterThanOrEqual(0);
+    const eAll = new GameEngine(fixedRng([0.01, (allSetsIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    const stAll = new GameEngine().createInitialGameState('WORD_ALL_SETS', makeSlots(2), FIXED_START_CFG);
+    stAll.players[0].wordProgress['set_forest_king'] = ['森', '林', '之']; // 差 1 字集齐
+    stAll.players[0].wordProgress['set_monopoly'] = ['动']; // 差 4 字
+    stAll.players[0].position = 'seg_forest_2';
+    const cash0 = stAll.players[0].cash;
+
+    eAll.applyAction(stAll, 'p1', { type: 'ROLL_DICE' });
+    eAll.applyAction(stAll, 'p1', { type: 'CHANCE_DRAW' });
+    expect(stAll.players[0].cash).toBe(cash0 + 1000);
+    expect(stAll.players[0].wordProgress['set_forest_king']).toEqual([]);
+    expect(stAll.players[0].wordProgress['set_monopoly']).toHaveLength(2);
+    expect(stAll.players[0].completedWordSets).toBe(1);
+
+    // 2) 优选单套双连抽：优先锁定缺口最少且有进度的套装连抽 2 字
+    const smartDoubleIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_word_smart_double_1');
+    expect(smartDoubleIdx).toBeGreaterThanOrEqual(0);
+    const eSmart = new GameEngine(fixedRng([0.01, (smartDoubleIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    const stSmart = new GameEngine().createInitialGameState('WORD_SMART_DOUBLE', makeSlots(2), FIXED_START_CFG);
+    stSmart.players[0].wordProgress['set_monopoly'] = ['动', '物', '大']; // 缺 2 字
+    stSmart.players[0].wordProgress['set_forest_king'] = ['森']; // 缺 3 字
+    stSmart.players[0].position = 'seg_forest_2';
+    const cashBeforeSmart = stSmart.players[0].cash;
+
+    eSmart.applyAction(stSmart, 'p1', { type: 'ROLL_DICE' });
+    eSmart.applyAction(stSmart, 'p1', { type: 'CHANCE_DRAW' });
+    expect(stSmart.players[0].cash).toBe(cashBeforeSmart + 1500);
+    expect(stSmart.players[0].wordProgress['set_monopoly']).toEqual([]);
+    expect(stSmart.players[0].wordProgress['set_forest_king']).toEqual(['森']);
+
+    // 3) 合作拼字按贡献字数分配 + 重叠字不浪费 + 拒绝冷却
+    const plan = evaluateWordCoopPlan('set_forest_king', ['森', '林', '之'], ['林', '之', '王']);
+    expect(plan).not.toBeNull();
+    expect(plan!.proposerChars).toEqual(['森', '林']);
+    expect(plan!.partnerChars).toEqual(['之', '王']);
+    expect(plan!.proposerReward).toBe(500);
+    expect(plan!.partnerReward).toBe(500);
+    expect(plan!.proposerRemaining).toEqual(['之']);
+    expect(plan!.partnerRemaining).toEqual(['林']);
+
+    const eCoop = new GameEngine(fixedRng([0.01]));
+    const stCoop = eCoop.createInitialGameState('WORD_COOP', makeSlots(3), FIXED_START_CFG);
+    stCoop.players[0].wordProgress['set_monopoly'] = ['动', '物', '大', '富']; // 4 字 -> 1200
+    stCoop.players[1].wordProgress['set_monopoly'] = ['翁']; // 1 字 -> 300
+    stCoop.players[2].wordProgress['set_monopoly'] = ['富', '翁']; // 与 p1 凑齐且有重叠 '富'
+
+    // p1 邀 p3 拼大富翁，p3 婉拒后记录冷却且回到 p1 的 WAIT_ROLL
+    eCoop.applyAction(stCoop, 'p1', {
+      type: 'WORD_COOP_PROPOSE',
+      targetPlayerId: 'p3',
+      setId: 'set_monopoly',
+    });
+    expect(stCoop.phase).toBe('WORD_COOP_OFFER');
+    expect(getPendingActorId(stCoop)).toBe('p3');
+
+    eCoop.applyAction(stCoop, 'p3', { type: 'WORD_COOP_RESPONSE', accept: false });
+    expect(stCoop.phase).toBe('WAIT_ROLL');
+    expect(getPendingActorId(stCoop)).toBe('p1');
+    expect(() =>
+      eCoop.applyAction(stCoop, 'p1', {
+        type: 'WORD_COOP_PROPOSE',
+        targetPlayerId: 'p3',
+        setId: 'set_monopoly',
+      })
+    ).toThrow();
+
+    // p1 改邀 p2 拼字，p2 同意后按 4:1 分账（1200 vs 300）并继续 p1 的 WAIT_ROLL
+    const p1Cash0 = stCoop.players[0].cash;
+    const p2Cash0 = stCoop.players[1].cash;
+    eCoop.applyAction(stCoop, 'p1', {
+      type: 'WORD_COOP_PROPOSE',
+      targetPlayerId: 'p2',
+      setId: 'set_monopoly',
+    });
+    expect(stCoop.phase).toBe('WORD_COOP_OFFER');
+    if (stCoop.pendingAction?.type === 'WORD_COOP_OFFER') {
+      expect(stCoop.pendingAction.proposerReward).toBe(1200);
+      expect(stCoop.pendingAction.partnerReward).toBe(300);
+    }
+
+    eCoop.applyAction(stCoop, 'p2', { type: 'WORD_COOP_RESPONSE', accept: true });
+    expect(stCoop.phase).toBe('WAIT_ROLL');
+    expect(stCoop.players[0].cash).toBe(p1Cash0 + 1200);
+    expect(stCoop.players[1].cash).toBe(p2Cash0 + 300);
+    expect(stCoop.players[0].wordProgress['set_monopoly']).toEqual([]);
+    expect(stCoop.players[1].wordProgress['set_monopoly']).toEqual([]);
+    expect(stCoop.players[0].completedWordSets).toBe(1);
+    expect(stCoop.players[1].completedWordSets).toBe(1);
+
+    // 4) AI 收到拼字邀请时可自动决策回应
+    const ai = new AIController();
+    stCoop.players[0].wordProgress['set_forest_king'] = ['森', '林'];
+    stCoop.players[1].wordProgress['set_forest_king'] = ['之', '王'];
+    eCoop.applyAction(stCoop, 'p1', {
+      type: 'WORD_COOP_PROPOSE',
+      targetPlayerId: 'p2',
+      setId: 'set_forest_king',
+    });
+    const aiResp = ai.decideAction(stCoop);
+    expect(aiResp).toEqual({ type: 'WORD_COOP_RESPONSE', accept: true });
   });
 });
