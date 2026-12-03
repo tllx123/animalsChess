@@ -40,6 +40,10 @@ interface AnimalCardProps {
   bonusAttack?: number;
   effectiveDefense?: number;
   synergyExtra?: number;
+  tollBoostExtra?: number;
+  weatherExtra?: number;
+  weatherLabel?: string;
+  tollMultiplier?: number;
   isRiding?: boolean;
   compact?: boolean;
   showBiomeBadge?: boolean;
@@ -48,11 +52,93 @@ interface AnimalCardProps {
   selected?: boolean;
 }
 
+interface TollReasonBadge {
+  key: string;
+  label: string;
+  delta: number;
+  badgeClass: string;
+}
+
+/** 汇总过路费从基础防值到当前实收的各项增减原因，用于卡片清晰展示 */
+function buildTollReasons(params: {
+  baseDefense: number;
+  shownDefense: number;
+  synergyExtra: number;
+  tollBoostExtra: number;
+  weatherExtra: number;
+  weatherLabel?: string;
+  tollMultiplier?: number;
+}): TollReasonBadge[] {
+  const {
+    baseDefense,
+    shownDefense,
+    synergyExtra,
+    tollBoostExtra,
+    weatherExtra,
+    weatherLabel,
+    tollMultiplier,
+  } = params;
+  if (
+    shownDefense === baseDefense &&
+    synergyExtra === 0 &&
+    tollBoostExtra === 0 &&
+    weatherExtra === 0
+  ) {
+    return [];
+  }
+
+  const reasons: TollReasonBadge[] = [];
+  const knownAfterMult = shownDefense - synergyExtra - tollBoostExtra - weatherExtra;
+  const multDelta = knownAfterMult - baseDefense;
+  if (multDelta !== 0) {
+    reasons.push({
+      key: 'mult',
+      label: tollMultiplier && tollMultiplier !== 1 ? `房规${tollMultiplier}x` : '房规调整',
+      delta: multDelta,
+      badgeClass: 'bg-indigo-100 text-indigo-800',
+    });
+  }
+  if (synergyExtra !== 0) {
+    reasons.push({
+      key: 'synergy',
+      label: '🌿生态羁绊',
+      delta: synergyExtra,
+      badgeClass: 'bg-teal-100 text-teal-800',
+    });
+  }
+  if (tollBoostExtra !== 0) {
+    reasons.push({
+      key: 'boost',
+      label: '⚡暴击印',
+      delta: tollBoostExtra,
+      badgeClass: 'bg-amber-100 text-amber-800',
+    });
+  }
+  if (weatherExtra !== 0) {
+    reasons.push({
+      key: 'weather',
+      label: weatherLabel || '生态天气',
+      delta: weatherExtra,
+      badgeClass:
+        weatherExtra > 0 ? 'bg-sky-100 text-sky-800' : 'bg-emerald-100 text-emerald-800',
+    });
+  }
+  return reasons;
+}
+
+function formatSignedDelta(delta: number): string {
+  return delta > 0 ? `+${delta}` : `${delta}`;
+}
+
 export function AnimalCard({
   animalId,
   bonusAttack = 0,
   effectiveDefense,
   synergyExtra = 0,
+  tollBoostExtra = 0,
+  weatherExtra = 0,
+  weatherLabel,
+  tollMultiplier,
   isRiding = false,
   compact = false,
   showBiomeBadge = false,
@@ -63,6 +149,15 @@ export function AnimalCard({
   const animal = getAnimalDef(animalId);
   const totalAttack = animal.attack + bonusAttack;
   const shownDefense = effectiveDefense ?? animal.defense;
+  const tollReasons = buildTollReasons({
+    baseDefense: animal.defense,
+    shownDefense,
+    synergyExtra,
+    tollBoostExtra,
+    weatherExtra,
+    weatherLabel,
+    tollMultiplier,
+  });
 
   if (compact) {
     return (
@@ -101,11 +196,14 @@ export function AnimalCard({
               {totalAttack}
               {bonusAttack > 0 && <span className="text-emerald-600">(+{bonusAttack})</span>}
             </span>
-            <span className="inline-flex items-center gap-1 text-sky-700">
+            <span className="inline-flex flex-wrap items-center gap-1 text-sky-700">
               <Shield className="h-3.5 w-3.5" />
               {shownDefense}
-              {synergyExtra > 0 && (
-                <span className="text-[10px] font-bold text-teal-600">(+{synergyExtra})</span>
+              {tollReasons.length > 0 && (
+                <span className="text-[10px] font-bold text-slate-500">
+                  (原{animal.defense}{' '}
+                  {tollReasons.map((r) => `${r.label}${formatSignedDelta(r.delta)}`).join(' · ')})
+                </span>
               )}
             </span>
           </div>
@@ -213,14 +311,24 @@ export function AnimalCard({
           <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-sky-700">
             <Shield className="h-3.5 w-3.5" /> 防 / 过路
           </span>
-          <span className="text-sm font-extrabold text-sky-700">
-            {shownDefense}
-            {synergyExtra > 0 && (
-              <span className="ml-0.5 text-[10px] font-bold text-teal-600">(+{synergyExtra})</span>
-            )}
-          </span>
+          <span className="text-sm font-extrabold text-sky-700">{shownDefense}</span>
         </div>
       </div>
+
+      {tollReasons.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-200/80 bg-sky-50/75 px-2.5 py-1.5 text-[11px] text-slate-700">
+          <span className="font-bold text-slate-500">原过路 {animal.defense}</span>
+          {tollReasons.map((r) => (
+            <span
+              key={r.key}
+              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${r.badgeClass}`}
+            >
+              {r.label} {formatSignedDelta(r.delta)}
+            </span>
+          ))}
+          <span className="font-extrabold text-sky-700">→ {shownDefense}</span>
+        </div>
+      )}
     </div>
   );
 }

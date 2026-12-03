@@ -177,7 +177,38 @@ export function DiceOverlay({
                   : `🎲 掷出了 ${anim.finalValue} 点！`}
               </div>
               {anim.subtitle && (
-                <div className="text-xs font-bold text-emerald-700">{anim.subtitle}</div>
+                <div className="mt-1 flex flex-wrap items-center justify-center gap-1">
+                  {anim.subtitle.split(' · ').map((part, idx) => {
+                    const isWeatherSlow = part.includes('阻滞') || part.includes('暴雪') && part.includes('-1');
+                    const isWeatherBoost =
+                      part.includes('极地') || part.includes('季风') || part.includes('顺风');
+                    if (isWeatherSlow) {
+                      return (
+                        <span
+                          key={idx}
+                          className="inline-flex items-center rounded-full border border-sky-300 bg-sky-100 px-2.5 py-0.5 text-[11px] font-black text-sky-900 shadow-2xs"
+                        >
+                          {part}
+                        </span>
+                      );
+                    }
+                    if (isWeatherBoost) {
+                      return (
+                        <span
+                          key={idx}
+                          className="inline-flex items-center rounded-full border border-teal-300 bg-teal-100 px-2.5 py-0.5 text-[11px] font-black text-teal-900 shadow-2xs"
+                        >
+                          {part}
+                        </span>
+                      );
+                    }
+                    return (
+                      <span key={idx} className="text-xs font-bold text-emerald-700">
+                        {idx > 0 ? `· ${part}` : part}
+                      </span>
+                    );
+                  })}
+                </div>
               )}
             </div>
           )}

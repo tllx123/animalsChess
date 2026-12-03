@@ -18,7 +18,9 @@ import {
   calcWeatherTollAdjust,
   getAnimalDef,
   getPlayerBiomeCounts,
+  type AnimalDef,
   type BiomeType,
+  type EcoWeatherId,
   type GameState,
   type MapNode,
   type PlayerState,
@@ -69,6 +71,207 @@ const STAR_STYLE: Record<StarColor, { bg: string; border: string; text: string }
   black: { bg: '#1E293B', border: '#0F172A', text: '黑星' },
 };
 
+interface WeatherCanvasTheme {
+  viewportBg3D: string;
+  viewportBg2D: string;
+  boardSurface: string;
+  boardBorder: string;
+  boardRimShadow: string;
+  miniHint: string;
+  miniPillCls: string;
+}
+
+const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
+  blizzard: {
+    viewportBg3D: 'radial-gradient(ellipse at 50% 35%, #EAF6FD 0%, #CAE6F8 64%, #9FCBE8 100%)',
+    viewportBg2D: 'radial-gradient(circle at 20% 20%, rgba(56,189,248,0.18), transparent 45%), #E4F2FB',
+    boardSurface: '#EFF8FF',
+    boardBorder: '#7CC4EE',
+    boardRimShadow: '#4A96C8',
+    miniHint: '极地+1步·路费↑｜5~6点-1步',
+    miniPillCls: 'border-sky-300/90 bg-sky-50/92 text-sky-900',
+  },
+  drought: {
+    viewportBg3D: 'radial-gradient(ellipse at 50% 35%, #FFF4D8 0%, #F7DAA2 64%, #E6B46C 100%)',
+    viewportBg2D: 'radial-gradient(circle at 80% 20%, rgba(251,146,60,0.18), transparent 45%), #FDF0D5',
+    boardSurface: '#FFF6E2',
+    boardBorder: '#E5A14B',
+    boardRimShadow: '#BA7525',
+    miniHint: '沙漠/毒物路费↑｜水系路费-20%',
+    miniPillCls: 'border-amber-300/90 bg-amber-50/92 text-amber-950',
+  },
+  harvest: {
+    viewportBg3D: 'radial-gradient(ellipse at 50% 35%, #FDF6DC 0%, #EFE1A8 64%, #DBC072 100%)',
+    viewportBg2D: 'radial-gradient(circle at 30% 75%, rgba(234,179,8,0.18), transparent 45%), #F8EED0',
+    boardSurface: '#FDF7DE',
+    boardBorder: '#D4A843',
+    boardRimShadow: '#A27B21',
+    miniHint: '草/杂/生肖85折｜过起点+200',
+    miniPillCls: 'border-yellow-400/90 bg-yellow-50/92 text-yellow-950',
+  },
+  monsoon: {
+    viewportBg3D: 'radial-gradient(ellipse at 50% 35%, #E3F9F4 0%, #BAE9E1 64%, #8AD2C7 100%)',
+    viewportBg2D: 'radial-gradient(circle at 75% 25%, rgba(20,184,166,0.18), transparent 45%), #E1F5F2',
+    boardSurface: '#ECFCF8',
+    boardBorder: '#57B8AC',
+    boardRimShadow: '#2F887E',
+    miniHint: '飞翔/疾速+1步｜水系路费↑',
+    miniPillCls: 'border-teal-300/90 bg-teal-50/92 text-teal-950',
+  },
+  night_hunt: {
+    viewportBg3D: 'radial-gradient(ellipse at 50% 35%, #2B2454 0%, #1C173B 65%, #110E27 100%)',
+    viewportBg2D: 'radial-gradient(circle at 75% 20%, rgba(139,92,246,0.22), transparent 42%), #1A1638',
+    boardSurface: '#28224D',
+    boardBorder: '#6E5BB2',
+    boardRimShadow: '#463783',
+    miniHint: '肉/夜/斗+150攻｜爬树防+120',
+    miniPillCls: 'border-violet-400/80 bg-indigo-950/90 text-violet-100',
+  },
+};
+
+const PARTICLE_SEEDS = [
+  { left: '6%', delay: '0s', dur: '5.4s', size: 12 },
+  { left: '14%', delay: '1.8s', dur: '6.6s', size: 10 },
+  { left: '23%', delay: '0.7s', dur: '5.8s', size: 14 },
+  { left: '32%', delay: '2.9s', dur: '6.2s', size: 11 },
+  { left: '41%', delay: '1.1s', dur: '5.2s', size: 13 },
+  { left: '51%', delay: '3.4s', dur: '6.8s', size: 10 },
+  { left: '60%', delay: '0.4s', dur: '5.9s', size: 12 },
+  { left: '70%', delay: '2.2s', dur: '6.4s', size: 14 },
+  { left: '79%', delay: '1.5s', dur: '5.5s', size: 11 },
+  { left: '87%', delay: '3.1s', dur: '6.1s', size: 13 },
+  { left: '94%', delay: '0.9s', dur: '5.7s', size: 10 },
+];
+
+function WeatherAtmosphereOverlay({ weatherId }: { weatherId: EcoWeatherId }) {
+  return (
+    <div className="pointer-events-none absolute inset-0 z-10 overflow-hidden">
+      {weatherId === 'blizzard' && (
+        <>
+          <div className="absolute inset-0 shadow-[inset_0_0_55px_rgba(125,211,252,0.45)]" />
+          {PARTICLE_SEEDS.map((p, i) => (
+            <span
+              key={i}
+              className="animate-weather-snow absolute -top-4 text-sky-500/75 drop-shadow-xs select-none"
+              style={{
+                left: p.left,
+                animationDelay: p.delay,
+                animationDuration: p.dur,
+                fontSize: `${p.size}px`,
+              }}
+            >
+              {i % 3 === 0 ? '❄️' : '•'}
+            </span>
+          ))}
+        </>
+      )}
+      {weatherId === 'drought' && (
+        <>
+          <div className="animate-weather-sun absolute -top-16 -right-14 h-56 w-56 rounded-full bg-radial from-amber-300/45 via-orange-200/20 to-transparent blur-xl" />
+          <div className="absolute inset-0 shadow-[inset_0_0_50px_rgba(245,158,11,0.28)]" />
+        </>
+      )}
+      {weatherId === 'harvest' && (
+        <>
+          <div className="absolute inset-0 shadow-[inset_0_0_45px_rgba(234,179,8,0.25)]" />
+          {PARTICLE_SEEDS.slice(0, 8).map((p, i) => (
+            <span
+              key={i}
+              className="animate-weather-leaf absolute -top-4 opacity-80 select-none"
+              style={{
+                left: p.left,
+                animationDelay: p.delay,
+                animationDuration: p.dur,
+                fontSize: `${p.size}px`,
+              }}
+            >
+              {i % 2 === 0 ? '🍂' : '🌾'}
+            </span>
+          ))}
+        </>
+      )}
+      {weatherId === 'monsoon' && (
+        <>
+          <div className="absolute inset-0 shadow-[inset_0_0_45px_rgba(20,184,166,0.25)]" />
+          {PARTICLE_SEEDS.slice(0, 9).map((p, i) => (
+            <span
+              key={i}
+              className="animate-weather-wind absolute h-0.5 w-14 rounded-full bg-gradient-to-r from-transparent via-teal-400/55 to-sky-300/60"
+              style={{
+                left: `${(i * 11) % 75}%`,
+                top: `${8 + ((i * 11) % 68)}%`,
+                animationDelay: `${(i * 0.28).toFixed(2)}s`,
+              }}
+            />
+          ))}
+        </>
+      )}
+      {weatherId === 'night_hunt' && (
+        <>
+          <div className="animate-weather-sun absolute -top-10 -right-10 h-44 w-44 rounded-full bg-radial from-violet-300/25 via-indigo-400/10 to-transparent blur-xl" />
+          <div className="absolute inset-0 shadow-[inset_0_0_60px_rgba(15,10,40,0.6)]" />
+          {PARTICLE_SEEDS.map((p, i) => (
+            <span
+              key={i}
+              className="animate-weather-star absolute text-amber-200/80 select-none"
+              style={{
+                left: p.left,
+                top: `${6 + ((i * 17) % 78)}%`,
+                animationDelay: `${(i * 0.35).toFixed(2)}s`,
+                fontSize: `${Math.max(8, p.size - 3)}px`,
+              }}
+            >
+              ✦
+            </span>
+          ))}
+        </>
+      )}
+    </div>
+  );
+}
+
+function getAnimalTileWeatherBadge(
+  animal: AnimalDef,
+  hasOwner: boolean,
+  weatherId: EcoWeatherId,
+  weatherAdj: number
+): { label: string; cls: string } | null {
+  if (weatherId === 'harvest') {
+    const isDiscounted =
+      !hasOwner &&
+      (animal.tags.includes('herbivore') ||
+        animal.tags.includes('omnivore') ||
+        animal.tags.includes('zodiac'));
+    if (isDiscounted) {
+      return { label: '85折', cls: 'bg-amber-500 text-white' };
+    }
+    return null;
+  }
+  if (weatherAdj > 0) {
+    return { label: '路费↑', cls: 'bg-emerald-600 text-white' };
+  }
+  if (weatherAdj < 0) {
+    return { label: '↓20%', cls: 'bg-sky-500 text-white' };
+  }
+  if (weatherId === 'night_hunt') {
+    const atkBuff =
+      animal.tags.includes('carnivore') ||
+      animal.tags.includes('nocturnal') ||
+      animal.tags.includes('douShouQi');
+    const defBuff = animal.tags.includes('climb');
+    if (atkBuff || defBuff) {
+      return { label: atkBuff ? '战力↑' : '防守↑', cls: 'bg-violet-600 text-white' };
+    }
+  }
+  if (weatherId === 'blizzard' && animal.tags.includes('endangered')) {
+    return { label: '免疫', cls: 'bg-cyan-600 text-white' };
+  }
+  if (weatherId === 'monsoon' && (animal.tags.includes('fly') || animal.tags.includes('fast'))) {
+    return { label: '+1步', cls: 'bg-teal-600 text-white' };
+  }
+  return null;
+}
+
 export interface StarScanUiState {
   starColor: 'blue' | 'yellow';
   stage: 'find_player' | 'scan_animals' | 'locked';
@@ -99,6 +302,7 @@ interface BoardCanvasProps {
   isAnimBlocking?: boolean;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
+  onOpenWeatherModal?: () => void;
 }
 
 export function BoardCanvas({
@@ -113,6 +317,7 @@ export function BoardCanvas({
   isAnimBlocking = false,
   suppressNotice = false,
   onSelectTile,
+  onOpenWeatherModal,
 }: BoardCanvasProps) {
   const containerRef = useRef<HTMLDivElement | null>(null);
   const boardLayerRef = useRef<HTMLDivElement | null>(null);
@@ -673,6 +878,10 @@ export function BoardCanvas({
 
   const is3D = viewMode === '3d';
 
+  const activeWeatherId = game.config.ecoWeather && game.ecoWeather ? game.ecoWeather.currentId : null;
+  const activeWeatherTheme = activeWeatherId ? WEATHER_CANVAS_THEME[activeWeatherId] : null;
+  const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
+
   return (
     <div
       ref={containerRef}
@@ -685,18 +894,22 @@ export function BoardCanvas({
           handlePointerUp(e);
         }
       }}
-      className={`relative h-full w-full touch-none overscroll-contain overflow-hidden rounded-2xl border-2 border-amber-200/90 select-none sm:rounded-3xl ${
-        game.config.ecoWeather && game.ecoWeather
-          ? ECO_WEATHER_META[game.ecoWeather.currentId].boardGlowClass
-          : ''
+      className={`relative h-full w-full touch-none overscroll-contain overflow-hidden rounded-2xl border-2 border-amber-200/90 transition-colors duration-700 select-none sm:rounded-3xl ${
+        activeWeatherMeta ? activeWeatherMeta.boardGlowClass : ''
       } ${dragging ? 'cursor-grabbing' : 'cursor-grab'}`}
       style={{
         perspective: is3D ? '1500px' : 'none',
-        background: is3D
-          ? 'radial-gradient(ellipse at 50% 35%, #F5ECD8 0%, #DFD0B5 65%, #C6B292 100%)'
-          : 'radial-gradient(circle at 20% 25%, rgba(16,185,129,0.10), transparent 38%), radial-gradient(circle at 80% 70%, rgba(14,165,233,0.10), transparent 40%), #EDE4D3',
+        background: activeWeatherTheme
+          ? is3D
+            ? activeWeatherTheme.viewportBg3D
+            : activeWeatherTheme.viewportBg2D
+          : is3D
+            ? 'radial-gradient(ellipse at 50% 35%, #F5ECD8 0%, #DFD0B5 65%, #C6B292 100%)'
+            : 'radial-gradient(circle at 20% 25%, rgba(16,185,129,0.10), transparent 38%), radial-gradient(circle at 80% 70%, rgba(14,165,233,0.10), transparent 40%), #EDE4D3',
       }}
     >
+      {/* 生态天气环境氛围粒子与光影层 */}
+      {activeWeatherId && <WeatherAtmosphereOverlay weatherId={activeWeatherId} />}
       {/* 换人轮转时的柔和视角引导浮条（若当前同屏有轻量飘字，则自动避让下移不重叠） */}
       {!suppressNotice && turnCue && (
         <div
@@ -889,12 +1102,14 @@ export function BoardCanvas({
                 : `transform ${camTransitionMs}ms cubic-bezier(0.25, 0.9, 0.3, 1)`,
           }}
         >
-        {/* 桌游立体木框生态大底板 */}
+        {/* 桌游立体木框生态大底板（随生态天气平滑切换季节表面色调） */}
         <div
-          className="absolute inset-4 rounded-[56px] border-[10px] border-[#C9A875] bg-[#FAF4E8]"
+          className="absolute inset-4 rounded-[56px] border-[10px] transition-colors duration-700"
           style={{
+            backgroundColor: activeWeatherTheme ? activeWeatherTheme.boardSurface : '#FAF4E8',
+            borderColor: activeWeatherTheme ? activeWeatherTheme.boardBorder : '#C9A875',
             boxShadow: is3D
-              ? '0 26px 0 #9D7A4B, 0 42px 70px rgba(30, 20, 10, 0.35), inset 0 0 80px rgba(180, 140, 80, 0.14)'
+              ? `0 26px 0 ${activeWeatherTheme ? activeWeatherTheme.boardRimShadow : '#9D7A4B'}, 0 42px 70px rgba(30, 20, 10, 0.35), inset 0 0 80px rgba(180, 140, 80, 0.14)`
               : '0 14px 36px rgba(30, 20, 10, 0.12), inset 0 0 60px rgba(180, 140, 80, 0.1)',
           }}
         >
@@ -1456,6 +1671,17 @@ export function BoardCanvas({
                   <div className="w-full truncate text-center text-[11px] font-extrabold text-slate-900">
                     {animal.name}
                   </div>
+                  {activeWeatherId && (() => {
+                    const badge = getAnimalTileWeatherBadge(animal, Boolean(owner), activeWeatherId, weatherAdj);
+                    if (!badge) return null;
+                    return (
+                      <span
+                        className={`pointer-events-none absolute -bottom-2 right-0.5 z-10 rounded-full px-1.5 py-0.2 text-[8px] font-black whitespace-nowrap shadow-sm ring-1 ring-white ${badge.cls}`}
+                      >
+                        {badge.label}
+                      </span>
+                    );
+                  })()}
                 </>
               )}
 
@@ -1834,6 +2060,29 @@ export function BoardCanvas({
             })}
         </svg>
       </div>
+
+      {/* 左下角常驻迷你天气实时铭牌（一眼看到当前天气核心效果，点击打开完整图鉴） */}
+      {activeWeatherMeta && activeWeatherTheme && game.ecoWeather && (
+        <button
+          type="button"
+          onClick={onOpenWeatherModal}
+          title="点击查看完整 5 大生态天气规则与图鉴"
+          className={`pointer-events-auto absolute bottom-2 left-2 z-20 flex max-w-[calc(100%-9.5rem)] items-center gap-1.5 rounded-xl border px-2 py-1 text-left shadow-md backdrop-blur-md transition hover:scale-[1.02] active:scale-95 sm:bottom-3 sm:left-3 sm:max-w-xs sm:rounded-2xl sm:px-2.5 sm:py-1.5 ${activeWeatherTheme.miniPillCls}`}
+        >
+          <span className="shrink-0 text-base leading-none sm:text-lg">{activeWeatherMeta.emoji}</span>
+          <div className="min-w-0 leading-tight">
+            <div className="flex items-center gap-1 text-[10px] font-black sm:text-[11px]">
+              <span className="truncate">{activeWeatherMeta.shortTag}</span>
+              <span className="shrink-0 opacity-75">
+                ·余{Math.max(1, game.ecoWeather.nextSwitchRound - Math.max(1, game.round))}轮
+              </span>
+            </div>
+            <div className="truncate text-[9px] font-bold opacity-85 sm:text-[10px]">
+              {activeWeatherTheme.miniHint}
+            </div>
+          </div>
+        </button>
+      )}
     </div>
   );
 }

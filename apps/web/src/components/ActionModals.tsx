@@ -4,6 +4,7 @@ import {
   BIOME_SHORT_LABELS,
   CHANCE_CARDS,
   CHANCE_MODE_LABELS,
+  ECO_WEATHER_META,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   START_CORNERS,
   STRATEGY_CARD_META,
@@ -1156,6 +1157,14 @@ export function ActionModals({
               animalId={pending.animalId}
               effectiveDefense={afterBuyTollInfo.totalToll}
               synergyExtra={afterBuyTollInfo.synergyExtra}
+              tollBoostExtra={afterBuyTollInfo.tollBoostExtra}
+              weatherExtra={afterBuyTollInfo.weatherExtra}
+              weatherLabel={
+                game.config.ecoWeather && game.ecoWeather?.currentId
+                  ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
+                  : undefined
+              }
+              tollMultiplier={game.config.tollMultiplier}
               showBiomeBadge={synergyEnabled}
             />
 
@@ -1295,6 +1304,14 @@ export function ActionModals({
               animalId={pending.animalId}
               effectiveDefense={pending.toll}
               synergyExtra={pending.synergyExtra ?? 0}
+              tollBoostExtra={pending.tollBoostExtra ?? 0}
+              weatherExtra={pending.weatherExtra ?? 0}
+              weatherLabel={
+                game.config.ecoWeather && game.ecoWeather?.currentId
+                  ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
+                  : undefined
+              }
+              tollMultiplier={game.config.tollMultiplier}
               showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
             />
 

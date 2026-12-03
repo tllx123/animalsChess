@@ -17,6 +17,8 @@ import {
   TAG_LABELS,
   WORD_SETS,
   calcEffectiveAnimalToll,
+  calcWeatherDuelPowerBonus,
+  calcWeatherMoveDelta,
   calcWeatherTollAdjust,
   getAnimalDef,
   getPendingActorId,
@@ -1850,6 +1852,7 @@ export function GameView({
                 showWeatherBannerNow
               }
               onSelectTile={(id) => setInspectTileId(id)}
+              onOpenWeatherModal={() => setWeatherModalOpen(true)}
             />
             {/* 棋盘上方轻量文字气泡/观战弹幕飘带 */}
             {danmakuList.length > 0 && (
@@ -2039,11 +2042,19 @@ export function GameView({
                     inspectTileInfo.owner?.tempTollBoostRate ?? 0,
                     weatherAdj
                   );
+                  const weatherLabel =
+                    game.config.ecoWeather && game.ecoWeather?.currentId
+                      ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
+                      : undefined;
                   return (
                     <AnimalCard
                       animalId={inspectTileInfo.tile.animalId}
                       effectiveDefense={inspectToll.totalToll}
                       synergyExtra={inspectToll.synergyExtra}
+                      tollBoostExtra={inspectToll.tollBoostExtra}
+                      weatherExtra={inspectToll.weatherExtra}
+                      weatherLabel={weatherLabel}
+                      tollMultiplier={game.config.tollMultiplier}
                       showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
                       ownerBadge={
                         inspectTileInfo.owner
@@ -2146,8 +2157,45 @@ export function GameView({
                     </span>
                   )}
                 </div>
-                <div className="truncate text-[10px] text-slate-500 sm:text-xs">
-                  {activeNodeMap[(displayActor ? effectiveVisualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
+                <div className="flex items-center gap-1.5 truncate text-[10px] text-slate-500 sm:text-xs">
+                  <span className="truncate">
+                    {activeNodeMap[(displayActor ? effectiveVisualPositions[displayActor.id] : undefined) ?? displayActor?.position ?? 'n_start']?.name}
+                  </span>
+                  {game.config.ecoWeather && game.ecoWeather && displayActor && (() => {
+                    const riding = displayActor.ridingAnimalId
+                      ? displayActor.animals.find((a) => a.instanceId === displayActor.ridingAnimalId)
+                      : null;
+                    const rDef = riding ? getAnimalDef(riding.animalId) : null;
+                    const rTags = rDef ? rDef.tags : [];
+                    const wId = game.ecoWeather.currentId;
+                    const wMeta = ECO_WEATHER_META[wId];
+                    const mv = calcWeatherMoveDelta(rTags, 6, wId);
+                    const atkB = rDef ? calcWeatherDuelPowerBonus(rTags, 'attacker', wId) : 0;
+                    const tollB = rDef ? calcWeatherTollAdjust(rDef.defense, rTags, wId) : 0;
+                    let pill: { text: string; cls: string } | null = null;
+                    if (mv.delta > 0) {
+                      pill = { text: `${wMeta.emoji}+1步`, cls: 'bg-teal-100 text-teal-800' };
+                    } else if (mv.delta < 0) {
+                      pill = { text: '❄️≥5点-1步', cls: 'bg-sky-100 text-sky-800' };
+                    } else if (atkB > 0) {
+                      pill = { text: `${wMeta.emoji}+${atkB}攻`, cls: 'bg-violet-100 text-violet-800' };
+                    } else if (tollB < 0) {
+                      pill = { text: '💧路费-20%', cls: 'bg-amber-100 text-amber-800' };
+                    } else if (wId === 'blizzard' && rTags.includes('endangered')) {
+                      pill = { text: '🛡️免疫暴雪', cls: 'bg-cyan-100 text-cyan-800' };
+                    }
+                    if (!pill) return null;
+                    return (
+                      <button
+                        type="button"
+                        onClick={() => setWeatherModalOpen(true)}
+                        className={`shrink-0 rounded px-1 py-0.2 text-[9px] font-black whitespace-nowrap sm:text-[10px] ${pill.cls}`}
+                        title="当前坐骑受生态天气影响效果（点击查看天气详情）"
+                      >
+                        {pill.text}
+                      </button>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -2817,7 +2865,15 @@ export function GameView({
                         className="h-4 w-4 shrink-0 border border-white/60 bg-white"
                         emojiClassName="text-xs"
                       />
-                      <span className={p.id === mySlotId ? 'font-black text-blue-700' : ''}>
+                      <span
+                        className={
+                          p.id === mySlotId
+                            ? deckTargetPlayer.id === p.id
+                              ? 'font-black text-white'
+                              : 'font-black text-slate-800'
+                            : ''
+                        }
+                      >
                         {p.id === mySlotId ? '我' : p.name}
                       </span>
                       <span className="opacity-80">{p.animals.length}</span>
@@ -3039,6 +3095,10 @@ export function GameView({
                         deckTargetPlayer.tempTollBoostRate ?? 0,
                         weatherAdj
                       );
+                      const weatherLabel =
+                        game.config.ecoWeather && game.ecoWeather?.currentId
+                          ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
+                          : undefined;
                       return (
                         <div
                           key={a.instanceId}
@@ -3052,6 +3112,10 @@ export function GameView({
                             bonusAttack={a.bonusAttack}
                             effectiveDefense={tollInfo.totalToll}
                             synergyExtra={tollInfo.synergyExtra}
+                            tollBoostExtra={tollInfo.tollBoostExtra}
+                            weatherExtra={tollInfo.weatherExtra}
+                            weatherLabel={weatherLabel}
+                            tollMultiplier={game.config.tollMultiplier}
                             isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
                             showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
                           />
