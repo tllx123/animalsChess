@@ -1,5 +1,13 @@
-import type { ChanceCardDef, ChanceCardMode, EcoWeatherId, PlayerState, WordSetDef } from '../types.js';
+import type {
+  ChanceCardDef,
+  ChanceCardMode,
+  EcoWeatherId,
+  PlayerState,
+  StrategyCardKind,
+  WordSetDef,
+} from '../types.js';
 import { STRATEGY_CARD_LIST } from './strategyCards.js';
+import { MONSOON_STRATEGY_CARD_SHARE } from './ecoWeather.js';
 
 export const WORD_SETS: WordSetDef[] = [
   {
@@ -1184,14 +1192,92 @@ function isPunitiveEffect(card: ChanceCardDef): boolean {
   );
 }
 
-const NIGHT_HUNT_COMBAT_KINDS = new Set<ChanceCardDef['effect']['kind']>([
-  'swap_riding_random',
-  'swap_riding_target',
-  'debuff_riding_attack',
-  'debuff_opponent_riding_target',
+type NightHuntBucket = 'red' | 'black' | 'buff' | 'debuff' | 'green' | 'rest';
+
+/** 暗夜狩猎季奇遇卡池分层目标占比：红星 26% 最高，黑/绿/加减攻协同组共 28%，常规/互换/策略卡 46% */
+const NIGHT_HUNT_BUCKET_SHARES: Record<NightHuntBucket, number> = {
+  red: 0.26,
+  black: 0.095,
+  buff: 0.07,
+  debuff: 0.065,
+  green: 0.05,
+  rest: 0.46,
+};
+
+const NIGHT_HUNT_STRATEGY_COMBAT_KINDS = new Set<StrategyCardKind>([
+  'duel_challenge',
+  'power_rage',
+  'cull_animal',
+  'swap_mount',
 ]);
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌与暗夜狩猎季战斗倍增 */
+/** 狂风季风季期间偏重机动与控制类的策略手牌（权重额外 ×1.5 倍） */
+const MONSOON_MOBILITY_STRATEGY_KINDS = new Set<StrategyCardKind>([
+  'remote_dice',
+  'double_dice',
+  'swap_position',
+  'freeze_turn',
+  'slow_curse',
+  'odd_dice',
+  'even_dice',
+]);
+
+function resolveNightHuntBucket(card: ChanceCardDef): NightHuntBucket {
+  if (card.effect.kind === 'trigger_star') {
+    if (card.effect.starColor === 'red') return 'red';
+    if (card.effect.starColor === 'black') return 'black';
+    if (card.effect.starColor === 'green') return 'green';
+  }
+  if (card.effect.kind === 'buff_riding_attack') return 'buff';
+  if (
+    card.effect.kind === 'debuff_riding_attack' ||
+    card.effect.kind === 'debuff_opponent_riding_target'
+  ) {
+    return 'debuff';
+  }
+  return 'rest';
+}
+
+function calcModeCardWeight(card: ChanceCardDef, mode: ChanceCardMode): number {
+  const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
+  if (mode === 'classic') {
+    // 经典模式开启策略手牌时按 41 张池容量等比回调单卡权重，避免挤占传统奇遇体验（约 11.0%）
+    return card.strategyPoolOnly ? 0.41 : 1.0;
+  }
+  const punitive = isPunitiveEffect(card);
+  if (mode === 'hardcore') {
+    if (card.hardcoreOnly) return 5.5;
+    if (punitive) return 4.2;
+    if (card.strategyPoolOnly) return 0.63;
+    if (isBlackStar) return 1.0;
+    if (card.category === 'interact') return 1.0;
+    return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
+  }
+  if (mode === 'chaos') {
+    if (card.strategyPoolOnly) return 0.79;
+    if (isBlackStar) return 1.0;
+    if (card.category === 'interact') return 4.5;
+    if (punitive) return 1.1;
+    return 0.65;
+  }
+  // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
+  if (card.strategyPoolOnly) return 0.79;
+  if (punitive) return 0.15;
+  if (card.category === 'reward' || card.category === 'collect') return 3.2;
+  return 1.0;
+}
+
+function pickWeightedItem<T>(items: T[], weights: number[], rng: () => number): T {
+  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
+  let r = rng() * totalWeight;
+  for (let i = 0; i < items.length; i++) {
+    r -= weights[i];
+    if (r <= 0) return items[i];
+  }
+  return items[items.length - 1];
+}
+
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌与暗夜狩猎季分层战斗强化 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
   rng: () => number = Math.random,
@@ -1207,61 +1293,74 @@ export function pickChanceCardByMode(
     return pool[Math.floor(rng() * pool.length)];
   }
 
-  const weights = pool.map((card) => {
-    const isRedStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'red';
-    const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
-    const isCombatInteract =
-      NIGHT_HUNT_COMBAT_KINDS.has(card.effect.kind) ||
-      (card.effect.kind === 'gain_strategy_card' &&
-        (card.effect.cardKind === 'duel_challenge' ||
-          card.effect.cardKind === 'cull_animal' ||
-          card.effect.cardKind === 'swap_mount'));
+  if (isNightHunt) {
+    // 暗夜狩猎季期间采用分层目标配比，确保全模式下红星保持 26% 最高且不被策略池或混乱/困难权重稀释
+    const buckets: Record<NightHuntBucket, { cards: ChanceCardDef[]; weights: number[]; total: number }> = {
+      red: { cards: [], weights: [], total: 0 },
+      black: { cards: [], weights: [], total: 0 },
+      buff: { cards: [], weights: [], total: 0 },
+      debuff: { cards: [], weights: [], total: 0 },
+      green: { cards: [], weights: [], total: 0 },
+      rest: { cards: [], weights: [], total: 0 },
+    };
 
-    let w = 1.0;
-    if (mode === 'classic') {
-      // 经典模式开启策略手牌时按 41 张池容量等比回调单卡权重，避免挤占传统奇遇体验（约 11.0%）
-      w = card.strategyPoolOnly ? 0.41 : 1.0;
-    } else {
-      const punitive = isPunitiveEffect(card);
-      if (mode === 'hardcore') {
-        if (card.hardcoreOnly) w = 5.5;
-        else if (punitive) w = 4.2;
-        else if (card.strategyPoolOnly) w = 0.63;
-        else if (isBlackStar) w = 1.0;
-        else if (card.category === 'interact') w = 1.0;
-        else w = 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
-      } else if (mode === 'chaos') {
-        if (card.strategyPoolOnly) w = 0.79;
-        else if (isBlackStar) w = 1.0;
-        else if (card.category === 'interact') w = 4.5;
-        else if (punitive) w = 1.1;
-        else w = 0.65;
-      } else {
-        // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
-        if (card.strategyPoolOnly) w = 0.79;
-        else if (punitive) w = 0.15;
-        else if (card.category === 'reward' || card.category === 'collect') w = 3.2;
-        else w = 1.0;
+    for (const card of pool) {
+      const bucketKey = resolveNightHuntBucket(card);
+      let w = calcModeCardWeight(card, mode);
+      if (bucketKey === 'rest') {
+        const isRestCombat =
+          card.effect.kind === 'swap_riding_random' ||
+          card.effect.kind === 'swap_riding_target' ||
+          (card.effect.kind === 'gain_strategy_card' &&
+            NIGHT_HUNT_STRATEGY_COMBAT_KINDS.has(card.effect.cardKind));
+        if (isRestCombat) {
+          w *= 2.5;
+        }
+      }
+      if (w > 0) {
+        const b = buckets[bucketKey];
+        b.cards.push(card);
+        b.weights.push(w);
+        b.total += w;
       }
     }
 
-    // 暗夜狩猎季期间增强战斗向抽卡概率：红星 ×3.5、黑星 ×2.5、互换/降攻/战帖等互动卡 ×1.5
-    if (isNightHunt) {
-      if (isRedStar) w *= 3.5;
-      else if (isBlackStar) w *= 2.5;
-      else if (isCombatInteract) w *= 1.5;
-    }
-
-    return w;
-  });
-
-  const totalWeight = weights.reduce((sum, w) => sum + w, 0);
-  let r = rng() * totalWeight;
-  for (let i = 0; i < pool.length; i++) {
-    r -= weights[i];
-    if (r <= 0) return pool[i];
+    const activeKeys = (Object.keys(NIGHT_HUNT_BUCKET_SHARES) as NightHuntBucket[]).filter(
+      (k) => buckets[k].total > 0
+    );
+    const chosenKey = pickWeightedItem(
+      activeKeys,
+      activeKeys.map((k) => NIGHT_HUNT_BUCKET_SHARES[k]),
+      rng
+    );
+    const chosenBucket = buckets[chosenKey];
+    return pickWeightedItem(chosenBucket.cards, chosenBucket.weights, rng);
   }
-  return pool[pool.length - 1];
+
+  if (weatherId === 'monsoon' && enableStrategyCards) {
+    // 狂风季风季启用策略手牌时：严格分层锁定 35% 策略卡出率，机动/控制类策略卡权重 ×1.5
+    if (rng() < MONSOON_STRATEGY_CARD_SHARE) {
+      const stratWeights = STRATEGY_CHANCE_CARDS.map((card) => {
+        let w = calcModeCardWeight(card, mode);
+        if (
+          card.effect.kind === 'gain_strategy_card' &&
+          MONSOON_MOBILITY_STRATEGY_KINDS.has(card.effect.cardKind)
+        ) {
+          w *= 1.5;
+        }
+        return w;
+      });
+      return pickWeightedItem(STRATEGY_CHANCE_CARDS, stratWeights, rng);
+    }
+    if (mode === 'classic') {
+      return basePool[Math.floor(rng() * basePool.length)];
+    }
+    const baseWeights = basePool.map((card) => calcModeCardWeight(card, mode));
+    return pickWeightedItem(basePool, baseWeights, rng);
+  }
+
+  const weights = pool.map((card) => calcModeCardWeight(card, mode));
+  return pickWeightedItem(pool, weights, rng);
 }
 
 /** 幸运大抽奖外圈大类枚举（精细拆分为 20 个纯净大类，避免多个互不相关效果混装） */

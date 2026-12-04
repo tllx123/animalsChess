@@ -74,9 +74,10 @@ export class RoomManager {
   private lastPlayedSeqByRoom = new Map<string, number>();
   // 记录已为其预留演出时长的「加攻击力 3D 舞台」播报 seq，避免重复叠加等待
   private lastPowerUpSeqByRoom = new Map<string, number>();
-  // 记录已为其预留演出时长的生态天气季度 cycleIndex 与暗夜异变 seq，确保全季节进场动画播完前 AI 与倒计时不抢跑
+  // 记录已为其预留演出时长的生态天气季度 cycleIndex 与暗夜/季风异变 seq，确保全季节进场动画播完前 AI 与倒计时不抢跑
   private lastWeatherCycleByRoom = new Map<string, number>();
   private lastWeatherMutationSeqByRoom = new Map<string, number>();
+  private lastWeatherMonsoonSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
@@ -447,6 +448,7 @@ export class RoomManager {
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
+    this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.scheduleAIIfNeeded(room);
@@ -465,6 +467,7 @@ export class RoomManager {
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
+    this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
@@ -704,6 +707,7 @@ export class RoomManager {
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
+    this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.rooms.delete(room.roomId);
@@ -743,13 +747,18 @@ export class RoomManager {
       this.lastScheduledActorByRoom.set(room.roomId, turnOwnerId);
     }
 
-    // 若本帧开启或切换生态季节（含暴雪/烈日/丰收/季风进场秀与暗夜狩猎季异变/还原），预留完整前端演出时长（与 AI 倍速无关）
+    // 若本帧开启或切换生态季节（含暴雪/烈日/丰收进场秀与暗夜狩猎季/狂风季风季异变/还原），预留完整前端演出时长（与 AI 倍速无关）
     const weatherCycle = room.game.config.ecoWeather ? (room.game.ecoWeather?.cycleIndex ?? 0) : 0;
     const lastWeatherCycle = this.lastWeatherCycleByRoom.get(room.roomId) ?? 0;
     const weatherMutSeq = room.game.config.ecoWeather ? (room.game.ecoWeather?.mutationSeq ?? 0) : 0;
     const lastWeatherMutSeq = this.lastWeatherMutationSeqByRoom.get(room.roomId) ?? 0;
+    const weatherMonsoonSeq = room.game.config.ecoWeather
+      ? (room.game.ecoWeather?.monsoonMutationSeq ?? 0)
+      : 0;
+    const lastWeatherMonsoonSeq = this.lastWeatherMonsoonSeqByRoom.get(room.roomId) ?? 0;
     const hasNewCycle = weatherCycle > lastWeatherCycle;
     const hasNewMut = weatherMutSeq > lastWeatherMutSeq;
+    const hasNewMonsoonMut = weatherMonsoonSeq > lastWeatherMonsoonSeq;
     let huntCinematicMs = 0;
 
     if (hasNewCycle) {
@@ -758,20 +767,37 @@ export class RoomManager {
     if (hasNewMut) {
       this.lastWeatherMutationSeqByRoom.set(room.roomId, weatherMutSeq);
     }
+    if (hasNewMonsoonMut) {
+      this.lastWeatherMonsoonSeqByRoom.set(room.roomId, weatherMonsoonSeq);
+    }
 
-    if (hasNewCycle || hasNewMut) {
+    if (hasNewCycle || hasNewMut || hasNewMonsoonMut) {
       if (
         hasNewMut &&
         room.game.ecoWeather?.currentId === 'night_hunt' &&
         room.game.ecoWeather.huntingMutations?.length
       ) {
-        // 暗夜狩猎季：紫月开场 + 7 格提前让位逐一异变约 8.95s（留 250ms 缓冲）
-        huntCinematicMs = 9200;
-      } else if (hasNewMut && room.game.ecoWeather?.lastExitedMutations?.length) {
-        // 离开暗夜狩猎季：1.45s 统一还原 + 2.15s 新季节进场秀 ≈ 3.7s
+        // 暗夜狩猎季：紫月开场 + 逐格异变（每格 1s，含开场 1.28s + 收尾 1.67s + 250ms 缓冲；若刚退出季风则叠加 1.2s 还原）
+        const mutCount = room.game.ecoWeather.huntingMutations.length;
+        const exitMonsoonMs = room.game.ecoWeather.lastExitedMonsoonMutations?.length ? 1200 : 0;
+        huntCinematicMs = exitMonsoonMs + 1280 + Math.max(0, mutCount - 1) * 1000 + 1920;
+      } else if (
+        hasNewMonsoonMut &&
+        room.game.ecoWeather?.currentId === 'monsoon' &&
+        room.game.ecoWeather.monsoonMutations?.length
+      ) {
+        // 狂风季风季：开场 + 5 格顺风奇遇逐格点亮（每格 740ms，含开场 1.22s + 收尾 1.52s + 250ms 缓冲；若刚退出狩猎则叠加 1.25s 还原）
+        const mutCount = room.game.ecoWeather.monsoonMutations.length;
+        const exitHuntMs = room.game.ecoWeather.lastExitedMutations?.length ? 1250 : 0;
+        huntCinematicMs = exitHuntMs + 1220 + Math.max(0, mutCount - 1) * 740 + 1770;
+      } else if (
+        (hasNewMut && room.game.ecoWeather?.lastExitedMutations?.length) ||
+        (hasNewMonsoonMut && room.game.ecoWeather?.lastExitedMonsoonMutations?.length)
+      ) {
+        // 离开暗夜狩猎季或狂风季风季进入常规季节：1.45s 统一还原 + 2.15s 新季节进场秀 ≈ 3.7s
         huntCinematicMs = 3700;
       } else if (hasNewCycle) {
-        // 其余 4 大季节（暴雪 / 烈日 / 丰收 / 季风）专属进场秀 ≈ 2.6s
+        // 其余常规季节（暴雪 / 烈日 / 丰收）专属进场秀 ≈ 2.6s
         huntCinematicMs = 2750;
       }
     }

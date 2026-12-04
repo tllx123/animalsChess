@@ -28,6 +28,7 @@ import {
   getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
   getWeatherDuelBonusBreakdown,
+  hasWeatherWindImmunity,
   type BiomeType,
   type CashChangeItem,
   type GameActionPayload,
@@ -520,7 +521,23 @@ export function GameView({
   const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     setActiveBroadcast(b);
-    if (b.killMountSummary || (b.powerUpSummary && b.powerUpSummary.delta < 0)) {
+    if (b.battleSummary) {
+      const bs = b.battleSummary;
+      if (bs.winnerId === null) {
+        soundService.playStar();
+      } else {
+        const isMyDefeat = Boolean(
+          mySlotId &&
+            bs.winnerId !== mySlotId &&
+            (bs.attackerId === mySlotId || bs.defenderId === mySlotId)
+        );
+        if (isMyDefeat) {
+          soundService.playBattleDefeat();
+        } else {
+          soundService.playBattleVictory();
+        }
+      }
+    } else if (b.killMountSummary || (b.powerUpSummary && b.powerUpSummary.delta < 0)) {
       soundService.playLoseCoins();
     } else if (b.cashRaidSummary) {
       soundService.playCoin();
@@ -2399,10 +2416,14 @@ export function GameView({
                       : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
                     const tollB = rDef ? calcWeatherTollAdjust(rDef.defense, rTags, wId) : 0;
                     let pill: { text: string; cls: string } | null = null;
-                    if (mv.delta > 0) {
-                      pill = { text: `${wMeta.emoji}+1步`, cls: 'bg-teal-100 text-teal-800' };
+                    if (wId === 'blizzard' && rTags.includes('polar')) {
+                      pill = { text: '❄️破冰免阻·路费-15%', cls: 'bg-sky-100 text-sky-800' };
+                    } else if (wId === 'blizzard' && rTags.includes('endangered')) {
+                      pill = { text: '🛡️免疫暴雪', cls: 'bg-cyan-100 text-cyan-800' };
                     } else if (mv.delta < 0) {
-                      pill = { text: '❄️≥5点-1步', cls: 'bg-sky-100 text-sky-800' };
+                      pill = { text: '❄️深雪≤4步', cls: 'bg-sky-100 text-sky-800' };
+                    } else if (hasWeatherWindImmunity(rTags, wId)) {
+                      pill = { text: '🌊风行免阻·摸牌+80', cls: 'bg-teal-100 text-teal-800' };
                     } else if (atkB > 0 && defBreak.climbDefendBonus > 0) {
                       pill = {
                         text: `${wMeta.emoji}+${atkB}攻/被挑战+${atkB + defBreak.climbDefendBonus}`,
@@ -2410,6 +2431,8 @@ export function GameView({
                       };
                     } else if (atkB > 0) {
                       pill = { text: `${wMeta.emoji}+${atkB}攻`, cls: 'bg-violet-100 text-violet-800' };
+                    } else if (atkB < 0) {
+                      pill = { text: `💧缺水路费-20%·决斗${atkB}`, cls: 'bg-amber-100 text-amber-800' };
                     } else if (defBreak.climbDefendBonus > 0) {
                       pill = {
                         text: `${wMeta.emoji}被挑战+${defBreak.climbDefendBonus}攻`,
@@ -2417,8 +2440,6 @@ export function GameView({
                       };
                     } else if (tollB < 0) {
                       pill = { text: '💧路费-20%', cls: 'bg-amber-100 text-amber-800' };
-                    } else if (wId === 'blizzard' && rTags.includes('endangered')) {
-                      pill = { text: '🛡️免疫暴雪', cls: 'bg-cyan-100 text-cyan-800' };
                     }
                     if (!pill) return null;
                     return (

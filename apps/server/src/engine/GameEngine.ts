@@ -10,6 +10,7 @@ import {
   ECO_WEATHER_SWITCH_INTERVAL,
   JAIL_NODE_ID,
   MAP_NODES,
+  MONSOON_DRAW_BONUS,
   START_CORNERS,
   START_CORNER_MAP,
   STRATEGY_CARD_META,
@@ -25,7 +26,9 @@ import {
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
   calcWeatherPassStartBonus,
+  calcWeatherPayerTollDiscount,
   calcWeatherTollAdjust,
+  calcWeatherTollOwnerSubsidy,
   evaluateWordCoopPlan,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
@@ -34,9 +37,12 @@ import {
   getPendingActorId,
   getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
+  hasWeatherSlipImmunity,
+  hasWeatherWindImmunity,
   pickChanceCardByMode,
   pickNextEcoWeatherId,
   type AnimalDef,
+  type AnimalTag,
   type BankruptBuybackOffer,
   type BankruptBuybackPromptItem,
   type BoardTileState,
@@ -59,6 +65,7 @@ import {
   type RankingEntry,
   type SpecialMoveVisual,
   type StrategyCardKind,
+  type WeatherTileMutation,
 } from '@animal-monopoly/shared';
 
 export { DEFAULT_GAME_CONFIG };
@@ -670,8 +677,19 @@ export class GameEngine {
       let subtitle = `🎲 遥控命运骰 · 精准锁定走 ${steps} 步`;
       if (player.tempSlowCurse) {
         player.tempSlowCurse = false;
-        actualSteps = Math.min(steps, 2);
-        subtitle = `🧊 寒冰减速生效！遥控 ${steps} 步被限制为 ${actualSteps} 步`;
+        const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+        const ridingInfo = this.getPlayerRidingInfo(player);
+        if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
+          subtitle = `🍃 风行免阻！免疫寒冰拖步，遥控锁定走 ${steps} 步`;
+          this.addLog(
+            state,
+            'move',
+            `🍃 ${player.avatarEmoji} ${player.name} 骑行【${ridingInfo.def?.name ?? '坐骑'}】乘季风免疫寒冰减速，精准遥控前行 ${steps} 步！`
+          );
+        } else {
+          actualSteps = Math.min(steps, 2);
+          subtitle = `🧊 寒冰减速生效！遥控 ${steps} 步被限制为 ${actualSteps} 步`;
+        }
       }
 
       this.addLog(
@@ -1205,24 +1223,37 @@ export class GameEngine {
       this.addLog(state, 'move', `${player.avatarEmoji} ${player.name} 投出了 ${raw} 点`);
     }
 
+    const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+    const ridingInfo = this.getPlayerRidingInfo(player);
+
     if (player.tempSlowCurse) {
       player.tempSlowCurse = false;
-      const before = steps;
-      steps = Math.min(steps, 2);
-      notes.push(`🧊 寒冰减速！限走 ${steps} 步（原 ${before}）`);
-      this.addLog(
-        state,
-        'move',
-        `🧊 ${player.avatarEmoji} ${player.name} 受【寒冰拖步咒】影响，本回合仅能移动 ${steps} 步！`
-      );
+      if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
+        notes.push('🍃 风行免阻（免疫寒冰减速）');
+        this.addLog(
+          state,
+          'move',
+          `🍃 ${player.avatarEmoji} ${player.name} 骑行【${ridingInfo.def?.name ?? '坐骑'}】在狂风季风季免疫【寒冰拖步咒】减速！`
+        );
+      } else {
+        const before = steps;
+        steps = Math.min(steps, 2);
+        notes.push(`🧊 寒冰减速！限走 ${steps} 步（原 ${before}）`);
+        this.addLog(
+          state,
+          'move',
+          `🧊 ${player.avatarEmoji} ${player.name} 受【寒冰拖步咒】影响，本回合仅能移动 ${steps} 步！`
+        );
+      }
     }
 
-    if (state.config.ecoWeather && state.ecoWeather) {
-      const riding = player.ridingAnimalId
-        ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
-        : undefined;
-      const ridingTags = riding ? getAnimalDef(riding.animalId).tags : [];
-      const wMove = calcWeatherMoveDelta(ridingTags, diceDisplay, state.ecoWeather.currentId);
+    if (activeWeatherId) {
+      const wMove = calcWeatherMoveDelta(
+        ridingInfo.tags,
+        diceDisplay,
+        activeWeatherId,
+        mod?.kind === 'double_dice'
+      );
       if (wMove.delta !== 0) {
         steps = Math.max(1, steps + wMove.delta);
         if (wMove.reason) notes.push(wMove.reason);
@@ -1369,15 +1400,25 @@ export class GameEngine {
       }
 
       if (nextNodeId === player.homeCornerId) {
-        const harvestBonus = state.config.ecoWeather
+        const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+        const harvestBonus = activeWeatherId
           ? calcWeatherPassStartBonus(
               player.animals.map((a) => getAnimalDef(a.animalId).tags),
-              state.ecoWeather?.currentId
+              activeWeatherId
             )
           : 0;
-        const harvestTag = harvestBonus > 0 ? `（含🌾丰收补贴+${harvestBonus}）` : '';
+        const ridingInfo = this.getPlayerRidingInfo(player);
+        const monsoonStartBonus =
+          !state.config.strategyCards && hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)
+            ? MONSOON_DRAW_BONUS
+            : 0;
+        const extraTags: string[] = [];
+        if (harvestBonus > 0) extraTags.push(`🌾丰收补贴+${harvestBonus}`);
+        if (monsoonStartBonus > 0) extraTags.push(`🌊季风风行+${monsoonStartBonus}`);
+        const harvestTag = extraTags.length > 0 ? `（含${extraTags.join('·')}）` : '';
+        const weatherBonus = harvestBonus + monsoonStartBonus;
         if (remaining > 0) {
-          const totalBonus = state.config.passStartBonus + harvestBonus;
+          const totalBonus = state.config.passStartBonus + weatherBonus;
           this.changeCash(player, totalBonus, `经过自家起点补贴${harvestTag}`);
           this.addLog(
             state,
@@ -1385,7 +1426,7 @@ export class GameEngine {
             `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${totalBonus} 金币${harvestTag}！`
           );
         } else {
-          const totalBonus = state.config.landStartBonus + harvestBonus;
+          const totalBonus = state.config.landStartBonus + weatherBonus;
           this.changeCash(player, totalBonus, `停靠自家起点大奖${harvestTag}`);
           this.addLog(
             state,
@@ -1482,6 +1523,24 @@ export class GameEngine {
           state.lastStep?.forkDiceValue,
           trapDepth + 1
         );
+      }
+      const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+      const ridingInfo = this.getPlayerRidingInfo(player);
+      if (hasWeatherSlipImmunity(ridingInfo.tags, activeWeatherId)) {
+        const immuneTag = activeWeatherId === 'blizzard' ? '❄️ 暴雪破冰' : '🍃 季风风行';
+        this.addLog(
+          state,
+          'move',
+          `${immuneTag}！${player.avatarEmoji} ${player.name} 骑行【${ridingInfo.def?.name ?? '坐骑'}】平稳掠过【${node.name}】，免疫滑坡后退！`
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `${immuneTag}：免疫滑坡！`,
+          'good',
+          `${player.name} ${immuneTag}免疫${node.name}`
+        );
+        return this.endTurn(state);
       }
       const backSteps = Math.abs(delta);
       this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格！`);
@@ -1681,19 +1740,25 @@ export class GameEngine {
         );
         return this.endTurn(state);
       }
+      const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
       const ownerBiomeCount = state.config.ecosystemSynergy
         ? getPlayerBiomeCounts(owner.animals)[animal.biome]
         : 0;
-      const weatherAdjust = state.config.ecoWeather
-        ? calcWeatherTollAdjust(animal.defense, animal.tags, state.ecoWeather?.currentId)
+      const weatherAdjust = activeWeatherId
+        ? calcWeatherTollAdjust(animal.defense, animal.tags, activeWeatherId)
         : 0;
-      const { totalToll: toll, synergyExtra, tollBoostExtra, weatherExtra } = calcEffectiveAnimalToll(
+      const { totalToll: rawToll, synergyExtra, tollBoostExtra, weatherExtra } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
         state.config,
         owner.tempTollBoostRate ?? 0,
         weatherAdjust
       );
+      const payerRidingInfo = this.getPlayerRidingInfo(player);
+      const polarDiscount = activeWeatherId
+        ? calcWeatherPayerTollDiscount(rawToll, payerRidingInfo.tags, activeWeatherId)
+        : 0;
+      const toll = Math.max(0, rawToll - polarDiscount);
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
         state.phase = 'TOLL_CHOICE';
@@ -1710,6 +1775,7 @@ export class GameEngine {
           synergyExtra: synergyExtra > 0 ? synergyExtra : undefined,
           tollBoostExtra: tollBoostExtra > 0 ? tollBoostExtra : undefined,
           weatherExtra: weatherExtra !== 0 ? weatherExtra : undefined,
+          polarDiscount: polarDiscount > 0 ? polarDiscount : undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
         };
@@ -1724,7 +1790,8 @@ export class GameEngine {
         toll,
         synergyExtra,
         tollBoostExtra,
-        weatherExtra
+        weatherExtra,
+        polarDiscount
       );
     }
 
@@ -1757,17 +1824,25 @@ export class GameEngine {
     toll: number,
     synergyExtra = 0,
     tollBoostExtra = 0,
-    weatherExtra = 0
+    weatherExtra = 0,
+    polarDiscount = 0
   ): GameState {
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
     if (tollBoostExtra > 0) extraParts.push(`暴击印+${tollBoostExtra}`);
     if (weatherExtra > 0) extraParts.push(`天气+${weatherExtra}`);
     else if (weatherExtra < 0) extraParts.push(`天气${weatherExtra}`);
+    if (polarDiscount > 0) extraParts.push(`极地破冰-${polarDiscount}`);
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
+    const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+    const ownerHarvestSubsidy =
+      toll > 0 && activeWeatherId ? calcWeatherTollOwnerSubsidy(animal.tags, activeWeatherId) : 0;
     if (player.cash >= toll) {
       this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
       this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`);
+      if (ownerHarvestSubsidy > 0) {
+        this.changeCash(owner, ownerHarvestSubsidy, `🌾 丰收祭收租银行补贴（${animal.name}）`);
+      }
       if (toll > 0) {
         state.lastStep = {
           ...state.lastStep,
@@ -1789,10 +1864,11 @@ export class GameEngine {
           },
         };
       }
+      const subsidyNote = ownerHarvestSubsidy > 0 ? `（银行另补主人🌾+${ownerHarvestSubsidy}）` : '';
       this.addLog(
         state,
         'toll',
-        `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}。`
+        `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}${subsidyNote}。`
       );
       if (toll === 0) {
         this.setActorFloatingNotice(state, player, `${animal.name} 过路费 0 金币`, 'neutral', `${player.name} 过路费 0 金币`);
@@ -1807,6 +1883,9 @@ export class GameEngine {
       amountOwed: toll,
       creditorId: owner.id,
       reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币${synergyTag}`,
+      ...(ownerHarvestSubsidy > 0
+        ? { ownerHarvestSubsidy, subsidyAnimalName: animal.name }
+        : {}),
     };
     this.addLog(
       state,
@@ -1861,7 +1940,8 @@ export class GameEngine {
       pending.toll,
       pending.synergyExtra ?? 0,
       pending.tollBoostExtra ?? 0,
-      pending.weatherExtra ?? 0
+      pending.weatherExtra ?? 0,
+      pending.polarDiscount ?? 0
     );
   }
 
@@ -3556,7 +3636,25 @@ export class GameEngine {
           player.strategyCards = hand;
           outcomeText = `🃏 获得策略卡【${meta.emoji} ${meta.name}】（当前手牌 ${hand.length}/${STRATEGY_HAND_LIMIT}）！轮到你投骰前可随时打开手牌栏使用！`;
         }
+        const ridingInfo = this.getPlayerRidingInfo(player);
+        if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
+          this.changeCash(player, MONSOON_DRAW_BONUS, '🌊 季风风行摸牌赏金');
+          cashDelta += MONSOON_DRAW_BONUS;
+          outcomeText += ` 🌊 季风风行赏金：骑行【${ridingInfo.def?.name ?? '坐骑'}】顺风额外 +${MONSOON_DRAW_BONUS} 金币！`;
+        }
         break;
+      }
+    }
+
+    // 狂风季风季未开启策略手牌模式时，骑行【飞翔/疾速】踩奇遇抽奖给予 +80 顺风赏金兜底
+    if (!state.config.strategyCards && activeWeatherId === 'monsoon') {
+      const ridingInfo = this.getPlayerRidingInfo(player);
+      if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
+        this.changeCash(player, MONSOON_DRAW_BONUS, '🌊 季风风行奇遇赏金');
+        if (cashDelta >= 0) {
+          cashDelta += MONSOON_DRAW_BONUS;
+        }
+        outcomeText += ` 🌊 季风风行赏金：骑行【${ridingInfo.def?.name ?? '坐骑'}】顺风额外 +${MONSOON_DRAW_BONUS} 金币！`;
       }
     }
 
@@ -4287,6 +4385,13 @@ export class GameEngine {
       if (pending.creditorId) {
         const creditor = this.getPlayer(state, pending.creditorId);
         this.changeCash(creditor, pending.amountOwed, `收回 ${player.name} 欠款`);
+        if (pending.ownerHarvestSubsidy && pending.ownerHarvestSubsidy > 0) {
+          this.changeCash(
+            creditor,
+            pending.ownerHarvestSubsidy,
+            `🌾 丰收祭收租银行补贴（${pending.subsidyAnimalName ?? '丰收动物'}）`
+          );
+        }
       } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0) {
         const each = Math.floor(pending.amountOwed / pending.splitCreditorIds.length);
         for (const cid of pending.splitCreditorIds) {
@@ -4433,6 +4538,16 @@ export class GameEngine {
     player.stats.enteredDevilLoop = true;
   }
 
+  /** 获取玩家当前骑行动物的定义与标签列表 */
+  private getPlayerRidingInfo(player: PlayerState): { def?: AnimalDef; tags: AnimalTag[] } {
+    const riding = player.ridingAnimalId
+      ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+      : undefined;
+    if (!riding) return { def: undefined, tags: [] };
+    const def = getAnimalDef(riding.animalId);
+    return { def, tags: def.tags };
+  }
+
   public getAnimalPower(owned: OwnedAnimal): number {
     return getAnimalDef(owned.animalId).attack + owned.bonusAttack;
   }
@@ -4446,7 +4561,7 @@ export class GameEngine {
   ): number {
     const def = getAnimalDef(owned.animalId);
     const weatherBonus = weatherId ? calcWeatherDuelPowerBonus(def.tags, role, weatherId) : 0;
-    return this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0) + weatherBonus;
+    return Math.max(0, this.getAnimalPower(owned) + Math.max(0, owner?.tempAttackBoost ?? 0) + weatherBonus);
   }
 
   /** 确保 state.mapNodes 为当前对局独立可写副本，避免污染全局共享 MAP_NODES */
@@ -4461,15 +4576,15 @@ export class GameEngine {
     return state.mapNodes;
   }
 
-  /** 将暗夜狩猎季期间临时异变的星格恢复为原本格子类型与名称 */
-  private restoreHuntingMutations(
+  /** 将生态天气期间临时异变的格子（星格或顺风奇遇格）恢复为原本格子类型与名称 */
+  private restoreTileMutations<T extends WeatherTileMutation>(
     state: GameState,
-    mutations: HuntingStarMutation[]
-  ): HuntingStarMutation[] {
+    mutations: T[]
+  ): T[] {
     if (!mutations.length) return [];
     const nodes = this.ensureMutableMapNodes(state);
     const nodeMap = new Map(nodes.map((n) => [n.id, n]));
-    const restored: HuntingStarMutation[] = [];
+    const restored: T[] = [];
 
     for (const mut of mutations) {
       const node = nodeMap.get(mut.nodeId);
@@ -4483,7 +4598,43 @@ export class GameEngine {
     return restored;
   }
 
-  /** 进入暗夜狩猎季时：随机挑选 7 个非动物非核心格，临时异变为 5 红星 + 2 黑星 */
+  /** 进入狂风季风季时：随机挑选 5 个非核心的陷阱/加速/负面税格，临时异变为顺风奇遇格 */
+  private applyMonsoonChanceMutations(state: GameState): WeatherTileMutation[] {
+    const nodes = this.ensureMutableMapNodes(state);
+    const excludedIds = new Set(['n_diamond_west', 'n_diamond_east']);
+
+    const candidates = nodes.filter(
+      (n) =>
+        (n.type === 'slip' || n.type === 'boost' || (n.type === 'tax' && (n.cashDelta ?? 0) < 0)) &&
+        !n.id.startsWith('branch_c2_') &&
+        !n.id.startsWith('cross_loop_') &&
+        !excludedIds.has(n.id)
+    );
+    if (!candidates.length) return [];
+
+    const total = Math.min(5, candidates.length);
+    const picked = shuffle(candidates, this.rng).slice(0, total);
+    const mutations: WeatherTileMutation[] = [];
+
+    picked.forEach((node, idx) => {
+      const originalType = node.type;
+      const originalName = node.name;
+      node.type = 'chance';
+      node.name = '顺风奇遇 · 狂风';
+      delete node.starColor;
+
+      mutations.push({
+        nodeId: node.id,
+        originalType,
+        originalName,
+        order: idx,
+      });
+    });
+
+    return mutations;
+  }
+
+  /** 进入暗夜狩猎季时：随机挑选 9 个非动物非核心格，临时异变为 6 红星 + 3 黑星 */
   private applyHuntingStarMutations(state: GameState): HuntingStarMutation[] {
     const nodes = this.ensureMutableMapNodes(state);
     const mutableTypes = new Set(['chance', 'tax', 'boost', 'slip']);
@@ -4498,8 +4649,8 @@ export class GameEngine {
     );
     if (!candidates.length) return [];
 
-    const total = Math.min(7, candidates.length);
-    const redTarget = Math.min(5, total);
+    const total = Math.min(9, candidates.length);
+    const redTarget = Math.min(6, total);
     const picked = shuffle(candidates, this.rng).slice(0, total);
     const mutations: HuntingStarMutation[] = [];
 
@@ -4531,10 +4682,14 @@ export class GameEngine {
     const prevId = state.ecoWeather?.currentId ?? null;
     const prevMutations = state.ecoWeather?.huntingMutations ?? [];
     const prevSeq = state.ecoWeather?.mutationSeq ?? 0;
+    const prevMonsoonMutations = state.ecoWeather?.monsoonMutations ?? [];
+    const prevMonsoonSeq = state.ecoWeather?.monsoonMutationSeq ?? 0;
 
-    // 换季先清理并还原上一轮暗夜狩猎季留下的临时星格
+    // 换季先清理并还原上一轮暗夜狩猎季与狂风季风季留下的临时异变格
     const restoredMutations =
-      prevMutations.length > 0 ? this.restoreHuntingMutations(state, prevMutations) : [];
+      prevMutations.length > 0 ? this.restoreTileMutations(state, prevMutations) : [];
+    const restoredMonsoonMutations =
+      prevMonsoonMutations.length > 0 ? this.restoreTileMutations(state, prevMonsoonMutations) : [];
 
     const nextId = pickNextEcoWeatherId(prevId, this.rng, isRandom);
     const meta = ECO_WEATHER_META[nextId];
@@ -4554,6 +4709,18 @@ export class GameEngine {
       mutationSeq = prevSeq + 1;
     }
 
+    let monsoonMutations: WeatherTileMutation[] | undefined;
+    let lastExitedMonsoonMutations: WeatherTileMutation[] | undefined;
+    let monsoonMutationSeq = prevMonsoonSeq;
+
+    if (nextId === 'monsoon') {
+      monsoonMutations = this.applyMonsoonChanceMutations(state);
+      monsoonMutationSeq = prevMonsoonSeq + 1;
+    } else if (prevId === 'monsoon' && restoredMonsoonMutations.length > 0) {
+      lastExitedMonsoonMutations = restoredMonsoonMutations;
+      monsoonMutationSeq = prevMonsoonSeq + 1;
+    }
+
     state.ecoWeather = {
       currentId: nextId,
       startedRound: startRound,
@@ -4563,16 +4730,25 @@ export class GameEngine {
       ...(huntingMutations ? { huntingMutations } : {}),
       ...(lastExitedMutations ? { lastExitedMutations } : {}),
       ...(mutationSeq > 0 ? { mutationSeq } : {}),
+      ...(monsoonMutations ? { monsoonMutations } : {}),
+      ...(lastExitedMonsoonMutations ? { lastExitedMonsoonMutations } : {}),
+      ...(monsoonMutationSeq > 0 ? { monsoonMutationSeq } : {}),
     };
 
     const previewMeta = !isRandom ? ECO_WEATHER_META[getSequentialNextEcoWeatherId(nextId)] : null;
     const previewSuffix = previewMeta ? `｜下季预告：${previewMeta.emoji}${previewMeta.shortTag}` : '';
-    const mutationSuffix =
-      nextId === 'night_hunt' && huntingMutations?.length
-        ? `（棋盘 ${huntingMutations.length} 处格子正陆续化为血月红星与影袭黑星！）`
-        : restoredMutations.length > 0
-          ? '（暗夜星格已全部恢复原貌！）'
-          : '';
+    const mutationParts: string[] = [];
+    if (nextId === 'night_hunt' && huntingMutations?.length) {
+      mutationParts.push(`棋盘 ${huntingMutations.length} 处格子正陆续化为血月红星与影袭黑星！`);
+    } else if (restoredMutations.length > 0) {
+      mutationParts.push('暗夜星格已全部恢复原貌！');
+    }
+    if (nextId === 'monsoon' && monsoonMutations?.length) {
+      mutationParts.push(`棋盘 ${monsoonMutations.length} 处格位化为顺风奇遇格！`);
+    } else if (restoredMonsoonMutations.length > 0) {
+      mutationParts.push('顺风奇遇格已恢复原貌！');
+    }
+    const mutationSuffix = mutationParts.length > 0 ? `（${mutationParts.join('')}）` : '';
     this.addLog(
       state,
       'system',

@@ -11,6 +11,7 @@ import {
   getAvailableWordCoopOptions,
   getPendingActorId,
   getPlayerBiomeCounts,
+  hasWeatherWindImmunity,
   type GameActionPayload,
   type GameState,
   type MapNode,
@@ -305,7 +306,7 @@ export class AIController {
         if (pending.animals.length === 0) {
           return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: null };
         }
-        // 挑选综合攻击力（含当前天气决斗加成与机动加成）最高的那只骑行
+        // 挑选综合攻击力（含当前天气决斗加成、机动免阻与风行赏金）最高的那只骑行
         const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
         const best = [...pending.animals].sort((a, b) => {
           const defA = getAnimalDef(a.animalId);
@@ -314,12 +315,16 @@ export class AIController {
             defA.attack +
             a.bonusAttack +
             calcWeatherDuelPowerBonus(defA.tags, 'attacker', weatherId) +
-            calcWeatherMoveDelta(defA.tags, 5, weatherId).delta * 60;
+            calcWeatherMoveDelta(defA.tags, 5, weatherId).delta * 60 +
+            (hasWeatherWindImmunity(defA.tags, weatherId) ? 45 : 0) +
+            (weatherId === 'blizzard' && defA.tags.includes('polar') ? 50 : 0);
           const scoreB =
             defB.attack +
             b.bonusAttack +
             calcWeatherDuelPowerBonus(defB.tags, 'attacker', weatherId) +
-            calcWeatherMoveDelta(defB.tags, 5, weatherId).delta * 60;
+            calcWeatherMoveDelta(defB.tags, 5, weatherId).delta * 60 +
+            (hasWeatherWindImmunity(defB.tags, weatherId) ? 45 : 0) +
+            (weatherId === 'blizzard' && defB.tags.includes('polar') ? 50 : 0);
           return scoreB - scoreA;
         })[0];
         return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: best.instanceId };

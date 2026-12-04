@@ -29,6 +29,7 @@ import {
   type MapNode,
   type PlayerState,
   type StarColor,
+  type WeatherTileMutation,
 } from '@animal-monopoly/shared';
 import {
   Box,
@@ -95,7 +96,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#EFF8FF',
     boardBorder: '#7CC4EE',
     boardRimShadow: '#4A96C8',
-    miniHint: '极地+1步·路费↑｜5~6点-1步',
+    miniHint: '极地破冰路费-15%·攻+120｜其余限4步',
     miniPillCls: 'border-sky-300/90 bg-sky-50/92 text-sky-900',
   },
   drought: {
@@ -104,7 +105,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#FFF6E2',
     boardBorder: '#E5A14B',
     boardRimShadow: '#BA7525',
-    miniHint: '沙漠/毒物路费↑｜水系路费-20%',
+    miniHint: '沙/毒+25%租+150攻｜水系-20%租-80攻',
     miniPillCls: 'border-amber-300/90 bg-amber-50/92 text-amber-950',
   },
   harvest: {
@@ -113,7 +114,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#FDF7DE',
     boardBorder: '#D4A843',
     boardRimShadow: '#A27B21',
-    miniHint: '草/杂/生肖85折｜过起点+200',
+    miniHint: '草/杂/生肖85折｜过起点+200·被踩+50',
     miniPillCls: 'border-yellow-400/90 bg-yellow-50/92 text-yellow-950',
   },
   monsoon: {
@@ -122,7 +123,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#ECFCF8',
     boardBorder: '#57B8AC',
     boardRimShadow: '#2F887E',
-    miniHint: '飞翔/疾速+1步｜水系路费↑',
+    miniHint: '策略卡35%·+5顺风格｜飞/疾免阻+80',
     miniPillCls: 'border-teal-300/90 bg-teal-50/92 text-teal-950',
   },
   night_hunt: {
@@ -131,7 +132,7 @@ const WEATHER_CANVAS_THEME: Record<EcoWeatherId, WeatherCanvasTheme> = {
     boardSurface: '#28224D',
     boardBorder: '#6E5BB2',
     boardRimShadow: '#463783',
-    miniHint: '肉/夜/斗+130攻｜+5红星+2黑星·星卡倍增',
+    miniHint: '肉/夜/斗+130攻｜+6红星+3黑星·红星26%',
     miniPillCls: 'border-violet-400/80 bg-indigo-950/90 text-violet-100',
   },
 };
@@ -418,13 +419,15 @@ function getAnimalTileWeatherBadge(
   weatherAdj: number
 ): { label: string; cls: string } | null {
   if (weatherId === 'harvest') {
-    const isDiscounted =
-      !hasOwner &&
-      (animal.tags.includes('herbivore') ||
-        animal.tags.includes('omnivore') ||
-        animal.tags.includes('zodiac'));
-    if (isDiscounted) {
+    const isMatched =
+      animal.tags.includes('herbivore') ||
+      animal.tags.includes('omnivore') ||
+      animal.tags.includes('zodiac');
+    if (!hasOwner && isMatched) {
       return { label: '85折', cls: 'bg-amber-500 text-white' };
+    }
+    if (hasOwner && isMatched) {
+      return { label: '+50补', cls: 'bg-yellow-600 text-white' };
     }
     return null;
   }
@@ -448,7 +451,7 @@ function getAnimalTileWeatherBadge(
     return { label: '免疫', cls: 'bg-cyan-600 text-white' };
   }
   if (weatherId === 'monsoon' && (animal.tags.includes('fly') || animal.tags.includes('fast'))) {
-    return { label: '+1步', cls: 'bg-teal-600 text-white' };
+    return { label: '风行', cls: 'bg-teal-600 text-white' };
   }
   return null;
 }
@@ -544,12 +547,13 @@ export function BoardCanvas({
   const turnCueTimerRef = useRef<number | null>(null);
   const [huntCinematicPhase, setHuntCinematicPhase] = useState<'morphing' | 'restoring' | null>(null);
   const [huntProgressInfo, setHuntProgressInfo] = useState<{
+    seasonKind: 'night_hunt' | 'monsoon';
     mode: 'morphing' | 'restoring';
     current: number;
     total: number;
     starColor?: 'red' | 'black';
     tileName?: string;
-    orderColors?: Array<'red' | 'black'>;
+    orderColors?: Array<'red' | 'black' | 'monsoon'>;
     dockPos: 'top' | 'bottom';
     nextOrder?: number;
   } | null>(null);
@@ -1133,13 +1137,17 @@ export function BoardCanvas({
   const activeWeatherTheme = activeWeatherId ? WEATHER_CANVAS_THEME[activeWeatherId] : null;
   const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
 
-  // 全 5 大生态季节进场动画 & 暗夜狩猎季星格异变（逐个点亮变星）与换季退出（统一整体恢复原状）动画总控
+  // 全 5 大生态季节进场动画 & 暗夜狩猎季/狂风季风季格子异变（逐个点亮变身）与换季退出（统一整体恢复原状）动画总控
   const huntingMutations = game.ecoWeather?.huntingMutations;
   const lastExitedMutations = game.ecoWeather?.lastExitedMutations;
+  const monsoonMutations = game.ecoWeather?.monsoonMutations;
+  const lastExitedMonsoonMutations = game.ecoWeather?.lastExitedMonsoonMutations;
   const weatherCycleIndex = game.ecoWeather?.cycleIndex ?? 0;
   const weatherMutationSeq = game.ecoWeather?.mutationSeq ?? 0;
+  const monsoonMutationSeq = game.ecoWeather?.monsoonMutationSeq ?? 0;
 
   const [huntRevealedCount, setHuntRevealedCount] = useState<number>(Infinity);
+  const [monsoonRevealedCount, setMonsoonRevealedCount] = useState<number>(Infinity);
   const [morphingOrderMap, setMorphingOrderMap] = useState<Record<string, number>>({});
   const [restoringNodeIds, setRestoringNodeIds] = useState<Set<string>>(() => new Set());
   const [weatherIntro, setWeatherIntro] = useState<{
@@ -1157,11 +1165,15 @@ export function BoardCanvas({
   const latestMutationsRef = useRef<{
     huntingMutations?: HuntingStarMutation[];
     lastExitedMutations?: HuntingStarMutation[];
+    monsoonMutations?: WeatherTileMutation[];
+    lastExitedMonsoonMutations?: WeatherTileMutation[];
     startedRound?: number;
   }>({});
   latestMutationsRef.current = {
     huntingMutations,
     lastExitedMutations,
+    monsoonMutations,
+    lastExitedMonsoonMutations,
     startedRound: game.ecoWeather?.startedRound,
   };
 
@@ -1174,6 +1186,7 @@ export function BoardCanvas({
     ) {
       playedWeatherCycleRef.current = 0;
       setHuntRevealedCount(Infinity);
+      setMonsoonRevealedCount(Infinity);
       setMorphingOrderMap({});
       setRestoringNodeIds(new Set());
       setHuntProgressInfo(null);
@@ -1188,13 +1201,21 @@ export function BoardCanvas({
       return;
     }
 
-    const { huntingMutations: curHunting, lastExitedMutations: curExited, startedRound } =
-      latestMutationsRef.current;
+    const {
+      huntingMutations: curHunting,
+      lastExitedMutations: curExited,
+      monsoonMutations: curMonsoon,
+      lastExitedMonsoonMutations: curExitedMonsoon,
+      startedRound,
+    } = latestMutationsRef.current;
 
     // 若上一步走步/飞行/决斗演出尚未结束，先保留未变身原貌等待其收尾再开演
     if (isStepAnimBlocking) {
       if (activeWeatherId === 'night_hunt' && curHunting?.length) {
         setHuntRevealedCount(0);
+      }
+      if (activeWeatherId === 'monsoon' && curMonsoon?.length) {
+        setMonsoonRevealedCount(0);
       }
       return;
     }
@@ -1211,140 +1232,270 @@ export function BoardCanvas({
       return targetNode && targetNode.y > BOARD_H * 0.46 ? 'top' : 'bottom';
     };
 
+    const hasExitedHunt = activeWeatherId !== 'night_hunt' && Boolean(curExited?.length);
+    const hasExitedMonsoon = activeWeatherId !== 'monsoon' && Boolean(curExitedMonsoon?.length);
+
     if (activeWeatherId === 'night_hunt' && curHunting?.length) {
       const sorted = [...curHunting].sort((a, b) => a.order - b.order);
       const orderColors = sorted.map((m) => m.newStarColor);
       const firstDock = getDockForNode(sorted[0].nodeId);
-      setRestoringNodeIds(new Set());
       setHuntRevealedCount(0);
+      setMonsoonRevealedCount(Infinity);
       setMorphingOrderMap({});
-      setHuntCinematicPhase('morphing');
-      onWeatherCinematicChangeRef.current?.('🌙 暗夜狩猎季降临 · 星格依次异变中...');
-      setWeatherIntro({
-        weatherId: 'night_hunt',
-        isInitial: isInitialSeason,
-        round: displayRound,
-        cycleIndex: weatherCycleIndex,
-        durationMode: 'quick',
-      });
-      setHuntProgressInfo({
-        mode: 'morphing',
-        current: 0,
-        total: sorted.length,
-        orderColors,
-        dockPos: firstDock,
-        nextOrder: 1,
-      });
 
-      // 拉远至全盘俯瞰全景，确保分布在地图四方的 7 个格逐一变身全部收入眼底
-      resizeHandlersRef.current.fitAll(undefined, 780);
+      const startHuntMorph = () => {
+        setRestoringNodeIds(new Set());
+        setHuntCinematicPhase('morphing');
+        onWeatherCinematicChangeRef.current?.('🌙 暗夜狩猎季降临 · 星格依次异变中...');
+        setWeatherIntro({
+          weatherId: 'night_hunt',
+          isInitial: isInitialSeason,
+          round: displayRound,
+          cycleIndex: weatherCycleIndex,
+          durationMode: 'quick',
+        });
+        setHuntProgressInfo({
+          seasonKind: 'night_hunt',
+          mode: 'morphing',
+          current: 0,
+          total: sorted.length,
+          orderColors,
+          dockPos: firstDock,
+          nextOrder: 1,
+        });
 
-      const tHideIntro = setTimeout(() => {
-        setWeatherIntro(null);
-      }, 1050);
-      timers.push(tHideIntro);
+        resizeHandlersRef.current.fitAll(undefined, 780);
 
-      const startDelayMs = 1280;
-      const stepIntervalMs = 1000;
-      const preMoveLeadMs = 340;
-      const glowDurationMs = 1550;
+        timers.push(setTimeout(() => setWeatherIntro(null), 1050));
 
-      sorted.forEach((mut, idx) => {
-        const revealDelay = startDelayMs + idx * stepIntervalMs;
-        const targetDock = getDockForNode(mut.nodeId);
+        const startDelayMs = 1280;
+        const stepIntervalMs = 1000;
+        const preMoveLeadMs = 340;
+        const glowDurationMs = 1550;
 
-        // 先把引导卡片平滑移动到无遮挡的一侧，等让出视野后再点亮当前格子的变身特效
-        const tPreMove = setTimeout(() => {
-          setHuntProgressInfo((prev) =>
-            prev
-              ? {
-                  ...prev,
-                  dockPos: targetDock,
-                  nextOrder: idx + 1,
-                }
-              : prev
+        sorted.forEach((mut, idx) => {
+          const revealDelay = startDelayMs + idx * stepIntervalMs;
+          const targetDock = getDockForNode(mut.nodeId);
+
+          timers.push(
+            setTimeout(() => {
+              setHuntProgressInfo((prev) =>
+                prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
+              );
+            }, Math.max(0, revealDelay - preMoveLeadMs))
           );
-        }, Math.max(0, revealDelay - preMoveLeadMs));
-        timers.push(tPreMove);
 
-        const tReveal = setTimeout(() => {
-          setHuntRevealedCount(idx + 1);
-          setMorphingOrderMap((prev) => ({
-            ...prev,
-            [mut.nodeId]: idx + 1,
-          }));
-          setHuntProgressInfo({
-            mode: 'morphing',
-            current: idx + 1,
-            total: sorted.length,
-            starColor: mut.newStarColor,
-            tileName: mut.originalName,
-            orderColors,
-            dockPos: targetDock,
-          });
+          timers.push(
+            setTimeout(() => {
+              setHuntRevealedCount(idx + 1);
+              setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
+              setHuntProgressInfo({
+                seasonKind: 'night_hunt',
+                mode: 'morphing',
+                current: idx + 1,
+                total: sorted.length,
+                starColor: mut.newStarColor,
+                tileName: mut.originalName,
+                orderColors,
+                dockPos: targetDock,
+              });
 
-          const tClear = setTimeout(() => {
-            setMorphingOrderMap((prev) => {
-              if (!(mut.nodeId in prev)) return prev;
-              const next = { ...prev };
-              delete next[mut.nodeId];
-              return next;
-            });
-          }, glowDurationMs);
-          timers.push(tClear);
-        }, revealDelay);
-        timers.push(tReveal);
-      });
+              timers.push(
+                setTimeout(() => {
+                  setMorphingOrderMap((prev) => {
+                    if (!(mut.nodeId in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[mut.nodeId];
+                    return next;
+                  });
+                }, glowDurationMs)
+              );
+            }, revealDelay)
+          );
+        });
 
-      // 全部 7 格依次点亮完毕后停留收尾，才解锁投骰/选边并将镜头滑回行动玩家
-      const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
-      const tFinish = setTimeout(() => {
-        finished = true;
-        setHuntProgressInfo(null);
-        setHuntCinematicPhase(null);
-        onWeatherCinematicChangeRef.current?.(null);
-      }, finishDelayMs);
-      timers.push(tFinish);
-    } else if (activeWeatherId !== 'night_hunt' && curExited?.length) {
-      // 退出暗夜狩猎季并进入新季节：先全盘展示 7 格整体恢复原状，再衔接播放新季节进场动画
+        const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
+        timers.push(
+          setTimeout(() => {
+            finished = true;
+            setHuntProgressInfo(null);
+            setHuntCinematicPhase(null);
+            onWeatherCinematicChangeRef.current?.(null);
+          }, finishDelayMs)
+        );
+      };
+
+      if (hasExitedMonsoon && curExitedMonsoon) {
+        setHuntCinematicPhase('restoring');
+        onWeatherCinematicChangeRef.current?.('✨ 顺风奇遇格恢复原貌中...');
+        setHuntProgressInfo({
+          seasonKind: 'monsoon',
+          mode: 'restoring',
+          current: curExitedMonsoon.length,
+          total: curExitedMonsoon.length,
+          dockPos: 'top',
+        });
+        setRestoringNodeIds(new Set(curExitedMonsoon.map((m) => m.nodeId)));
+        resizeHandlersRef.current.fitAll(undefined, 520);
+        timers.push(setTimeout(() => startHuntMorph(), 1200));
+      } else {
+        setRestoringNodeIds(new Set());
+        startHuntMorph();
+      }
+    } else if (activeWeatherId === 'monsoon' && curMonsoon?.length) {
+      const sorted = [...curMonsoon].sort((a, b) => a.order - b.order);
+      const orderColors: Array<'monsoon'> = sorted.map(() => 'monsoon');
+      const firstDock = getDockForNode(sorted[0].nodeId);
       setHuntRevealedCount(Infinity);
+      setMonsoonRevealedCount(0);
+      setMorphingOrderMap({});
+
+      const startMonsoonMorph = () => {
+        setRestoringNodeIds(new Set());
+        setHuntCinematicPhase('morphing');
+        onWeatherCinematicChangeRef.current?.('🌊 狂风季风季降临 · 顺风奇遇格依次异变中...');
+        setWeatherIntro({
+          weatherId: 'monsoon',
+          isInitial: isInitialSeason,
+          round: displayRound,
+          cycleIndex: weatherCycleIndex,
+          durationMode: 'quick',
+        });
+        setHuntProgressInfo({
+          seasonKind: 'monsoon',
+          mode: 'morphing',
+          current: 0,
+          total: sorted.length,
+          orderColors,
+          dockPos: firstDock,
+          nextOrder: 1,
+        });
+
+        resizeHandlersRef.current.fitAll(undefined, 760);
+        timers.push(setTimeout(() => setWeatherIntro(null), 1050));
+
+        const startDelayMs = 1220;
+        const stepIntervalMs = 740;
+        const preMoveLeadMs = 280;
+        const glowDurationMs = 1400;
+
+        sorted.forEach((mut, idx) => {
+          const revealDelay = startDelayMs + idx * stepIntervalMs;
+          const targetDock = getDockForNode(mut.nodeId);
+
+          timers.push(
+            setTimeout(() => {
+              setHuntProgressInfo((prev) =>
+                prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
+              );
+            }, Math.max(0, revealDelay - preMoveLeadMs))
+          );
+
+          timers.push(
+            setTimeout(() => {
+              setMonsoonRevealedCount(idx + 1);
+              setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
+              setHuntProgressInfo({
+                seasonKind: 'monsoon',
+                mode: 'morphing',
+                current: idx + 1,
+                total: sorted.length,
+                tileName: mut.originalName,
+                orderColors,
+                dockPos: targetDock,
+              });
+
+              timers.push(
+                setTimeout(() => {
+                  setMorphingOrderMap((prev) => {
+                    if (!(mut.nodeId in prev)) return prev;
+                    const next = { ...prev };
+                    delete next[mut.nodeId];
+                    return next;
+                  });
+                }, glowDurationMs)
+              );
+            }, revealDelay)
+          );
+        });
+
+        const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
+        timers.push(
+          setTimeout(() => {
+            finished = true;
+            setHuntProgressInfo(null);
+            setHuntCinematicPhase(null);
+            onWeatherCinematicChangeRef.current?.(null);
+          }, finishDelayMs)
+        );
+      };
+
+      if (hasExitedHunt && curExited) {
+        setHuntCinematicPhase('restoring');
+        onWeatherCinematicChangeRef.current?.('✨ 暗夜星格恢复原貌中...');
+        setHuntProgressInfo({
+          seasonKind: 'night_hunt',
+          mode: 'restoring',
+          current: curExited.length,
+          total: curExited.length,
+          dockPos: 'top',
+        });
+        setRestoringNodeIds(new Set(curExited.map((m) => m.nodeId)));
+        resizeHandlersRef.current.fitAll(undefined, 520);
+        timers.push(setTimeout(() => startMonsoonMorph(), 1250));
+      } else {
+        setRestoringNodeIds(new Set());
+        startMonsoonMorph();
+      }
+    } else if ((hasExitedHunt && curExited) || (hasExitedMonsoon && curExitedMonsoon)) {
+      // 从暗夜狩猎季或狂风季风季切入常规季节：先全盘展示临时格整体恢复原状，再衔接播放新季节进场动画
+      const exitedKind: 'night_hunt' | 'monsoon' = hasExitedHunt ? 'night_hunt' : 'monsoon';
+      const exitedList = hasExitedHunt ? curExited! : curExitedMonsoon!;
+      setHuntRevealedCount(Infinity);
+      setMonsoonRevealedCount(Infinity);
       setMorphingOrderMap({});
       setWeatherIntro(null);
       setHuntCinematicPhase('restoring');
-      onWeatherCinematicChangeRef.current?.('✨ 暗夜星格恢复原貌中...');
+      onWeatherCinematicChangeRef.current?.(
+        exitedKind === 'night_hunt' ? '✨ 暗夜星格恢复原貌中...' : '✨ 顺风奇遇格恢复原貌中...'
+      );
       setHuntProgressInfo({
+        seasonKind: exitedKind,
         mode: 'restoring',
-        current: curExited.length,
-        total: curExited.length,
+        current: exitedList.length,
+        total: exitedList.length,
         dockPos: 'top',
       });
-      setRestoringNodeIds(new Set(curExited.map((m) => m.nodeId)));
+      setRestoringNodeIds(new Set(exitedList.map((m) => m.nodeId)));
       resizeHandlersRef.current.fitAll(undefined, 580);
 
-      const tStartNextSeasonIntro = setTimeout(() => {
-        setRestoringNodeIds(new Set());
-        setHuntProgressInfo(null);
-        setHuntCinematicPhase(null);
-        onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
-        setWeatherIntro({
-          weatherId: activeWeatherId,
-          isInitial: false,
-          round: displayRound,
-          cycleIndex: weatherCycleIndex,
-          durationMode: 'mid',
-        });
-      }, 1450);
-      timers.push(tStartNextSeasonIntro);
+      timers.push(
+        setTimeout(() => {
+          setRestoringNodeIds(new Set());
+          setHuntProgressInfo(null);
+          setHuntCinematicPhase(null);
+          onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
+          setWeatherIntro({
+            weatherId: activeWeatherId,
+            isInitial: false,
+            round: displayRound,
+            cycleIndex: weatherCycleIndex,
+            durationMode: 'mid',
+          });
+        }, 1450)
+      );
 
-      const tFinishExited = setTimeout(() => {
-        finished = true;
-        setWeatherIntro(null);
-        onWeatherCinematicChangeRef.current?.(null);
-      }, 3600);
-      timers.push(tFinishExited);
+      timers.push(
+        setTimeout(() => {
+          finished = true;
+          setWeatherIntro(null);
+          onWeatherCinematicChangeRef.current?.(null);
+        }, 3600)
+      );
     } else {
-      // 其余 4 大季节（极地暴雪 / 烈日旱季 / 金秋丰收 / 狂风季风）开局或常规换季：专属进场秀
+      // 其余常规季节切换（极地暴雪 / 烈日旱季 / 金秋丰收）：专属进场秀
       setHuntRevealedCount(Infinity);
+      setMonsoonRevealedCount(Infinity);
       setMorphingOrderMap({});
       setRestoringNodeIds(new Set());
       setHuntProgressInfo(null);
@@ -1358,12 +1509,13 @@ export function BoardCanvas({
         durationMode: 'long',
       });
 
-      const tFinishSeason = setTimeout(() => {
-        finished = true;
-        setWeatherIntro(null);
-        onWeatherCinematicChangeRef.current?.(null);
-      }, 2550);
-      timers.push(tFinishSeason);
+      timers.push(
+        setTimeout(() => {
+          finished = true;
+          setWeatherIntro(null);
+          onWeatherCinematicChangeRef.current?.(null);
+        }, 2550)
+      );
     }
 
     return () => {
@@ -1373,7 +1525,14 @@ export function BoardCanvas({
         onWeatherCinematicChangeRef.current?.(null);
       }
     };
-  }, [game.config.ecoWeather, activeWeatherId, weatherCycleIndex, weatherMutationSeq, isStepAnimBlocking]);
+  }, [
+    game.config.ecoWeather,
+    activeWeatherId,
+    weatherCycleIndex,
+    weatherMutationSeq,
+    monsoonMutationSeq,
+    isStepAnimBlocking,
+  ]);
 
   const huntingMutMap = useMemo(() => {
     const map = new Map<string, HuntingStarMutation>();
@@ -1384,6 +1543,16 @@ export function BoardCanvas({
     }
     return map;
   }, [activeWeatherId, huntingMutations]);
+
+  const monsoonMutMap = useMemo(() => {
+    const map = new Map<string, WeatherTileMutation>();
+    if (activeWeatherId === 'monsoon' && monsoonMutations?.length) {
+      for (const m of monsoonMutations) {
+        map.set(m.nodeId, m);
+      }
+    }
+    return map;
+  }, [activeWeatherId, monsoonMutations]);
 
   return (
     <div
@@ -1997,19 +2166,30 @@ export function BoardCanvas({
             : null;
           const isOnPath = highlightPathSet.has(node.id);
           const huntMut = huntingMutMap.get(node.id);
+          const monsoonMut = monsoonMutMap.get(node.id);
           const isPendingHuntReveal =
             Boolean(huntMut) && huntMut!.order >= huntRevealedCount;
-          const displayNode: MapNode = isPendingHuntReveal
+          const isPendingMonsoonReveal =
+            Boolean(monsoonMut) && monsoonMut!.order >= monsoonRevealedCount;
+          const pendingOriginalMut = isPendingHuntReveal
+            ? huntMut!
+            : isPendingMonsoonReveal
+              ? monsoonMut!
+              : null;
+          const displayNode: MapNode = pendingOriginalMut
             ? {
                 ...node,
-                type: huntMut!.originalType,
-                name: huntMut!.originalName,
+                type: pendingOriginalMut.originalType,
+                name: pendingOriginalMut.originalName,
                 starColor: undefined,
               }
             : node;
           const isHuntTemporaryStar = Boolean(huntMut) && !isPendingHuntReveal;
-          const morphingOrder = isHuntTemporaryStar ? morphingOrderMap[node.id] : undefined;
-          const isMorphingStar = Boolean(morphingOrder);
+          const isMonsoonTemporaryChance = Boolean(monsoonMut) && !isPendingMonsoonReveal;
+          const morphingOrder =
+            isHuntTemporaryStar || isMonsoonTemporaryChance ? morphingOrderMap[node.id] : undefined;
+          const isMorphingStar = isHuntTemporaryStar && Boolean(morphingOrder);
+          const isMorphingMonsoon = isMonsoonTemporaryChance && Boolean(morphingOrder);
           const isRestoringTile = restoringNodeIds.has(node.id);
 
           const isSpecialLarge =
@@ -2101,9 +2281,11 @@ export function BoardCanvas({
             ? displayNode.starColor === 'red'
               ? 'z-30 ring-4 ring-rose-500 shadow-[0_0_28px_rgba(244,63,94,0.9)] animate-hunt-tile-pop'
               : 'z-30 ring-4 ring-violet-400 shadow-[0_0_28px_rgba(139,92,246,0.92)] animate-hunt-tile-pop'
-            : isRestoringTile
-              ? 'z-30 ring-4 ring-sky-300 shadow-[0_0_26px_rgba(56,189,248,0.88)]'
-              : '';
+            : isMorphingMonsoon
+              ? 'z-30 ring-4 ring-teal-400 shadow-[0_0_28px_rgba(20,184,166,0.92)] animate-hunt-tile-pop'
+              : isRestoringTile
+                ? 'z-30 ring-4 ring-sky-300 shadow-[0_0_26px_rgba(56,189,248,0.88)]'
+                : '';
 
           const isPingTarget = pingNodeId === node.id;
           return (
@@ -2155,11 +2337,13 @@ export function BoardCanvas({
                         ? ` - 归属：${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
                         : ' - 无主'
                     }`
-                  : displayNode.type === 'star' && displayNode.starColor
-                    ? `${displayNode.name}：${STAR_LABELS[displayNode.starColor].desc}${
-                        isHuntTemporaryStar ? '（暗夜狩猎季临时异变，换季后恢复原貌）' : ''
-                      }`
-                    : `${displayNode.name}（${BIOME_LABELS[displayNode.biome]}）`
+                    : displayNode.type === 'star' && displayNode.starColor
+                      ? `${displayNode.name}：${STAR_LABELS[displayNode.starColor].desc}${
+                          isHuntTemporaryStar ? '（暗夜狩猎季临时异变，换季后恢复原貌）' : ''
+                        }`
+                      : `${displayNode.name}（${BIOME_LABELS[displayNode.biome]}）${
+                          isMonsoonTemporaryChance ? '（狂风季风季顺风奇遇格，换季后恢复原貌）' : ''
+                        }`
               }
               className={`absolute flex cursor-pointer flex-col items-center justify-between rounded-2xl border-[2.5px] p-1.5 transition hover:z-20 hover:brightness-105 ${
                 isOnPath || activeStepNodeId === node.id ? 'ring-4 ring-amber-400/90' : ''
@@ -2170,6 +2354,8 @@ export function BoardCanvas({
                   ? 'z-30 ring-4 ring-fuchsia-500 shadow-[0_0_24px_rgba(217,70,239,0.85)]'
                   : ''
               } ${scanRingCls} ${huntRingCls} ${
+                isMonsoonTemporaryChance ? 'ring-2 ring-teal-400/85 shadow-[0_0_16px_rgba(20,184,166,0.35)]' : ''
+              } ${
                 displayNode.type === 'star' &&
                 (displayNode.starColor === 'blue' || displayNode.starColor === 'yellow')
                   ? 'animate-pulse-ring'
@@ -2204,7 +2390,17 @@ export function BoardCanvas({
                   </div>
                 </>
               )}
-              {/* 暗夜狩猎季结束：全盘临时星格同时整体恢复光波 */}
+              {/* 狂风季风季：单格逐一变身为顺风奇遇格时的青碧风旋环 + 扩散波纹 */}
+              {isMorphingMonsoon && (
+                <>
+                  <div className="animate-hunt-radar pointer-events-none absolute -inset-4 z-25 rounded-3xl border-[4px] border-teal-300/95 bg-teal-400/20 shadow-[0_0_40px_rgba(20,184,166,0.95)]" />
+                  <div className="animate-hunt-star-morph pointer-events-none absolute -inset-2 z-30 rounded-3xl border-[3px] border-emerald-200 bg-teal-400/25 shadow-[0_0_32px_rgba(20,184,166,0.95)]" />
+                  <div className="pointer-events-none absolute -top-9 left-1/2 z-40 -translate-x-1/2 rounded-full border border-white/80 bg-teal-600 px-2.5 py-0.5 text-xs font-black whitespace-nowrap text-white shadow-xl">
+                    🌊 #{morphingOrder} 顺风奇遇
+                  </div>
+                </>
+              )}
+              {/* 暗夜狩猎季 / 狂风季风季结束：全盘临时格同时整体恢复光波 */}
               {isRestoringTile && (
                 <>
                   <div className="animate-hunt-radar pointer-events-none absolute -inset-4 z-25 rounded-3xl border-[4px] border-sky-300/90 bg-sky-300/15 shadow-[0_0_36px_rgba(56,189,248,0.9)]" />
@@ -2221,6 +2417,15 @@ export function BoardCanvas({
                   className="pointer-events-none absolute -top-1.5 -right-1.5 z-20 flex h-4 w-4 items-center justify-center rounded-full border border-violet-300 bg-indigo-950 text-[9px] shadow"
                 >
                   🌙
+                </div>
+              )}
+              {/* 狂风季风季持续期间：临时顺风奇遇格角标提示 */}
+              {isMonsoonTemporaryChance && (
+                <div
+                  title="狂风季风季顺风奇遇格（换季后恢复原状）"
+                  className="pointer-events-none absolute -top-1.5 -right-1.5 z-20 flex h-4 w-4 items-center justify-center rounded-full border border-teal-300 bg-teal-900 text-[9px] shadow"
+                >
+                  🌊
                 </div>
               )}
               {isPingTarget && (
@@ -2718,6 +2923,8 @@ export function BoardCanvas({
           {activeMapNodes.map((n) => {
             const isMiniMorph = Boolean(morphingOrderMap[n.id]);
             const isMiniRestore = restoringNodeIds.has(n.id);
+            const isMiniMonsoon =
+              Boolean(monsoonMutMap.get(n.id)) && monsoonMutMap.get(n.id)!.order < monsoonRevealedCount;
             const showAsStar =
               n.type === 'star' && (!huntingMutMap.has(n.id) || huntingMutMap.get(n.id)!.order < huntRevealedCount);
             return (
@@ -2725,17 +2932,19 @@ export function BoardCanvas({
                 key={n.id}
                 cx={n.x}
                 cy={n.y}
-                r={isMiniMorph || isMiniRestore ? 54 : showAsStar ? 32 : 16}
+                r={isMiniMorph || isMiniRestore ? 54 : showAsStar || isMiniMonsoon ? 32 : 16}
                 fill={
                   isMiniRestore
                     ? '#38BDF8'
-                    : n.type === 'start'
-                      ? '#16A34A'
-                      : n.type === 'fork'
-                        ? '#D97706'
-                        : showAsStar
-                          ? STAR_STYLE[n.starColor!].border
-                          : '#94A3B8'
+                    : isMiniMonsoon
+                      ? '#14B8A6'
+                      : n.type === 'start'
+                        ? '#16A34A'
+                        : n.type === 'fork'
+                          ? '#D97706'
+                          : showAsStar
+                            ? STAR_STYLE[n.starColor!].border
+                            : '#94A3B8'
                 }
                 stroke={isMiniMorph || isMiniRestore ? '#FFFFFF' : undefined}
                 strokeWidth={isMiniMorph || isMiniRestore ? 14 : undefined}
@@ -2762,7 +2971,7 @@ export function BoardCanvas({
         </svg>
       </div>
 
-      {/* 暗夜狩猎季星格异变 / 季末还原全景仪式进度浮条（动态避让目标半区，先滑开再放特效） */}
+      {/* 暗夜狩猎季星格异变 / 狂风季风季顺风奇遇 / 季末还原全景仪式进度浮条（动态避让目标半区，先滑开再放特效） */}
       {huntProgressInfo && (
         <div
           className="pointer-events-none absolute inset-x-2 z-30 flex justify-center transition-[top,transform] duration-300 ease-out"
@@ -2775,14 +2984,24 @@ export function BoardCanvas({
             className={`flex max-w-[94vw] flex-col items-center gap-1 rounded-2xl border-2 px-3 py-1.5 text-center text-white shadow-2xl backdrop-blur-md sm:px-4 sm:py-2 ${
               huntProgressInfo.mode === 'restoring'
                 ? 'border-sky-300/90 bg-slate-900/90'
-                : 'border-violet-400/90 bg-indigo-950/92'
+                : huntProgressInfo.seasonKind === 'monsoon'
+                  ? 'border-teal-300/90 bg-teal-950/92'
+                  : 'border-violet-400/90 bg-indigo-950/92'
             }`}
           >
             <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px] font-black sm:text-sm">
-              <span>{huntProgressInfo.mode === 'restoring' ? '✨' : '🌙'}</span>
+              <span>
+                {huntProgressInfo.mode === 'restoring'
+                  ? '✨'
+                  : huntProgressInfo.seasonKind === 'monsoon'
+                    ? '🌊'
+                    : '🌙'}
+              </span>
               {huntProgressInfo.mode === 'restoring' ? (
                 <span>
-                  暗夜退散 · {huntProgressInfo.total} 处临时星格正在统一恢复原貌
+                  {huntProgressInfo.seasonKind === 'monsoon'
+                    ? `风散云收 · ${huntProgressInfo.total} 处顺风奇遇格正在统一恢复原貌`
+                    : `暗夜退散 · ${huntProgressInfo.total} 处临时星格正在统一恢复原貌`}
                 </span>
               ) : huntProgressInfo.nextOrder ? (
                 <span>
@@ -2790,7 +3009,17 @@ export function BoardCanvas({
                   <span className="text-amber-300">#{huntProgressInfo.nextOrder}</span> 格...
                 </span>
               ) : huntProgressInfo.current === 0 ? (
-                <span>暗夜狩猎季降临 · 正在凝聚 {huntProgressInfo.total} 处星格异变...</span>
+                <span>
+                  {huntProgressInfo.seasonKind === 'monsoon'
+                    ? `狂风季风季降临 · 正在凝聚 ${huntProgressInfo.total} 处顺风奇遇...`
+                    : `暗夜狩猎季降临 · 正在凝聚 ${huntProgressInfo.total} 处星格异变...`}
+                </span>
+              ) : huntProgressInfo.seasonKind === 'monsoon' ? (
+                <span>
+                  顺风奇遇异变 ({huntProgressInfo.current}/{huntProgressInfo.total})：
+                  {huntProgressInfo.tileName ? `【${huntProgressInfo.tileName}】→ ` : ''}
+                  <span className="text-teal-200">🎴 顺风奇遇 · 狂风</span>
+                </span>
               ) : (
                 <span>
                   星格异变 ({huntProgressInfo.current}/{huntProgressInfo.total})：
@@ -2817,7 +3046,9 @@ export function BoardCanvas({
                         lit
                           ? col === 'red'
                             ? 'scale-110 border-rose-200 bg-rose-500 text-white shadow-[0_0_8px_rgba(244,63,94,0.9)]'
-                            : 'scale-110 border-violet-200 bg-violet-700 text-white shadow-[0_0_8px_rgba(139,92,246,0.9)]'
+                            : col === 'monsoon'
+                              ? 'scale-110 border-teal-200 bg-teal-500 text-white shadow-[0_0_8px_rgba(20,184,166,0.9)]'
+                              : 'scale-110 border-violet-200 bg-violet-700 text-white shadow-[0_0_8px_rgba(139,92,246,0.9)]'
                           : 'border-white/30 bg-white/10 text-white/40'
                       } ${active ? 'ring-2 ring-amber-300' : ''}`}
                     >

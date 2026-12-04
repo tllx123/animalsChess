@@ -4,12 +4,22 @@ import type { AnimalTag, EcoWeatherId } from '../types.js';
 export const ECO_WEATHER_SWITCH_INTERVAL = 5;
 /** 单个动物由生态天气带来的过路费最大正加成（严格封顶 +150 金币，不参与暴击印连乘） */
 export const ECO_WEATHER_TOLL_CAP = 150;
-/** 暴雪季大步数受阻阈值：仅原骰点 >= 5 时受风雪阻滞 -1 步 */
+/** 暴雪季大步数受阻阈值：仅原骰点 >= 5 时触发深雪限速 */
 export const BLIZZARD_SLOW_DICE_THRESHOLD = 5;
+/** 暴雪季深雪限速上限：普通投骰步数封顶为 4 步 */
+export const BLIZZARD_CAP_STEPS = 4;
+/** 暴雪季骑行【极地】动物踩中他人领地过路费减免比例 */
+export const BLIZZARD_POLAR_TOLL_DISCOUNT_RATE = 0.15;
 /** 丰收祭买兽折扣率 */
 export const HARVEST_DISCOUNT_RATE = 0.85;
 /** 丰收祭过起点持有 >=2 只草/杂食动物额外补贴 */
 export const HARVEST_PASS_START_BONUS = 200;
+/** 丰收祭草食/杂食/十二生肖动物被踩中收费时银行额外给主人补贴 */
+export const HARVEST_TOLL_SUBSIDY = 50;
+/** 狂风季风季奇遇抽取策略卡目标占比（35%，较常态约 11% 净提升 +24%） */
+export const MONSOON_STRATEGY_CARD_SHARE = 0.35;
+/** 狂风季风季骑行【飞翔/疾速】摸牌顺风赏金（未开策略卡模式时为过起点/踩奇遇赏金） */
+export const MONSOON_DRAW_BONUS = 80;
 
 export interface EcoWeatherDef {
   id: EcoWeatherId;
@@ -34,12 +44,12 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '极地暴雪季',
     emoji: '❄️',
     shortTag: '暴雪季',
-    summary: '极地与巨型兽占优；珍稀兽免疫寒潮；其余骑行投出 ≥5 点时 -1 步',
+    summary: '极地破冰免阻且路费-15%；极地/巨型+20%租/+120战力；其余普通掷骰封顶4步',
     effects: [
-      '骑行【极地】动物：移动步数 +1 步',
-      '【极地 / 巨型】领地：过路费 +20%（单只封顶 +150）且决斗战力 +100',
-      '【珍稀】动物：免疫寒流减速与不利天气效果',
-      '非【极地 / 珍稀】骑行：掷出 5 点及以上时受风雪阻滞 -1 步（保底 1 步）',
+      '【极地 / 巨型】领地：过路费 +20%（单只封顶 +150），决斗战力 +120',
+      '骑行【极地】动物：免疫深雪限速与滑坡陷阱，踩对手领地过路费 -15%',
+      '【珍稀】动物：免疫深雪限速、滑坡与一切不利天气效果',
+      '非【极地 / 珍稀】骑行：深雪限速，普通投骰步数上限封顶 4 步（5/6 点仅走 4 步）',
     ],
     benefitedTags: ['polar', 'giant', 'endangered'],
     suppressedTags: [],
@@ -52,10 +62,10 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '烈日旱季',
     emoji: '☀️',
     shortTag: '烈日季',
-    summary: '沙漠与有毒生物狂暴增收；水生动物缺水减免 20% 过路费',
+    summary: '沙漠与有毒生物狂暴+25%租/+150战力；水生缺水路费-20%且决斗-80',
     effects: [
-      '【沙漠 / 有毒】领地：过路费 +20%（单只封顶 +150）且决斗战力 +120',
-      '【会游水】非旱毒领地：受烈日缺水影响，过路费 -20%',
+      '【沙漠 / 有毒】领地：过路费 +25%（单只封顶 +150），决斗战力 +150',
+      '【会游水】非旱毒/非珍稀动物：烈日缺水，过路费 -20% 且决斗战力 -80',
     ],
     benefitedTags: ['desert', 'venom'],
     suppressedTags: ['swim'],
@@ -68,11 +78,11 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '金秋丰收祭',
     emoji: '🌾',
     shortTag: '丰收祭',
-    summary: '草食 / 杂食 / 十二生肖买兽享 85 折；过起点领 +200 丰收补贴',
+    summary: '草食/杂食/生肖买兽85折；过起点+200补贴；被踩收租银行再补+50',
     effects: [
       '购买【草食 / 杂食 / 十二生肖】动物：享受 85 折丰收优惠（不影响资产原值）',
       '经过或停在自家起点：若持有 ≥2 只草食或杂食动物，额外领 +200 金币',
-      '本季不额外提高过路费，专注低成本抢地扩张',
+      '【草食 / 杂食 / 十二生肖】被他人踩中收费时：银行额外给主人补贴 +50 金币',
     ],
     benefitedTags: ['herbivore', 'omnivore', 'zodiac'],
     suppressedTags: [],
@@ -85,9 +95,10 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '狂风季风季',
     emoji: '🌊',
     shortTag: '季风季',
-    summary: '飞翔 / 疾速骑行加速 +1 步；水生领地潮汐过路费 +20%（封顶 +150）',
+    summary: '全图+5顺风奇遇、抽策略卡升至35%；飞翔/疾速免阻且摸牌+80；水生+20%租',
     effects: [
-      '骑行【会飞翔 / 疾速】动物：借季风之力移动 +1 步',
+      '风场奇遇异变：全图临时将 5 处陷阱/税格化为【顺风奇遇格】，奇遇抽策略卡概率飙升至 35%（机动/控制卡×1.5）',
+      '骑行【会飞翔 / 疾速】动物：免疫【滑坡】与【寒冰拖步咒】减速，且每次奇遇获得策略卡额外领 +80 金币（未开策略卡时改为过起点/踩奇遇 +80）',
       '【会游水】领地：潮汐增防，过路费 +20%（单只封顶 +150）',
     ],
     benefitedTags: ['fly', 'fast', 'swim'],
@@ -101,10 +112,10 @@ export const ECO_WEATHER_LIST: EcoWeatherDef[] = [
     name: '暗夜狩猎季',
     emoji: '🌙',
     shortTag: '狩猎季',
-    summary: '全图临时+5红星/+2黑星，红黑星抽卡大幅提升；肉食/夜行/斗兽棋决斗+130，爬树迎战+100',
+    summary: '全图临时+6红星/+3黑星，红星抽卡升至26%、黑绿星与加减攻齐升；肉食/夜行/斗兽棋决斗+130，爬树迎战+100',
     effects: [
-      '全图非动物奇遇/奖惩格中随机异变 5 格红星 + 2 格黑星（季末统一恢复原貌）',
-      '抽奖池红星卡 ×3.5 倍、黑星卡 ×2.5 倍、互换/降攻/战帖战斗卡 ×1.5 倍',
+      '全图非动物奇遇/奖惩格中随机异变 6 格红星 + 3 格黑星（季末统一恢复原貌）',
+      '奇遇抽卡战斗狂热：红星 26%、黑星 9.5%、+攻 7%、-攻 6.5%、绿星 5%，战斗策略手牌 ×2.5 倍',
       '【肉食 / 夜行 / 斗兽棋】出战：红星/战帖决斗攻击 +130',
       '【会爬树】被挑战迎战：受他人发起决斗挑战时，攻击力额外 +100（不加过路费）',
     ],
@@ -158,7 +169,7 @@ export function calcWeatherTollAdjust(
   }
   if (weatherId === 'drought') {
     if (animalTags.includes('desert') || animalTags.includes('venom')) {
-      return Math.min(ECO_WEATHER_TOLL_CAP, Math.round(baseDefense * 0.2));
+      return Math.min(ECO_WEATHER_TOLL_CAP, Math.round(baseDefense * 0.25));
     }
     if (animalTags.includes('swim') && !animalTags.includes('endangered')) {
       return -Math.round(baseDefense * 0.2);
@@ -170,6 +181,35 @@ export function calcWeatherTollAdjust(
       return Math.min(ECO_WEATHER_TOLL_CAP, Math.round(baseDefense * 0.2));
     }
     return 0;
+  }
+  return 0;
+}
+
+/** 计算踩格玩家骑行动物获得的生态过路费减免额（暴雪季骑行极地动物 -15%，返回正数减免值） */
+export function calcWeatherPayerTollDiscount(
+  toll: number,
+  payerRidingTags: AnimalTag[],
+  weatherId?: EcoWeatherId | null
+): number {
+  if (weatherId !== 'blizzard' || toll <= 0) return 0;
+  if (!payerRidingTags.includes('polar')) return 0;
+  const rawDiscount = Math.round(toll * BLIZZARD_POLAR_TOLL_DISCOUNT_RATE);
+  const floorToll = Math.min(10, toll);
+  return Math.max(0, Math.min(rawDiscount, toll - floorToll));
+}
+
+/** 计算金秋丰收祭动物被他人踩中收费时，银行额外发给主人的丰收补贴 */
+export function calcWeatherTollOwnerSubsidy(
+  animalTags: AnimalTag[],
+  weatherId?: EcoWeatherId | null
+): number {
+  if (weatherId !== 'harvest') return 0;
+  if (
+    animalTags.includes('herbivore') ||
+    animalTags.includes('omnivore') ||
+    animalTags.includes('zodiac')
+  ) {
+    return HARVEST_TOLL_SUBSIDY;
   }
   return 0;
 }
@@ -196,35 +236,55 @@ export function calcWeatherBuyDiscountPrice(
   return { finalPrice: basePrice, discountSaved: 0 };
 }
 
-/** 计算当前骑行动物在生态天气下的移动步数修正（含原骰点数触发的风雪阻滞判断） */
+/** 判断骑行动物在当前生态天气下是否拥有“风行免阻”特权（季风季飞翔/疾速免疫寒冰减速与滑坡） */
+export function hasWeatherWindImmunity(
+  ridingTags: AnimalTag[],
+  weatherId?: EcoWeatherId | null
+): boolean {
+  if (weatherId !== 'monsoon') return false;
+  return ridingTags.includes('fly') || ridingTags.includes('fast');
+}
+
+/** 判断骑行动物在当前生态天气下是否免疫滑坡（暴雪季极地/珍稀，或季风季飞翔/疾速） */
+export function hasWeatherSlipImmunity(
+  ridingTags: AnimalTag[],
+  weatherId?: EcoWeatherId | null
+): boolean {
+  if (!weatherId) return false;
+  if (weatherId === 'blizzard') {
+    return ridingTags.includes('polar') || ridingTags.includes('endangered');
+  }
+  if (weatherId === 'monsoon') {
+    return ridingTags.includes('fly') || ridingTags.includes('fast');
+  }
+  return false;
+}
+
+/** 计算当前骑行动物在生态天气下的移动步数修正（暴雪季非极地/珍稀普通投骰封顶 4 步） */
 export function calcWeatherMoveDelta(
   ridingTags: AnimalTag[],
   rawDiceValue: number,
-  weatherId?: EcoWeatherId | null
+  weatherId?: EcoWeatherId | null,
+  isMultiDice = false
 ): { delta: number; reason: string | null } {
   if (!weatherId) return { delta: 0, reason: null };
   if (weatherId === 'blizzard') {
-    if (ridingTags.includes('polar')) {
-      return { delta: 1, reason: '❄️ 暴雪极地冲锋 +1步' };
-    }
-    if (ridingTags.includes('endangered')) {
+    if (isMultiDice) return { delta: 0, reason: null };
+    if (ridingTags.includes('polar') || ridingTags.includes('endangered')) {
       return { delta: 0, reason: null };
     }
     if (rawDiceValue >= BLIZZARD_SLOW_DICE_THRESHOLD) {
-      return { delta: -1, reason: '❄️ 暴雪寒流阻滞 -1步' };
-    }
-    return { delta: 0, reason: null };
-  }
-  if (weatherId === 'monsoon') {
-    if (ridingTags.includes('fly') || ridingTags.includes('fast')) {
-      return { delta: 1, reason: '🌊 狂风顺风加速 +1步' };
+      return {
+        delta: BLIZZARD_CAP_STEPS - rawDiceValue,
+        reason: `❄️ 深雪限速（封顶 ${BLIZZARD_CAP_STEPS} 步）`,
+      };
     }
     return { delta: 0, reason: null };
   }
   return { delta: 0, reason: null };
 }
 
-/** 拆分计算动物在红星/战帖决斗中的天气战力加成（区分普通天气加攻与“会爬树被挑战迎战+100”） */
+/** 拆分计算动物在红星/战帖决斗中的天气战力加成（含暴雪/烈日正负加成与狩猎季加攻） */
 export function getWeatherDuelBonusBreakdown(
   animalTags: AnimalTag[],
   role: 'attacker' | 'defender',
@@ -234,11 +294,16 @@ export function getWeatherDuelBonusBreakdown(
     return { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
   }
   if (weatherId === 'blizzard') {
-    const baseTagBonus = animalTags.includes('polar') || animalTags.includes('giant') ? 100 : 0;
+    const baseTagBonus = animalTags.includes('polar') || animalTags.includes('giant') ? 120 : 0;
     return { totalBonus: baseTagBonus, baseTagBonus, climbDefendBonus: 0 };
   }
   if (weatherId === 'drought') {
-    const baseTagBonus = animalTags.includes('desert') || animalTags.includes('venom') ? 120 : 0;
+    let baseTagBonus = 0;
+    if (animalTags.includes('desert') || animalTags.includes('venom')) {
+      baseTagBonus = 150;
+    } else if (animalTags.includes('swim') && !animalTags.includes('endangered')) {
+      baseTagBonus = -80;
+    }
     return { totalBonus: baseTagBonus, baseTagBonus, climbDefendBonus: 0 };
   }
   if (weatherId === 'night_hunt') {

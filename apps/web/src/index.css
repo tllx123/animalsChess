@@ -238,19 +238,81 @@
     filter: saturate(1) brightness(1);
   }
   16% {
-    transform: translate3d(-7px, -2px, 12px) rotateZ(-5deg) scale(1.02);
-    filter: brightness(1.35) contrast(1.25);
+    transform: translate3d(-7px, -2px, 12px) rotateZ(-5deg) scale(1.03);
+    filter: brightness(1.45) contrast(1.25);
   }
-  32% {
-    transform: translate3d(8px, 2px, 4px) rotateZ(5deg) scale(0.97);
-  }
-  48% {
-    transform: translate3d(-5px, 5px, -8px) rotateZ(-4deg) scale(0.94);
-    filter: grayscale(0.45) brightness(0.92);
+  30% {
+    transform: translate3d(6px, 2px, 6px) rotateZ(4deg) scale(0.99);
+    filter: brightness(1.2) saturate(0.8);
   }
   100% {
-    transform: translate3d(0, 10px, -24px) rotateX(14deg) rotateZ(-4deg) scale(0.88);
-    filter: grayscale(0.82) contrast(1.14) brightness(0.76);
+    transform: translate3d(0, 2px, 0) scale(0.96);
+    filter: grayscale(0.55) brightness(0.85);
+  }
+}
+
+/* 败方整卡在受击后闪白震裂并隐去，交由 8 块真实卡片碎片接管飞散 */
+@keyframes battleCardShatterHide {
+  0%, 78% {
+    opacity: 1;
+    filter: brightness(1);
+  }
+  88% {
+    opacity: 1;
+    filter: brightness(1.55) contrast(1.25);
+    transform: scale(1.03);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.05);
+  }
+}
+
+/* 碎裂飞散后原地浮现的破损残框底纹 */
+@keyframes battleRuinAppear {
+  0%, 82% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+/* 整卡 8 块大碎片沿各自爆心方向 3D 崩裂、翻滚并向四周散开 */
+@keyframes battleCardPieceShatter {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 12px) rotateX(0deg) rotateY(0deg) rotateZ(0deg) scale(1);
+  }
+  4% {
+    opacity: 1;
+    transform: translate3d(calc(var(--px, 0px) * 0.08), calc(var(--py, 0px) * 0.08), 22px)
+      rotateX(calc(var(--rx, 10deg) * 0.12)) rotateY(calc(var(--ry, 10deg) * 0.12))
+      rotateZ(calc(var(--rz, 10deg) * 0.12)) scale(1.01);
+  }
+  16% {
+    opacity: 1;
+    transform: translate3d(calc(var(--px, 0px) * 0.22), calc(var(--py, 0px) * 0.22), 34px)
+      rotateX(calc(var(--rx, 10deg) * 0.28)) rotateY(calc(var(--ry, 10deg) * 0.28))
+      rotateZ(calc(var(--rz, 10deg) * 0.3)) scale(1.02);
+  }
+  58% {
+    opacity: 0.92;
+    transform: translate3d(var(--px, 24px), var(--py, -24px), var(--pz, 28px))
+      rotateX(var(--rx, 18deg)) rotateY(var(--ry, 22deg)) rotateZ(var(--rz, 18deg))
+      scale(0.88);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(
+        calc(var(--px, 24px) * 1.42),
+        calc(var(--py, -24px) * 1.25 + 48px),
+        calc(var(--pz, 28px) - 36px)
+      )
+      rotateX(calc(var(--rx, 18deg) * 1.7)) rotateY(calc(var(--ry, 22deg) * 1.7))
+      rotateZ(calc(var(--rz, 18deg) * 1.85)) scale(0.55);
   }
 }
 
@@ -526,7 +588,19 @@
 }
 
 .animate-battle-loser-3d {
-  animation: battleLoserKnock3D 0.72s cubic-bezier(0.22, 1, 0.36, 1) 0.64s forwards;
+  animation: battleLoserKnock3D 0.65s cubic-bezier(0.22, 1, 0.36, 1) 0.58s forwards;
+}
+
+.animate-battle-card-shatter-hide {
+  animation: battleCardShatterHide 0.82s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-battle-ruin-appear {
+  animation: battleRuinAppear 0.88s ease-out forwards;
+}
+
+.animate-battle-card-piece-shatter {
+  animation: battleCardPieceShatter 1.48s cubic-bezier(0.12, 0.8, 0.25, 1) 0.74s both;
 }
 
 .animate-battle-impact-shake {

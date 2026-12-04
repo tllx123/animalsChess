@@ -129,7 +129,7 @@ function calcMountCombatPower(
   const def = getAnimalDef(owned.animalId);
   const tempBoost = Math.max(0, owner?.tempAttackBoost ?? 0);
   const weather = getWeatherDuelBonusBreakdown(def.tags, role, activeWeatherId);
-  const totalPower = def.attack + owned.bonusAttack + tempBoost + weather.totalBonus;
+  const totalPower = Math.max(0, def.attack + owned.bonusAttack + tempBoost + weather.totalBonus);
   return { def, tempBoost, weather, totalPower };
 }
 
@@ -1889,6 +1889,11 @@ export function ActionModals({
                     （含天气{pending.weatherExtra > 0 ? `+${pending.weatherExtra}` : pending.weatherExtra}）
                   </span>
                 ) : null}
+                {pending.polarDiscount && pending.polarDiscount > 0 ? (
+                  <span className="ml-1 font-bold text-sky-700">
+                    （含❄️极地破冰 -{pending.polarDiscount}）
+                  </span>
+                ) : null}
                 。
               </div>
               <div className="mt-1 font-bold text-cyan-800">
@@ -1974,9 +1979,16 @@ export function ActionModals({
             <p className="mt-1 text-xs leading-relaxed text-slate-600">
               我方出战骑行：<b>{myDef.name}</b>（总攻{' '}
               <b className="text-rose-600">{pending.myAttack}</b>
-              {myWeatherAtk.baseTagBonus > 0 && activeWeatherMeta && (
-                <span className="ml-1 font-bold text-violet-700">
-                  · 含{activeWeatherMeta.shortTag}+{myWeatherAtk.baseTagBonus}
+              {myWeatherAtk.baseTagBonus !== 0 && activeWeatherMeta && (
+                <span
+                  className={`ml-1 font-bold ${
+                    myWeatherAtk.baseTagBonus > 0 ? 'text-violet-700' : 'text-amber-700'
+                  }`}
+                >
+                  · 含{activeWeatherMeta.shortTag}
+                  {myWeatherAtk.baseTagBonus > 0
+                    ? `+${myWeatherAtk.baseTagBonus}`
+                    : myWeatherAtk.baseTagBonus}
                 </span>
               )}
               ）。
@@ -2041,7 +2053,9 @@ export function ActionModals({
                           ⚔️ 攻 {c.attack}
                           {c.ridingAnimal.bonusAttack > 0 && ` (含强化+${c.ridingAnimal.bonusAttack})`}
                           {c.ridingAnimal.bonusAttack < 0 && ` (含削弱${c.ridingAnimal.bonusAttack})`}
-                          {defWeather.baseTagBonus > 0 && activeWeatherMeta && ` (含${activeWeatherMeta.shortTag}+${defWeather.baseTagBonus})`}
+                          {defWeather.baseTagBonus !== 0 &&
+                            activeWeatherMeta &&
+                            ` (含${activeWeatherMeta.shortTag}${defWeather.baseTagBonus > 0 ? `+${defWeather.baseTagBonus}` : defWeather.baseTagBonus})`}
                         </span>
                         {defWeather.climbDefendBonus > 0 && (
                           <span
@@ -2389,8 +2403,8 @@ export function ActionModals({
                   const beatCount = activeMountedOpponents.filter(
                     (oppPow) => selfCombat.totalPower > oppPow
                   ).length;
-                  const hasSpecialAtkBoost =
-                    selfCombat.tempBoost > 0 || selfCombat.weather.totalBonus > 0;
+                  const specialAtkDelta = selfCombat.tempBoost + selfCombat.weather.totalBonus;
+                  const hasSpecialAtkDelta = specialAtkDelta !== 0;
 
                   return (
                     <div
@@ -2406,9 +2420,17 @@ export function ActionModals({
                           <span className="text-rose-600">
                             ⚔️ 攻 {selfCombat.totalPower}
                           </span>
-                          {hasSpecialAtkBoost && (
-                            <span className="rounded bg-violet-100 px-1 text-[9px] text-violet-800">
-                              含加成+{selfCombat.tempBoost + selfCombat.weather.totalBonus}
+                          {hasSpecialAtkDelta && (
+                            <span
+                              className={`rounded px-1 text-[9px] ${
+                                specialAtkDelta > 0
+                                  ? 'bg-violet-100 text-violet-800'
+                                  : 'bg-amber-100 text-amber-800'
+                              }`}
+                            >
+                              {specialAtkDelta > 0
+                                ? `含加成+${specialAtkDelta}`
+                                : `缺水${specialAtkDelta}`}
                             </span>
                           )}
                           {activeMountedOpponents.length > 0 && (

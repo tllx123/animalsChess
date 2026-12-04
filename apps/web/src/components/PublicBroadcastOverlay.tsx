@@ -58,13 +58,104 @@ function useAnimatedCounter(from: number, to: number, durationMs = 950) {
 }
 
 const SHATTER_SHARDS = [
-  { top: '18%', left: '16%', size: 18, tx: '-64px', ty: '-52px', rot: '-165deg', clip: 'polygon(12% 0%, 100% 24%, 48% 100%, 0% 68%)', delay: '0.65s' },
-  { top: '14%', left: '72%', size: 16, tx: '58px', ty: '-58px', rot: '145deg', clip: 'polygon(0% 18%, 88% 0%, 100% 82%, 22% 100%)', delay: '0.67s' },
-  { top: '44%', left: '10%', size: 20, tx: '-72px', ty: '-12px', rot: '-210deg', clip: 'polygon(0% 0%, 92% 30%, 62% 100%, 8% 76%)', delay: '0.66s' },
-  { top: '42%', left: '78%', size: 19, tx: '68px', ty: '14px', rot: '190deg', clip: 'polygon(20% 0%, 100% 40%, 72% 100%, 0% 60%)', delay: '0.68s' },
-  { top: '68%', left: '22%', size: 15, tx: '-48px', ty: '42px', rot: '-130deg', clip: 'polygon(10% 10%, 100% 0%, 70% 100%, 0% 72%)', delay: '0.69s' },
-  { top: '70%', left: '66%', size: 17, tx: '52px', ty: '46px', rot: '175deg', clip: 'polygon(0% 28%, 85% 0%, 100% 90%, 28% 100%)', delay: '0.7s' },
-  { top: '34%', left: '46%', size: 14, tx: '8px', ty: '-68px', rot: '240deg', clip: 'polygon(50% 0%, 100% 65%, 25% 100%, 0% 45%)', delay: '0.66s' },
+  { top: '14%', left: '14%', size: 18, tx: '-74px', ty: '-62px', rot: '-185deg', clip: 'polygon(12% 0%, 100% 24%, 48% 100%, 0% 68%)', delay: '0.73s' },
+  { top: '10%', left: '72%', size: 17, tx: '68px', ty: '-66px', rot: '165deg', clip: 'polygon(0% 18%, 88% 0%, 100% 82%, 22% 100%)', delay: '0.74s' },
+  { top: '42%', left: '8%', size: 22, tx: '-88px', ty: '-18px', rot: '-220deg', clip: 'polygon(0% 0%, 92% 30%, 62% 100%, 8% 76%)', delay: '0.74s' },
+  { top: '38%', left: '82%', size: 20, tx: '84px', ty: '16px', rot: '205deg', clip: 'polygon(20% 0%, 100% 40%, 72% 100%, 0% 60%)', delay: '0.75s' },
+  { top: '68%', left: '18%', size: 16, tx: '-58px', ty: '54px', rot: '-145deg', clip: 'polygon(10% 10%, 100% 0%, 70% 100%, 0% 72%)', delay: '0.76s' },
+  { top: '72%', left: '68%', size: 18, tx: '64px', ty: '58px', rot: '190deg', clip: 'polygon(0% 28%, 85% 0%, 100% 90%, 28% 100%)', delay: '0.76s' },
+  { top: '30%', left: '46%', size: 15, tx: '10px', ty: '-82px', rot: '250deg', clip: 'polygon(50% 0%, 100% 65%, 25% 100%, 0% 45%)', delay: '0.73s' },
+  { top: '52%', left: '50%', size: 14, tx: '-16px', ty: '82px', rot: '-210deg', clip: 'polygon(0% 30%, 80% 0%, 100% 80%, 25% 100%)', delay: '0.75s' },
+  { top: '24%', left: '28%', size: 11, tx: '-48px', ty: '-74px', rot: '-260deg', clip: 'polygon(50% 0%, 100% 50%, 30% 100%, 0% 35%)', delay: '0.75s' },
+  { top: '26%', left: '64%', size: 12, tx: '54px', ty: '-70px', rot: '240deg', clip: 'polygon(15% 0%, 100% 35%, 65% 100%, 0% 70%)', delay: '0.77s' },
+  { top: '58%', left: '34%', size: 12, tx: '-76px', ty: '36px', rot: '180deg', clip: 'polygon(0% 15%, 95% 25%, 55% 100%, 10% 75%)', delay: '0.77s' },
+  { top: '56%', left: '60%', size: 11, tx: '76px', ty: '40px', rot: '-195deg', clip: 'polygon(25% 0%, 100% 55%, 50% 100%, 0% 50%)', delay: '0.78s' },
+  { top: '8%', left: '48%', size: 10, tx: '-6px', ty: '-92px', rot: '310deg', clip: 'polygon(50% 0%, 100% 100%, 0% 85%)', delay: '0.74s' },
+  { top: '82%', left: '44%', size: 13, tx: '18px', ty: '78px', rot: '-280deg', clip: 'polygon(20% 0%, 100% 25%, 70% 100%, 0% 60%)', delay: '0.76s' },
+] as const;
+
+/** 将败方整张卡片以爆心 (52%, 48%) 放射锯齿剖分为 8 块无缝大块碎片 */
+const CARD_SHATTER_PIECES = [
+  {
+    clip: 'polygon(0% 0%, 48% 0%, 54% 22%, 52% 48%, 28% 26%)',
+    px: '-54px',
+    py: '-48px',
+    pz: '34px',
+    rx: '28deg',
+    ry: '-32deg',
+    rz: '-24deg',
+    delay: '0s',
+  },
+  {
+    clip: 'polygon(48% 0%, 100% 0%, 76% 24%, 52% 48%, 54% 22%)',
+    px: '48px',
+    py: '-54px',
+    pz: '42px',
+    rx: '24deg',
+    ry: '34deg',
+    rz: '22deg',
+    delay: '0.015s',
+  },
+  {
+    clip: 'polygon(100% 0%, 100% 50%, 78% 52%, 52% 48%, 76% 24%)',
+    px: '76px',
+    py: '-14px',
+    pz: '28px',
+    rx: '-18deg',
+    ry: '42deg',
+    rz: '30deg',
+    delay: '0.025s',
+  },
+  {
+    clip: 'polygon(100% 50%, 100% 100%, 74% 74%, 52% 48%, 78% 52%)',
+    px: '66px',
+    py: '44px',
+    pz: '38px',
+    rx: '-28deg',
+    ry: '36deg',
+    rz: '36deg',
+    delay: '0.01s',
+  },
+  {
+    clip: 'polygon(100% 100%, 50% 100%, 46% 76%, 52% 48%, 74% 74%)',
+    px: '26px',
+    py: '70px',
+    pz: '20px',
+    rx: '-36deg',
+    ry: '18deg',
+    rz: '24deg',
+    delay: '0.03s',
+  },
+  {
+    clip: 'polygon(50% 100%, 0% 100%, 24% 74%, 52% 48%, 46% 76%)',
+    px: '-32px',
+    py: '68px',
+    pz: '46px',
+    rx: '-34deg',
+    ry: '-24deg',
+    rz: '-28deg',
+    delay: '0.02s',
+  },
+  {
+    clip: 'polygon(0% 100%, 0% 50%, 26% 44%, 52% 48%, 24% 74%)',
+    px: '-72px',
+    py: '26px',
+    pz: '24px',
+    rx: '-20deg',
+    ry: '-40deg',
+    rz: '-32deg',
+    delay: '0.005s',
+  },
+  {
+    clip: 'polygon(0% 50%, 0% 0%, 28% 26%, 52% 48%, 26% 44%)',
+    px: '-66px',
+    py: '-18px',
+    pz: '40px',
+    rx: '18deg',
+    ry: '-38deg',
+    rz: '-20deg',
+    delay: '0.02s',
+  },
 ] as const;
 
 const WINNER_SPARKLES = [
@@ -76,7 +167,152 @@ const WINNER_SPARKLES = [
   { left: '54%', top: '78%', sx: '-8px', delay: '1.24s', size: 10 },
 ] as const;
 
-/** 3D 兽王擂台单侧战将立体卡（统一承载胜方金光荣耀与败方碎裂击败特效） */
+/** 战将卡内部内容与 SVG 裂痕层（供完整卡片与 8 块整卡碎裂切片复用，保持像素级一致） */
+function FighterCardSurface({
+  isLeft,
+  isWinner,
+  isLoser,
+  player,
+  fallbackPlayerId,
+  fallbackName,
+  fallbackEmoji,
+  fallbackAvatarImage,
+  defaultColor,
+  animalDef,
+  power,
+  basePower,
+  diceValue,
+  mySlotId,
+}: {
+  isLeft: boolean;
+  isWinner: boolean;
+  isLoser: boolean;
+  player?: GameState['players'][number];
+  fallbackPlayerId: string;
+  fallbackName: string;
+  fallbackEmoji: string;
+  fallbackAvatarImage?: string;
+  defaultColor: string;
+  animalDef: ReturnType<typeof getAnimalDef>;
+  power: number;
+  basePower?: number;
+  diceValue?: number;
+  mySlotId: string | null;
+}) {
+  return (
+    <>
+      {/* 胜方斜角金色流光横扫 */}
+      {isWinner && (
+        <div
+          className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
+          style={{
+            background:
+              'linear-gradient(90deg, transparent 0%, rgba(254,249,195,0.45) 50%, transparent 100%)',
+          }}
+        />
+      )}
+
+      {/* 败方高清 SVG 蜘蛛网碎裂纹层 + 撞击焦痕 */}
+      {isLoser && (
+        <>
+          <div
+            className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20"
+            style={{
+              background:
+                'radial-gradient(circle at 52% 48%, rgba(251,113,133,0.4) 0%, rgba(15,23,42,0.42) 55%, rgba(0,0,0,0.68) 100%)',
+            }}
+          />
+          <svg
+            viewBox="0 0 160 200"
+            className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20 h-full w-full"
+            preserveAspectRatio="none"
+          >
+            <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <path
+                d="M83 96 L45 52 L0 0 M83 96 L86 44 L77 0 M83 96 L122 48 L160 0 M83 96 L125 104 L160 100 M83 96 L118 148 L160 200 M83 96 L74 152 L80 200 M83 96 L38 148 L0 200 M83 96 L42 88 L0 100"
+                stroke="rgba(255,255,255,0.92)"
+                strokeWidth="2.2"
+              />
+              <path
+                d="M45 52 L86 44 L122 48 L125 104 L118 148 L74 152 L38 148 L42 88 Z"
+                stroke="rgba(251,113,133,0.88)"
+                strokeWidth="1.4"
+              />
+              <path
+                d="M83 96 L64 16 M83 96 L146 66 M83 96 L104 188 M83 96 L16 138"
+                stroke="rgba(255,255,255,0.55)"
+                strokeWidth="1"
+              />
+            </g>
+          </svg>
+        </>
+      )}
+
+      {/* 玩家信息头部 */}
+      <div className="relative z-10 flex items-center gap-1.5">
+        <span
+          className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
+          style={{ borderColor: player?.color ?? defaultColor }}
+        >
+          <PlayerAvatar
+            avatarEmoji={player?.avatarEmoji ?? fallbackEmoji}
+            avatarImage={player?.avatarImage ?? fallbackAvatarImage}
+            alt={player?.name ?? fallbackName}
+            className="h-full w-full"
+            emojiClassName="text-sm"
+          />
+        </span>
+        <PlayerNameTag
+          playerId={player?.id ?? fallbackPlayerId}
+          playerName={player?.name ?? fallbackName}
+          mySlotId={mySlotId}
+          variant="dark"
+          className="max-w-[82px] truncate text-xs font-black text-white"
+        />
+      </div>
+
+      {/* 动物立绘底座 */}
+      <div
+        className={`relative z-10 mt-2 flex h-14 w-14 items-center justify-center rounded-2xl border shadow-[0_10px_22px_rgba(0,0,0,0.45)] sm:h-16 sm:w-16 ${
+          isWinner
+            ? 'border-amber-300 bg-gradient-to-b from-amber-50 via-white to-amber-100 ring-2 ring-amber-300/80 shadow-[0_0_24px_rgba(251,191,36,0.65)]'
+            : isLoser
+              ? 'border-rose-400/55 bg-gradient-to-b from-slate-200 to-slate-400'
+              : isLeft
+                ? 'border-amber-300/60 bg-gradient-to-b from-white to-amber-50'
+                : 'border-sky-300/60 bg-gradient-to-b from-white to-sky-50'
+        }`}
+        style={{ transform: 'translateZ(10px)' }}
+      >
+        <AnimalAvatar animalId={animalDef.id} className="h-12 w-12 sm:h-13 sm:w-13" emojiClassName="text-3xl" />
+      </div>
+
+      <div className={`relative z-10 mt-1.5 text-xs font-black ${isWinner ? 'text-amber-200' : isLoser ? 'text-rose-200' : 'text-slate-100'}`}>
+        {animalDef.name}
+      </div>
+      <div
+        className={`relative z-10 mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black ring-1 ${
+          isWinner
+            ? 'bg-amber-500/30 text-amber-100 ring-amber-300/70'
+            : isLoser
+              ? 'bg-rose-950/80 text-rose-200 ring-rose-500/50'
+              : isLeft
+                ? 'bg-rose-500/25 text-rose-200 ring-rose-400/50'
+                : 'bg-sky-500/25 text-sky-200 ring-sky-400/50'
+        }`}
+      >
+        <Flame className={`h-3 w-3 ${isWinner ? 'text-yellow-300' : isLoser ? 'text-rose-400' : 'text-amber-300'}`} /> 攻 {power}
+      </div>
+      {diceValue !== undefined && basePower !== undefined && (
+        <div className="relative z-10 mt-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-100/90">
+          {basePower} + 🎲{diceValue}(+{diceValue * 50})
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 3D 兽王擂台单侧战将立体卡（统一承载胜方金光荣耀与败方整卡碎裂散开特效） */
 function BattleFighterCard({
   side,
   player,
@@ -110,6 +346,29 @@ function BattleFighterCard({
   const isWinner = outcome === 'win';
   const isLoser = outcome === 'lose';
   const isLeft = side === 'left';
+
+  const cardShellCls = isWinner
+    ? 'border-amber-300 bg-gradient-to-b from-amber-500/35 via-slate-900/90 to-amber-950/95 shadow-[0_18px_38px_rgba(251,191,36,0.48)] ring-2 ring-amber-300/65'
+    : isLoser
+      ? 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/80 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
+      : 'border-slate-500/70 bg-slate-900/85';
+
+  const surfaceProps = {
+    isLeft,
+    isWinner,
+    isLoser,
+    player,
+    fallbackPlayerId,
+    fallbackName,
+    fallbackEmoji,
+    fallbackAvatarImage,
+    defaultColor,
+    animalDef,
+    power,
+    basePower,
+    diceValue,
+    mySlotId,
+  };
 
   return (
     <div
@@ -146,12 +405,13 @@ function BattleFighterCard({
           </span>
         ))}
 
-      {/* 败方四散炸飞的多边形玻璃/卡牌碎片 */}
+      {/* 败方四散炸飞的高光碎屑粒子 */}
       {isLoser &&
         SHATTER_SHARDS.map((shard, i) => (
           <span
             key={i}
-            className="animate-battle-shard-fly pointer-events-none absolute z-30 border border-white/60 bg-gradient-to-br from-rose-300/90 via-slate-200/80 to-rose-700/85 shadow-[0_0_10px_rgba(244,63,94,0.85)]"
+            aria-hidden="true"
+            className="animate-battle-shard-fly pointer-events-none absolute z-30 border border-white/75 bg-gradient-to-br from-white/95 via-rose-300/90 to-rose-700/90 shadow-[0_0_12px_rgba(244,63,94,0.9)]"
             style={{
               top: shard.top,
               left: shard.left,
@@ -166,122 +426,50 @@ function BattleFighterCard({
           />
         ))}
 
-      <div
-        className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} preserve-3d relative flex flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-2.5 text-center transition-all ${
-          isWinner
-            ? 'border-amber-300 bg-gradient-to-b from-amber-500/35 via-slate-900/90 to-amber-950/95 shadow-[0_18px_38px_rgba(251,191,36,0.48)] ring-2 ring-amber-300/65'
-            : isLoser
-              ? 'border-rose-500/60 bg-gradient-to-b from-zinc-900/90 via-rose-950/75 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
-              : isLeft
-                ? 'border-slate-500/70 bg-slate-900/85'
-                : 'border-slate-500/70 bg-slate-900/85'
-        }`}
-      >
-        {/* 胜方斜角金色流光横扫 */}
-        {isWinner && (
-          <div
-            className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
-            style={{
-              background:
-                'linear-gradient(90deg, transparent 0%, rgba(254,249,195,0.45) 50%, transparent 100%)',
-            }}
-          />
-        )}
-
-        {/* 败方高清 SVG 蜘蛛网碎裂纹层 + 撞击焦痕 */}
+      {/* 冲撞定位壳：完整卡片与 8 块碎裂切片共用同一定位与冲锋动画，确保碎裂切换零瞬移 */}
+      <div className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} preserve-3d relative`}>
+        {/* 败方整卡崩解后原地显现的破损残痕底座，确保战报可读 */}
         {isLoser && (
-          <>
-            <div
-              className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20"
-              style={{
-                background:
-                  'radial-gradient(circle at 52% 48%, rgba(244,63,94,0.32) 0%, rgba(15,23,42,0.45) 58%, rgba(0,0,0,0.68) 100%)',
-              }}
-            />
-            <svg
-              viewBox="0 0 160 200"
-              className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20 h-full w-full"
-              preserveAspectRatio="none"
-            >
-              <g fill="none" strokeLinecap="round" strokeLinejoin="round">
-                <path
-                  d="M82 94 L46 42 L20 18 M82 94 L118 36 L146 16 M82 94 L132 96 L156 82 M82 94 L124 148 L148 186 M82 94 L52 152 L24 188 M82 94 L28 106 L6 96"
-                  stroke="rgba(255,255,255,0.88)"
-                  strokeWidth="2.1"
-                />
-                <path
-                  d="M46 42 L68 60 L96 52 L118 36 M32 74 L58 78 L82 94 L110 116 L132 96 M40 132 L68 124 L98 136 L124 148"
-                  stroke="rgba(251,113,133,0.85)"
-                  strokeWidth="1.4"
-                />
-                <path
-                  d="M82 94 L72 20 M82 94 L142 54 M82 94 L88 184 M82 94 L18 142"
-                  stroke="rgba(255,255,255,0.52)"
-                  strokeWidth="1"
-                />
-              </g>
-            </svg>
-          </>
+          <div className="animate-battle-ruin-appear pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-rose-500/45 bg-slate-950/65 px-2.5 py-2.5 text-center">
+            <div className="text-[11px] font-bold text-slate-400 line-through">
+              {animalDef.name} · 攻 {power}
+            </div>
+            <div className="mt-1 text-[10px] font-semibold text-rose-300/70">
+              战兽已被击碎夺走
+            </div>
+          </div>
         )}
 
-        {/* 玩家信息头部 */}
-        <div className="relative z-10 flex items-center gap-1.5">
-          <span
-            className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
-            style={{ borderColor: player?.color ?? defaultColor }}
-          >
-            <PlayerAvatar
-              avatarEmoji={player?.avatarEmoji ?? fallbackEmoji}
-              avatarImage={player?.avatarImage ?? fallbackAvatarImage}
-              alt={player?.name ?? fallbackName}
-              className="h-full w-full"
-              emojiClassName="text-sm"
-            />
-          </span>
-          <PlayerNameTag
-            playerId={player?.id ?? fallbackPlayerId}
-            playerName={player?.name ?? fallbackName}
-            mySlotId={mySlotId}
-            variant="dark"
-            className="max-w-[82px] truncate text-xs font-black text-white"
-          />
-        </div>
-
-        {/* 动物立绘底座 */}
+        {/* 完整卡片体：败方在 0.74s 受击闪白后隐去，交由下方 8 块真实切片炸飞 */}
         <div
-          className={`relative z-10 mt-2 flex h-14 w-14 items-center justify-center rounded-2xl border shadow-[0_10px_22px_rgba(0,0,0,0.45)] sm:h-16 sm:w-16 ${
-            isWinner
-              ? 'border-amber-300 bg-gradient-to-b from-amber-50 via-white to-amber-100 ring-2 ring-amber-300/80 shadow-[0_0_24px_rgba(251,191,36,0.65)]'
-              : isLoser
-                ? 'border-rose-400/50 bg-gradient-to-b from-slate-300 to-slate-500 opacity-80'
-                : isLeft
-                  ? 'border-amber-300/60 bg-gradient-to-b from-white to-amber-50'
-                  : 'border-sky-300/60 bg-gradient-to-b from-white to-sky-50'
-          }`}
-          style={{ transform: 'translateZ(10px)' }}
-        >
-          <AnimalAvatar animalId={animalDef.id} className="h-12 w-12 sm:h-13 sm:w-13" emojiClassName="text-3xl" />
-        </div>
-
-        <div className={`relative z-10 mt-1.5 text-xs font-black ${isWinner ? 'text-amber-200' : isLoser ? 'text-slate-400 line-through' : 'text-slate-100'}`}>
-          {animalDef.name}
-        </div>
-        <div
-          className={`relative z-10 mt-1 inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black ring-1 ${
-            isWinner
-              ? 'bg-amber-500/30 text-amber-100 ring-amber-300/70'
-              : isLoser
-                ? 'bg-rose-950/70 text-rose-300/80 ring-rose-500/35'
-                : isLeft
-                  ? 'bg-rose-500/25 text-rose-200 ring-rose-400/50'
-                  : 'bg-sky-500/25 text-sky-200 ring-sky-400/50'
+          className={`preserve-3d relative flex flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-2.5 text-center transition-all ${cardShellCls} ${
+            isLoser ? 'animate-battle-card-shatter-hide' : ''
           }`}
         >
-          <Flame className={`h-3 w-3 ${isWinner ? 'text-yellow-300' : isLoser ? 'text-rose-400/70' : 'text-amber-300'}`} /> 攻 {power}
+          <FighterCardSurface {...surfaceProps} />
         </div>
-        {diceValue !== undefined && basePower !== undefined && (
-          <div className="relative z-10 mt-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-100/90">
-            {basePower} + 🎲{diceValue}(+{diceValue * 50})
+
+        {/* 败方整卡 8 块多边形切片层：严丝合缝接管完整卡面并向四周 3D 崩裂散开 */}
+        {isLoser && (
+          <div aria-hidden="true" className="preserve-3d pointer-events-none absolute inset-0 z-20">
+            {CARD_SHATTER_PIECES.map((piece, idx) => (
+              <div
+                key={idx}
+                className={`animate-battle-card-piece-shatter preserve-3d absolute inset-0 flex flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-2.5 text-center shadow-[0_8px_20px_rgba(244,63,94,0.45)] ${cardShellCls}`}
+                style={{
+                  clipPath: piece.clip,
+                  animationDelay: `calc(0.74s + ${piece.delay})`,
+                  ['--px' as string]: piece.px,
+                  ['--py' as string]: piece.py,
+                  ['--pz' as string]: piece.pz,
+                  ['--rx' as string]: piece.rx,
+                  ['--ry' as string]: piece.ry,
+                  ['--rz' as string]: piece.rz,
+                }}
+              >
+                <FighterCardSurface {...surfaceProps} />
+              </div>
+            ))}
           </div>
         )}
 

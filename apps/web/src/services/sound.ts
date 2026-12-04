@@ -74,6 +74,58 @@ class SoundService {
     const notes = [523, 659, 784, 1046, 1318];
     notes.forEach((n, idx) => this.playTone(n, 0.22, 'triangle', 0.09, idx * 0.1));
   }
+
+  /** 在指定延迟时刻合成清脆的卡片碎裂噪声冲击 */
+  private playShatterBurst(delay = 0, gainPeak = 0.14) {
+    const ctx = this.ensureCtx();
+    if (!ctx) return;
+    const duration = 0.22;
+    const sampleCount = Math.floor(ctx.sampleRate * duration);
+    const buffer = ctx.createBuffer(1, sampleCount, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < sampleCount; i++) {
+      const env = Math.pow(1 - i / sampleCount, 2.2);
+      data[i] = (Math.random() * 2 - 1) * env;
+    }
+    const source = ctx.createBufferSource();
+    source.buffer = buffer;
+
+    const filter = ctx.createBiquadFilter();
+    filter.type = 'highpass';
+    filter.frequency.setValueAtTime(1600, ctx.currentTime + delay);
+
+    const gain = ctx.createGain();
+    const startAt = ctx.currentTime + delay;
+    gain.gain.setValueAtTime(gainPeak, startAt);
+    gain.gain.exponentialRampToValueAtTime(0.001, startAt + duration);
+
+    source.connect(filter);
+    filter.connect(gain);
+    gain.connect(ctx.destination);
+    source.start(startAt);
+    source.stop(startAt + duration);
+  }
+
+  /** 3D 对决己方战败音效：起手对撞 -> 卡片咔嚓碎裂 -> 低沉失利下行旋律 */
+  public playBattleDefeat() {
+    this.playTone(210, 0.09, 'sawtooth', 0.06, 0);
+    this.playShatterBurst(0.58, 0.16);
+    const notes = [415, 349, 277, 196];
+    notes.forEach((n, idx) => {
+      this.playTone(n, idx === notes.length - 1 ? 0.34 : 0.14, 'sawtooth', 0.065, 0.62 + idx * 0.1);
+      this.playTone(n * 0.5, idx === notes.length - 1 ? 0.36 : 0.14, 'triangle', 0.06, 0.62 + idx * 0.1);
+    });
+  }
+
+  /** 3D 对决胜利/旁观凯旋音效：起手交锋 -> 碎敌瞬间 -> 昂扬上行胜利旋律 */
+  public playBattleVictory() {
+    this.playTone(520, 0.08, 'triangle', 0.07, 0);
+    this.playShatterBurst(0.58, 0.12);
+    const notes = [523, 659, 784, 1046, 1318];
+    notes.forEach((n, idx) =>
+      this.playTone(n, idx === notes.length - 1 ? 0.3 : 0.16, 'triangle', 0.095, 0.62 + idx * 0.08)
+    );
+  }
 }
 
 export const soundService = new SoundService();

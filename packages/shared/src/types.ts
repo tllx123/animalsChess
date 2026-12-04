@@ -410,6 +410,8 @@ export interface PendingTollChoice {
   synergyExtra?: number;
   tollBoostExtra?: number;
   weatherExtra?: number;
+  /** 极地暴雪季骑行【极地】动物破冰减免的过路费金额 */
+  polarDiscount?: number;
   freeTollCount: number;
   canAffordPay: boolean;
 }
@@ -575,6 +577,9 @@ export interface PendingDebt {
   creditorId: string | null; // null 表示欠银行
   splitCreditorIds?: string[]; // 群发请客抵债时的收款人列表
   reason: string;
+  /** 金秋丰收祭收租触发抵债时记录的主人银行补贴，还清债务后一并补发 */
+  ownerHarvestSubsidy?: number;
+  subsidyAnimalName?: string;
 }
 
 export interface PendingStartCornerRoll {
@@ -946,6 +951,13 @@ export interface HuntingStarMutation {
   order: number;
 }
 
+export interface WeatherTileMutation {
+  nodeId: string;
+  originalType: TileType;
+  originalName: string;
+  order: number;
+}
+
 export interface EcoWeatherState {
   currentId: EcoWeatherId;
   startedRound: number;
@@ -958,6 +970,12 @@ export interface EcoWeatherState {
   lastExitedMutations?: HuntingStarMutation[];
   /** 每次进入或退出暗夜狩猎季自增，用于驱动前端一次性变身/恢复演出 */
   mutationSeq?: number;
+  /** 狂风季风季期间全图临时异变为顺风奇遇格的清单（换季后即刻还原） */
+  monsoonMutations?: WeatherTileMutation[];
+  /** 刚结束狂风季风季切走时记录刚刚被还原的格位列表 */
+  lastExitedMonsoonMutations?: WeatherTileMutation[];
+  /** 每次进入或退出狂风季风季自增 */
+  monsoonMutationSeq?: number;
 }
 
 /** 全局默认对局配置（供建房初始化、持久化兜底与重置默认复用） */

@@ -22,7 +22,11 @@ import {
   getWeatherDuelBonusBreakdown,
   calcWeatherMoveDelta,
   calcWeatherPassStartBonus,
+  calcWeatherPayerTollDiscount,
   calcWeatherTollAdjust,
+  calcWeatherTollOwnerSubsidy,
+  hasWeatherSlipImmunity,
+  hasWeatherWindImmunity,
   evaluateDebtSellOptions,
   evaluateWordCoopPlan,
   findNearestAnimalTile,
@@ -2773,13 +2777,24 @@ describe('GameEngine 核心规则引擎', () => {
     );
     expect(tollDroughtSwim.totalToll).toBe(400);
 
-    // 4) 校验步数、丰收折扣、起点补贴与暗夜狩猎战力函数
-    expect(calcWeatherMoveDelta(['polar'], 3, 'blizzard').delta).toBe(1);
+    // 4) 校验步数、极地破冰减免、丰收折扣/补贴、起点补贴与天气战力函数
+    expect(calcWeatherMoveDelta(['polar'], 6, 'blizzard').delta).toBe(0);
     expect(calcWeatherMoveDelta(['carnivore'], 5, 'blizzard').delta).toBe(-1);
+    expect(calcWeatherMoveDelta(['carnivore'], 6, 'blizzard').delta).toBe(-2);
+    expect(calcWeatherMoveDelta(['carnivore'], 10, 'blizzard', true).delta).toBe(0);
     expect(calcWeatherMoveDelta(['endangered'], 6, 'blizzard').delta).toBe(0);
-    expect(calcWeatherMoveDelta(['fly'], 2, 'monsoon').delta).toBe(1);
+    expect(calcWeatherMoveDelta(['fly'], 2, 'monsoon').delta).toBe(0);
+    expect(hasWeatherWindImmunity(['fly'], 'monsoon')).toBe(true);
+    expect(hasWeatherSlipImmunity(['polar'], 'blizzard')).toBe(true);
+    expect(calcWeatherPayerTollDiscount(400, ['polar'], 'blizzard')).toBe(60);
+    expect(calcWeatherTollOwnerSubsidy(['herbivore'], 'harvest')).toBe(50);
     expect(calcWeatherBuyDiscountPrice(1000, ['herbivore'], 'harvest').finalPrice).toBe(850);
     expect(calcWeatherPassStartBonus([['herbivore'], ['omnivore']], 'harvest')).toBe(200);
+    expect(calcWeatherDuelPowerBonus(['polar'], 'attacker', 'blizzard')).toBe(120);
+    expect(calcWeatherDuelPowerBonus(['desert'], 'attacker', 'drought')).toBe(150);
+    expect(calcWeatherDuelPowerBonus(['swim'], 'attacker', 'drought')).toBe(-80);
+    expect(calcWeatherDuelPowerBonus(['swim', 'venom'], 'attacker', 'drought')).toBe(150);
+    expect(calcWeatherDuelPowerBonus(['swim', 'endangered'], 'attacker', 'drought')).toBe(0);
     expect(calcWeatherDuelPowerBonus(['carnivore', 'climb'], 'defender', 'night_hunt')).toBe(230);
     expect(calcWeatherDuelPowerBonus(['climb'], 'attacker', 'night_hunt')).toBe(0);
     expect(getWeatherDuelBonusBreakdown(['carnivore', 'climb'], 'defender', 'night_hunt')).toEqual({
@@ -3727,10 +3742,10 @@ describe('GameEngine 核心规则引擎', () => {
     const initHunt = hitState!;
     const initMutations = initHunt.ecoWeather?.huntingMutations ?? [];
     expect(initHunt.ecoWeather?.mutationSeq).toBe(1);
-    expect(initMutations).toHaveLength(7);
-    expect(initMutations.filter((m) => m.newStarColor === 'red')).toHaveLength(5);
-    expect(initMutations.filter((m) => m.newStarColor === 'black')).toHaveLength(2);
-    expect(initMutations.map((m) => m.order)).toEqual([0, 1, 2, 3, 4, 5, 6]);
+    expect(initMutations).toHaveLength(9);
+    expect(initMutations.filter((m) => m.newStarColor === 'red')).toHaveLength(6);
+    expect(initMutations.filter((m) => m.newStarColor === 'black')).toHaveLength(3);
+    expect(initMutations.map((m) => m.order)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8]);
 
     for (const mut of initMutations) {
       expect(['chance', 'tax', 'boost', 'slip']).toContain(mut.originalType);
@@ -3777,9 +3792,9 @@ describe('GameEngine 核心规则引擎', () => {
     expect(seqState.ecoWeather?.currentId).toBe('night_hunt');
     expect(seqState.ecoWeather?.mutationSeq).toBe(1);
     const activeMuts = seqState.ecoWeather?.huntingMutations ?? [];
-    expect(activeMuts).toHaveLength(7);
+    expect(activeMuts).toHaveLength(9);
 
-    // 换季退出 night_hunt（第25→26 轮切回 blizzard）：7 格应全部恢复原貌
+    // 换季退出 night_hunt（第25→26 轮切回 blizzard）：9 格应全部恢复原貌
     triggerEndOfRound(25);
     expect(seqState.ecoWeather?.currentId).toBe('blizzard');
     expect(seqState.ecoWeather?.huntingMutations).toBeUndefined();
@@ -3816,7 +3831,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(cornerHuntState).not.toBeNull();
     expect(cornerHuntState!.phase).toBe('START_CORNER_ROLL');
     expect(cornerHuntState!.round).toBe(0);
-    expect(cornerHuntState!.ecoWeather?.huntingMutations).toHaveLength(7);
+    expect(cornerHuntState!.ecoWeather?.huntingMutations).toHaveLength(9);
     expect(cornerHuntState!.ecoWeather?.mutationSeq).toBe(1);
     const cornerRoller = new GameEngine(fixedRng([0.1, 0.25]));
     cornerRoller.applyAction(cornerHuntState!, 'p1', { type: 'ROLL_START_CORNER' });
@@ -3826,8 +3841,8 @@ describe('GameEngine 核心规则引擎', () => {
     expect(cornerHuntState!.ecoWeather?.mutationSeq).toBe(1);
   });
 
-  it('暗夜狩猎季下红星/黑星及战斗互动卡抽取概率显著提升', () => {
-    const sampleCount = 4000;
+  it('暗夜狩猎季下红星升至约 26% 最高，黑/绿星、加减攻及战斗策略卡同步强化', () => {
+    const sampleCount = 6000;
     const makeSampler = (seed: number) => {
       let s = seed >>> 0;
       return () => {
@@ -3840,29 +3855,78 @@ describe('GameEngine 核心规则引擎', () => {
       const rng = makeSampler(2026);
       let redCount = 0;
       let blackCount = 0;
+      let greenCount = 0;
+      let buffCount = 0;
+      let debuffCount = 0;
       let combatCount = 0;
+      let combatStratCount = 0;
+      let otherStratCount = 0;
       for (let i = 0; i < sampleCount; i++) {
         const card = pickChanceCardByMode('classic', rng, true, weatherId);
         if (card.effect.kind === 'trigger_star' && card.effect.starColor === 'red') redCount += 1;
         else if (card.effect.kind === 'trigger_star' && card.effect.starColor === 'black') blackCount += 1;
+        else if (card.effect.kind === 'trigger_star' && card.effect.starColor === 'green') greenCount += 1;
+        else if (card.effect.kind === 'buff_riding_attack') buffCount += 1;
         else if (
-          card.effect.kind === 'swap_riding_random' ||
-          card.effect.kind === 'swap_riding_target' ||
           card.effect.kind === 'debuff_riding_attack' ||
-          card.effect.kind === 'debuff_opponent_riding_target' ||
-          (card.effect.kind === 'gain_strategy_card' && card.effect.cardKind === 'duel_challenge')
+          card.effect.kind === 'debuff_opponent_riding_target'
+        ) {
+          debuffCount += 1;
+          combatCount += 1;
+        } else if (
+          card.effect.kind === 'swap_riding_random' ||
+          card.effect.kind === 'swap_riding_target'
         ) {
           combatCount += 1;
+        } else if (card.effect.kind === 'gain_strategy_card') {
+          if (
+            card.effect.cardKind === 'duel_challenge' ||
+            card.effect.cardKind === 'power_rage' ||
+            card.effect.cardKind === 'cull_animal' ||
+            card.effect.cardKind === 'swap_mount'
+          ) {
+            combatCount += 1;
+            combatStratCount += 1;
+          } else {
+            otherStratCount += 1;
+          }
         }
       }
-      return { redCount, blackCount, combatCount };
+      return {
+        redCount,
+        blackCount,
+        greenCount,
+        buffCount,
+        debuffCount,
+        combatCount,
+        combatStratCount,
+        otherStratCount,
+      };
     };
 
     const normal = countDrawn('blizzard');
     const hunt = countDrawn('night_hunt');
-    expect(hunt.redCount).toBeGreaterThan(normal.redCount * 2.2);
+    const redRatio = hunt.redCount / sampleCount;
+    const sub4Ratio =
+      (hunt.blackCount + hunt.greenCount + hunt.buffCount + hunt.debuffCount) / sampleCount;
+
+    expect(hunt.redCount).toBeGreaterThan(normal.redCount * 5);
     expect(hunt.blackCount).toBeGreaterThan(normal.blackCount * 1.6);
+    expect(hunt.greenCount).toBeGreaterThan(normal.greenCount * 1.8);
+    expect(hunt.buffCount).toBeGreaterThan(normal.buffCount * 2);
     expect(hunt.combatCount).toBeGreaterThan(normal.combatCount);
+
+    // 方案 A 目标配比验证：红星 ~26% 且严格最大，其余 4 类合计 ~28%（25%～30%）
+    expect(redRatio).toBeGreaterThan(0.24);
+    expect(redRatio).toBeLessThan(0.28);
+    expect(sub4Ratio).toBeGreaterThan(0.255);
+    expect(sub4Ratio).toBeLessThan(0.305);
+    expect(hunt.redCount).toBeGreaterThan(hunt.blackCount);
+    expect(hunt.redCount).toBeGreaterThan(hunt.buffCount);
+    expect(hunt.redCount).toBeGreaterThan(hunt.debuffCount);
+    expect(hunt.redCount).toBeGreaterThan(hunt.greenCount);
+    // 狂暴药水/战帖等 4 种战斗策略卡（11张）单卡抽率应显著高于其余非战斗策略卡（30张）
+    expect(hunt.combatStratCount / 11).toBeGreaterThan((hunt.otherStratCount / 30) * 1.8);
   });
 
   it('新增两张集字卡（两套各补1字 & 优选单套双连抽）与主动合作拼字按贡献字数分红完整生效', () => {
@@ -4030,5 +4094,237 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a_whale' });
     expect(p1.ridingAnimalId).toBe('a_whale');
     expect(st.publicBroadcast?.seq).toBe(seqBeforeSkip);
+  });
+
+  it('狂风季风季：策略卡出率升至约35%、5格顺风异变及复原、飞翔/疾速免阻与+80赏金（含未开策略卡兜底）', () => {
+    const sampleCount = 8000;
+    const makeSampler = (seed: number) => {
+      let s = seed >>> 0;
+      return () => {
+        s = (Math.imul(1664525, s) + 1013904223) >>> 0;
+        return s / 0x100000000;
+      };
+    };
+
+    for (const mode of ['classic', 'hardcore', 'chaos', 'welfare'] as const) {
+      const rng = makeSampler(777);
+      let stratCount = 0;
+      for (let i = 0; i < sampleCount; i++) {
+        const card = pickChanceCardByMode(mode, rng, true, 'monsoon');
+        if (card.effect.kind === 'gain_strategy_card') stratCount += 1;
+      }
+      const ratio = stratCount / sampleCount;
+      expect(ratio).toBeGreaterThanOrEqual(0.32);
+      expect(ratio).toBeLessThanOrEqual(0.38);
+    }
+
+    // 2) 固定顺序轮换至 monsoon，校验 5 格临时异变为顺风奇遇格并在切出后还原
+    const seqEngine = new GameEngine(fixedRng([0.3]));
+    const seqState = seqEngine.createInitialGameState('MS_MUT', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+      strategyCards: true,
+    });
+    const endRound = (r: number) => {
+      seqState.round = r;
+      seqState.currentPlayerIndex = 1;
+      seqState.phase = 'BUY_PROMPT';
+      seqState.pendingAction = {
+        type: 'BUY_PROMPT',
+        playerId: 'p2',
+        tileId: 'seg_forest_1',
+        animalId: ANIMALS[0].id,
+        price: ANIMALS[0].attack,
+      };
+      seqEngine.applyAction(seqState, 'p2', { type: 'BUY_DECISION', buy: false });
+    };
+    endRound(5); // drought
+    endRound(10); // harvest
+    endRound(15); // monsoon
+    expect(seqState.ecoWeather?.currentId).toBe('monsoon');
+    const monsoonMuts = seqState.ecoWeather?.monsoonMutations ?? [];
+    expect(monsoonMuts).toHaveLength(5);
+    for (const m of monsoonMuts) {
+      const node = seqState.mapNodes?.find((n) => n.id === m.nodeId);
+      expect(node?.type).toBe('chance');
+      expect(node?.name).toBe('顺风奇遇 · 狂风');
+      expect(MAP_NODE_MAP[m.nodeId].type).toBe(m.originalType);
+    }
+    // 切出到 night_hunt 时可能立即被狩猎季选为星格；切到 blizzard 后所有异变都应完全还原为原貌
+    endRound(20); // night_hunt
+    expect(seqState.ecoWeather?.monsoonMutations).toBeUndefined();
+    expect(seqState.ecoWeather?.lastExitedMonsoonMutations).toEqual(monsoonMuts);
+    endRound(25); // blizzard
+    for (const m of monsoonMuts) {
+      const node = seqState.mapNodes?.find((n) => n.id === m.nodeId);
+      expect(node?.type).toBe(m.originalType);
+      expect(node?.name).toBe(m.originalName);
+    }
+
+    // 3) 骑行飞翔动物免疫寒冰拖步咒 & 免疫滑坡陷阱
+    const flyAnimal = ANIMALS.find((a) => a.tags.includes('fly'))!;
+    const slipNode = MAP_NODES.find((n) => n.type === 'slip' && n.prev.length > 0)!;
+    const prevNodeId = slipNode.prev[0];
+    const windEngine = new GameEngine(fixedRng([0.99])); // roll 6
+    const ws = windEngine.createInitialGameState('MS_WIND', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+      strategyCards: true,
+    });
+    ws.ecoWeather!.currentId = 'monsoon';
+    ws.players[0].animals = [
+      { instanceId: 'p1_fly', animalId: flyAnimal.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    ws.players[0].ridingAnimalId = 'p1_fly';
+    ws.players[0].tempSlowCurse = true;
+    ws.players[0].strategyCards = ['remote_dice'];
+    ws.players[0].position = prevNodeId;
+    // 用遥控命运骰走 1 步踏入滑坡格：既免疫寒冰减速（实走 1 步不是被限制），若走 5 步也不受 2 步上限
+    ws.players[0].position = 'seg_forest_1';
+    windEngine.applyAction(ws, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'remote_dice', remoteSteps: 5 });
+    expect(ws.lastStep?.diceValue).toBe(5);
+    expect(ws.lastStep?.pathTaken).toHaveLength(6); // 起点 + 5步，未受寒冰 2 步限制
+    expect(ws.players[0].tempSlowCurse).toBe(false);
+
+    // 直接踩入滑坡格验证免疫后退
+    const slipEngine = new GameEngine(fixedRng([0.01])); // roll 1
+    const ss = slipEngine.createInitialGameState('MS_SLIP', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+      ecoWeather: true,
+    });
+    ss.ecoWeather!.currentId = 'monsoon';
+    ss.players[0].animals = [
+      { instanceId: 'p1_fly', animalId: flyAnimal.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    ss.players[0].ridingAnimalId = 'p1_fly';
+    ss.players[0].position = prevNodeId;
+    slipEngine.applyAction(ss, 'p1', { type: 'ROLL_DICE' });
+    expect(ss.players[0].position).toBe(slipNode.id); // 停在滑坡格未被退回
+
+    // 4) 开启策略卡时，骑行飞翔动物在狂风季风季通过奇遇抽中策略卡额外获 +80 赏金
+    let stratRngSeq = 0.01;
+    for (let tryIdx = 0; tryIdx < 20; tryIdx++) {
+      const probeRng = fixedRng([tryIdx * 0.05]);
+      if (pickChanceCardByMode('classic', probeRng, true, 'monsoon').effect.kind === 'gain_strategy_card') {
+        stratRngSeq = tryIdx * 0.05;
+        break;
+      }
+    }
+    const bonusEngine = new GameEngine(fixedRng([stratRngSeq, 0.05]));
+    const bState = bonusEngine.createInitialGameState('MS_BONUS', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      strategyCards: true,
+    });
+    bState.ecoWeather!.currentId = 'monsoon';
+    bState.players[0].animals = [
+      { instanceId: 'p1_fly', animalId: flyAnimal.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    bState.players[0].ridingAnimalId = 'p1_fly';
+    const chanceNode = MAP_NODES.find((n) => n.type === 'chance')!;
+    bState.players[0].position = chanceNode.id;
+    bState.phase = 'CHANCE_DRAW';
+    bState.pendingAction = {
+      type: 'CHANCE_DRAW',
+      playerId: 'p1',
+      tileId: chanceNode.id,
+      tileName: chanceNode.name,
+    };
+    const cashBeforeStratDraw = bState.players[0].cash;
+    bonusEngine.applyAction(bState, 'p1', { type: 'CHANCE_DRAW' });
+    expect(bState.players[0].cash).toBe(cashBeforeStratDraw + 80);
+
+    // 5) 未开启策略卡时，骑行飞翔动物经过自家起点获 +80 兜底赏金
+    const startEngine = new GameEngine(fixedRng([0.5])); // roll 4
+    const sNoStrat = startEngine.createInitialGameState('MS_NO_STRAT', makeSlots(2), {
+      ...FIXED_START_CFG,
+      crossStartLoop: false,
+      ecoWeather: true,
+      strategyCards: false,
+    });
+    sNoStrat.ecoWeather!.currentId = 'monsoon';
+    sNoStrat.players[0].animals = [
+      { instanceId: 'p1_fly', animalId: flyAnimal.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    sNoStrat.players[0].ridingAnimalId = 'p1_fly';
+    const allNodes = sNoStrat.mapNodes ?? MAP_NODES;
+    const beforeHomeNode = allNodes.find((n) => n.next.includes(sNoStrat.players[0].homeCornerId))!;
+    sNoStrat.players[0].position = beforeHomeNode.id;
+    const cashBefore = sNoStrat.players[0].cash;
+    startEngine.applyAction(sNoStrat, 'p1', { type: 'ROLL_DICE' });
+    expect(sNoStrat.players[0].cash).toBe(cashBefore + FIXED_START_CFG.passStartBonus + 80);
+  });
+
+  it('暴雪深雪封顶4步与极地破冰路费-15%、烈日水生决斗-80、丰收祭被踩银行补+50', () => {
+    const polarAnimal = ANIMALS.find((a) => a.tags.includes('polar'))!;
+    const normalAnimal = ANIMALS.find((a) => !a.tags.includes('polar') && !a.tags.includes('endangered'))!;
+    const herbAnimal = ANIMALS.find((a) => a.tags.includes('herbivore'))!;
+
+    // 1) 暴雪季：普通动物掷 6 点被深雪限制仅走 4 步；极地动物踩他人动物格享 -15% 破冰减免
+    const blzEngine = new GameEngine(fixedRng([0.99])); // roll 6
+    const bs = blzEngine.createInitialGameState('BLZ_CAP', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+    });
+    expect(bs.ecoWeather?.currentId).toBe('blizzard');
+    bs.players[0].animals = [
+      { instanceId: 'p1_norm', animalId: normalAnimal.id, tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    bs.players[0].ridingAnimalId = 'p1_norm';
+    bs.players[0].position = 'n_start';
+    blzEngine.applyAction(bs, 'p1', { type: 'ROLL_DICE' });
+    expect(bs.lastStep?.diceValue).toBe(6);
+    expect(bs.lastStep?.pathTaken).toHaveLength(5); // 起点 + 4 步
+
+    // 极地骑行踩对手格过路费 -15%
+    const tollEngine = new GameEngine(fixedRng([0.01])); // roll 1
+    const ts = tollEngine.createInitialGameState('BLZ_POLAR_TOLL', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+      ecoWeatherRandom: false,
+    });
+    ts.players[0].animals = [
+      { instanceId: 'p1_polar', animalId: polarAnimal.id, tileId: 't_polar', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    ts.players[0].ridingAnimalId = 'p1_polar';
+    ts.players[0].cash = 3000;
+    ts.players[0].position = 'seg_forest_1';
+    ts.board['seg_forest_2'].animalId = normalAnimal.id;
+    ts.board['seg_forest_2'].ownerId = 'p2';
+    ts.players[1].animals = [
+      { instanceId: 'p2_norm', animalId: normalAnimal.id, tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    const rawToll = calcEffectiveAnimalToll(
+      normalAnimal.defense,
+      0,
+      FIXED_START_CFG,
+      0,
+      calcWeatherTollAdjust(normalAnimal.defense, normalAnimal.tags, 'blizzard')
+    ).totalToll;
+    const expectedPay = rawToll - calcWeatherPayerTollDiscount(rawToll, polarAnimal.tags, 'blizzard');
+    tollEngine.applyAction(ts, 'p1', { type: 'ROLL_DICE' });
+    expect(ts.players[0].cash).toBe(3000 - expectedPay);
+
+    // 2) 金秋丰收祭：他人踩中草食动物缴费时，银行额外向主人发 +50 金币补贴
+    const hvEngine = new GameEngine(fixedRng([0.01]));
+    const hs = hvEngine.createInitialGameState('HV_SUBSIDY', makeSlots(2), {
+      ...FIXED_START_CFG,
+      ecoWeather: true,
+    });
+    hs.ecoWeather!.currentId = 'harvest';
+    hs.board['seg_forest_2'].animalId = herbAnimal.id;
+    hs.board['seg_forest_2'].ownerId = 'p2';
+    hs.players[1].animals = [
+      { instanceId: 'p2_herb', animalId: herbAnimal.id, tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    hs.players[0].position = 'seg_forest_1';
+    const p2CashBefore = hs.players[1].cash;
+    hvEngine.applyAction(hs, 'p1', { type: 'ROLL_DICE' });
+    expect(hs.players[1].cash).toBe(p2CashBefore + herbAnimal.defense + 50);
   });
 });
