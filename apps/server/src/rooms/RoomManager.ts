@@ -2,15 +2,19 @@ import {
   DEFAULT_GAME_CONFIG,
   PLAYER_AVATARS,
   PLAYER_COLORS,
+  TEAM_IDS,
+  getActiveTeamIds,
   getPendingActorId,
   resolveAnimalAvatarByName,
   sanitizeGameConfig,
+  validateFixed2v2Roster,
   type AIPersonality,
   type GameActionPayload,
   type GameConfig,
   type LobbyPlayerSlot,
   type RoomEmoteEvent,
   type RoomState,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import { GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
@@ -160,6 +164,7 @@ export class RoomManager {
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: PLAYER_COLORS[0],
+      teamId: savedConfig?.teamMode === 'fixed_2v2' ? 'red' : undefined,
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -264,6 +269,7 @@ export class RoomManager {
     };
 
     room.slots.push(slot);
+    this.rebalanceTeamsIfNeeded(room);
     this.socketToRoom.set(socketId, { roomId, slotId: slot.id });
     this.onRoomUpdated(room);
     return { room, mySlotId: slot.id };
@@ -373,6 +379,88 @@ export class RoomManager {
     };
 
     room.slots.push(slot);
+    this.rebalanceTeamsIfNeeded(room);
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 在固定组队 2v2 模式下，为未分队或所在队号越界的玩家均匀补分队伍（forceReassign 时全员洗牌重分） */
+  private rebalanceTeamsIfNeeded(room: RoomState, forceReassign = false): void {
+    if (room.config.teamMode !== 'fixed_2v2') return;
+    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length));
+    const allowedSet = new Set<TeamId>(allowedTeams);
+
+    if (forceReassign) {
+      const indices = room.slots.map((_, i) => i);
+      for (let i = indices.length - 1; i > 0; i--) {
+        const j = Math.floor(Math.random() * (i + 1));
+        [indices[i], indices[j]] = [indices[j], indices[i]];
+      }
+      indices.forEach((slotIdx, orderIdx) => {
+        room.slots[slotIdx].teamId = allowedTeams[orderIdx % allowedTeams.length];
+      });
+      return;
+    }
+
+    const counts = new Map<TeamId, number>();
+    for (const tid of allowedTeams) counts.set(tid, 0);
+
+    const pending: LobbyPlayerSlot[] = [];
+    for (const s of room.slots) {
+      if (s.teamId && allowedSet.has(s.teamId)) {
+        counts.set(s.teamId, (counts.get(s.teamId) ?? 0) + 1);
+      } else {
+        pending.push(s);
+      }
+    }
+
+    for (const s of pending) {
+      const targetTeam = [...allowedTeams].sort(
+        (a, b) => (counts.get(a) ?? 0) - (counts.get(b) ?? 0)
+      )[0];
+      s.teamId = targetTeam;
+      counts.set(targetTeam, (counts.get(targetTeam) ?? 0) + 1);
+    }
+  }
+
+  /** 房主手动调整某位玩家的所属队伍 */
+  public assignSlotTeam(socketId: string, targetSlotId: string, teamId: TeamId): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以调整队伍分配');
+    }
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可更换队伍');
+    }
+    if (room.config.teamMode !== 'fixed_2v2') {
+      throw new Error('请先切换为「固定组队 2v2」模式');
+    }
+    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length));
+    if (!allowedTeams.includes(teamId)) {
+      throw new Error(`当前人数仅开放 ${allowedTeams.length} 支队伍`);
+    }
+    const target = room.slots.find((s) => s.id === targetSlotId);
+    if (!target) {
+      throw new Error('目标玩家不存在');
+    }
+    target.teamId = teamId;
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 房主一键随机洗牌分配队伍 */
+  public randomizeTeams(socketId: string): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以随机分队');
+    }
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可随机分队');
+    }
+    if (room.config.teamMode !== 'fixed_2v2') {
+      throw new Error('请先切换为「固定组队 2v2」模式');
+    }
+    this.rebalanceTeamsIfNeeded(room, true);
     this.onRoomUpdated(room);
     return room;
   }
@@ -415,6 +503,7 @@ export class RoomManager {
     if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
       room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
     }
+    this.rebalanceTeamsIfNeeded(room);
     this.onRoomUpdated(room);
     return room;
   }
@@ -428,12 +517,12 @@ export class RoomManager {
       throw new Error('游戏开始后无法修改设置');
     }
     const nextConfig = sanitizeGameConfig(patch, room.config);
-    if (room.slots.length <= 4 && nextConfig.redStarTeamDuel) {
+    if ((room.slots.length <= 4 || nextConfig.teamMode === 'fixed_2v2') && nextConfig.redStarTeamDuel) {
       nextConfig.redStarTeamDuel = false;
     }
     room.config = nextConfig;
-    if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
-      room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    if (room.config.teamMode === 'fixed_2v2') {
+      this.rebalanceTeamsIfNeeded(room);
     }
     const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
     if (hostName) {
@@ -448,7 +537,13 @@ export class RoomManager {
     if (room.hostSlotId !== slotId) {
       throw new Error('只有房主可以开始游戏');
     }
-    if (room.slots.length < 2 || room.slots.length > 8) {
+    if (room.config.teamMode === 'fixed_2v2') {
+      const check = validateFixed2v2Roster(room.slots);
+      if (!check.ok) {
+        throw new Error(check.reason);
+      }
+      room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    } else if (room.slots.length < 2 || room.slots.length > 8) {
       throw new Error('至少需要 2 名玩家（可添加 AI 对手）才能开始游戏');
     }
 

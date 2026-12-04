@@ -14,6 +14,8 @@ import {
   TEAM_DUEL_ALLY_CASH_REWARD,
   TEAM_DUEL_CHANCE_CARDS,
   TEAM_DUEL_PAIR_BONUS,
+  TEAM_META,
+  TEAM_MODE_DEFAULT_WIN_ANIMALS,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcEffectiveAnimalToll,
@@ -603,6 +605,20 @@ export function ActionModals({
   // 终局结算弹窗
   if (game.phase === 'GAME_OVER' && game.rankings) {
     const winner = game.rankings[0];
+    const isFixedTeamOver = game.config.teamMode === 'fixed_2v2';
+    const winnerTeamMeta =
+      isFixedTeamOver && (game.winnerTeamId || winner?.teamId)
+        ? TEAM_META[(game.winnerTeamId ?? winner?.teamId)!]
+        : null;
+    const winningEntries = winnerTeamMeta
+      ? game.rankings.filter((r) => r.teamId === winnerTeamMeta.id)
+      : winner
+        ? [winner]
+        : [];
+    const teamTotalAnimals = winningEntries.reduce((s, r) => s + (r.bankrupt ? 0 : r.animalCount), 0);
+    const rewardScopeCount = isFixedTeamOver
+      ? new Set(game.rankings.map((r) => r.teamId).filter(Boolean)).size || 2
+      : game.players.length;
     // 名次徽章配色：金 / 银 / 铜 / 普通
     const rankStyle = (rank: number) =>
       rank === 1
@@ -620,50 +636,79 @@ export function ActionModals({
             <div className="flex items-center gap-3 sm:flex-col sm:gap-2 sm:text-center">
               <div className="relative shrink-0">
                 <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full bg-white/25 shadow-inner ring-2 ring-white/60 sm:h-16 sm:w-16">
-                  <PlayerAvatar
-                    avatarEmoji={winner?.avatarEmoji ?? '🏆'}
-                    avatarImage={winner?.avatarImage}
-                    alt={winner?.playerName ?? '冠军'}
-                    className="h-full w-full"
-                    emojiClassName="text-3xl sm:text-4xl"
-                  />
+                  {winnerTeamMeta ? (
+                    <span className="text-3xl sm:text-4xl">{winnerTeamMeta.emoji}</span>
+                  ) : (
+                    <PlayerAvatar
+                      avatarEmoji={winner?.avatarEmoji ?? '🏆'}
+                      avatarImage={winner?.avatarImage}
+                      alt={winner?.playerName ?? '冠军'}
+                      className="h-full w-full"
+                      emojiClassName="text-3xl sm:text-4xl"
+                    />
+                  )}
                 </div>
                 <span className="absolute -right-1 -top-2 text-lg drop-shadow sm:text-xl">👑</span>
               </div>
               <div className="min-w-0 flex-1">
                 <h2 className="flex items-center gap-1.5 text-lg font-black sm:justify-center sm:text-2xl">
                   <Trophy className="h-5 w-5 shrink-0 sm:h-7 sm:w-7" />
-                  <span className="truncate">动物大富翁 · 终局结算</span>
+                  <span className="truncate">
+                    {isFixedTeamOver ? '动物大富翁 · 2v2 组队终局结算' : '动物大富翁 · 终局结算'}
+                  </span>
                 </h2>
-                <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
-                  🎉 恭喜{' '}
-                  <PlayerNameTag
-                    playerId={winner?.playerId}
-                    playerName={winner?.playerName}
-                    mySlotId={mySlotId}
-                    variant="dark"
-                    className="font-black text-white"
-                  />{' '}
-                  率先集齐 {winner?.animalCount} 只动物夺冠！
-                </p>
+                {winnerTeamMeta ? (
+                  <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
+                    🎉 恭喜 {winnerTeamMeta.emoji} <b>{winnerTeamMeta.name}</b>（
+                    {winningEntries.map((m, idx) => (
+                      <span key={m.playerId}>
+                        {idx > 0 ? ' & ' : ''}
+                        <PlayerNameTag
+                          playerId={m.playerId}
+                          playerName={m.playerName}
+                          mySlotId={mySlotId}
+                          variant="dark"
+                          className="font-black text-white"
+                        />
+                      </span>
+                    ))}
+                    ）以 {teamTotalAnimals} 只动物夺得冠军！
+                  </p>
+                ) : (
+                  <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
+                    🎉 恭喜{' '}
+                    <PlayerNameTag
+                      playerId={winner?.playerId}
+                      playerName={winner?.playerName}
+                      mySlotId={mySlotId}
+                      variant="dark"
+                      className="font-black text-white"
+                    />{' '}
+                    率先集齐 {winner?.animalCount} 只动物夺冠！
+                  </p>
+                )}
               </div>
             </div>
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:p-6">
             <div className="mb-3 space-y-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
-              <p className="leading-snug">其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 {game.players.length} 人）</p>
+              <p className="leading-snug">
+                {isFixedTeamOver
+                  ? `固定组队 2v2 按队伍总动物数与总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
+                  : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
+              </p>
               <div className="flex flex-wrap gap-1">
-                {getRankRewardList(game.players.length).map(({ rank, score }) => (
+                {getRankRewardList(rewardScopeCount).map(({ rank, score }) => (
                   <span
                     key={rank}
                     className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
                   >
-                    第{rank}名 +{score}
+                    {isFixedTeamOver ? `第${rank}队` : `第${rank}名`} +{score}
                   </span>
                 ))}
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                  破产淘汰 +0
+                  {isFixedTeamOver ? '全队破产 +0' : '破产淘汰 +0'}
                 </span>
               </div>
             </div>
@@ -671,6 +716,7 @@ export function ActionModals({
             <div className="space-y-2.5">
               {game.rankings.map((r) => {
                 const st = rankStyle(r.rank);
+                const rTeamMeta = isFixedTeamOver && r.teamId ? TEAM_META[r.teamId] : null;
                 return (
                   <div
                     key={r.playerId}
@@ -707,7 +753,19 @@ export function ActionModals({
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1 text-[11px] font-bold text-slate-400">
                           {st.label && <span className="text-sm leading-none">{st.label}</span>}
-                          第 {r.rank} 名
+                          {isFixedTeamOver ? `第 ${r.rank} 队` : `第 ${r.rank} 名`}
+                          {rTeamMeta && (
+                            <span
+                              className="ml-1 inline-flex items-center gap-0.5 rounded border px-1.5 py-0.2 text-[10px] font-black"
+                              style={{
+                                backgroundColor: rTeamMeta.badgeBg,
+                                borderColor: rTeamMeta.borderTint,
+                                color: rTeamMeta.textColor,
+                              }}
+                            >
+                              {rTeamMeta.emoji} {rTeamMeta.name}
+                            </span>
+                          )}
                         </div>
                         <div className="flex min-w-0 items-center gap-1.5">
                           <PlayerNameTag
@@ -832,16 +890,18 @@ export function ActionModals({
                   basePower: duelOutro.attackerBasePower,
                   dice: duelOutro.attackerDice as number | undefined,
                 },
-                attackerAlly: {
-                  playerId: duelOutro.teamBattle.attackerAllyId,
-                  playerName: duelOutro.teamBattle.attackerAllyName,
-                  avatarEmoji: duelOutro.teamBattle.attackerAllyEmoji,
-                  avatarImage: duelOutro.teamBattle.attackerAllyAvatarImage,
-                  color: duelOutro.teamBattle.attackerAllyColor,
-                  animalId: duelOutro.teamBattle.attackerAllyAnimalId,
-                  basePower: duelOutro.teamBattle.attackerAllyBasePower,
-                  dice: duelOutro.teamBattle.attackerAllyDice,
-                },
+                attackerAlly: duelOutro.teamBattle.attackerAllyId && duelOutro.teamBattle.attackerAllyAnimalId
+                  ? {
+                      playerId: duelOutro.teamBattle.attackerAllyId,
+                      playerName: duelOutro.teamBattle.attackerAllyName ?? '队友',
+                      avatarEmoji: duelOutro.teamBattle.attackerAllyEmoji ?? '🐾',
+                      avatarImage: duelOutro.teamBattle.attackerAllyAvatarImage,
+                      color: duelOutro.teamBattle.attackerAllyColor ?? '#EF4444',
+                      animalId: duelOutro.teamBattle.attackerAllyAnimalId,
+                      basePower: duelOutro.teamBattle.attackerAllyBasePower ?? 0,
+                      dice: duelOutro.teamBattle.attackerAllyDice,
+                    }
+                  : null,
                 defender: {
                   playerId: duelOutro.defenderId,
                   playerName: duelOutro.defenderName,
@@ -852,16 +912,18 @@ export function ActionModals({
                   basePower: duelOutro.defenderBasePower,
                   dice: duelOutro.defenderDice as number | undefined,
                 },
-                defenderAlly: {
-                  playerId: duelOutro.teamBattle.defenderAllyId,
-                  playerName: duelOutro.teamBattle.defenderAllyName,
-                  avatarEmoji: duelOutro.teamBattle.defenderAllyEmoji,
-                  avatarImage: duelOutro.teamBattle.defenderAllyAvatarImage,
-                  color: duelOutro.teamBattle.defenderAllyColor,
-                  animalId: duelOutro.teamBattle.defenderAllyAnimalId,
-                  basePower: duelOutro.teamBattle.defenderAllyBasePower,
-                  dice: duelOutro.teamBattle.defenderAllyDice,
-                },
+                defenderAlly: duelOutro.teamBattle.defenderAllyId && duelOutro.teamBattle.defenderAllyAnimalId
+                  ? {
+                      playerId: duelOutro.teamBattle.defenderAllyId,
+                      playerName: duelOutro.teamBattle.defenderAllyName ?? '队友',
+                      avatarEmoji: duelOutro.teamBattle.defenderAllyEmoji ?? '🐾',
+                      avatarImage: duelOutro.teamBattle.defenderAllyAvatarImage,
+                      color: duelOutro.teamBattle.defenderAllyColor ?? '#3B82F6',
+                      animalId: duelOutro.teamBattle.defenderAllyAnimalId,
+                      basePower: duelOutro.teamBattle.defenderAllyBasePower ?? 0,
+                      dice: duelOutro.teamBattle.defenderAllyDice,
+                    }
+                  : null,
                 attackerSynergyBonus: duelOutro.teamBattle.attackerSynergyBonus,
                 attackerSynergyLabels: duelOutro.teamBattle.attackerSynergyLabels,
                 defenderSynergyBonus: duelOutro.teamBattle.defenderSynergyBonus,
@@ -877,21 +939,25 @@ export function ActionModals({
                     animalId: pending.attacker.ridingAnimal.animalId,
                     dice: pending.attackerDice,
                   },
-                  attackerAlly: {
-                    ...pending.attackerAlly,
-                    animalId: pending.attackerAlly.ridingAnimal.animalId,
-                    dice: pending.attackerAllyDice,
-                  },
+                  attackerAlly: pending.attackerAlly
+                    ? {
+                        ...pending.attackerAlly,
+                        animalId: pending.attackerAlly.ridingAnimal.animalId,
+                        dice: pending.attackerAllyDice,
+                      }
+                    : null,
                   defender: {
                     ...pending.defender,
                     animalId: pending.defender.ridingAnimal.animalId,
                     dice: pending.defenderDice,
                   },
-                  defenderAlly: {
-                    ...pending.defenderAlly,
-                    animalId: pending.defenderAlly.ridingAnimal.animalId,
-                    dice: undefined as number | undefined,
-                  },
+                  defenderAlly: pending.defenderAlly
+                    ? {
+                        ...pending.defenderAlly,
+                        animalId: pending.defenderAlly.ridingAnimal.animalId,
+                        dice: undefined as number | undefined,
+                      }
+                    : null,
                   attackerSynergyBonus: pending.attackerSynergyBonus,
                   attackerSynergyLabels: pending.attackerSynergyLabels,
                   defenderSynergyBonus: pending.defenderSynergyBonus,
@@ -905,49 +971,49 @@ export function ActionModals({
 
           const atkPairBonus =
             tbData.attacker.dice !== undefined &&
-            tbData.attackerAlly.dice !== undefined &&
+            tbData.attackerAlly?.dice !== undefined &&
             tbData.attacker.dice === tbData.attackerAlly.dice
               ? TEAM_DUEL_PAIR_BONUS
               : 0;
           const defPairBonus =
             tbData.defender.dice !== undefined &&
-            tbData.defenderAlly.dice !== undefined &&
+            tbData.defenderAlly?.dice !== undefined &&
             tbData.defender.dice === tbData.defenderAlly.dice
               ? TEAM_DUEL_PAIR_BONUS
               : 0;
 
           const atkTotal =
             tbData.attacker.basePower +
-            tbData.attackerAlly.basePower +
+            (tbData.attackerAlly?.basePower ?? 0) +
             tbData.attackerSynergyBonus -
             tbData.attackerMousePenalty +
             (tbData.attacker.dice ? tbData.attacker.dice * 50 : 0) +
-            (tbData.attackerAlly.dice ? tbData.attackerAlly.dice * 50 : 0) +
+            (tbData.attackerAlly?.dice ? tbData.attackerAlly.dice * 50 : 0) +
             atkPairBonus;
 
           const defTotal =
             tbData.defender.basePower +
-            tbData.defenderAlly.basePower +
+            (tbData.defenderAlly?.basePower ?? 0) +
             tbData.defenderSynergyBonus -
             tbData.defenderMousePenalty +
             (tbData.defender.dice ? tbData.defender.dice * 50 : 0) +
-            (tbData.defenderAlly.dice ? tbData.defenderAlly.dice * 50 : 0) +
+            (tbData.defenderAlly?.dice ? tbData.defenderAlly.dice * 50 : 0) +
             defPairBonus;
 
           const activeRoller =
             tbData.turnRole === 'attacker'
               ? tbData.attacker
               : tbData.turnRole === 'attackerAlly'
-                ? tbData.attackerAlly
+                ? (tbData.attackerAlly ?? tbData.attacker)
                 : tbData.turnRole === 'defender'
                   ? tbData.defender
-                  : tbData.defenderAlly;
+                  : (tbData.defenderAlly ?? tbData.defender);
 
           return (
             <div className="p-4 sm:p-6">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
-                  <Swords className="h-3.5 w-3.5" /> 2v2 双打决斗 · 依次拼点
+                  <Swords className="h-3.5 w-3.5" /> 组队决斗 · 依次拼点
                 </span>
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
                   🎲 每人点数×50 · 同队对子+{TEAM_DUEL_PAIR_BONUS}
@@ -957,11 +1023,13 @@ export function ActionModals({
               <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {[
                   {
-                    title: '🔥 进攻双打队',
+                    title: '🔥 进攻阵营',
                     tone: 'rose' as const,
                     members: [
                       { ...tbData.attacker, roleTag: '主将', roleKey: 'attacker' as const },
-                      { ...tbData.attackerAlly, roleTag: '副将', roleKey: 'attackerAlly' as const },
+                      ...(tbData.attackerAlly
+                        ? [{ ...tbData.attackerAlly, roleTag: '副将', roleKey: 'attackerAlly' as const }]
+                        : []),
                     ],
                     synergyLabels: tbData.attackerSynergyLabels,
                     mousePenalty: tbData.attackerMousePenalty,
@@ -969,11 +1037,13 @@ export function ActionModals({
                     total: atkTotal,
                   },
                   {
-                    title: '🛡️ 防守双打队',
+                    title: '🛡️ 防守阵营',
                     tone: 'sky' as const,
                     members: [
                       { ...tbData.defender, roleTag: '主将', roleKey: 'defender' as const },
-                      { ...tbData.defenderAlly, roleTag: '副将', roleKey: 'defenderAlly' as const },
+                      ...(tbData.defenderAlly
+                        ? [{ ...tbData.defenderAlly, roleTag: '副将', roleKey: 'defenderAlly' as const }]
+                        : []),
                     ],
                     synergyLabels: tbData.defenderSynergyLabels,
                     mousePenalty: tbData.defenderMousePenalty,
@@ -1543,16 +1613,17 @@ export function ActionModals({
                 {pending.sellers.length > 0 ? (
                   <div className="rounded-2xl border-2 border-amber-200 bg-white p-3.5">
                     <div className="mb-2 text-xs font-black text-amber-800">
-                      🤝 以下玩家手中有【出狱券】，可出价 {pending.cardPrice} 金币请求向其购买：
+                      🤝 以下玩家手中有【出狱券】，可向其请求出狱（同队队友支持 0 元免费保释）：
                     </div>
                     <div className="space-y-2">
                       {pending.sellers.map((s) => {
                         const isDeclined = declinedIds.includes(s.playerId);
-                        const disabled = !pending.canAffordBuy || isDeclined;
+                        const isMate = Boolean(s.isTeammate);
+                        const canRequest = !isDeclined && (isMate || pending.canAffordBuy);
                         return (
                           <button
                             key={s.playerId}
-                            disabled={disabled}
+                            disabled={!canRequest}
                             onClick={() =>
                               send({
                                 type: 'JAIL_DECISION',
@@ -1563,7 +1634,9 @@ export function ActionModals({
                             className={`flex w-full items-center justify-between rounded-xl border px-3 py-2.5 text-xs font-extrabold transition ${
                               isDeclined
                                 ? 'cursor-not-allowed border-rose-200 bg-rose-50/60 text-rose-400'
-                                : 'border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400'
+                                : isMate
+                                  ? 'border-emerald-300 bg-emerald-50/80 text-emerald-950 hover:bg-emerald-100'
+                                  : 'border-amber-300 bg-amber-50/70 text-amber-950 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400'
                             }`}
                           >
                             <span className="flex items-center gap-1.5">
@@ -1575,23 +1648,31 @@ export function ActionModals({
                                 emojiClassName="text-xs"
                               />
                               <span>
-                                向 <PlayerNameTag playerId={s.playerId} playerName={s.playerName} mySlotId={mySlotId} /> 请求购买出狱券（余 {s.cardCount} 张）
+                                {isMate ? '🤝 向队友 ' : '向 '}
+                                <PlayerNameTag playerId={s.playerId} playerName={s.playerName} mySlotId={mySlotId} />
+                                {isMate
+                                  ? ` 请求 0 元免费保释（余 ${s.cardCount} 张）`
+                                  : ` 请求购买出狱券（余 ${s.cardCount} 张）`}
                               </span>
                             </span>
                             <span
                               className={`rounded-lg px-2 py-0.5 text-white ${
                                 isDeclined
                                   ? 'bg-rose-400'
-                                  : pending.canAffordBuy
-                                    ? 'bg-amber-500'
-                                    : 'bg-slate-400'
+                                  : isMate
+                                    ? 'bg-emerald-600'
+                                    : pending.canAffordBuy
+                                      ? 'bg-amber-500'
+                                      : 'bg-slate-400'
                               }`}
                             >
                               {isDeclined
                                 ? '已拒绝'
-                                : pending.canAffordBuy
-                                  ? `-${pending.cardPrice} 金币`
-                                  : '金币不足'}
+                                : isMate
+                                  ? '0元保释'
+                                  : pending.canAffordBuy
+                                    ? `-${pending.cardPrice} 金币`
+                                    : '金币不足'}
                             </span>
                           </button>
                         );
@@ -1599,14 +1680,14 @@ export function ActionModals({
                     </div>
                     {!hasAnyAvailableSeller && (
                       <div className="mt-2 text-center text-[11px] font-semibold text-rose-600">
-                        所有持券玩家本回合均已拒绝出售，请选择等待 1 回合。
+                        所有持券玩家本回合均已拒绝请求，请选择等待 1 回合。
                       </div>
                     )}
                   </div>
                 ) : (
                   !pending.hasOwnCard && (
                     <div className="rounded-2xl border border-dashed border-slate-300 bg-white/60 p-3 text-center text-xs text-slate-500">
-                      当前场上暂无其他玩家持有【出狱券】可供购买。
+                      当前场上暂无其他玩家持有【出狱券】可供购买或保释。
                     </div>
                   )
                 )}
@@ -1624,15 +1705,21 @@ export function ActionModals({
           );
         })()}
 
-        {/* 0.6 出狱券交易请求：被请求的持券卖家选择同意出售或拒绝 */}
+        {/* 0.6 出狱券交易/队友0元保释请求：被请求的持券玩家选择同意或拒绝 */}
         {pending.type === 'JAIL_PASS_OFFER' && (
           <div className="p-6">
             <div className="flex items-center justify-between gap-2">
-              <span className="rounded-full bg-amber-600 px-3 py-1 text-xs font-extrabold text-white">
-                🎫 出狱券购买请求
+              <span
+                className={`rounded-full px-3 py-1 text-xs font-extrabold text-white ${
+                  pending.isTeammate ? 'bg-emerald-600' : 'bg-amber-600'
+                }`}
+              >
+                {pending.isTeammate ? '🤝 队友 0 元保释请求' : '🎫 出狱券购买请求'}
               </span>
               <span className="text-xs font-bold text-slate-600">
-                出价 {pending.cardPrice} 金币 · 你余 {pending.sellerCardCount} 张
+                {pending.isTeammate && pending.cardPrice === 0
+                  ? `免费保释 · 你余 ${pending.sellerCardCount} 张`
+                  : `出价 ${pending.cardPrice} 金币 · 你余 ${pending.sellerCardCount} 张`}
               </span>
             </div>
             <h3 className="mt-3 flex flex-wrap items-center gap-2 text-xl font-black text-slate-900">
@@ -1648,12 +1735,20 @@ export function ActionModals({
                 playerName={pending.buyerName}
                 mySlotId={mySlotId}
               />
-              <span>想购买出狱券</span>
+              <span>{pending.isTeammate ? '请求队友免费保释出狱' : '想购买出狱券'}</span>
             </h3>
             <p className="mt-1.5 flex flex-wrap items-center gap-1 text-xs leading-relaxed text-slate-600">
               <PlayerNameTag playerId={pending.buyerId} playerName={pending.buyerName} mySlotId={mySlotId} />
-              <span>当前还在监狱（余 <b>{pending.jailTurnsLeft}</b> 回合），愿意出价</span>
-              <b className="text-amber-700">{pending.cardPrice} 金币</b>
+              <span>
+                {pending.isTeammate
+                  ? `是你的同队队友，当前正在监狱（余 ${pending.jailTurnsLeft} 回合），请求`
+                  : `当前还在监狱（余 ${pending.jailTurnsLeft} 回合），愿意出价`}
+              </span>
+              {pending.isTeammate && pending.cardPrice === 0 ? (
+                <b className="text-emerald-700">0 元免费保释</b>
+              ) : (
+                <b className="text-amber-700">{pending.cardPrice} 金币</b>
+              )}
               <span>向</span>
               <span className="inline-flex items-center gap-1 font-bold text-slate-800">
                 <PlayerAvatar
@@ -1665,7 +1760,11 @@ export function ActionModals({
                 />
                 <PlayerNameTag playerId={pending.sellerId} playerName={pending.sellerName} mySlotId={mySlotId} />
               </span>
-              <span>购买 1 张出狱券。你有权同意赚取金币或拒绝出售（拒绝后对方可继续向其他持券玩家请求）。</span>
+              <span>
+                {pending.isTeammate
+                  ? '使用 1 张出狱券将其保释出狱，本回合立即恢复自由行动。'
+                  : '购买 1 张出狱券。你有权同意赚取金币或拒绝出售（拒绝后对方可继续向其他持券玩家请求）。'}
+              </span>
             </p>
 
             <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1673,13 +1772,15 @@ export function ActionModals({
                 onClick={() => send({ type: 'JAIL_PASS_RESPONSE', accept: true })}
                 className="rounded-2xl bg-emerald-600 py-3 text-sm font-black text-white shadow-md transition hover:bg-emerald-700"
               >
-                ✅ 同意出售（+{pending.cardPrice} 金币）
+                {pending.isTeammate && pending.cardPrice === 0
+                  ? '✅ 0 元免费保释队友出狱'
+                  : `✅ 同意出售（+${pending.cardPrice} 金币）`}
               </button>
               <button
                 onClick={() => send({ type: 'JAIL_PASS_RESPONSE', accept: false })}
                 className="rounded-2xl border-2 border-rose-300 bg-rose-50 py-3 text-sm font-black text-rose-700 transition hover:bg-rose-100"
               >
-                ❌ 拒绝出售
+                {pending.isTeammate ? '❌ 暂不出券' : '❌ 拒绝出售'}
               </button>
             </div>
           </div>
@@ -1769,18 +1870,22 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 0.66 无懈可击即时反制：受击目标选择打出【无懈可击】抵消或留牌放行 */}
+        {/* 0.66 无懈可击即时反制：受击目标或同队持卡队友选择打出【无懈可击】抵消或留牌放行 */}
         {pending.type === 'COUNTER_OFFER' && (() => {
-          const targetPlayer = game.players.find((p) => p.id === pending.targetId);
-          const nullifyCount = (targetPlayer?.strategyCards ?? []).filter(
+          const responderId = pending.responderId ?? pending.targetId;
+          const responderPlayer = game.players.find((p) => p.id === responderId);
+          const nullifyCount = (responderPlayer?.strategyCards ?? []).filter(
             (k) => k === 'nullify'
           ).length;
+          const isAllyRescue = Boolean(pending.isAllyRescue && responderId !== pending.targetId);
           return (
             <div className="p-6">
               <div className="flex items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-emerald-700">
                   <span className="text-2xl">🛡️</span>
-                  <h3 className="text-xl font-black">遭遇打击 · 是否打出无懈可击？</h3>
+                  <h3 className="text-xl font-black">
+                    {isAllyRescue ? '队友遇险 · 是否替队友出无懈？' : '遭遇打击 · 是否打出无懈可击？'}
+                  </h3>
                 </div>
                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
                   余 {nullifyCount} 张
@@ -1800,8 +1905,15 @@ export function ActionModals({
                   </span>
                   <div className="min-w-0 text-xs font-bold text-slate-700">
                     <div>
-                      <b className="text-rose-700">{pending.attackerName}</b> 对你发动了{' '}
-                      <b className="text-slate-900">{pending.actionTitle}</b>
+                      <b className="text-rose-700">{pending.attackerName}</b> 对
+                      {isAllyRescue ? (
+                        <>
+                          你的队友 <b className="text-indigo-700">{pending.targetName}</b>
+                        </>
+                      ) : (
+                        '你'
+                      )}
+                      发动了 <b className="text-slate-900">{pending.actionTitle}</b>
                     </div>
                     <div className="mt-0.5 text-[11px] text-rose-700">
                       效果：{pending.actionEmoji} {pending.actionSummary}
@@ -1811,7 +1923,9 @@ export function ActionModals({
               </div>
 
               <p className="mt-3 text-xs font-semibold text-slate-600">
-                你可以消耗手中 1 张【无懈可击】直接令对方的这张牌失效；或选择保留底牌，承受此次结算。
+                {isAllyRescue
+                  ? `队友 ${pending.targetName} 手头暂无无懈可击，你可以消耗自己 1 张【无懈可击】替队友彻底抵消此次打击；或选择留牌防身。`
+                  : '你可以消耗手中 1 张【无懈可击】直接令对方的这张牌失效；或选择保留底牌，承受此次结算。'}
               </p>
 
               <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
@@ -1821,14 +1935,14 @@ export function ActionModals({
                   onClick={() => send({ type: 'COUNTER_RESPONSE', nullify: true })}
                   className="rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
                 >
-                  🛡️ 打出无懈可击（抵消）
+                  {isAllyRescue ? '🛡️ 替队友打出无懈（抵消）' : '🛡️ 打出无懈可击（抵消）'}
                 </button>
                 <button
                   type="button"
                   onClick={() => send({ type: 'COUNTER_RESPONSE', nullify: false })}
                   className="rounded-2xl border-2 border-slate-300 bg-white py-3 text-sm font-black text-slate-700 transition hover:bg-slate-50"
                 >
-                  😤 留牌防身，承受结算
+                  😤 留牌防身，放行结算
                 </button>
               </div>
             </div>
@@ -2317,6 +2431,162 @@ export function ActionModals({
 
         {/* 3. 红星战斗选对手 */}
         {pending.type === 'STAR_RED_SELECT' && (() => {
+          if (pending.isFixedTeamMode && pending.teamCandidates) {
+            const myTeam = pending.myTeamPreview;
+            return (
+              <div className="p-4 sm:p-6">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 text-rose-600">
+                    <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+                    <h3 className="text-lg font-black sm:text-xl">
+                      红星 · 固定组队整队擂台
+                    </h3>
+                  </div>
+                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-800">
+                    🤝 选择迎战敌队
+                  </span>
+                </div>
+
+                {myTeam && (
+                  <div
+                    className="mt-3 rounded-2xl border-2 p-3"
+                    style={{
+                      borderColor: TEAM_META[myTeam.teamId].borderTint,
+                      backgroundColor: TEAM_META[myTeam.teamId].bgTint,
+                    }}
+                  >
+                    <div className="flex items-center justify-between text-xs font-black">
+                      <span style={{ color: TEAM_META[myTeam.teamId].textColor }}>
+                        {myTeam.teamEmoji} 我方阵营：{myTeam.teamName}
+                      </span>
+                      <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] text-amber-300">
+                        总基础战力 {myTeam.totalBasePower}
+                      </span>
+                    </div>
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-700">
+                      {myTeam.fighters.map((f, fIdx) => {
+                        const fDef = getAnimalDef(f.ridingAnimal.animalId);
+                        return (
+                          <span
+                            key={f.playerId}
+                            className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-0.5"
+                          >
+                            {fIdx === 0 ? '👑' : '🤝'} {f.playerName}({fDef.name} 攻{f.basePower})
+                          </span>
+                        );
+                      })}
+                      {myTeam.fighters.length === 1 && (
+                        <span className="text-[10.5px] font-semibold text-amber-700">
+                          （队友暂缺阵 · 单骑出战）
+                        </span>
+                      )}
+                      {myTeam.synergyLabels.map((lb) => (
+                        <span
+                          key={lb}
+                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800"
+                        >
+                          ✨ {lb}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
+                  请选择要挑战的<b>敌方队伍</b>！双方均满 2 人可战则开启 2v2 协同决斗；若任一方仅 1 人有坐骑，将直接按{' '}
+                  <b>⚔️ 1v1 主将单挑</b> 开战。
+                </p>
+
+                <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-0.5">
+                  {pending.teamCandidates.map((tc) => {
+                    const is1v1Fallback =
+                      (myTeam?.fighters.length ?? 1) < 2 || tc.fighters.length < 2;
+                    const myPow = is1v1Fallback
+                      ? pending.myAttack
+                      : (myTeam?.totalBasePower ?? pending.myAttack);
+                    const enemyPow = is1v1Fallback
+                      ? (tc.fighters[0]?.basePower ?? tc.totalBasePower)
+                      : tc.totalBasePower;
+                    const diff = myPow - enemyPow;
+                    const badge =
+                      diff > 0
+                        ? { text: `领先 +${diff}`, cls: 'bg-emerald-100 text-emerald-700' }
+                        : diff === 0
+                          ? { text: '势均力敌', cls: 'bg-amber-100 text-amber-700' }
+                          : { text: `落后 ${diff}`, cls: 'bg-rose-100 text-rose-700' };
+                    return (
+                      <button
+                        key={tc.teamId}
+                        onClick={() =>
+                          send({
+                            type: 'STAR_RED_CHOOSE',
+                            targetPlayerId: tc.fighters[0].playerId,
+                            targetTeamId: tc.teamId,
+                          })
+                        }
+                        className="flex w-full flex-col gap-2 rounded-2xl border-2 bg-white p-3 text-left transition hover:border-rose-500 hover:bg-rose-50/40"
+                        style={{ borderColor: TEAM_META[tc.teamId].borderTint }}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span
+                              className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-black"
+                              style={{
+                                backgroundColor: TEAM_META[tc.teamId].badgeBg,
+                                borderColor: TEAM_META[tc.teamId].borderTint,
+                                color: TEAM_META[tc.teamId].textColor,
+                              }}
+                            >
+                              {tc.teamEmoji} {tc.teamName}
+                            </span>
+                            {is1v1Fallback && (
+                              <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-800">
+                                ⚔️ 1v1单挑
+                              </span>
+                            )}
+                            <span className="text-xs font-extrabold text-slate-700">
+                              {is1v1Fallback ? '主将战力' : '总战力'}{' '}
+                              <b className="text-rose-600">{enemyPow}</b>
+                            </span>
+                          </div>
+                          <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${badge.cls}`}>
+                            {badge.text}
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                          {tc.fighters.map((f, fIdx) => {
+                            const fDef = getAnimalDef(f.ridingAnimal.animalId);
+                            return (
+                              <span
+                                key={f.playerId}
+                                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5"
+                              >
+                                <AnimalAvatar
+                                  animalId={fDef.id}
+                                  className="h-4 w-4 shrink-0"
+                                  emojiClassName="text-xs"
+                                />
+                                {fIdx === 0 ? '主将' : '副将'} {f.playerName} · {fDef.name}(攻{f.basePower})
+                              </span>
+                            );
+                          })}
+                          {tc.synergyLabels.map((lb) => (
+                            <span
+                              key={lb}
+                              className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                            >
+                              {lb}
+                            </span>
+                          ))}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          }
+
           const activeWeatherId = game.config.ecoWeather ? game.ecoWeather?.currentId : null;
           const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
           const myDef = getAnimalDef(pending.myRidingAnimal.animalId);

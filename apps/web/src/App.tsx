@@ -1,5 +1,5 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
-import type { GameActionPayload, GameConfig, RoomState } from '@animal-monopoly/shared';
+import type { GameActionPayload, GameConfig, RoomState, TeamId } from '@animal-monopoly/shared';
 import { socketService } from './services/socket';
 import { soundService } from './services/sound';
 import { LobbyView } from './components/LobbyView';
@@ -212,6 +212,16 @@ export function App() {
     if (next) setRoom(next);
   };
 
+  const handleAssignTeam = async (slotId: string, teamId: TeamId) => {
+    const next = await runSafe(() => socketService.assignTeam(slotId, teamId));
+    if (next) setRoom(next);
+  };
+
+  const handleRandomizeTeams = async () => {
+    const next = await runSafe(() => socketService.randomizeTeams());
+    if (next) setRoom(next);
+  };
+
   const handleAddSlot = async (kind: 'ai' | 'local', name?: string) => {
     const next = await runSafe(() => socketService.addSlot(kind, name));
     if (next) setRoom(next);
@@ -336,6 +346,8 @@ export function App() {
           onJoinRoom={handleJoinRoom}
           onSpectateRoom={handleSpectateRoom}
           onCycleAIPersonality={handleCycleAIPersonality}
+          onAssignTeam={handleAssignTeam}
+          onRandomizeTeams={handleRandomizeTeams}
           onAddSlot={handleAddSlot}
           onRemoveSlot={handleRemoveSlot}
           onUpdateConfig={handleUpdateConfig}

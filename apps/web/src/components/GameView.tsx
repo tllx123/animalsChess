@@ -15,6 +15,8 @@ import {
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
+  TEAM_META,
+  TEAM_MODE_DEFAULT_WIN_ANIMALS,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
@@ -39,6 +41,7 @@ import {
   type RoomState,
   type SpecialMoveVisual,
   type StarScanPlan,
+  type TeamId,
   type TollEvent,
 } from '@animal-monopoly/shared';
 import {
@@ -2853,6 +2856,59 @@ export function GameView({
           <div ref={panelScrollRef} className="flex-1 overflow-y-auto p-3">
             {rightTab === 'players' && (
               <div className="space-y-2.5">
+                {game.config.teamMode === 'fixed_2v2' && (() => {
+                  const goal = game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
+                  const teamOrder: TeamId[] = [];
+                  for (const pl of game.players) {
+                    if (pl.teamId && !teamOrder.includes(pl.teamId)) teamOrder.push(pl.teamId);
+                  }
+                  return (
+                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/75 p-2.5">
+                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-black text-indigo-900">
+                        <span>🤝 固定组队 2v2 · 目标合计 {goal} 只动物</span>
+                      </div>
+                      <div className="space-y-1.5">
+                        {teamOrder.map((tid) => {
+                          const meta = TEAM_META[tid];
+                          const members = game.players.filter((pl) => pl.teamId === tid);
+                          const activeAnimals = members.reduce(
+                            (s, m) => s + (m.bankrupt ? 0 : m.animals.length),
+                            0
+                          );
+                          const allEliminated = members.every((m) => m.bankrupt);
+                          const pct = Math.min(100, Math.round((activeAnimals / goal) * 100));
+                          return (
+                            <div
+                              key={tid}
+                              className={`rounded-xl border bg-white/90 px-2.5 py-1.5 ${
+                                allEliminated ? 'opacity-50' : ''
+                              }`}
+                              style={{ borderColor: meta.borderTint }}
+                            >
+                              <div className="flex items-center justify-between text-[11px] font-extrabold">
+                                <span style={{ color: meta.textColor }}>
+                                  {meta.emoji} {meta.name}
+                                  <span className="ml-1 font-bold text-slate-500">
+                                    ({members.map((m) => m.name).join(' & ')})
+                                  </span>
+                                </span>
+                                <span className="font-black text-slate-800">
+                                  {allEliminated ? '全灭' : `${activeAnimals}/${goal} 只`}
+                                </span>
+                              </div>
+                              <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                                <div
+                                  className="h-full rounded-full transition-all"
+                                  style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                                />
+                              </div>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })()}
                 {game.players.map((p, idx) => {
                   const isTurn = idx === game.currentPlayerIndex;
                   const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
@@ -2911,6 +2967,19 @@ export function GameView({
                                 playerName={p.name}
                                 mySlotId={mySlotId}
                               />
+                              {game.config.teamMode === 'fixed_2v2' && p.teamId && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-black shadow-2xs"
+                                  style={{
+                                    backgroundColor: TEAM_META[p.teamId].badgeBg,
+                                    borderColor: TEAM_META[p.teamId].borderTint,
+                                    color: TEAM_META[p.teamId].textColor,
+                                  }}
+                                >
+                                  <span>{TEAM_META[p.teamId].emoji}</span>
+                                  <span>{TEAM_META[p.teamId].shortName}</span>
+                                </span>
+                              )}
                               {p.id === mySlotId ? (
                                 <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
                                   己方视角

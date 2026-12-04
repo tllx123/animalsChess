@@ -66,8 +66,13 @@ export function StrategyCardModal({
       : 0;
 
   const getCandidatesFor = (kind: StrategyCardKind) => {
+    const isFixedTeam = game.config.teamMode === 'fixed_2v2';
     const others = game.players.filter(
-      (p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0
+      (p) =>
+        p.id !== player.id &&
+        !p.bankrupt &&
+        p.jailTurnsLeft === 0 &&
+        !(isFixedTeam && player.teamId && p.teamId && player.teamId === p.teamId)
     );
     if (kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') {
       return others.filter((p) => p.ridingAnimalId !== null);
@@ -176,8 +181,10 @@ export function StrategyCardModal({
               const activeMountCount = game.players.filter(
                 (p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId !== null
               ).length;
+              const isFixedTeam = game.config.teamMode === 'fixed_2v2';
               const teamDuelBlocked =
                 kind === 'team_duel_challenge' &&
+                !isFixedTeam &&
                 (!game.config.redStarTeamDuel || activeMountCount < TEAM_DUEL_MIN_ACTIVE_RIDING);
               const isPassiveCounter = meta.targetType === 'passive_counter';
               const noTarget =

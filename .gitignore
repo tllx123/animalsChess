@@ -19,3 +19,6 @@ Thumbs.db
 .vscode/
 .idea/
 apps/server/data/
+
+# Reverhost 项目关联信息
+.reverhost.json

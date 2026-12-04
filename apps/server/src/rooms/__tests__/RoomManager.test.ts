@@ -1002,4 +1002,148 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.cleanup();
     }
   });
+
+  it('固定组队 2v2 模式：支持自动平衡分队、手动换队、随机洗牌、互斥红星双打及非4/6/8人数校验拦截', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room } = manager.createRoom('sock_h', '红队主将');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_A');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_B');
+
+      // 3 人奇数先切为固定组队 2v2，即使传了 redStarTeamDuel: true 也会强制互斥关闭，且保留各自 teamWinAnimalCount
+      const cfg3 = manager.updateConfig('sock_h', {
+        teamMode: 'fixed_2v2',
+        redStarTeamDuel: true,
+        teamWinAnimalCount: 18,
+      });
+      expect(cfg3.config.teamMode).toBe('fixed_2v2');
+      expect(cfg3.config.redStarTeamDuel).toBe(false);
+      expect(cfg3.config.teamWinAnimalCount).toBe(18);
+      expect(cfg3.slots.every((s) => s.teamId === 'red' || s.teamId === 'blue')).toBe(true);
+
+      // 3 人时不允许开局，应提示凑齐 4/6/8 人
+      expect(() => manager.startGame('sock_h')).toThrow(/4 \/ 6 \/ 8/);
+
+      // 补第 4 人后自动补齐为红2、蓝2
+      const r4 = manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_C');
+      expect(r4.slots.filter((s) => s.teamId === 'red')).toHaveLength(2);
+      expect(r4.slots.filter((s) => s.teamId === 'blue')).toHaveLength(2);
+
+      // 手动将 1 名蓝队调入红队形成 3v1，开局应被拦截提示每队需恰好 2 人
+      const oneBlue = r4.slots.find((s) => s.teamId === 'blue')!;
+      manager.assignSlotTeam('sock_h', oneBlue.id, 'red');
+      expect(r4.slots.filter((s) => s.teamId === 'red')).toHaveLength(3);
+      expect(() => manager.startGame('sock_h')).toThrow(/恰好 2 名/);
+
+      // 一键随机分队恢复各队恰 2 人并成功开局，且 teamId 正确透传进 GameState
+      const rRandom = manager.randomizeTeams('sock_h');
+      expect(rRandom.slots.filter((s) => s.teamId === 'red')).toHaveLength(2);
+      expect(rRandom.slots.filter((s) => s.teamId === 'blue')).toHaveLength(2);
+
+      // 加到 6 人验证红蓝黄三队分队
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_D');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_E');
+      const r6 = manager.randomizeTeams('sock_h');
+      expect(r6.slots.filter((s) => s.teamId === 'red')).toHaveLength(2);
+      expect(r6.slots.filter((s) => s.teamId === 'blue')).toHaveLength(2);
+      expect(r6.slots.filter((s) => s.teamId === 'yellow')).toHaveLength(2);
+
+      const started = manager.startGame('sock_h');
+      expect(started.status).toBe('playing');
+      expect(started.game?.players.filter((p) => p.teamId === 'red')).toHaveLength(2);
+      expect(started.game?.players.filter((p) => p.teamId === 'blue')).toHaveLength(2);
+      expect(started.game?.players.filter((p) => p.teamId === 'yellow')).toHaveLength(2);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('排行榜支持按对局模式（全部 / 个人混战 / 固定组队）独立聚合积分与胜场', () => {
+    const tmp = createTempStore();
+    try {
+      const makeGame = (
+        roomId: string,
+        teamMode: 'ffa' | 'fixed_2v2',
+        entries: Array<{ id: string; name: string; rank: number; scoreEarned: number; isAI?: boolean }>
+      ) =>
+        ({
+          roomId,
+          phase: 'GAME_OVER',
+          round: 8,
+          config: {
+            ...DEFAULT_GAME_CONFIG,
+            teamMode,
+          },
+          logs: [],
+          players: entries.map((e) => ({
+            id: e.id,
+            name: e.name,
+            avatarEmoji: '🐾',
+            isAI: Boolean(e.isAI),
+            animals: [],
+            cash: 1000,
+            bankrupt: false,
+          })),
+          rankings: entries.map((e) => ({
+            playerId: e.id,
+            playerName: e.name,
+            avatarEmoji: '🐾',
+            isAI: Boolean(e.isAI),
+            rank: e.rank,
+            scoreEarned: e.scoreEarned,
+            isWinner: e.rank === 1,
+            bankrupt: false,
+            cash: 1000,
+            animalCount: 2,
+            animalValue: 500,
+            totalAssets: 1500,
+          })),
+        }) as unknown as GameState;
+
+      // 1) 一场个人混战：猎豹第1(+4分)、狐狸第2(+1分)
+      tmp.store.recordGameResult(
+        makeGame('FFA_1', 'ffa', [
+          { id: 'p1', name: '混战猎豹', rank: 1, scoreEarned: 4 },
+          { id: 'p2', name: '全能狐狸', rank: 2, scoreEarned: 1 },
+          { id: 'p3', name: '机器熊AI', rank: 3, scoreEarned: 0, isAI: true },
+        ])
+      );
+
+      // 2) 一场固定组队 2v2：全能狐狸 & 组队熊猫 同队第1(各+2分)，混战猎豹与搭档第2(0分)
+      tmp.store.recordGameResult(
+        makeGame('TEAM_1', 'fixed_2v2', [
+          { id: 'p2', name: '全能狐狸', rank: 1, scoreEarned: 2 },
+          { id: 'p4', name: '组队熊猫', rank: 1, scoreEarned: 2 },
+          { id: 'p1', name: '混战猎豹', rank: 2, scoreEarned: 0 },
+          { id: 'p5', name: '蓝队AI', rank: 2, scoreEarned: 0, isAI: true },
+        ])
+      );
+
+      // 全部模式总榜：混战猎豹 4分，全能狐狸 3分，组队熊猫 2分
+      const allRows = tmp.store.getLeaderboard(50, 'human', 'all', 'score', Date.now(), 'all');
+      expect(allRows.map((r) => [r.name, r.totalScore, r.gamesPlayed])).toEqual([
+        ['混战猎豹', 4, 2],
+        ['全能狐狸', 3, 2],
+        ['组队熊猫', 2, 1],
+      ]);
+
+      // 个人混战筛选：只计入 FFA_1（不含组队熊猫）
+      const ffaRows = tmp.store.getLeaderboard(50, 'human', 'all', 'score', Date.now(), 'ffa');
+      expect(ffaRows.map((r) => [r.name, r.totalScore, r.gamesPlayed])).toEqual([
+        ['混战猎豹', 4, 1],
+        ['全能狐狸', 1, 1],
+      ]);
+
+      // 固定组队筛选：只计入 TEAM_1
+      const teamRows = tmp.store.getLeaderboard(50, 'human', 'all', 'score', Date.now(), 'fixed_2v2');
+      expect(teamRows.map((r) => [r.name, r.totalScore, r.firstCount, r.gamesPlayed])).toEqual([
+        ['全能狐狸', 2, 1, 1],
+        ['组队熊猫', 2, 1, 1],
+        ['混战猎豹', 0, 0, 1],
+      ]);
+    } finally {
+      tmp.cleanup();
+    }
+  });
 });

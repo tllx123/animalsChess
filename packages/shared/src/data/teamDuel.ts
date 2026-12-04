@@ -1,4 +1,4 @@
-import { BIOME_ICONS, BIOME_SHORT_LABELS } from '../types.js';
+import { BIOME_ICONS, BIOME_SHORT_LABELS, TEAM_IDS, type TeamId } from '../types.js';
 import { getAnimalDef } from './animals/index.js';
 
 export const TEAM_DUEL_MIN_ACTIVE_RIDING = 4;
@@ -7,6 +7,62 @@ export const TEAM_DUEL_ALLY_CASH_REWARD = 200;
 export const TEAM_DUEL_ALLY_ATK_BONUS = 100;
 export const BALANCE_DUEL_CASH_REWARD = 300;
 export const BALANCE_DUEL_ATK_BONUS = 100;
+export const TEAM_MODE_DEFAULT_WIN_ANIMALS = 16;
+
+/** 根据总人数返回所需队伍数量（4人->2队，6人->3队，8人->4队） */
+export function getRequiredTeamCount(playerCount: number): number {
+  if (playerCount <= 4) return 2;
+  if (playerCount <= 6) return 3;
+  return 4;
+}
+
+/** 按人数获取活跃队伍 ID 列表 */
+export function getActiveTeamIds(playerCount: number): TeamId[] {
+  return TEAM_IDS.slice(0, getRequiredTeamCount(playerCount));
+}
+
+/** 校验固定 2v2 分队是否有效：总人数必须为 4/6/8，且每个用到的队伍恰有 2 人 */
+export function validateFixed2v2Roster(
+  slots: Array<{ teamId?: TeamId }>
+): { ok: true; teamCount: number } | { ok: false; reason: string } {
+  const n = slots.length;
+  if (n < 4 || n > 8 || n % 2 !== 0) {
+    return {
+      ok: false,
+      reason: `固定组队 2v2 需要 4 / 6 / 8 名玩家（当前 ${n} 人，可先添加或移除玩家凑成偶数）`,
+    };
+  }
+  const requiredTeams = getRequiredTeamCount(n);
+  const allowedSet = new Set<TeamId>(TEAM_IDS.slice(0, requiredTeams));
+  const counts = new Map<TeamId, number>();
+  for (const tid of allowedSet) counts.set(tid, 0);
+
+  for (const s of slots) {
+    if (!s.teamId || !allowedSet.has(s.teamId)) {
+      return {
+        ok: false,
+        reason: '存在未分配或超出当前人数队伍数量的玩家，请先完成分队或点击「随机分队」',
+      };
+    }
+    counts.set(s.teamId, (counts.get(s.teamId) ?? 0) + 1);
+  }
+
+  for (const [tid, c] of counts.entries()) {
+    if (c !== 2) {
+      return {
+        ok: false,
+        reason: `每支队伍需恰好 2 名玩家（当前 ${tid} 队有 ${c} 人），请调整分队或点击「随机分队」`,
+      };
+    }
+  }
+  return { ok: true, teamCount: requiredTeams };
+}
+
+/** 计算给定位置 idx 的默认平衡队伍（如 4人：红蓝红蓝；6人：红蓝黄红蓝黄） */
+export function getDefaultBalancedTeamId(index: number, totalCount: number): TeamId {
+  const teamCount = getRequiredTeamCount(Math.max(4, totalCount));
+  return TEAM_IDS[index % teamCount];
+}
 
 /**
  * 福祸相依契约奇数金额精确拆分：

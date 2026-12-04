@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { Server } from 'socket.io';
-import type { GameActionPayload, GameConfig } from '@animal-monopoly/shared';
+import type { GameActionPayload, GameConfig, TeamId } from '@animal-monopoly/shared';
 import { RoomManager } from './rooms/RoomManager.js';
 import { ProfileStore, normalizeClientIp, sanitizeAvatarImage } from './storage/ProfileStore.js';
 
@@ -90,9 +90,10 @@ app.get('/api/players/:name/profile', (req, res) => {
   res.json({ profile: profileStore.getProfileByName(playerName) });
 });
 
-// 查询按名字累计的历史积分排行榜（支持 filter=all|human、period=all|today|yesterday|last3d|last7d|thisWeek|thisMonth、sortBy=score|wins|winRate|avgScore|games）
+// 查询按名字累计的历史积分排行榜（支持 filter=all|human、period、sortBy、teamMode=all|ffa|fixed_2v2）
 const VALID_PERIODS = new Set(['all', 'today', 'yesterday', 'last3d', 'last7d', 'thisWeek', 'thisMonth']);
 const VALID_SORT_BY = new Set(['score', 'wins', 'winRate', 'avgScore', 'games']);
+const VALID_TEAM_MODES = new Set(['all', 'ffa', 'fixed_2v2']);
 
 app.get('/api/leaderboard', (req, res) => {
   const limitRaw = Number(req.query.limit ?? 50);
@@ -100,13 +101,17 @@ app.get('/api/leaderboard', (req, res) => {
   const filter = req.query.filter === 'human' ? 'human' : 'all';
   const rawPeriod = typeof req.query.period === 'string' ? req.query.period : 'all';
   const rawSortBy = typeof req.query.sortBy === 'string' ? req.query.sortBy : 'score';
+  const rawTeamMode = typeof req.query.teamMode === 'string' ? req.query.teamMode : 'all';
   const period = (VALID_PERIODS.has(rawPeriod) ? rawPeriod : 'all') as Parameters<
     typeof profileStore.getLeaderboard
   >[2];
   const sortBy = (VALID_SORT_BY.has(rawSortBy) ? rawSortBy : 'score') as Parameters<
     typeof profileStore.getLeaderboard
   >[3];
-  res.json({ leaderboard: profileStore.getLeaderboard(limit, filter, period, sortBy) });
+  const teamMode = (VALID_TEAM_MODES.has(rawTeamMode) ? rawTeamMode : 'all') as Parameters<
+    typeof profileStore.getLeaderboard
+  >[5];
+  res.json({ leaderboard: profileStore.getLeaderboard(limit, filter, period, sortBy, undefined, teamMode) });
 });
 
 // 查询最近对局历史记录
@@ -251,6 +256,14 @@ io.on('connection', (socket) => {
 
   socket.on('room:cycle_ai_personality', (payload: { slotId: string }, cb) => {
     safeAck(cb, () => roomManager.cycleAIPersonality(socket.id, payload.slotId));
+  });
+
+  socket.on('room:assign_team', (payload: { slotId: string; teamId: TeamId }, cb) => {
+    safeAck(cb, () => roomManager.assignSlotTeam(socket.id, payload.slotId, payload.teamId));
+  });
+
+  socket.on('room:randomize_teams', (_payload, cb) => {
+    safeAck(cb, () => roomManager.randomizeTeams(socket.id));
   });
 
   socket.on(

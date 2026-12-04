@@ -1,5 +1,5 @@
 import { io, type Socket } from 'socket.io-client';
-import type { GameActionPayload, GameConfig, RoomEmoteEvent, RoomState } from '@animal-monopoly/shared';
+import type { GameActionPayload, GameConfig, RoomEmoteEvent, RoomState, TeamId } from '@animal-monopoly/shared';
 
 interface AckResponse<T> {
   ok: boolean;
@@ -126,6 +126,14 @@ class SocketService {
 
   public cycleAIPersonality(slotId: string) {
     return this.emitAck<RoomState>('room:cycle_ai_personality', { slotId });
+  }
+
+  public assignTeam(slotId: string, teamId: TeamId) {
+    return this.emitAck<RoomState>('room:assign_team', { slotId, teamId });
+  }
+
+  public randomizeTeams() {
+    return this.emitAck<RoomState>('room:randomize_teams');
   }
 
   public addSlot(kind: 'ai' | 'local', name?: string) {

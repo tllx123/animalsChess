@@ -22,6 +22,9 @@ import {
   TEAM_DUEL_ALLY_CASH_REWARD,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
   TEAM_DUEL_PAIR_BONUS,
+  TEAM_IDS,
+  TEAM_META,
+  TEAM_MODE_DEFAULT_WIN_ANIMALS,
   WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
@@ -43,6 +46,7 @@ import {
   getMapNode,
   getPendingActorId,
   getPlayerBiomeCounts,
+  getRankRewardScore,
   getSequentialNextEcoWeatherId,
   hasWeatherSlipImmunity,
   hasWeatherWindImmunity,
@@ -74,6 +78,8 @@ import {
   type PublicBroadcast,
   type RankingEntry,
   type TeamDuelFighter,
+  type TeamDuelTeamCandidate,
+  type TeamId,
   type SpecialMoveVisual,
   type StrategyCardKind,
   type WeatherTileMutation,
@@ -112,6 +118,304 @@ export class GameEngine {
   /** 将面向当事人的第二人称文案转换为面向全场的第三人称（“你”→“他”） */
   private toThirdPerson(text: string): string {
     return text.replace(/你们/g, '他们').replace(/你/g, '他');
+  }
+
+  /** 当前是否处于「固定组队 2v2」赛制 */
+  private isFixedTeamMode(state: GameState): boolean {
+    return state.config.teamMode === 'fixed_2v2';
+  }
+
+  /** 判断两名玩家在固定组队模式下是否为同队队友 */
+  private isTeammate(state: GameState, a: PlayerState, b: PlayerState): boolean {
+    return (
+      this.isFixedTeamMode(state) &&
+      Boolean(a.teamId && b.teamId && a.teamId === b.teamId && a.id !== b.id)
+    );
+  }
+
+  /** 查找同队队友（activeOnly 为 true 时过滤已破产队友） */
+  private getTeammate(
+    state: GameState,
+    player: PlayerState,
+    activeOnly = false
+  ): PlayerState | null {
+    if (!this.isFixedTeamMode(state) || !player.teamId) return null;
+    return (
+      state.players.find(
+        (p) =>
+          p.id !== player.id &&
+          p.teamId === player.teamId &&
+          (!activeOnly || !p.bankrupt)
+      ) ?? null
+    );
+  }
+
+  /** 获取当前场上未破产、未坐牢的非同队敌方玩家列表 */
+  private getActiveOpponents(state: GameState, player: PlayerState): PlayerState[] {
+    return state.players.filter(
+      (p) => p.id !== player.id && this.isActiveOnBoard(p) && !this.isTeammate(state, player, p)
+    );
+  }
+
+  /** 查找能够为目标玩家打出【无懈可击】的响应者（目标本人优先，其次活跃同队队友） */
+  private findNullifyResponder(
+    state: GameState,
+    target: PlayerState
+  ): { responder: PlayerState; isAllyRescue: boolean } | null {
+    if (target.strategyCards?.includes('nullify')) {
+      return { responder: target, isAllyRescue: false };
+    }
+    const ally = this.getTeammate(state, target, true);
+    if (ally && ally.strategyCards?.includes('nullify')) {
+      return { responder: ally, isAllyRescue: true };
+    }
+    return null;
+  }
+
+  /** 构造当前狱中玩家可询问的所有持【出狱券】玩家列表（固定组队下队友标为 0 元免费保释） */
+  private buildJailSellers(
+    state: GameState,
+    prisoner: PlayerState,
+    cardPrice: number
+  ) {
+    return state.players
+      .filter((p) => p.id !== prisoner.id && !p.bankrupt && p.jailFreeCards > 0)
+      .map((p) => {
+        const teammate = this.isTeammate(state, prisoner, p);
+        return {
+          playerId: p.id,
+          playerName: p.name,
+          avatarEmoji: p.avatarEmoji,
+          avatarImage: p.avatarImage,
+          cardCount: p.jailFreeCards,
+          isTeammate: teammate || undefined,
+          price: teammate ? 0 : cardPrice,
+        };
+      });
+  }
+
+  /** 计算单方（1 人或 2 人）对敌方阵营的协同加攻与鼠象破防 */
+  private evaluateSideSynergy(
+    fighters: TeamDuelFighter[],
+    enemies: TeamDuelFighter[]
+  ): { synergyBonus: number; synergyLabels: string[]; enemyMousePenalty: number } {
+    const enemyInputs = enemies.map((e) => ({
+      animalId: e.ridingAnimal.animalId,
+      basePower: e.basePower,
+    }));
+    if (fighters.length >= 2) {
+      return evaluateTeamDuelSide(
+        fighters[0].ridingAnimal.animalId,
+        fighters[1].ridingAnimal.animalId,
+        enemyInputs
+      );
+    }
+    const solo = fighters[0];
+    let enemyMousePenalty = 0;
+    if (solo && solo.ridingAnimal.animalId === 'm_mouse') {
+      for (const e of enemyInputs) {
+        if (e.animalId === 'm_elephant') {
+          enemyMousePenalty += Math.floor(e.basePower / 2);
+        }
+      }
+    }
+    return {
+      synergyBonus: 0,
+      synergyLabels: [],
+      enemyMousePenalty,
+    };
+  }
+
+  /** 固定组队模式下，提取己方出战预览与所有可迎战的敌方队伍候选列表 */
+  private buildTeamCandidatesForStarRed(
+    state: GameState,
+    attacker: PlayerState,
+    weatherId?: EcoWeatherId | null
+  ): {
+    myTeamPreview: TeamDuelTeamCandidate;
+    teamCandidates: TeamDuelTeamCandidate[];
+  } {
+    const myTeamId = attacker.teamId ?? 'red';
+    const buildTeamFighters = (teamId: TeamId, preferredFirstId?: string): TeamDuelFighter[] => {
+      const members = state.players
+        .filter((p) => p.teamId === teamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
+        .sort((a, b) => {
+          if (preferredFirstId) {
+            if (a.id === preferredFirstId) return -1;
+            if (b.id === preferredFirstId) return 1;
+          }
+          const aRiding = a.animals.find((x) => x.instanceId === a.ridingAnimalId);
+          const bRiding = b.animals.find((x) => x.instanceId === b.ridingAnimalId);
+          const aPow = aRiding
+            ? this.getEffectiveAnimalPower(aRiding, a, weatherId, teamId === myTeamId ? 'attacker' : 'defender')
+            : 0;
+          const bPow = bRiding
+            ? this.getEffectiveAnimalPower(bRiding, b, weatherId, teamId === myTeamId ? 'attacker' : 'defender')
+            : 0;
+          return bPow - aPow;
+        });
+      return members.map((m) =>
+        this.buildTeamDuelFighter(state, m, teamId === myTeamId ? 'attacker' : 'defender')
+      );
+    };
+
+    const myFighters = buildTeamFighters(myTeamId, attacker.id);
+    const myEval = this.evaluateSideSynergy(myFighters, []);
+    const myMeta = TEAM_META[myTeamId];
+    const myTeamPreview: TeamDuelTeamCandidate = {
+      teamId: myTeamId,
+      teamName: myMeta.name,
+      teamEmoji: myMeta.emoji,
+      teamColor: myMeta.color,
+      fighters: myFighters,
+      totalBasePower:
+        myFighters.reduce((s, f) => s + f.basePower, 0) + myEval.synergyBonus,
+      synergyBonus: myEval.synergyBonus,
+      synergyLabels: myEval.synergyLabels,
+    };
+
+    const teamCandidates: TeamDuelTeamCandidate[] = [];
+    const seenTeams = new Set<TeamId>();
+    for (const p of state.players) {
+      if (!p.teamId || p.teamId === myTeamId || seenTeams.has(p.teamId)) continue;
+      seenTeams.add(p.teamId);
+      const fighters = buildTeamFighters(p.teamId);
+      if (fighters.length === 0) continue;
+      const evalRes = this.evaluateSideSynergy(fighters, myFighters);
+      const meta = TEAM_META[p.teamId];
+      teamCandidates.push({
+        teamId: p.teamId,
+        teamName: meta.name,
+        teamEmoji: meta.emoji,
+        teamColor: meta.color,
+        fighters,
+        totalBasePower:
+          fighters.reduce((s, f) => s + f.basePower, 0) + evalRes.synergyBonus,
+        synergyBonus: evalRes.synergyBonus,
+        synergyLabels: evalRes.synergyLabels,
+      });
+    }
+
+    return { myTeamPreview, teamCandidates };
+  }
+
+  /** 为玩家挑选字牌：在固定组队模式下优先从“两人并集仍欠缺”的字符中抽取 */
+  private pickMissingWordChar(
+    state: GameState,
+    player: PlayerState,
+    setDef: (typeof WORD_SETS)[number]
+  ): string {
+    const myOwned = player.wordProgress[setDef.id] ?? [];
+    const ally = this.getTeammate(state, player, true);
+    const allyOwned = ally ? (ally.wordProgress[setDef.id] ?? []) : [];
+    const combined = new Set([...myOwned, ...allyOwned]);
+    const missing = setDef.chars.filter((c) => !combined.has(c));
+    const fallbackMissing = setDef.chars.filter((c) => !myOwned.includes(c));
+    const pool =
+      missing.length > 0 ? missing : fallbackMissing.length > 0 ? fallbackMissing : setDef.chars;
+    return pool[Math.floor(this.rng() * pool.length)];
+  }
+
+  /** 录入一张字牌并判定个人/队伍共享凑齐发奖（固定组队下同队字牌实时合并，凑齐后平分奖金） */
+  private applyCollectedWordChar(
+    state: GameState,
+    player: PlayerState,
+    setDef: (typeof WORD_SETS)[number],
+    char: string,
+    fateBondNotes: string[]
+  ): {
+    completed: boolean;
+    playerReward: number;
+    allyReward: number;
+    allyName?: string;
+    sharedProgressCount: number;
+  } {
+    const owned = [...(player.wordProgress[setDef.id] ?? [])];
+    if (!owned.includes(char)) {
+      owned.push(char);
+    }
+    player.wordProgress[setDef.id] = owned;
+
+    const ally = this.getTeammate(state, player, true);
+    const allyOwned = ally ? [...(ally.wordProgress[setDef.id] ?? [])] : [];
+    const union = new Set([...owned, ...allyOwned]);
+
+    if (setDef.chars.every((c) => union.has(c))) {
+      if (ally) {
+        // 消耗凑齐一套所需的字符：触发者先出已持有的字，缺口由队友补齐，保留多余重复字
+        const needed = new Set(setDef.chars);
+        const nextMy: string[] = [];
+        for (const c of owned) {
+          if (needed.has(c)) needed.delete(c);
+          else nextMy.push(c);
+        }
+        const nextAlly: string[] = [];
+        for (const c of allyOwned) {
+          if (needed.has(c)) needed.delete(c);
+          else nextAlly.push(c);
+        }
+        player.wordProgress[setDef.id] = nextMy;
+        ally.wordProgress[setDef.id] = nextAlly;
+
+        const myShare = Math.ceil(setDef.reward / 2);
+        const allyShare = Math.floor(setDef.reward / 2);
+        this.grantChanceReward(
+          state,
+          player,
+          myShare,
+          `与队友 ${ally.name} 共享集齐【${setDef.name}】字牌奖金`,
+          fateBondNotes
+        );
+        if (allyShare > 0) {
+          this.grantChanceReward(
+            state,
+            ally,
+            allyShare,
+            `与队友 ${player.name} 共享集齐【${setDef.name}】字牌奖金`,
+            fateBondNotes
+          );
+        }
+        player.completedWordSets += 1;
+        ally.completedWordSets += 1;
+        this.addLog(
+          state,
+          'chance',
+          `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，平分 ${setDef.reward} 金币（各获 +${myShare}${allyShare !== myShare ? `/+${allyShare}` : ''} 金币）！`
+        );
+        return {
+          completed: true,
+          playerReward: myShare,
+          allyReward: allyShare,
+          allyName: ally.name,
+          sharedProgressCount: 0,
+        };
+      }
+
+      // 单人/队友已破产：独享全额奖金
+      this.grantChanceReward(
+        state,
+        player,
+        setDef.reward,
+        `集齐【${setDef.name}】字牌大奖`,
+        fateBondNotes
+      );
+      player.wordProgress[setDef.id] = [];
+      player.completedWordSets += 1;
+      return {
+        completed: true,
+        playerReward: setDef.reward,
+        allyReward: 0,
+        sharedProgressCount: 0,
+      };
+    }
+
+    return {
+      completed: false,
+      playerReward: 0,
+      allyReward: 0,
+      allyName: ally?.name,
+      sharedProgressCount: setDef.chars.filter((c) => union.has(c)).length,
+    };
   }
 
   private setBroadcast(
@@ -217,17 +521,67 @@ export class GameEngine {
       mapNodes = cloned;
     }
 
+    // 固定组队 2v2 模式下，在地图非动物核心事件格中均匀额外增设 3 个【黑星换乘】，提高队友装备/轮换骑乘概率
+    if (config.teamMode === 'fixed_2v2') {
+      const baseNodes = (mapNodes ?? MAP_NODES).map((n) => ({
+        ...n,
+        next: [...n.next],
+        prev: [...n.prev],
+      }));
+      const blackCoords = baseNodes
+        .filter((n) => n.type === 'star' && n.starColor === 'black')
+        .map((n) => ({ x: n.x, y: n.y }));
+      const convertPool = baseNodes.filter(
+        (n) =>
+          !n.id.startsWith('branch_c2_') &&
+          !n.id.startsWith('cross_loop_') &&
+          n.id !== 'n_diamond_west' &&
+          n.id !== 'n_diamond_east' &&
+          (n.type === 'chance' || n.type === 'tax' || n.type === 'boost' || n.type === 'slip')
+      );
+      const extraBlackNeeded = 3;
+      const pickedSet = new Set<string>();
+      for (let step = 0; step < extraBlackNeeded; step++) {
+        let bestNode: MapNode | null = null;
+        let bestMinDist = -1;
+        for (const cand of convertPool) {
+          if (pickedSet.has(cand.id)) continue;
+          const minDist =
+            blackCoords.length > 0
+              ? Math.min(...blackCoords.map((b) => Math.hypot(cand.x - b.x, cand.y - b.y)))
+              : 9999;
+          if (minDist > bestMinDist) {
+            bestMinDist = minDist;
+            bestNode = cand;
+          }
+        }
+        if (!bestNode) break;
+        pickedSet.add(bestNode.id);
+        blackCoords.push({ x: bestNode.x, y: bestNode.y });
+        bestNode.type = 'star';
+        bestNode.starColor = 'black';
+        bestNode.name = '黑星·组队换乘';
+        delete bestNode.cashDelta;
+        delete bestNode.stepDelta;
+      }
+      if (pickedSet.size > 0) {
+        mapNodes = baseNodes;
+      }
+    }
+
     const board = this.generateBoardTiles(mapNodes);
     const useCornerRoll = config.randomStartCorner !== false;
     const useRandomOrder = config.randomTurnOrder !== false;
     const orderedSlots = useRandomOrder ? shuffle(slots, this.rng) : slots;
 
+    const isTeamMode = config.teamMode === 'fixed_2v2';
     const players: PlayerState[] = orderedSlots.map((slot) => ({
       id: slot.id,
       name: slot.name,
       avatarEmoji: slot.avatarEmoji,
       avatarImage: slot.avatarImage,
       color: slot.color,
+      ...(isTeamMode && slot.teamId ? { teamId: slot.teamId } : {}),
       isAI: slot.isAI,
       isLocalHuman: slot.isLocalHuman,
       ownerSocketId: slot.socketId,
@@ -310,15 +664,25 @@ export class GameEngine {
       logs: [],
       rankings: null,
       winnerId: null,
+      winnerTeamId: null,
     };
 
-    const orderPreview = players.map((p, idx) => `${idx + 1}.${p.avatarEmoji}${p.name}`).join(' → ');
+    const teamTargetAnimals = config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
+    const orderPreview = players
+      .map((p, idx) => {
+        const badge = isTeamMode && p.teamId ? `[${TEAM_META[p.teamId].shortName}]` : '';
+        return `${idx + 1}.${badge}${p.avatarEmoji}${p.name}`;
+      })
+      .join(' → ');
+    const goalText = isTeamMode
+      ? `固定组队 2v2 开启！全队合计集齐 ${teamTargetAnimals} 只动物即刻夺冠！`
+      : `集齐 ${config.winAnimalCount} 只动物即刻获胜！`;
     this.addLog(
       state,
       'system',
       useCornerRoll
-        ? `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}请先投掷骰子决定从四个角中的哪一个出发（1=西南 / 2=西北 / 3=东北 / 4=东南 / 5~6=自选）！`
-        : `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}集齐 ${config.winAnimalCount} 只动物即刻获胜！`
+        ? `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}${isTeamMode ? `${goalText}` : ''}请先投掷骰子决定从四个角中的哪一个出发（1=西南 / 2=西北 / 3=东北 / 4=东南 / 5~6=自选）！`
+        : `动物大富翁开局！${useRandomOrder ? `随机行动顺序：${orderPreview}。` : ''}${goalText}`
     );
 
     if (state.config.ecoWeather && !state.ecoWeather) {
@@ -428,7 +792,13 @@ export class GameEngine {
       case 'TOLL_DECISION':
         return this.handleTollDecision(state, currentPlayer, action.useFreeToll);
       case 'STAR_RED_CHOOSE':
-        return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId, action.duelFormat);
+        return this.handleStarRedChoose(
+          state,
+          currentPlayer,
+          action.targetPlayerId,
+          action.duelFormat,
+          action.targetTeamId
+        );
       case 'STAR_RED_TEAM_PICK_ALLY':
         return this.handleStarRedTeamPickAlly(state, currentPlayer, action.allyPlayerId);
       case 'STAR_RED_DUEL_ROLL':
@@ -744,6 +1114,9 @@ export class GameEngine {
       if (target.id === player.id || !this.isActiveOnBoard(target)) {
         throw new Error(`请选择活跃且未处于监狱停赛中的对手施放【${meta.name}】`);
       }
+      if (this.isTeammate(state, player, target)) {
+        throw new Error(`不能对同队队友施放【${meta.name}】`);
+      }
 
       if (action.cardKind === 'freeze_turn' && (target.skipTurnsLeft ?? 0) > 0) {
         throw new Error('该对手已被禁足封锁，无法重复叠加');
@@ -757,7 +1130,7 @@ export class GameEngine {
       if (action.cardKind === 'cull_animal' && target.animals.length === 0) {
         throw new Error('该对手名下没有任何动物，无法发动断魂暗箭');
       }
-      if (action.cardKind === 'team_duel_challenge') {
+      if (action.cardKind === 'team_duel_challenge' && !this.isFixedTeamMode(state)) {
         if (!state.config.redStarTeamDuel) {
           throw new Error('当前对局未开启【红星双打组队】模式，无法使用双打战帖卡');
         }
@@ -790,7 +1163,8 @@ export class GameEngine {
       player.strategyCards = hand;
       player.usedStrategyCardThisTurn = true;
 
-      if (target.strategyCards?.includes('nullify')) {
+      const nullifyPick = this.findNullifyResponder(state, target);
+      if (nullifyPick) {
         state.phase = 'COUNTER_OFFER';
         state.pendingAction = {
           type: 'COUNTER_OFFER',
@@ -803,6 +1177,8 @@ export class GameEngine {
           targetName: target.name,
           targetEmoji: target.avatarEmoji,
           targetAvatarImage: target.avatarImage,
+          responderId: nullifyPick.responder.id,
+          isAllyRescue: nullifyPick.isAllyRescue || undefined,
           actionTitle: `${meta.emoji} ${meta.name}`,
           actionEmoji: meta.emoji,
           actionSummary: meta.shortHint,
@@ -811,7 +1187,9 @@ export class GameEngine {
         this.addLog(
           state,
           'chance',
-          `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${meta.name}】，等待对方决定是否打出【无懈可击】...`
+          nullifyPick.isAllyRescue
+            ? `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${meta.name}】，等待同队队友 ${nullifyPick.responder.avatarEmoji} ${nullifyPick.responder.name} 决定是否代出【无懈可击】护航...`
+            : `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${meta.name}】，等待对方决定是否打出【无懈可击】...`
         );
         return state;
       }
@@ -945,6 +1323,14 @@ export class GameEngine {
       if (!myAnimal || !targetAnimal) {
         return state;
       }
+      if (this.isFixedTeamMode(state) && target.teamId) {
+        this.addLog(
+          state,
+          'battle',
+          `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（主将 ${target.name}）发起整队组队挑战！`
+        );
+        return this.startFixedTeamRedDuel(state, player, target.teamId, true, target.id);
+      }
       this.addLog(
         state,
         'battle',
@@ -967,6 +1353,14 @@ export class GameEngine {
       const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
       if (!myAnimal || !targetAnimal) {
         return state;
+      }
+      if (this.isFixedTeamMode(state) && target.teamId) {
+        this.addLog(
+          state,
+          'battle',
+          `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（主将 ${target.name}）发起整队组队挑战！`
+        );
+        return this.startFixedTeamRedDuel(state, player, target.teamId, true, target.id);
       }
       this.addLog(
         state,
@@ -1144,16 +1538,23 @@ export class GameEngine {
     throw new Error('暂不支持的策略卡类型');
   }
 
-  /** 目标玩家对单点攻击/狙击响应【无懈可击】 */
+  /** 目标玩家（或固定组队下持无懈的队友）对单点攻击/狙击响应【无懈可击】 */
   private handleCounterResponse(state: GameState, player: PlayerState, nullify: boolean): GameState {
     if (state.phase !== 'COUNTER_OFFER' || state.pendingAction?.type !== 'COUNTER_OFFER') {
       throw new Error('当前不在无懈可击反制响应阶段');
     }
     const pending = state.pendingAction;
-    if (player.id !== pending.targetId) {
-      throw new Error('只能由受击目标本人决定是否打出无懈可击');
+    const expectedResponderId = pending.responderId ?? pending.targetId;
+    if (player.id !== expectedResponderId) {
+      throw new Error(
+        pending.isAllyRescue
+          ? '当前等待队友决定是否代打【无懈可击】'
+          : '只能由受击目标本人决定是否打出无懈可击'
+      );
     }
     const attacker = this.getPlayer(state, pending.attackerId);
+    const victim = this.getPlayer(state, pending.targetId);
+    const isAllyRescue = Boolean(pending.isAllyRescue && player.id !== victim.id);
 
     if (nullify) {
       const hand = [...(player.strategyCards ?? [])];
@@ -1168,12 +1569,16 @@ export class GameEngine {
       this.addLog(
         state,
         'chance',
-        `🛡️ 【无懈可击】生效！${player.avatarEmoji} ${player.name} 亮出底牌反制成功，彻底抵消了 ${attacker.avatarEmoji} ${attacker.name} 的【${pending.actionTitle}】！`
+        isAllyRescue
+          ? `🛡️ 队友护航【无懈可击】！${player.avatarEmoji} ${player.name} 替队友 ${victim.avatarEmoji} ${victim.name} 挡下一劫，彻底抵消了 ${attacker.avatarEmoji} ${attacker.name} 的【${pending.actionTitle}】！`
+          : `🛡️ 【无懈可击】生效！${player.avatarEmoji} ${player.name} 亮出底牌反制成功，彻底抵消了 ${attacker.avatarEmoji} ${attacker.name} 的【${pending.actionTitle}】！`
       );
       this.setBroadcast(
         player,
-        '🛡️ 无懈可击 · 反制成功！',
-        `你打出【无懈可击】，直接无效化了 ${attacker.name} 对你发动的【${pending.actionTitle}】！`,
+        isAllyRescue ? '🛡️ 队友护航 · 无懈可击！' : '🛡️ 无懈可击 · 反制成功！',
+        isAllyRescue
+          ? `${player.name} 挺身而出打出【无懈可击】，替队友 ${victim.name} 挡下了 ${attacker.name} 的【${pending.actionTitle}】！`
+          : `你打出【无懈可击】，直接无效化了 ${attacker.name} 对你发动的【${pending.actionTitle}】！`,
         'good',
         {
           nullifySummary: {
@@ -1200,19 +1605,21 @@ export class GameEngine {
     this.addLog(
       state,
       'chance',
-      `😮 ${player.avatarEmoji} ${player.name} 选择保留手牌，放行【${pending.actionTitle}】结算。`
+      isAllyRescue
+        ? `😮 ${player.avatarEmoji} ${player.name} 保留了【无懈可击】，未代队友 ${victim.name} 抵消【${pending.actionTitle}】。`
+        : `😮 ${player.avatarEmoji} ${player.name} 选择保留手牌，放行【${pending.actionTitle}】结算。`
     );
 
     if (pending.sourceKind === 'strategy_card' && pending.cardKind) {
       state.phase = 'WAIT_ROLL';
-      return this.executeTargetedStrategyCard(state, attacker, pending.cardKind, player);
+      return this.executeTargetedStrategyCard(state, attacker, pending.cardKind, victim);
     }
 
     if (pending.sourceKind === 'chance_target' && pending.chanceTargetKind) {
       this.executeChanceTargetEffect(
         state,
         attacker,
-        player,
+        victim,
         pending.chanceTargetKind,
         pending.chanceCardTitle ?? '奇遇狙击',
         pending.chanceAmount
@@ -1844,8 +2251,25 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物：若领地主人正在监狱服刑，视为暂离场上，免收一切过路费
+      // 他人动物：固定组队下若为同队队友，免缴过路费并友好休憩
       const owner = this.getPlayer(state, tile.ownerId);
+      if (this.isTeammate(state, player, owner)) {
+        this.addLog(
+          state,
+          'toll',
+          `🤝 ${player.avatarEmoji} ${player.name} 路过队友 ${owner.avatarEmoji} ${owner.name} 的【${animal.name}】，同队领地免缴过路费！`
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `队友领地 · 免缴过路费！`,
+          'good',
+          `${player.name} 探望队友 ${owner.name} 的【${animal.name}】（免路费）`
+        );
+        return this.endTurn(state);
+      }
+
+      // 若领地主人正在监狱服刑，视为暂离场上，免收一切过路费
       if (owner.jailTurnsLeft > 0) {
         this.addLog(
           state,
@@ -2315,6 +2739,59 @@ export class GameEngine {
         }
 
         const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+        if (this.isFixedTeamMode(state)) {
+          const { myTeamPreview, teamCandidates } = this.buildTeamCandidatesForStarRed(
+            state,
+            player,
+            weatherId
+          );
+          if (teamCandidates.length === 0) {
+            this.addLog(
+              state,
+              'star',
+              `${player.avatarEmoji} ${player.name} 踩到红星，但所有敌方队伍均暂无可出战的骑行动物，跳过战斗。`
+            );
+            this.setActorFloatingNotice(
+              state,
+              player,
+              '红星：暂无可挑战敌队',
+              'neutral',
+              `${player.name} 踏入红星（敌队暂无坐骑）`
+            );
+            return this.endTurn(state);
+          }
+
+          // 固定组队模式下，若只有 1 支可挑战的敌队（如标准 2v2 对局），直接开战无需多余弹窗选人
+          if (teamCandidates.length === 1) {
+            const soleEnemy = teamCandidates[0];
+            this.addLog(
+              state,
+              'battle',
+              `🔴 ${player.avatarEmoji} ${player.name} 踩到红星，直接迎战唯一敌方阵营【${soleEnemy.teamEmoji} ${soleEnemy.teamName}】！`
+            );
+            return this.startFixedTeamRedDuel(state, player, soleEnemy.teamId, false);
+          }
+
+          // 超过 2 支队伍时，只让发起方选择要迎战的敌方队伍
+          state.phase = 'STAR_RED_SELECT';
+          state.pendingAction = {
+            type: 'STAR_RED_SELECT',
+            playerId: player.id,
+            myRidingAnimal: myRiding,
+            myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker'),
+            isFixedTeamMode: true,
+            myTeamPreview,
+            teamCandidates,
+            candidates: teamCandidates.map((tc) => ({
+              playerId: tc.fighters[0].playerId,
+              playerName: `${tc.teamEmoji} ${tc.teamName} (${tc.fighters.map((f) => f.playerName).join(' & ')})`,
+              ridingAnimal: tc.fighters[0].ridingAnimal,
+              attack: tc.totalBasePower,
+            })),
+          };
+          return state;
+        }
+
         const candidates = state.players
           .filter((p) => p.id !== player.id && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
           .map((p) => {
@@ -2496,13 +2973,39 @@ export class GameEngine {
     state: GameState,
     player: PlayerState,
     targetPlayerId: string,
-    duelFormat?: '1v1' | '2v2'
+    duelFormat?: '1v1' | '2v2',
+    targetTeamId?: TeamId
   ): GameState {
     if (state.phase !== 'STAR_RED_SELECT' || state.pendingAction?.type !== 'STAR_RED_SELECT') {
       throw new Error('当前不在红星选择对手阶段');
     }
 
     const pending = state.pendingAction;
+    if (pending.isFixedTeamMode) {
+      const teamPick =
+        (targetTeamId
+          ? pending.teamCandidates?.find((tc) => tc.teamId === targetTeamId)
+          : undefined) ??
+        pending.teamCandidates?.find((tc) =>
+          tc.fighters.some((f) => f.playerId === targetPlayerId)
+        );
+      if (!teamPick) {
+        throw new Error('请选择有效的敌方队伍');
+      }
+      this.addLog(
+        state,
+        'battle',
+        `🔴 ${player.avatarEmoji} ${player.name} 锁定迎战敌方阵营【${teamPick.teamEmoji} ${teamPick.teamName}】！`
+      );
+      return this.startFixedTeamRedDuel(
+        state,
+        player,
+        teamPick.teamId,
+        false,
+        teamPick.fighters[0]?.playerId
+      );
+    }
+
     const candidate = pending.candidates.find((c) => c.playerId === targetPlayerId);
     if (!candidate) {
       throw new Error('无效的战斗目标');
@@ -2644,31 +3147,108 @@ export class GameEngine {
     );
   }
 
+  /** 固定组队 2v2 模式：集结我方与指定敌方阵营直接开启整队决斗（自动适配 2v2 与 1 人残阵兜底） */
+  private startFixedTeamRedDuel(
+    state: GameState,
+    attacker: PlayerState,
+    defenderTeamId: TeamId,
+    resumeWaitRollAfterDuel: boolean,
+    preferredDefenderId?: string
+  ): GameState {
+    const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+    const myTeamId = attacker.teamId ?? 'red';
+    const myMembers = state.players
+      .filter((p) => p.teamId === myTeamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
+      .sort((a, b) => (a.id === attacker.id ? -1 : b.id === attacker.id ? 1 : 0));
+    const enemyMembers = state.players
+      .filter((p) => p.teamId === defenderTeamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
+      .sort((a, b) => {
+        if (preferredDefenderId) {
+          if (a.id === preferredDefenderId) return -1;
+          if (b.id === preferredDefenderId) return 1;
+        }
+        const aRiding = a.animals.find((x) => x.instanceId === a.ridingAnimalId);
+        const bRiding = b.animals.find((x) => x.instanceId === b.ridingAnimalId);
+        const aPow = aRiding ? this.getEffectiveAnimalPower(aRiding, a, weatherId, 'defender') : 0;
+        const bPow = bRiding ? this.getEffectiveAnimalPower(bRiding, b, weatherId, 'defender') : 0;
+        return bPow - aPow;
+      });
+
+    if (myMembers.length === 0 || enemyMembers.length === 0) {
+      if (resumeWaitRollAfterDuel) {
+        state.phase = 'WAIT_ROLL';
+        state.pendingAction = null;
+        return state;
+      }
+      return this.endTurn(state);
+    }
+
+    // 固定组队下若任一方不足 2 人持有可战骑行动物（队友未买/坐牢/破产），直接按 1v1 主将单挑开打
+    if (myMembers.length < 2 || enemyMembers.length < 2) {
+      const atkMain = myMembers[0];
+      const defMain = enemyMembers[0];
+      const atkAnimal = atkMain.animals.find((a) => a.instanceId === atkMain.ridingAnimalId);
+      const defAnimal = defMain.animals.find((a) => a.instanceId === defMain.ridingAnimalId);
+      if (!atkAnimal || !defAnimal) {
+        if (resumeWaitRollAfterDuel) {
+          state.phase = 'WAIT_ROLL';
+          state.pendingAction = null;
+          return state;
+        }
+        return this.endTurn(state);
+      }
+      this.addLog(
+        state,
+        'battle',
+        `⚔️ 固定组队出战人数不足双人（我方 ${myMembers.length} 人 vs ${TEAM_META[defenderTeamId].name} ${enemyMembers.length} 人），直接按【${atkMain.name} VS ${defMain.name}】1v1 主将单挑结算！`
+      );
+      return this.initiateRedDuelBetween(
+        state,
+        atkMain,
+        atkAnimal,
+        defMain,
+        defAnimal,
+        resumeWaitRollAfterDuel
+      );
+    }
+
+    const atkFighters = myMembers.map((m) => this.buildTeamDuelFighter(state, m, 'attacker'));
+    const defFighters = enemyMembers.map((m) => this.buildTeamDuelFighter(state, m, 'defender'));
+
+    return this.startTeamRedDuel(
+      state,
+      atkFighters[0],
+      atkFighters[1] ?? null,
+      defFighters[0],
+      defFighters[1] ?? null,
+      resumeWaitRollAfterDuel,
+      false,
+      {
+        isFixedTeamDuel: true,
+        attackerTeamId: myTeamId,
+        defenderTeamId,
+      }
+    );
+  }
+
   private startTeamRedDuel(
     state: GameState,
     attacker: TeamDuelFighter,
-    attackerAlly: TeamDuelFighter,
+    attackerAlly: TeamDuelFighter | null,
     defender: TeamDuelFighter,
-    defenderAlly: TeamDuelFighter,
+    defenderAlly: TeamDuelFighter | null,
     resumeWaitRollAfterDuel: boolean,
-    isBalanceExhibition = false
+    isBalanceExhibition = false,
+    fixedMeta?: {
+      isFixedTeamDuel?: boolean;
+      attackerTeamId?: TeamId;
+      defenderTeamId?: TeamId;
+    }
   ): GameState {
-    const atkEval = evaluateTeamDuelSide(
-      attacker.ridingAnimal.animalId,
-      attackerAlly.ridingAnimal.animalId,
-      [
-        { animalId: defender.ridingAnimal.animalId, basePower: defender.basePower },
-        { animalId: defenderAlly.ridingAnimal.animalId, basePower: defenderAlly.basePower },
-      ]
-    );
-    const defEval = evaluateTeamDuelSide(
-      defender.ridingAnimal.animalId,
-      defenderAlly.ridingAnimal.animalId,
-      [
-        { animalId: attacker.ridingAnimal.animalId, basePower: attacker.basePower },
-        { animalId: attackerAlly.ridingAnimal.animalId, basePower: attackerAlly.basePower },
-      ]
-    );
+    const atkFighters = attackerAlly ? [attacker, attackerAlly] : [attacker];
+    const defFighters = defenderAlly ? [defender, defenderAlly] : [defender];
+    const atkEval = this.evaluateSideSynergy(atkFighters, defFighters);
+    const defEval = this.evaluateSideSynergy(defFighters, atkFighters);
 
     const attackerSynergyBonus = atkEval.synergyBonus;
     const attackerSynergyLabels = atkEval.synergyLabels;
@@ -2694,11 +3274,25 @@ export class GameEngine {
         turnRole: 'attacker',
         resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
         isBalanceExhibition: isBalanceExhibition || undefined,
+        ...(fixedMeta?.isFixedTeamDuel
+          ? {
+              isFixedTeamDuel: true,
+              attackerTeamId: fixedMeta.attackerTeamId,
+              defenderTeamId: fixedMeta.defenderTeamId,
+            }
+          : {}),
       };
+      const atkLabel = attackerAlly ? `${attacker.playerName} & ${attackerAlly.playerName}` : attacker.playerName;
+      const defLabel = defenderAlly ? `${defender.playerName} & ${defenderAlly.playerName}` : defender.playerName;
+      const modeTitle = isBalanceExhibition
+        ? '混双大乱斗拼点开启'
+        : fixedMeta?.isFixedTeamDuel
+          ? '固定组队红星拼点开启'
+          : '2v2 双打拼点开启';
       this.addLog(
         state,
         'battle',
-        `🎲 ${isBalanceExhibition ? '混双大乱斗拼点开启' : '2v2 双打拼点开启'}：【${attacker.playerName} & ${attackerAlly.playerName}】VS【${defender.playerName} & ${defenderAlly.playerName}】，请四位选手依次投掷拼点骰！`
+        `🎲 ${modeTitle}：【${atkLabel}】VS【${defLabel}】，请出战选手依次投掷拼点骰！`
       );
       return state;
     }
@@ -2721,7 +3315,8 @@ export class GameEngine {
       undefined,
       undefined,
       resumeWaitRollAfterDuel,
-      isBalanceExhibition
+      isBalanceExhibition,
+      fixedMeta
     );
   }
 
@@ -2991,23 +3586,40 @@ export class GameEngine {
     }
 
     const pending = state.pendingAction;
+    const fixedMeta = pending.isFixedTeamDuel
+      ? {
+          isFixedTeamDuel: true,
+          attackerTeamId: pending.attackerTeamId,
+          defenderTeamId: pending.defenderTeamId,
+        }
+      : undefined;
+
     if (pending.turnRole === 'attacker') {
       if (actor.id !== pending.attacker.playerId) {
         throw new Error('当前轮到进攻主将投掷拼点骰');
       }
       const dice = this.rollD6();
       pending.attackerDice = dice;
-      pending.turnRole = 'attackerAlly';
-      this.addLog(
-        state,
-        'battle',
-        `🎲 双打拼点：进攻主将 ${pending.attacker.avatarEmoji} ${pending.attacker.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.attackerAlly.playerName} 投骰！`
-      );
+      if (pending.attackerAlly) {
+        pending.turnRole = 'attackerAlly';
+        this.addLog(
+          state,
+          'battle',
+          `🎲 组队拼点：进攻主将 ${pending.attacker.avatarEmoji} ${pending.attacker.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.attackerAlly.playerName} 投骰！`
+        );
+      } else {
+        pending.turnRole = 'defender';
+        this.addLog(
+          state,
+          'battle',
+          `🎲 组队拼点：进攻方 ${pending.attacker.avatarEmoji} ${pending.attacker.playerName}（单骑出战）投出 ${dice} 点（+${dice * 50}），轮到防守主将 ${pending.defender.playerName} 应战！`
+        );
+      }
       return state;
     }
 
     if (pending.turnRole === 'attackerAlly') {
-      if (actor.id !== pending.attackerAlly.playerId) {
+      if (!pending.attackerAlly || actor.id !== pending.attackerAlly.playerId) {
         throw new Error('当前轮到进攻副将投掷拼点骰');
       }
       const dice = this.rollD6();
@@ -3017,7 +3629,7 @@ export class GameEngine {
       this.addLog(
         state,
         'battle',
-        `🎲 双打拼点：进攻副将 ${pending.attackerAlly.avatarEmoji} ${pending.attackerAlly.playerName} 投出 ${dice} 点（+${dice * 50}）${
+        `🎲 组队拼点：进攻副将 ${pending.attackerAlly.avatarEmoji} ${pending.attackerAlly.playerName} 投出 ${dice} 点（+${dice * 50}）${
           pairHit ? ` ✨ 触发【心有灵犀对子暴击】额外 +${TEAM_DUEL_PAIR_BONUS}！` : ''
         }，轮到防守主将 ${pending.defender.playerName} 应战！`
       );
@@ -3030,21 +3642,55 @@ export class GameEngine {
       }
       const dice = this.rollD6();
       pending.defenderDice = dice;
-      pending.turnRole = 'defenderAlly';
-      this.addLog(
+      if (pending.defenderAlly) {
+        pending.turnRole = 'defenderAlly';
+        this.addLog(
+          state,
+          'battle',
+          `🎲 组队拼点：防守主将 ${pending.defender.avatarEmoji} ${pending.defender.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.defenderAlly.playerName} 投出决胜骰！`
+        );
+        return state;
+      }
+
+      // 防守方为 1 人残阵（无副将）：防守主将投完直接结算！
+      const attackerDice = pending.attackerDice ?? this.rollD6();
+      const attackerAllyDice = pending.attackerAlly
+        ? (pending.attackerAllyDice ?? this.rollD6())
+        : undefined;
+      const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
+      const isBalanceExhibition = Boolean(pending.isBalanceExhibition);
+      state.pendingAction = null;
+
+      return this.resolveTeamRedBattleOutcome(
         state,
-        'battle',
-        `🎲 双打拼点：防守主将 ${pending.defender.avatarEmoji} ${pending.defender.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.defenderAlly.playerName} 投出决胜骰！`
+        pending.attacker,
+        pending.attackerAlly,
+        pending.defender,
+        null,
+        pending.attackerSynergyBonus,
+        pending.attackerSynergyLabels,
+        pending.defenderSynergyBonus,
+        pending.defenderSynergyLabels,
+        pending.attackerMousePenalty,
+        pending.defenderMousePenalty,
+        attackerDice,
+        attackerAllyDice,
+        dice,
+        undefined,
+        resumeWaitRoll,
+        isBalanceExhibition,
+        fixedMeta
       );
-      return state;
     }
 
-    if (actor.id !== pending.defenderAlly.playerId) {
+    if (!pending.defenderAlly || actor.id !== pending.defenderAlly.playerId) {
       throw new Error('当前轮到防守副将投掷拼点骰');
     }
     const defenderAllyDice = this.rollD6();
     const attackerDice = pending.attackerDice ?? this.rollD6();
-    const attackerAllyDice = pending.attackerAllyDice ?? this.rollD6();
+    const attackerAllyDice = pending.attackerAlly
+      ? (pending.attackerAllyDice ?? this.rollD6())
+      : undefined;
     const defenderDice = pending.defenderDice ?? this.rollD6();
     const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
     const isBalanceExhibition = Boolean(pending.isBalanceExhibition);
@@ -3067,16 +3713,17 @@ export class GameEngine {
       defenderDice,
       defenderAllyDice,
       resumeWaitRoll,
-      isBalanceExhibition
+      isBalanceExhibition,
+      fixedMeta
     );
   }
 
   private resolveTeamRedBattleOutcome(
     state: GameState,
     attackerFighter: TeamDuelFighter,
-    attackerAllyFighter: TeamDuelFighter,
+    attackerAllyFighter: TeamDuelFighter | null,
     defenderFighter: TeamDuelFighter,
-    defenderAllyFighter: TeamDuelFighter,
+    defenderAllyFighter: TeamDuelFighter | null,
     attackerSynergyBonus: number,
     attackerSynergyLabels: string[],
     defenderSynergyBonus: number,
@@ -3088,63 +3735,94 @@ export class GameEngine {
     defenderDice?: number,
     defenderAllyDice?: number,
     resumeWaitRollAfterDuel = false,
-    isBalanceExhibition = false
+    isBalanceExhibition = false,
+    fixedMeta?: {
+      isFixedTeamDuel?: boolean;
+      attackerTeamId?: TeamId;
+      defenderTeamId?: TeamId;
+    }
   ): GameState {
     const atkPlayer = this.getPlayer(state, attackerFighter.playerId);
-    const atkAllyPlayer = this.getPlayer(state, attackerAllyFighter.playerId);
+    const atkAllyPlayer = attackerAllyFighter
+      ? this.getPlayer(state, attackerAllyFighter.playerId)
+      : null;
     const defPlayer = this.getPlayer(state, defenderFighter.playerId);
-    const defAllyPlayer = this.getPlayer(state, defenderAllyFighter.playerId);
+    const defAllyPlayer = defenderAllyFighter
+      ? this.getPlayer(state, defenderAllyFighter.playerId)
+      : null;
 
     const useDuelDice =
       attackerDice !== undefined &&
-      attackerAllyDice !== undefined &&
       defenderDice !== undefined &&
-      defenderAllyDice !== undefined;
+      (!attackerAllyFighter || attackerAllyDice !== undefined) &&
+      (!defenderAllyFighter || defenderAllyDice !== undefined);
 
     const attackerPairBonus =
-      useDuelDice && attackerDice === attackerAllyDice ? TEAM_DUEL_PAIR_BONUS : 0;
+      useDuelDice && attackerAllyFighter && attackerDice === attackerAllyDice
+        ? TEAM_DUEL_PAIR_BONUS
+        : 0;
     const defenderPairBonus =
-      useDuelDice && defenderDice === defenderAllyDice ? TEAM_DUEL_PAIR_BONUS : 0;
+      useDuelDice && defenderAllyFighter && defenderDice === defenderAllyDice
+        ? TEAM_DUEL_PAIR_BONUS
+        : 0;
 
     const atkPower =
       attackerFighter.basePower +
-      attackerAllyFighter.basePower +
+      (attackerAllyFighter?.basePower ?? 0) +
       attackerSynergyBonus -
       attackerMousePenalty +
-      (useDuelDice ? (attackerDice + attackerAllyDice) * 50 + attackerPairBonus : 0);
+      (useDuelDice
+        ? ((attackerDice ?? 0) + (attackerAllyFighter ? (attackerAllyDice ?? 0) : 0)) * 50 +
+          attackerPairBonus
+        : 0);
 
     const defPower =
       defenderFighter.basePower +
-      defenderAllyFighter.basePower +
+      (defenderAllyFighter?.basePower ?? 0) +
       defenderSynergyBonus -
       defenderMousePenalty +
-      (useDuelDice ? (defenderDice + defenderAllyDice) * 50 + defenderPairBonus : 0);
+      (useDuelDice
+        ? ((defenderDice ?? 0) + (defenderAllyFighter ? (defenderAllyDice ?? 0) : 0)) * 50 +
+          defenderPairBonus
+        : 0);
 
     const atkMainDef = getAnimalDef(attackerFighter.ridingAnimal.animalId);
-    const atkAllyDef = getAnimalDef(attackerAllyFighter.ridingAnimal.animalId);
+    const atkAllyDef = attackerAllyFighter
+      ? getAnimalDef(attackerAllyFighter.ridingAnimal.animalId)
+      : null;
     const defMainDef = getAnimalDef(defenderFighter.ridingAnimal.animalId);
-    const defAllyDef = getAnimalDef(defenderAllyFighter.ridingAnimal.animalId);
+    const defAllyDef = defenderAllyFighter
+      ? getAnimalDef(defenderAllyFighter.ridingAnimal.animalId)
+      : null;
 
     const winningSide: 'attacker' | 'defender' | null =
       atkPower === defPower ? null : atkPower > defPower ? 'attacker' : 'defender';
 
     const teamBattlePayload = {
-      attackerAllyId: attackerAllyFighter.playerId,
-      attackerAllyName: attackerAllyFighter.playerName,
-      attackerAllyEmoji: attackerAllyFighter.avatarEmoji,
-      attackerAllyAvatarImage: attackerAllyFighter.avatarImage,
-      attackerAllyColor: attackerAllyFighter.color,
-      attackerAllyAnimalId: attackerAllyFighter.ridingAnimal.animalId,
-      attackerAllyBasePower: attackerAllyFighter.basePower,
-      attackerAllyDice,
-      defenderAllyId: defenderAllyFighter.playerId,
-      defenderAllyName: defenderAllyFighter.playerName,
-      defenderAllyEmoji: defenderAllyFighter.avatarEmoji,
-      defenderAllyAvatarImage: defenderAllyFighter.avatarImage,
-      defenderAllyColor: defenderAllyFighter.color,
-      defenderAllyAnimalId: defenderAllyFighter.ridingAnimal.animalId,
-      defenderAllyBasePower: defenderAllyFighter.basePower,
-      defenderAllyDice,
+      ...(attackerAllyFighter
+        ? {
+            attackerAllyId: attackerAllyFighter.playerId,
+            attackerAllyName: attackerAllyFighter.playerName,
+            attackerAllyEmoji: attackerAllyFighter.avatarEmoji,
+            attackerAllyAvatarImage: attackerAllyFighter.avatarImage,
+            attackerAllyColor: attackerAllyFighter.color,
+            attackerAllyAnimalId: attackerAllyFighter.ridingAnimal.animalId,
+            attackerAllyBasePower: attackerAllyFighter.basePower,
+            attackerAllyDice,
+          }
+        : {}),
+      ...(defenderAllyFighter
+        ? {
+            defenderAllyId: defenderAllyFighter.playerId,
+            defenderAllyName: defenderAllyFighter.playerName,
+            defenderAllyEmoji: defenderAllyFighter.avatarEmoji,
+            defenderAllyAvatarImage: defenderAllyFighter.avatarImage,
+            defenderAllyColor: defenderAllyFighter.color,
+            defenderAllyAnimalId: defenderAllyFighter.ridingAnimal.animalId,
+            defenderAllyBasePower: defenderAllyFighter.basePower,
+            defenderAllyDice,
+          }
+        : {}),
       attackerSynergyBonus,
       attackerSynergyLabels,
       defenderSynergyBonus,
@@ -3165,7 +3843,24 @@ export class GameEngine {
           : TEAM_DUEL_ALLY_ATK_BONUS
         : undefined,
       isBalanceExhibition: isBalanceExhibition || undefined,
+      isFixedTeamDuel: fixedMeta?.isFixedTeamDuel || undefined,
+      attackerTeamId: fixedMeta?.attackerTeamId,
+      defenderTeamId: fixedMeta?.defenderTeamId,
     };
+
+    const atkSideLabel =
+      atkAllyPlayer && atkAllyDef
+        ? `${atkPlayer.name}(${atkMainDef.name}) & ${atkAllyPlayer.name}(${atkAllyDef.name})`
+        : `${atkPlayer.name}(${atkMainDef.name})`;
+    const defSideLabel =
+      defAllyPlayer && defAllyDef
+        ? `${defPlayer.name}(${defMainDef.name}) & ${defAllyPlayer.name}(${defAllyDef.name})`
+        : `${defPlayer.name}(${defMainDef.name})`;
+    const battleHeadline = isBalanceExhibition
+      ? '🎭 强弱平衡混双大乱斗'
+      : fixedMeta?.isFixedTeamDuel
+        ? '🤝 组队红星擂台'
+        : '🤝 2v2 双打红星擂台';
 
     if (winningSide === null) {
       const summary = {
@@ -3186,12 +3881,11 @@ export class GameEngine {
         ...state.lastStep,
         battleSummary: summary,
       };
-      const title = isBalanceExhibition ? '🎭 强弱平衡混双大乱斗' : '🤝 2v2 双打红星擂台';
-      const detail = `【${atkPlayer.name}(${atkMainDef.name}) & ${atkAllyPlayer.name}(${atkAllyDef.name})】(${atkPower}) VS 【${defPlayer.name}(${defMainDef.name}) & ${defAllyPlayer.name}(${defAllyDef.name})】(${defPower}) 势均力敌打成平局！`;
-      this.setBroadcast(atkPlayer, title, detail, 'battle', {
+      const detail = `【${atkSideLabel}】(${atkPower}) VS 【${defSideLabel}】(${defPower}) 势均力敌打成平局！`;
+      this.setBroadcast(atkPlayer, battleHeadline, detail, 'battle', {
         battleSummary: summary,
       });
-      this.addLog(state, 'battle', `${isBalanceExhibition ? '🎭 混双大乱斗' : '🤝 2v2 红星双打'}：${detail}`);
+      this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
       if (resumeWaitRollAfterDuel) {
         state.phase = 'WAIT_ROLL';
         state.pendingAction = null;
@@ -3203,7 +3897,8 @@ export class GameEngine {
     const winMain = winningSide === 'attacker' ? atkPlayer : defPlayer;
     const winAlly = winningSide === 'attacker' ? atkAllyPlayer : defAllyPlayer;
     const winMainFighter = winningSide === 'attacker' ? attackerFighter : defenderFighter;
-    const winAllyFighter = winningSide === 'attacker' ? attackerAllyFighter : defenderAllyFighter;
+    const winAllyFighter =
+      winningSide === 'attacker' ? attackerAllyFighter : defenderAllyFighter;
     const loseMain = winningSide === 'attacker' ? defPlayer : atkPlayer;
     const loseAlly = winningSide === 'attacker' ? defAllyPlayer : atkAllyPlayer;
     const loseMainAnimal =
@@ -3213,15 +3908,19 @@ export class GameEngine {
     if (isBalanceExhibition) {
       // 强弱平衡大乱斗：表演嘉奖制，胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱
       this.changeCash(winMain, BALANCE_DUEL_CASH_REWARD, '🎭 强弱平衡大乱斗获胜嘉奖');
-      this.changeCash(winAlly, BALANCE_DUEL_CASH_REWARD, '🎭 强弱平衡大乱斗获胜嘉奖');
+      if (winAlly) {
+        this.changeCash(winAlly, BALANCE_DUEL_CASH_REWARD, '🎭 强弱平衡大乱斗获胜嘉奖');
+      }
       const winMainMount = winMain.animals.find(
         (a) => a.instanceId === winMainFighter.ridingAnimal.instanceId
       );
       if (winMainMount) winMainMount.bonusAttack += BALANCE_DUEL_ATK_BONUS;
-      const winAllyMount = winAlly.animals.find(
-        (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
-      );
-      if (winAllyMount) winAllyMount.bonusAttack += BALANCE_DUEL_ATK_BONUS;
+      if (winAlly && winAllyFighter) {
+        const winAllyMount = winAlly.animals.find(
+          (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
+        );
+        if (winAllyMount) winAllyMount.bonusAttack += BALANCE_DUEL_ATK_BONUS;
+      }
 
       const summary = {
         attackerId: atkPlayer.id,
@@ -3241,7 +3940,8 @@ export class GameEngine {
         ...state.lastStep,
         battleSummary: summary,
       };
-      const detail = `【${winMain.name} & ${winAlly.name}】胜出（${atkPower} vs ${defPower}）！两人均获得 +${BALANCE_DUEL_CASH_REWARD} 金币且当前坐骑永久 +${BALANCE_DUEL_ATK_BONUS} 攻！`;
+      const winTeamNames = winAlly ? `${winMain.name} & ${winAlly.name}` : winMain.name;
+      const detail = `【${winTeamNames}】胜出（${atkPower} vs ${defPower}）！均获得 +${BALANCE_DUEL_CASH_REWARD} 金币且当前坐骑永久 +${BALANCE_DUEL_ATK_BONUS} 攻！`;
       this.setBroadcast(atkPlayer, '🎭 强弱平衡混双大乱斗', detail, 'battle', {
         battleSummary: summary,
       });
@@ -3252,19 +3952,32 @@ export class GameEngine {
     // 1. 胜方主将夺走败方主将坐骑（败方主将已失去坐骑，不额外赔付金币）
     this.transferDuelAnimalToWinner(state, winMain, loseMain, loseMainAnimal);
 
-    // 2. 败方副将不掉兽，独自承担最多 200 金币赏金；若现金不足 200，有多少赔多少且胜方副将仅取该部分现金
-    const allyPay = Math.max(0, Math.min(loseAlly.cash, TEAM_DUEL_ALLY_CASH_REWARD));
-    if (allyPay > 0) {
-      this.changeCash(loseAlly, -allyPay, `2v2 双打战败向 ${winAlly.name} 赔付助战赏金`);
-      this.changeCash(winAlly, allyPay, `2v2 双打助战获胜赏金（来自 ${loseAlly.name}）`);
+    // 2. 若败方有副将：败方副将独自承担最多 200 金币赏金（优先给胜方助战队友，若胜方为孤胆单人则给胜方主将）
+    const cashBeneficiary = winAlly ?? winMain;
+    const allyPay = loseAlly
+      ? Math.max(0, Math.min(loseAlly.cash, TEAM_DUEL_ALLY_CASH_REWARD))
+      : 0;
+    if (allyPay > 0 && loseAlly) {
+      this.changeCash(
+        loseAlly,
+        -allyPay,
+        `组队决斗战败向 ${cashBeneficiary.name} 赔付助战赏金`
+      );
+      this.changeCash(
+        cashBeneficiary,
+        allyPay,
+        `组队决斗获胜赏金（来自 ${loseAlly.name}）`
+      );
     }
 
-    // 3. 胜方助战队友当前骑行坐骑永久 +100 攻
-    const winAllyMount = winAlly.animals.find(
-      (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
-    );
-    if (winAllyMount) {
-      winAllyMount.bonusAttack += TEAM_DUEL_ALLY_ATK_BONUS;
+    // 3. 若胜方有出战队友：助战队友当前骑行坐骑永久 +100 攻
+    if (winAlly && winAllyFighter) {
+      const winAllyMount = winAlly.animals.find(
+        (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
+      );
+      if (winAllyMount) {
+        winAllyMount.bonusAttack += TEAM_DUEL_ALLY_ATK_BONUS;
+      }
     }
 
     const finalTeamBattlePayload = {
@@ -3291,13 +4004,20 @@ export class GameEngine {
       battleSummary: summary,
     };
 
-    const winAllyAnimalName = getAnimalDef(winAllyFighter.ridingAnimal.animalId).name;
-    const cashNotice = allyPay > 0 ? `获得 ${loseAlly.name} 赔付的 +${allyPay} 金币且` : '';
-    const detail = `${winMain.name} & ${winAlly.name} 胜出（${atkPower} vs ${defPower}）！${winMain.name} 夺走 ${loseMain.name} 的【${loseMainAnimalDef.name}】，助战 ${winAlly.name} ${cashNotice}【${winAllyAnimalName}】攻+${TEAM_DUEL_ALLY_ATK_BONUS}！`;
-    this.setBroadcast(atkPlayer, '🤝 2v2 双打红星擂台', detail, 'battle', {
+    const winNames = winAlly ? `${winMain.name} & ${winAlly.name}` : `${winMain.name}（单骑）`;
+    const allyPart =
+      winAlly && winAllyFighter
+        ? `，助战 ${winAlly.name} ${
+            allyPay > 0 && loseAlly ? `获得 ${loseAlly.name} 赔付的 +${allyPay} 金币且` : ''
+          }【${getAnimalDef(winAllyFighter.ridingAnimal.animalId).name}】攻+${TEAM_DUEL_ALLY_ATK_BONUS}`
+        : allyPay > 0 && loseAlly
+          ? `，并获 ${loseAlly.name} 赔付 +${allyPay} 金币`
+          : '';
+    const detail = `${winNames} 胜出（${atkPower} vs ${defPower}）！${winMain.name} 夺走 ${loseMain.name} 的【${loseMainAnimalDef.name}】${allyPart}！`;
+    this.setBroadcast(atkPlayer, battleHeadline, detail, 'battle', {
       battleSummary: summary,
     });
-    this.addLog(state, 'battle', `🤝 2v2 红星双打：${detail}`);
+    this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -3562,7 +4282,8 @@ export class GameEngine {
       this.rng,
       Boolean(state.config.strategyCards),
       activeWeatherId,
-      Boolean(state.config.redStarTeamDuel && state.players.filter((p) => !p.bankrupt).length > 4)
+      Boolean(state.config.redStarTeamDuel && state.players.filter((p) => !p.bankrupt).length > 4),
+      this.isFixedTeamMode(state)
     );
     let outcomeText = '';
     let cashDelta = 0;
@@ -3952,81 +4673,71 @@ export class GameEngine {
 
       case 'collect_word': {
         const setDef = WORD_SET_MAP[eff.setId];
-        const owned = player.wordProgress[setDef.id] ?? [];
-        let char = eff.char;
-        if (!char) {
-          const missing = setDef.chars.filter((c) => !owned.includes(c));
-          const pool = missing.length > 0 ? missing : setDef.chars;
-          char = pool[Math.floor(this.rng() * pool.length)];
-        }
+        const char = eff.char ?? this.pickMissingWordChar(state, player, setDef);
         collectedChar = char;
-        if (!owned.includes(char)) {
-          owned.push(char);
-        }
-        player.wordProgress[setDef.id] = owned;
-
-        const isCompleted = setDef.chars.every((c) => owned.includes(c));
-        if (isCompleted) {
-          this.grantChanceReward(state, player, setDef.reward, `集齐【${setDef.name}】字牌大奖`, fateBondNotes);
-          cashDelta = setDef.reward;
-          player.wordProgress[setDef.id] = [];
-          player.completedWordSets += 1;
+        const res = this.applyCollectedWordChar(state, player, setDef, char, fateBondNotes);
+        if (res.completed) {
+          cashDelta = res.playerReward;
           completedSetName = setDef.name;
-          completedSetReward = setDef.reward;
-          outcomeText = `抽中「${char}」字，成功集齐【${setDef.name}】全部字牌！立即狂揽 +${setDef.reward} 金币！`;
+          completedSetReward = res.playerReward;
+          outcomeText = res.allyName
+            ? `抽中「${char}」字，与队友 ${res.allyName} 共享集齐【${setDef.name}】！奖金平分，你获得 +${res.playerReward} 金币（队友同步 +${res.allyReward}）！`
+            : `抽中「${char}」字，成功集齐【${setDef.name}】全部字牌！立即狂揽 +${res.playerReward} 金币！`;
         } else {
-          outcomeText = `抽中字牌「${char}」！当前【${setDef.name}】进度：${owned.length}/${setDef.chars.length}`;
+          const teamNote = res.allyName ? '（队内共享进度）' : '';
+          outcomeText = `抽中字牌「${char}」！当前【${setDef.name}】进度${teamNote}：${res.sharedProgressCount}/${setDef.chars.length}`;
         }
         break;
       }
 
       case 'collect_word_multi': {
-        // 若未指定 setId，智能锁定当前剩余缺口最少且有进度的套装（并列时优先高奖励套）
+        // 若未指定 setId，智能锁定当前剩余缺口最少且有进度的套装（固定组队下按队内共享并集计算）
+        const allyForWord = this.getTeammate(state, player, true);
+        const countOwnedShared = (setId: string) => {
+          const myArr = player.wordProgress[setId] ?? [];
+          if (!allyForWord) return myArr.length;
+          const allyArr = allyForWord.wordProgress[setId] ?? [];
+          return new Set([...myArr, ...allyArr]).size;
+        };
         const targetSetDef = eff.setId
           ? WORD_SET_MAP[eff.setId]
           : [...WORD_SETS].sort((a, b) => {
-              const ownedA = (player.wordProgress[a.id] ?? []).length;
-              const ownedB = (player.wordProgress[b.id] ?? []).length;
+              const ownedA = countOwnedShared(a.id);
+              const ownedB = countOwnedShared(b.id);
               const missA = a.chars.length - ownedA;
               const missB = b.chars.length - ownedB;
               if (missA !== missB) return missA - missB;
               if (ownedA !== ownedB) return ownedB - ownedA;
               return b.reward - a.reward;
             })[0];
-        let owned = [...(player.wordProgress[targetSetDef.id] ?? [])];
         const drawnChars: string[] = [];
-        let totalReward = 0;
+        let totalPlayerReward = 0;
+        let totalAllyReward = 0;
+        let lastSharedCount = countOwnedShared(targetSetDef.id);
+        let sharedAllyName: string | undefined;
 
         for (let i = 0; i < eff.count; i++) {
-          const missing = targetSetDef.chars.filter((c) => !owned.includes(c));
-          const pool = missing.length > 0 ? missing : targetSetDef.chars;
-          const char = pool[Math.floor(this.rng() * pool.length)];
+          const char = this.pickMissingWordChar(state, player, targetSetDef);
           drawnChars.push(char);
-          if (!owned.includes(char)) {
-            owned.push(char);
-          }
-          if (targetSetDef.chars.every((c) => owned.includes(c))) {
-            this.grantChanceReward(
-              state,
-              player,
-              targetSetDef.reward,
-              `集齐【${targetSetDef.name}】字牌大奖`,
-              fateBondNotes
-            );
-            totalReward += targetSetDef.reward;
-            owned = [];
-            player.completedWordSets += 1;
+          const res = this.applyCollectedWordChar(state, player, targetSetDef, char, fateBondNotes);
+          lastSharedCount = res.sharedProgressCount;
+          if (res.allyName) sharedAllyName = res.allyName;
+          if (res.completed) {
+            totalPlayerReward += res.playerReward;
+            totalAllyReward += res.allyReward;
             completedSetName = targetSetDef.name;
-            completedSetReward = (completedSetReward ?? 0) + targetSetDef.reward;
+            completedSetReward = (completedSetReward ?? 0) + res.playerReward;
           }
         }
-        player.wordProgress[targetSetDef.id] = owned;
         collectedChar = drawnChars.join('、');
-        cashDelta = totalReward;
-        if (totalReward > 0) {
-          outcomeText = `连抽「${drawnChars.join('」「')}」字牌并成功集齐【${targetSetDef.name}】！狂揽 +${totalReward} 金币！`;
+        cashDelta = totalPlayerReward;
+        if (totalPlayerReward > 0) {
+          outcomeText = sharedAllyName
+            ? `连抽「${drawnChars.join('」「')}」字牌并与队友 ${sharedAllyName} 共享集齐【${targetSetDef.name}】！平分奖金你获 +${totalPlayerReward} 金币（队友同步 +${totalAllyReward}）！`
+            : `连抽「${drawnChars.join('」「')}」字牌并成功集齐【${targetSetDef.name}】！狂揽 +${totalPlayerReward} 金币！`;
         } else {
-          outcomeText = `连抽字牌「${drawnChars.join('」「')}」！当前【${targetSetDef.name}】进度：${owned.length}/${targetSetDef.chars.length}`;
+          const teamNote = sharedAllyName ? '（队内共享进度）' : '';
+          outcomeText = `连抽字牌「${drawnChars.join('」「')}」！当前【${targetSetDef.name}】进度${teamNote}：${lastSharedCount}/${targetSetDef.chars.length}`;
         }
         break;
       }
@@ -4035,37 +4746,36 @@ export class GameEngine {
         const countPerSet = Math.max(1, eff.countPerSet ?? 1);
         const drawnSummary: string[] = [];
         const completedNames: string[] = [];
-        let totalReward = 0;
+        let totalPlayerReward = 0;
+        let totalAllyReward = 0;
+        let sharedAllyName: string | undefined;
 
         for (const ws of WORD_SETS) {
-          let owned = [...(player.wordProgress[ws.id] ?? [])];
           const setDrawn: string[] = [];
+          let lastCount = 0;
           for (let i = 0; i < countPerSet; i++) {
-            const missing = ws.chars.filter((c) => !owned.includes(c));
-            const pool = missing.length > 0 ? missing : ws.chars;
-            const char = pool[Math.floor(this.rng() * pool.length)];
+            const char = this.pickMissingWordChar(state, player, ws);
             setDrawn.push(char);
-            if (!owned.includes(char)) {
-              owned.push(char);
-            }
-            if (ws.chars.every((c) => owned.includes(c))) {
-              this.grantChanceReward(state, player, ws.reward, `集齐【${ws.name}】字牌大奖`, fateBondNotes);
-              totalReward += ws.reward;
-              owned = [];
-              player.completedWordSets += 1;
+            const res = this.applyCollectedWordChar(state, player, ws, char, fateBondNotes);
+            lastCount = res.sharedProgressCount;
+            if (res.allyName) sharedAllyName = res.allyName;
+            if (res.completed) {
+              totalPlayerReward += res.playerReward;
+              totalAllyReward += res.allyReward;
               completedNames.push(ws.name);
-              completedSetReward = (completedSetReward ?? 0) + ws.reward;
+              completedSetReward = (completedSetReward ?? 0) + res.playerReward;
             }
           }
-          player.wordProgress[ws.id] = owned;
-          drawnSummary.push(`${ws.name}「${setDrawn.join('')}」(${owned.length}/${ws.chars.length})`);
+          drawnSummary.push(`${ws.name}「${setDrawn.join('')}」(${lastCount}/${ws.chars.length})`);
         }
 
         collectedChar = drawnSummary.join(' · ');
-        cashDelta = totalReward;
+        cashDelta = totalPlayerReward;
         if (completedNames.length > 0) {
           completedSetName = completedNames.join(' & ');
-          outcomeText = `双线聚字！${drawnSummary.join('，')}，成功集齐【${completedSetName}】狂揽 +${totalReward} 金币！`;
+          outcomeText = sharedAllyName
+            ? `双线聚字！${drawnSummary.join('，')}，与队友 ${sharedAllyName} 共享集齐【${completedSetName}】平分奖金你获 +${totalPlayerReward} 金币（队友同步 +${totalAllyReward}）！`
+            : `双线聚字！${drawnSummary.join('，')}，成功集齐【${completedSetName}】狂揽 +${totalPlayerReward} 金币！`;
         } else {
           outcomeText = `双线聚字！获得 ${drawnSummary.join('、')}！`;
         }
@@ -4151,7 +4861,7 @@ export class GameEngine {
       }
 
       case 'swap_position_random': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const others = this.getActiveOpponents(state, player);
         if (others.length === 0) {
           outcomeText = '场上暂无可换位对手。';
         } else {
@@ -4297,11 +5007,8 @@ export class GameEngine {
         const myMount = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
           : player.animals[0];
-        const candidates = state.players.filter(
-          (p) =>
-            p.id !== player.id &&
-            this.isActiveOnBoard(p) &&
-            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        const candidates = this.getActiveOpponents(state, player).filter((p) =>
+          p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0
         );
         if (!myMount || candidates.length === 0) {
           const bonus = 300;
@@ -4345,11 +5052,8 @@ export class GameEngine {
         const myMount = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
           : player.animals[0];
-        const candidates = state.players.filter(
-          (p) =>
-            p.id !== player.id &&
-            this.isActiveOnBoard(p) &&
-            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        const candidates = this.getActiveOpponents(state, player).filter((p) =>
+          p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0
         );
         if (!myMount || candidates.length === 0) {
           const bonus = 300;
@@ -4366,7 +5070,7 @@ export class GameEngine {
       }
 
       case 'send_opponent_loop_target': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const others = this.getActiveOpponents(state, player);
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
         } else {
@@ -4377,7 +5081,7 @@ export class GameEngine {
       }
 
       case 'steal_cash_target': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const others = this.getActiveOpponents(state, player);
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
         } else {
@@ -4389,11 +5093,8 @@ export class GameEngine {
       }
 
       case 'debuff_opponent_riding_target': {
-        const candidates = state.players.filter(
-          (p) =>
-            p.id !== player.id &&
-            this.isActiveOnBoard(p) &&
-            (p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0)
+        const candidates = this.getActiveOpponents(state, player).filter((p) =>
+          p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0
         );
         if (candidates.length === 0) {
           outcomeText = '场上其他在场对手当前均未骑行动物，本次战术削弱未能命中。';
@@ -4406,7 +5107,7 @@ export class GameEngine {
       }
 
       case 'send_opponent_loop': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const others = this.getActiveOpponents(state, player);
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手。';
           break;
@@ -4493,7 +5194,7 @@ export class GameEngine {
       }
 
       case 'fate_bond_target': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const others = this.getActiveOpponents(state, player);
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃对手，契约未能签订。';
         } else {
@@ -4861,9 +5562,8 @@ export class GameEngine {
 
     if (pending.pendingTargetKind) {
       const targetKind = pending.pendingTargetKind;
-      const candidates = state.players
+      const candidates = this.getActiveOpponents(state, player)
         .filter((p) => {
-          if (p.id === player.id || !this.isActiveOnBoard(p)) return false;
           if (targetKind === 'swap_riding' || targetKind === 'debuff_riding') {
             return p.ridingAnimalId
               ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
@@ -5011,7 +5711,8 @@ export class GameEngine {
     const target = this.getPlayer(state, targetPlayerId);
     state.pendingAction = null;
 
-    if (target.strategyCards?.includes('nullify')) {
+    const nullifyPick = this.findNullifyResponder(state, target);
+    if (nullifyPick) {
       const summaryMap: Record<ChanceTargetKind, { emoji: string; summary: string }> = {
         swap_riding: { emoji: '🔀', summary: '强行互换你的骑行动物' },
         send_loop: { emoji: '😈', summary: '直接放逐你进入南境魔鬼转盘' },
@@ -5032,6 +5733,8 @@ export class GameEngine {
         targetName: target.name,
         targetEmoji: target.avatarEmoji,
         targetAvatarImage: target.avatarImage,
+        responderId: nullifyPick.responder.id,
+        isAllyRescue: nullifyPick.isAllyRescue || undefined,
         actionTitle: pending.cardTitle,
         actionEmoji: info.emoji,
         actionSummary: info.summary,
@@ -5042,7 +5745,9 @@ export class GameEngine {
       this.addLog(
         state,
         'chance',
-        `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${pending.cardTitle}】，等待对方决定是否打出【无懈可击】...`
+        nullifyPick.isAllyRescue
+          ? `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${pending.cardTitle}】，等待同队队友 ${nullifyPick.responder.avatarEmoji} ${nullifyPick.responder.name} 决定是否代出【无懈可击】护航...`
+          : `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${pending.cardTitle}】，等待对方决定是否打出【无懈可击】...`
       );
       return state;
     }
@@ -5900,6 +6605,88 @@ export class GameEngine {
   }
 
   private checkWinAndFinish(state: GameState): boolean {
+    if (this.isFixedTeamMode(state)) {
+      const teamGoal = state.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
+      const currentTeamId = state.players[state.currentPlayerIndex]?.teamId;
+      const teamStats = new Map<
+        TeamId,
+        {
+          teamId: TeamId;
+          members: PlayerState[];
+          activeMembers: PlayerState[];
+          animalCount: number;
+          totalAssets: number;
+        }
+      >();
+      for (const p of state.players) {
+        if (!p.teamId) continue;
+        let bucket = teamStats.get(p.teamId);
+        if (!bucket) {
+          bucket = {
+            teamId: p.teamId,
+            members: [],
+            activeMembers: [],
+            animalCount: 0,
+            totalAssets: 0,
+          };
+          teamStats.set(p.teamId, bucket);
+        }
+        bucket.members.push(p);
+        if (!p.bankrupt) {
+          bucket.activeMembers.push(p);
+          bucket.animalCount += p.animals.length;
+          bucket.totalAssets +=
+            p.cash + p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+        }
+      }
+
+      const goalWinners = [...teamStats.values()].filter(
+        (t) => t.activeMembers.length > 0 && t.animalCount >= teamGoal
+      );
+      const survivingTeams = [...teamStats.values()].filter((t) => t.activeMembers.length > 0);
+
+      let winningBucket: (typeof goalWinners)[number] | undefined;
+      let winByElimination = false;
+      if (goalWinners.length > 0) {
+        goalWinners.sort((a, b) => {
+          if (a.teamId === currentTeamId && b.teamId !== currentTeamId) return -1;
+          if (b.teamId === currentTeamId && a.teamId !== currentTeamId) return 1;
+          if (b.animalCount !== a.animalCount) return b.animalCount - a.animalCount;
+          return b.totalAssets - a.totalAssets;
+        });
+        winningBucket = goalWinners[0];
+      } else if (survivingTeams.length === 1) {
+        winningBucket = survivingTeams[0];
+        winByElimination = true;
+      }
+
+      if (!winningBucket) {
+        return false;
+      }
+
+      const leader =
+        [...winningBucket.activeMembers].sort(
+          (a, b) => b.animals.length - a.animals.length || b.cash - a.cash
+        )[0] ?? winningBucket.members[0];
+
+      state.phase = 'GAME_OVER';
+      state.pendingAction = null;
+      state.winnerId = leader.id;
+      state.winnerTeamId = winningBucket.teamId;
+      state.rankings = this.computeRankings(state, leader.id, winningBucket.teamId);
+
+      const meta = TEAM_META[winningBucket.teamId];
+      const names = winningBucket.members.map((m) => `${m.avatarEmoji}${m.name}`).join(' & ');
+      this.addLog(
+        state,
+        'win',
+        winByElimination
+          ? `🏆 恭喜 ${meta.emoji} ${meta.name}（${names}）成为全场唯一幸存队伍，夺得本局 2v2 组队总冠军！`
+          : `🏆 恭喜 ${meta.emoji} ${meta.name}（${names}）全队集齐 ${winningBucket.animalCount} 只动物，夺得本局 2v2 组队总冠军！`
+      );
+      return true;
+    }
+
     const winnerByCount = state.players.find(
       (p) => !p.bankrupt && p.animals.length >= state.config.winAnimalCount
     );
@@ -5917,6 +6704,7 @@ export class GameEngine {
     state.phase = 'GAME_OVER';
     state.pendingAction = null;
     state.winnerId = winner.id;
+    state.winnerTeamId = null;
     state.rankings = this.computeRankings(state, winner.id);
 
     this.addLog(
@@ -5927,7 +6715,100 @@ export class GameEngine {
     return true;
   }
 
-  private computeRankings(state: GameState, winnerId: string): RankingEntry[] {
+  private computeRankings(
+    state: GameState,
+    winnerId: string,
+    winnerTeamId?: TeamId | null
+  ): RankingEntry[] {
+    if (this.isFixedTeamMode(state)) {
+      const teamBuckets = new Map<
+        TeamId,
+        {
+          teamId: TeamId;
+          isWinningTeam: boolean;
+          hasActive: boolean;
+          maxBankruptOrder: number;
+          totalAnimals: number;
+          totalAssets: number;
+          members: Array<{
+            player: PlayerState;
+            animalValue: number;
+            totalAssets: number;
+          }>;
+        }
+      >();
+
+      for (const p of state.players) {
+        const tid = p.teamId ?? 'red';
+        const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+        const totalAssets = p.cash + animalValue;
+        let bucket = teamBuckets.get(tid);
+        if (!bucket) {
+          bucket = {
+            teamId: tid,
+            isWinningTeam: tid === winnerTeamId,
+            hasActive: false,
+            maxBankruptOrder: 0,
+            totalAnimals: 0,
+            totalAssets: 0,
+            members: [],
+          };
+          teamBuckets.set(tid, bucket);
+        }
+        if (!p.bankrupt) bucket.hasActive = true;
+        bucket.maxBankruptOrder = Math.max(bucket.maxBankruptOrder, p.bankruptOrder ?? 0);
+        bucket.totalAnimals += p.animals.length;
+        bucket.totalAssets += totalAssets;
+        bucket.members.push({ player: p, animalValue, totalAssets });
+      }
+
+      const sortedTeams = [...teamBuckets.values()].sort((a, b) => {
+        if (a.isWinningTeam !== b.isWinningTeam) return a.isWinningTeam ? -1 : 1;
+        if (a.hasActive !== b.hasActive) return a.hasActive ? -1 : 1;
+        if (!a.hasActive && !b.hasActive && b.maxBankruptOrder !== a.maxBankruptOrder) {
+          return b.maxBankruptOrder - a.maxBankruptOrder;
+        }
+        if (b.totalAnimals !== a.totalAnimals) return b.totalAnimals - a.totalAnimals;
+        return b.totalAssets - a.totalAssets;
+      });
+
+      const teamCount = sortedTeams.length;
+      const result: RankingEntry[] = [];
+      sortedTeams.forEach((team, teamIdx) => {
+        const teamRank = teamIdx + 1;
+        // 若该队已全双双破产（且非获胜队），整队得 0 分；否则共享对应队伍名次分
+        const teamScore =
+          team.hasActive || team.isWinningTeam
+            ? getRankRewardScore(teamRank, teamCount, false)
+            : 0;
+        const sortedMembers = [...team.members].sort((x, y) => {
+          if (x.player.bankrupt !== y.player.bankrupt) return x.player.bankrupt ? 1 : -1;
+          if (y.totalAssets !== x.totalAssets) return y.totalAssets - x.totalAssets;
+          return y.player.animals.length - x.player.animals.length;
+        });
+        for (const m of sortedMembers) {
+          result.push({
+            rank: teamRank,
+            playerId: m.player.id,
+            playerName: m.player.name,
+            avatarEmoji: m.player.avatarEmoji,
+            avatarImage: m.player.avatarImage,
+            color: m.player.color,
+            teamId: team.teamId,
+            animalCount: m.player.animals.length,
+            cash: m.player.cash,
+            animalValue: m.animalValue,
+            totalAssets: m.totalAssets,
+            isWinner: team.isWinningTeam,
+            bankrupt: m.player.bankrupt,
+            isAI: m.player.isAI,
+            scoreEarned: teamScore,
+          });
+        }
+      });
+      return result;
+    }
+
     const entries = state.players.map((p) => {
       const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
       return {
@@ -6048,15 +6929,7 @@ export class GameEngine {
     state.currentPlayerIndex = nextIdx;
     if (nextPlayer.jailTurnsLeft > 0) {
       const cardPrice = state.config.jailCardPrice ?? 500;
-      const sellers = state.players
-        .filter((p) => p.id !== nextPlayer.id && !p.bankrupt && p.jailFreeCards > 0)
-        .map((p) => ({
-          playerId: p.id,
-          playerName: p.name,
-          avatarEmoji: p.avatarEmoji,
-          avatarImage: p.avatarImage,
-          cardCount: p.jailFreeCards,
-        }));
+      const sellers = this.buildJailSellers(state, nextPlayer, cardPrice);
       state.phase = 'JAIL_TURN';
       state.pendingAction = {
         type: 'JAIL_TURN',
@@ -6065,7 +6938,8 @@ export class GameEngine {
         hasOwnCard: nextPlayer.jailFreeCards > 0,
         cardPrice,
         sellers,
-        canAffordBuy: nextPlayer.cash >= cardPrice,
+        canAffordBuy:
+          nextPlayer.cash >= cardPrice || sellers.some((s) => Boolean(s.isTeammate)),
       };
       return state;
     }
@@ -6304,23 +7178,26 @@ export class GameEngine {
     if (choice === 'buy_from_player') {
       const declined = pending.declinedSellerIds ?? [];
       const targetSellerId =
-        sellerId ?? pending.sellers.find((s) => !declined.includes(s.playerId))?.playerId;
+        sellerId ??
+        pending.sellers.find((s) => !declined.includes(s.playerId) && s.isTeammate)?.playerId ??
+        pending.sellers.find((s) => !declined.includes(s.playerId))?.playerId;
       if (!targetSellerId) {
         throw new Error('当前没有可请求购买出狱券的玩家');
       }
       if (declined.includes(targetSellerId)) {
-        throw new Error('该玩家本回合已拒绝出售出狱券，请选择其他玩家');
+        throw new Error('该玩家本回合已拒绝出狱券请求，请选择其他玩家');
       }
       const seller = this.getPlayer(state, targetSellerId);
       if (seller.bankrupt || seller.id === player.id || seller.jailFreeCards <= 0) {
         throw new Error('所选玩家暂无可用的出狱券');
       }
-      const price = pending.cardPrice;
+      const isTeammate = this.isTeammate(state, player, seller);
+      const price = isTeammate ? 0 : pending.cardPrice;
       if (player.cash < price) {
         throw new Error(`金币不足 ${price}，无法购买出狱券`);
       }
 
-      // 发起购买请求，由持券卖家自主决定同意出售或拒绝
+      // 发起购买/队友0元保释请求，由持券玩家自主决定同意或拒绝
       state.phase = 'JAIL_PASS_OFFER';
       state.pendingAction = {
         type: 'JAIL_PASS_OFFER',
@@ -6333,6 +7210,7 @@ export class GameEngine {
         sellerEmoji: seller.avatarEmoji,
         sellerAvatarImage: seller.avatarImage,
         cardPrice: price,
+        isTeammate: isTeammate || undefined,
         jailTurnsLeft: player.jailTurnsLeft,
         sellerCardCount: seller.jailFreeCards,
         declinedSellerIds: [...declined],
@@ -6340,7 +7218,9 @@ export class GameEngine {
       this.addLog(
         state,
         'system',
-        `🎫 ${player.avatarEmoji} ${player.name} 想花 ${price} 金币向 ${seller.avatarEmoji} ${seller.name} 购买【出狱券】，等待对方回应...`
+        isTeammate
+          ? `🤝 ${player.avatarEmoji} ${player.name} 请求同队队友 ${seller.avatarEmoji} ${seller.name} 使用【出狱券】免费（0 元）保释出狱，等待队友回应...`
+          : `🎫 ${player.avatarEmoji} ${player.name} 想花 ${price} 金币向 ${seller.avatarEmoji} ${seller.name} 购买【出狱券】，等待对方回应...`
       );
       return state;
     }
@@ -6382,46 +7262,46 @@ export class GameEngine {
 
     const buyer = this.getPlayer(state, pending.buyerId);
     const price = pending.cardPrice;
+    const isTeammate = Boolean(pending.isTeammate || this.isTeammate(state, buyer, seller));
 
     if (accept) {
       if (seller.bankrupt || seller.jailFreeCards <= 0) {
         throw new Error('你当前没有可用的出狱券');
       }
-      if (buyer.cash < price) {
+      if (price > 0 && buyer.cash < price) {
         throw new Error(`对方金币不足 ${price}，无法完成购买`);
       }
 
-      this.changeCash(buyer, -price, `向 ${seller.name} 购得【出狱券】`);
-      this.changeCash(seller, price, `向 ${buyer.name} 售出【出狱券】`);
+      if (price > 0) {
+        this.changeCash(buyer, -price, `向 ${seller.name} 购得【出狱券】`);
+        this.changeCash(seller, price, `向 ${buyer.name} 售出【出狱券】`);
+      }
       seller.jailFreeCards -= 1;
       buyer.jailTurnsLeft = 0;
       this.addLog(
         state,
         'buy',
-        `🎫 ${seller.avatarEmoji} ${seller.name} 同意出售！${buyer.avatarEmoji} ${buyer.name} 花费 ${price} 金币购得【出狱券】，立即出狱并可正常掷骰！`
+        isTeammate && price === 0
+          ? `🤝 ${seller.avatarEmoji} ${seller.name} 立即交出 1 张【出狱券】0 元免费保释队友 ${buyer.avatarEmoji} ${buyer.name} 出狱！`
+          : `🎫 ${seller.avatarEmoji} ${seller.name} 同意出售！${buyer.avatarEmoji} ${buyer.name} 花费 ${price} 金币购得【出狱券】，立即出狱并可正常掷骰！`
       );
       this.setBroadcast(
         buyer,
-        '🎫 购券出狱成功！',
-        `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
+        isTeammate && price === 0 ? '🤝 队友 0 元保释出狱！' : '🎫 购券出狱成功！',
+        isTeammate && price === 0
+          ? `队友 ${seller.name} 免费交出【出狱券】将你保释出狱，本回合恢复自由掷骰！`
+          : `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
         'good'
       );
       return this.enterWaitRollOrBuyback(state, buyer);
     }
 
     // 卖家拒绝出售：记录该卖家并退回 JAIL_TURN 让狱中玩家选择其他持券人或等待
+    const basePrice = state.config.jailCardPrice ?? 500;
     const nextDeclined = pending.declinedSellerIds.includes(seller.id)
       ? [...pending.declinedSellerIds]
       : [...pending.declinedSellerIds, seller.id];
-    const sellers = state.players
-      .filter((p) => p.id !== buyer.id && !p.bankrupt && p.jailFreeCards > 0)
-      .map((p) => ({
-        playerId: p.id,
-        playerName: p.name,
-        avatarEmoji: p.avatarEmoji,
-        avatarImage: p.avatarImage,
-        cardCount: p.jailFreeCards,
-      }));
+    const sellers = this.buildJailSellers(state, buyer, basePrice);
 
     state.phase = 'JAIL_TURN';
     state.pendingAction = {
@@ -6429,9 +7309,9 @@ export class GameEngine {
       playerId: buyer.id,
       jailTurnsLeft: buyer.jailTurnsLeft,
       hasOwnCard: buyer.jailFreeCards > 0,
-      cardPrice: price,
+      cardPrice: basePrice,
       sellers,
-      canAffordBuy: buyer.cash >= price,
+      canAffordBuy: buyer.cash >= basePrice || sellers.some((s) => Boolean(s.isTeammate)),
       declinedSellerIds: nextDeclined,
       lastDeclinedSellerName: seller.name,
     };

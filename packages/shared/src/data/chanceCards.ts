@@ -119,11 +119,11 @@ export function evaluateWordCoopPlan(
  * 枚举指定玩家当前场上可发起拼字合作的所有方案列表（按自己收益降序排列）
  */
 export function getAvailableWordCoopOptions(
-  proposer: Pick<PlayerState, 'id' | 'wordProgress' | 'declinedWordCoopTargets' | 'bankrupt'>,
+  proposer: Pick<PlayerState, 'id' | 'teamId' | 'wordProgress' | 'declinedWordCoopTargets' | 'bankrupt'>,
   players: Array<
     Pick<
       PlayerState,
-      'id' | 'name' | 'avatarEmoji' | 'avatarImage' | 'color' | 'wordProgress' | 'bankrupt'
+      'id' | 'name' | 'teamId' | 'avatarEmoji' | 'avatarImage' | 'color' | 'wordProgress' | 'bankrupt'
     >
   >
 ): WordCoopOption[] {
@@ -137,6 +137,8 @@ export function getAvailableWordCoopOptions(
 
     for (const partner of players) {
       if (partner.id === proposer.id || partner.bankrupt) continue;
+      // 固定组队 2v2 下同队队友的字牌进度已自动实时共享，无需再走拼字合作询价弹窗
+      if (proposer.teamId && partner.teamId && proposer.teamId === partner.teamId) continue;
       const qOwned = partner.wordProgress[ws.id] ?? [];
       if (qOwned.length === 0) continue;
 
@@ -1261,24 +1263,29 @@ function resolveNightHuntBucket(card: ChanceCardDef): NightHuntBucket {
   return 'rest';
 }
 
-function calcModeCardWeight(card: ChanceCardDef, mode: ChanceCardMode): number {
+function calcModeCardWeight(
+  card: ChanceCardDef,
+  mode: ChanceCardMode,
+  isFixedTeam = false
+): number {
   const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
+  const blackBoost = isFixedTeam && isBlackStar ? 1.5 : 1.0;
   if (mode === 'classic') {
     // 经典模式开启策略手牌时按 41 张池容量等比回调单卡权重，避免挤占传统奇遇体验（约 11.0%）
-    return card.strategyPoolOnly ? 0.41 : 1.0;
+    return (card.strategyPoolOnly ? 0.41 : 1.0) * blackBoost;
   }
   const punitive = isPunitiveEffect(card);
   if (mode === 'hardcore') {
     if (card.hardcoreOnly) return 5.5;
     if (punitive) return 4.2;
     if (card.strategyPoolOnly) return 0.63;
-    if (isBlackStar) return 1.0;
+    if (isBlackStar) return 1.0 * blackBoost;
     if (card.category === 'interact') return 1.0;
     return 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
   }
   if (mode === 'chaos') {
     if (card.strategyPoolOnly) return 0.79;
-    if (isBlackStar) return 1.0;
+    if (isBlackStar) return 1.0 * blackBoost;
     if (card.category === 'interact') return 4.5;
     if (punitive) return 1.1;
     return 0.65;
@@ -1286,6 +1293,7 @@ function calcModeCardWeight(card: ChanceCardDef, mode: ChanceCardMode): number {
   // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
   if (card.strategyPoolOnly) return 0.79;
   if (punitive) return 0.15;
+  if (isBlackStar) return 1.0 * blackBoost;
   if (card.category === 'reward' || card.category === 'collect') return 3.2;
   return 1.0;
 }
@@ -1300,13 +1308,14 @@ function pickWeightedItem<T>(items: T[], weights: number[], rng: () => number): 
   return items[items.length - 1];
 }
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌、红星双打与暗夜狩猎季分层战斗强化 */
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌、红星双打、固定组队黑星提升与暗夜狩猎季分层战斗强化 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
   rng: () => number = Math.random,
   enableStrategyCards = false,
   weatherId?: EcoWeatherId | null,
-  enableTeamDuel = false
+  enableTeamDuel = false,
+  isFixedTeam = false
 ): ChanceCardDef {
   const rawBasePool =
     mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
@@ -1319,12 +1328,12 @@ export function pickChanceCardByMode(
   const pool = enableStrategyCards ? [...basePool, ...activeStrategyChanceCards] : basePool;
   const isNightHunt = weatherId === 'night_hunt';
 
-  if (mode === 'classic' && !enableStrategyCards && !isNightHunt) {
+  if (mode === 'classic' && !enableStrategyCards && !isNightHunt && !isFixedTeam) {
     return pool[Math.floor(rng() * pool.length)];
   }
 
   if (isNightHunt) {
-    // 暗夜狩猎季期间采用分层目标配比，确保全模式下红星保持 26% 最高且不被策略池或混乱/困难权重稀释
+    // 暗夜狩猎季期间采用分层目标配比，确保全模式下红星保持 26% 最高；固定组队下适当上调黑星桶概率
     const buckets: Record<NightHuntBucket, { cards: ChanceCardDef[]; weights: number[]; total: number }> = {
       red: { cards: [], weights: [], total: 0 },
       black: { cards: [], weights: [], total: 0 },
@@ -1336,7 +1345,7 @@ export function pickChanceCardByMode(
 
     for (const card of pool) {
       const bucketKey = resolveNightHuntBucket(card);
-      let w = calcModeCardWeight(card, mode);
+      let w = calcModeCardWeight(card, mode, isFixedTeam);
       if (bucketKey === 'rest') {
         const isRestCombat =
           card.effect.kind === 'swap_riding_random' ||
@@ -1361,7 +1370,11 @@ export function pickChanceCardByMode(
     );
     const chosenKey = pickWeightedItem(
       activeKeys,
-      activeKeys.map((k) => NIGHT_HUNT_BUCKET_SHARES[k]),
+      activeKeys.map((k) =>
+        isFixedTeam && k === 'black'
+          ? NIGHT_HUNT_BUCKET_SHARES[k] * 1.25
+          : NIGHT_HUNT_BUCKET_SHARES[k]
+      ),
       rng
     );
     const chosenBucket = buckets[chosenKey];
@@ -1372,7 +1385,7 @@ export function pickChanceCardByMode(
     // 狂风季风季启用策略手牌时：严格分层锁定 35% 策略卡出率，机动/控制类策略卡权重 ×1.5
     if (rng() < MONSOON_STRATEGY_CARD_SHARE) {
       const stratWeights = activeStrategyChanceCards.map((card) => {
-        let w = calcModeCardWeight(card, mode);
+        let w = calcModeCardWeight(card, mode, isFixedTeam);
         if (
           card.effect.kind === 'gain_strategy_card' &&
           MONSOON_MOBILITY_STRATEGY_KINDS.has(card.effect.cardKind)
@@ -1383,14 +1396,14 @@ export function pickChanceCardByMode(
       });
       return pickWeightedItem(activeStrategyChanceCards, stratWeights, rng);
     }
-    if (mode === 'classic') {
+    if (mode === 'classic' && !isFixedTeam) {
       return basePool[Math.floor(rng() * basePool.length)];
     }
-    const baseWeights = basePool.map((card) => calcModeCardWeight(card, mode));
+    const baseWeights = basePool.map((card) => calcModeCardWeight(card, mode, isFixedTeam));
     return pickWeightedItem(basePool, baseWeights, rng);
   }
 
-  const weights = pool.map((card) => calcModeCardWeight(card, mode));
+  const weights = pool.map((card) => calcModeCardWeight(card, mode, isFixedTeam));
   return pickWeightedItem(pool, weights, rng);
 }
 

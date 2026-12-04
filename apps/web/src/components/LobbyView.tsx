@@ -7,18 +7,25 @@ import {
   GAME_CONFIG_PRESETS,
   LEADERBOARD_PERIOD_OPTIONS,
   LEADERBOARD_SORT_OPTIONS,
+  LEADERBOARD_TEAM_MODE_OPTIONS,
   MAP_NODES,
   PLAYER_AVATARS,
   RANK_SCORE_BY_PLAYERS,
+  TEAM_META,
+  TEAM_MODE_DEFAULT_WIN_ANIMALS,
   calcBankruptBuybackAnimalCap,
+  getActiveTeamIds,
+  validateFixed2v2Roster,
   type ChanceCardMode,
   type GameConfig,
   type LeaderboardPeriod,
   type LeaderboardSortBy,
+  type LeaderboardTeamMode,
   type PlayerDexProgress,
   type PlayerHistoryRecord,
   type PlayerProfileInfo,
   type RoomState,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import {
   BookOpen,
@@ -65,6 +72,8 @@ interface LobbyViewProps {
   onJoinRoom: (roomId: string, name: string, avatar: string, avatarImage?: string | null) => void;
   onSpectateRoom?: (roomId: string, name: string, avatar: string, avatarImage?: string | null) => void;
   onCycleAIPersonality?: (slotId: string) => void;
+  onAssignTeam?: (slotId: string, teamId: TeamId) => void;
+  onRandomizeTeams?: () => void;
   onAddSlot: (kind: 'ai' | 'local', name?: string) => void;
   onRemoveSlot: (slotId: string) => void;
   onUpdateConfig: (patch: Partial<GameConfig>) => void;
@@ -84,6 +93,8 @@ export function LobbyView({
   onJoinRoom,
   onSpectateRoom,
   onCycleAIPersonality,
+  onAssignTeam,
+  onRandomizeTeams,
   onAddSlot,
   onRemoveSlot,
   onUpdateConfig,
@@ -111,6 +122,7 @@ export function LobbyView({
   const [leaderboardFilter, setLeaderboardFilter] = useState<'all' | 'human'>('all');
   const [leaderboardPeriod, setLeaderboardPeriod] = useState<LeaderboardPeriod>('all');
   const [leaderboardSortBy, setLeaderboardSortBy] = useState<LeaderboardSortBy>('score');
+  const [leaderboardTeamMode, setLeaderboardTeamMode] = useState<LeaderboardTeamMode>('all');
   const [filterPopoverOpen, setFilterPopoverOpen] = useState(false);
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
@@ -135,24 +147,26 @@ export function LobbyView({
 
   const fetchLeaderboard = async (
     period: LeaderboardPeriod = leaderboardPeriod,
-    sortBy: LeaderboardSortBy = leaderboardSortBy
+    sortBy: LeaderboardSortBy = leaderboardSortBy,
+    teamMode: LeaderboardTeamMode = leaderboardTeamMode
   ) => {
     try {
       const params = new URLSearchParams({
         period,
         sortBy,
+        teamMode,
       });
       const res = await fetch(`/api/leaderboard?${params.toString()}`);
       if (res.ok) {
         const data = (await res.json()) as { leaderboard: PlayerHistoryRecord[] };
         const nextList = data.leaderboard ?? [];
         setLeaderboard(nextList);
-        if (period === 'all' && sortBy === 'score') {
+        if (period === 'all' && sortBy === 'score' && teamMode === 'all') {
           setAllTimeLeaderboard(nextList);
         }
       }
       // 当处于非默认筛选时，若还没缓存全部总榜，补拉一次以维持上方个人名片累计总分准确
-      if ((period !== 'all' || sortBy !== 'score') && allTimeLeaderboard.length === 0) {
+      if ((period !== 'all' || sortBy !== 'score' || teamMode !== 'all') && allTimeLeaderboard.length === 0) {
         const allRes = await fetch('/api/leaderboard');
         if (allRes.ok) {
           const allData = (await allRes.json()) as { leaderboard: PlayerHistoryRecord[] };
@@ -345,9 +359,9 @@ export function LobbyView({
 
   useEffect(() => {
     if (!room) {
-      void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy);
+      void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy, leaderboardTeamMode);
     }
-  }, [room, leaderboardPeriod, leaderboardSortBy]);
+  }, [room, leaderboardPeriod, leaderboardSortBy, leaderboardTeamMode]);
 
   useEffect(() => {
     return () => {
@@ -708,7 +722,7 @@ export function LobbyView({
 
                 {rightTab === 'leaderboard' && (
                   <button
-                    onClick={() => void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy)}
+                    onClick={() => void fetchLeaderboard(leaderboardPeriod, leaderboardSortBy, leaderboardTeamMode)}
                     className="inline-flex items-center gap-1 text-xs font-bold text-amber-700 hover:underline"
                   >
                     <RefreshCw className="h-3 w-3" /> 刷新
@@ -764,9 +778,15 @@ export function LobbyView({
                         const currentSortMeta =
                           LEADERBOARD_SORT_OPTIONS.find((opt) => opt.value === leaderboardSortBy) ??
                           LEADERBOARD_SORT_OPTIONS[0];
+                        const currentTeamModeMeta =
+                          LEADERBOARD_TEAM_MODE_OPTIONS.find((opt) => opt.value === leaderboardTeamMode) ??
+                          LEADERBOARD_TEAM_MODE_OPTIONS[0];
                         const hasActiveFilter =
-                          leaderboardPeriod !== 'all' || leaderboardSortBy !== 'score';
+                          leaderboardTeamMode !== 'all' ||
+                          leaderboardPeriod !== 'all' ||
+                          leaderboardSortBy !== 'score';
                         const compactSummary = [
+                          leaderboardTeamMode !== 'all' ? currentTeamModeMeta.label : null,
                           leaderboardPeriod !== 'all' ? currentPeriodMeta.label : null,
                           leaderboardSortBy !== 'score' ? currentSortMeta.label : null,
                         ]
@@ -809,6 +829,7 @@ export function LobbyView({
                                       <button
                                         type="button"
                                         onClick={() => {
+                                          setLeaderboardTeamMode('all');
                                           setLeaderboardPeriod('all');
                                           setLeaderboardSortBy('score');
                                         }}
@@ -829,6 +850,31 @@ export function LobbyView({
                                 </div>
 
                                 <div className="space-y-3">
+                                  <div>
+                                    <div className="mb-1.5 text-[11px] font-bold text-slate-500">
+                                      对局模式
+                                    </div>
+                                    <div className="grid grid-cols-3 gap-1.5">
+                                      {LEADERBOARD_TEAM_MODE_OPTIONS.map((opt) => {
+                                        const active = leaderboardTeamMode === opt.value;
+                                        return (
+                                          <button
+                                            key={opt.value}
+                                            type="button"
+                                            onClick={() => setLeaderboardTeamMode(opt.value)}
+                                            className={`rounded-lg px-2 py-1.5 text-[11px] font-bold transition ${
+                                              active
+                                                ? 'bg-amber-500 text-white shadow-2xs'
+                                                : 'bg-amber-50/70 text-slate-700 hover:bg-amber-100'
+                                            }`}
+                                          >
+                                            {opt.label}
+                                          </button>
+                                        );
+                                      })}
+                                    </div>
+                                  </div>
+
                                   <div>
                                     <div className="mb-1.5 text-[11px] font-bold text-slate-500">
                                       时间范围
@@ -890,24 +936,27 @@ export function LobbyView({
                       <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/30 px-4 py-10 text-center">
                         <div className="text-3xl">🏆</div>
                         <div className="mt-2 text-sm font-black text-slate-700">
-                          {leaderboardPeriod !== 'all'
-                            ? `「${currentPeriodMeta.label}」暂无${leaderboardFilter === 'human' ? '真人' : ''}完赛记录`
+                          {leaderboardPeriod !== 'all' || leaderboardTeamMode !== 'all'
+                            ? `当前筛选暂无${leaderboardFilter === 'human' ? '真人' : ''}完赛记录`
                             : leaderboardFilter === 'human' && leaderboard.length > 0
                               ? '暂无真人玩家历史积分记录'
                               : '暂无历史积分记录'}
                         </div>
                         <div className="mt-1 text-xs text-slate-400">
-                          {leaderboardPeriod !== 'all'
-                            ? '可切换其它时间范围，或完成新对局后自动上榜'
+                          {leaderboardPeriod !== 'all' || leaderboardTeamMode !== 'all'
+                            ? '可切换其它模式或时间范围，或完成新对局后自动上榜'
                             : '完成一局游戏后，系统将自动按昵称记录历次积分与冠亚季成绩！'}
                         </div>
-                        {leaderboardPeriod !== 'all' && (
+                        {(leaderboardPeriod !== 'all' || leaderboardTeamMode !== 'all') && (
                           <button
                             type="button"
-                            onClick={() => setLeaderboardPeriod('all')}
+                            onClick={() => {
+                              setLeaderboardPeriod('all');
+                              setLeaderboardTeamMode('all');
+                            }}
                             className="mt-3 rounded-lg bg-amber-100 px-3 py-1 text-xs font-black text-amber-800 transition hover:bg-amber-200"
                           >
-                            切回全部时间
+                            切回全部记录
                           </button>
                         )}
                       </div>
@@ -1075,107 +1124,225 @@ export function LobbyView({
 
               {/* 玩家列表：手机端标题单独占一行防挤断，添加按钮等宽双列对齐 */}
               <div className="mt-3.5 flex flex-col gap-2.5 sm:mt-4 sm:flex-row sm:items-center sm:justify-between">
-                <div className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-sm font-black text-slate-900">
+                <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 whitespace-nowrap text-sm font-black text-slate-900">
                   <Users className="h-4 w-4 text-amber-600" />
                   参赛玩家 ({room.slots.length} / 8)
+                  {room.config.teamMode === 'fixed_2v2' && (
+                    <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-black text-indigo-800">
+                      🤝 固定组队 2v2
+                    </span>
+                  )}
                 </div>
-                {isHost && room.slots.length < 8 && (
-                  <div className="grid grid-cols-2 gap-2 sm:flex sm:items-center">
-                    <button
-                      onClick={() => onAddSlot('ai')}
-                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-indigo-50 px-2.5 py-2 text-[11px] font-extrabold text-indigo-700 hover:bg-indigo-100 sm:px-3 sm:py-1.5 sm:text-xs"
-                    >
-                      <Bot className="h-3.5 w-3.5 shrink-0" /> + 添加 AI 对手
-                    </button>
-                    <button
-                      onClick={() => onAddSlot('local')}
-                      className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-emerald-50 px-2.5 py-2 text-[11px] font-extrabold text-emerald-700 hover:bg-emerald-100 sm:px-3 sm:py-1.5 sm:text-xs"
-                    >
-                      <UserPlus className="h-3.5 w-3.5 shrink-0" /> + 本地同屏玩家
-                    </button>
+                {isHost && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {room.config.teamMode === 'fixed_2v2' && onRandomizeTeams && (
+                      <button
+                        type="button"
+                        onClick={onRandomizeTeams}
+                        className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-amber-100 px-2.5 py-1.5 text-[11px] font-extrabold text-amber-900 hover:bg-amber-200 sm:text-xs"
+                      >
+                        🎲 随机分队
+                      </button>
+                    )}
+                    {room.slots.length < 8 && (
+                      <>
+                        <button
+                          onClick={() => onAddSlot('ai')}
+                          className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-indigo-50 px-2.5 py-1.5 text-[11px] font-extrabold text-indigo-700 hover:bg-indigo-100 sm:px-3 sm:text-xs"
+                        >
+                          <Bot className="h-3.5 w-3.5 shrink-0" />
+                          {room.config.teamMode === 'fixed_2v2' &&
+                          (room.slots.length < 4 || room.slots.length % 2 !== 0)
+                            ? ' + 补AI凑对'
+                            : ' + 添加 AI 对手'}
+                        </button>
+                        <button
+                          onClick={() => onAddSlot('local')}
+                          className="inline-flex items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-emerald-50 px-2.5 py-1.5 text-[11px] font-extrabold text-emerald-700 hover:bg-emerald-100 sm:px-3 sm:text-xs"
+                        >
+                          <UserPlus className="h-3.5 w-3.5 shrink-0" /> + 本地同屏玩家
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
               </div>
 
-              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {room.slots.map((s) => (
-                  <div
-                    key={s.id}
-                    className="flex items-center justify-between rounded-2xl border border-slate-200 bg-slate-50/60 p-3"
-                  >
-                    <div className="flex items-center gap-3">
-                      <div
-                        className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
-                        style={{ borderColor: s.color }}
-                      >
-                        <PlayerAvatar
-                          avatarEmoji={s.avatarEmoji}
-                          avatarImage={s.avatarImage}
-                          alt={s.name}
-                          className="h-full w-full"
-                          emojiClassName="text-xl"
-                        />
-                      </div>
-                      <div>
-                        <div className="flex items-center gap-1.5 text-sm font-extrabold text-slate-900">
-                          {s.id === mySlotId ? (
-                            <span className="inline-flex items-center gap-1.5">
-                              <span className="rounded bg-blue-700 px-1.5 py-0.2 text-xs font-black text-white">
-                                我
-                              </span>
-                              <span className="text-xs font-bold text-slate-500">({s.name})</span>
-                            </span>
-                          ) : (
-                            s.name
-                          )}
-                          {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">
-                          {s.isAI ? (
-                            <>
-                              <span>🤖 AI 选手</span>
-                              {(() => {
-                                const pers = s.aiPersonality ?? 'steady';
-                                const pMeta = AI_PERSONALITY_META[pers];
-                                return isHost && onCycleAIPersonality ? (
-                                  <button
-                                    type="button"
-                                    onClick={() => onCycleAIPersonality(s.id)}
-                                    title={`${pMeta.desc}（点击切换 AI 性格）`}
-                                    className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.2 text-[10px] font-extrabold text-indigo-700 transition hover:bg-indigo-100"
-                                  >
-                                    {pMeta.badge} ↻
-                                  </button>
-                                ) : (
-                                  <span
-                                    title={pMeta.desc}
-                                    className="rounded-md bg-indigo-50 px-1.5 py-0.2 text-[10px] font-bold text-indigo-700"
-                                  >
-                                    {pMeta.badge}
-                                  </span>
-                                );
-                              })()}
-                            </>
-                          ) : s.isLocalHuman ? (
-                            '🎮 本地同屏玩家'
-                          ) : (
-                            '🌐 在线玩家'
-                          )}
-                        </div>
-                      </div>
+              {room.config.teamMode === 'fixed_2v2' && (() => {
+                const activeTeams = getActiveTeamIds(Math.max(4, room.slots.length));
+                const check = validateFixed2v2Roster(room.slots);
+                return (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-[11px] font-bold">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {activeTeams.map((tid) => {
+                        const meta = TEAM_META[tid];
+                        const count = room.slots.filter((sl) => sl.teamId === tid).length;
+                        return (
+                          <span
+                            key={tid}
+                            className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-black"
+                            style={{
+                              backgroundColor: meta.badgeBg,
+                              borderColor: meta.borderTint,
+                              color: meta.textColor,
+                            }}
+                          >
+                            {meta.emoji} {meta.shortName} {count}/2
+                          </span>
+                        );
+                      })}
                     </div>
-
-                    {isHost && s.id !== room.hostSlotId && (
-                      <button
-                        onClick={() => onRemoveSlot(s.id)}
-                        className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
-                        title="移除"
-                      >
-                        <Trash2 className="h-4 w-4" />
-                      </button>
-                    )}
+                    <span className={check.ok ? 'text-emerald-700' : 'text-rose-600'}>
+                      {check.ok ? '✅ 分队就绪，可开始 2v2 对战' : `⚠️ ${check.reason}`}
+                    </span>
                   </div>
-                ))}
+                );
+              })()}
+
+              <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {room.slots.map((s) => {
+                  const isTeamMode = room.config.teamMode === 'fixed_2v2';
+                  const activeTeams = isTeamMode
+                    ? getActiveTeamIds(Math.max(4, room.slots.length))
+                    : [];
+                  const teamMeta = isTeamMode && s.teamId ? TEAM_META[s.teamId] : null;
+                  return (
+                    <div
+                      key={s.id}
+                      className="flex flex-col gap-2 rounded-2xl border p-3"
+                      style={
+                        teamMeta
+                          ? {
+                              borderColor: teamMeta.borderTint,
+                              backgroundColor: teamMeta.bgTint,
+                            }
+                          : {
+                              borderColor: '#e2e8f0',
+                              backgroundColor: 'rgba(248,250,252,0.6)',
+                            }
+                      }
+                    >
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <div
+                            className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
+                            style={{ borderColor: s.color }}
+                          >
+                            <PlayerAvatar
+                              avatarEmoji={s.avatarEmoji}
+                              avatarImage={s.avatarImage}
+                              alt={s.name}
+                              className="h-full w-full"
+                              emojiClassName="text-xl"
+                            />
+                          </div>
+                          <div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-sm font-extrabold text-slate-900">
+                              {s.id === mySlotId ? (
+                                <span className="inline-flex items-center gap-1.5">
+                                  <span className="rounded bg-blue-700 px-1.5 py-0.2 text-xs font-black text-white">
+                                    我
+                                  </span>
+                                  <span className="text-xs font-bold text-slate-500">({s.name})</span>
+                                </span>
+                              ) : (
+                                s.name
+                              )}
+                              {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
+                              {teamMeta && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.2 text-[10px] font-black shadow-2xs"
+                                  style={{
+                                    backgroundColor: teamMeta.badgeBg,
+                                    borderColor: teamMeta.borderTint,
+                                    color: teamMeta.textColor,
+                                  }}
+                                >
+                                  {teamMeta.emoji} {teamMeta.shortName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-slate-500">
+                              {s.isAI ? (
+                                <>
+                                  <span>🤖 AI 选手</span>
+                                  {(() => {
+                                    const pers = s.aiPersonality ?? 'steady';
+                                    const pMeta = AI_PERSONALITY_META[pers];
+                                    return isHost && onCycleAIPersonality ? (
+                                      <button
+                                        type="button"
+                                        onClick={() => onCycleAIPersonality(s.id)}
+                                        title={`${pMeta.desc}（点击切换 AI 性格）`}
+                                        className="rounded-md border border-indigo-200 bg-indigo-50 px-1.5 py-0.2 text-[10px] font-extrabold text-indigo-700 transition hover:bg-indigo-100"
+                                      >
+                                        {pMeta.badge} ↻
+                                      </button>
+                                    ) : (
+                                      <span
+                                        title={pMeta.desc}
+                                        className="rounded-md bg-indigo-50 px-1.5 py-0.2 text-[10px] font-bold text-indigo-700"
+                                      >
+                                        {pMeta.badge}
+                                      </span>
+                                    );
+                                  })()}
+                                </>
+                              ) : s.isLocalHuman ? (
+                                '🎮 本地同屏玩家'
+                              ) : (
+                                '🌐 在线玩家'
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {isHost && s.id !== room.hostSlotId && (
+                          <button
+                            onClick={() => onRemoveSlot(s.id)}
+                            className="rounded-lg p-1.5 text-slate-400 hover:bg-rose-50 hover:text-rose-600"
+                            title="移除"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+
+                      {isTeamMode && isHost && onAssignTeam && (
+                        <div className="flex items-center gap-1 border-t border-white/60 pt-1.5">
+                          <span className="text-[10px] font-bold text-slate-500">换队：</span>
+                          {activeTeams.map((tid) => {
+                            const meta = TEAM_META[tid];
+                            const selected = s.teamId === tid;
+                            return (
+                              <button
+                                key={tid}
+                                type="button"
+                                onClick={() => onAssignTeam(s.id, tid)}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-black transition ${
+                                  selected
+                                    ? 'shadow-xs ring-1'
+                                    : 'border-slate-200 bg-white/80 text-slate-600 hover:bg-white'
+                                }`}
+                                style={
+                                  selected
+                                    ? {
+                                        backgroundColor: meta.badgeBg,
+                                        borderColor: meta.color,
+                                        color: meta.textColor,
+                                      }
+                                    : undefined
+                                }
+                              >
+                                {meta.emoji} {meta.shortName}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             </div>
 
@@ -1222,6 +1389,51 @@ export function LobbyView({
                   </div>
                 </div>
 
+                {/* 对战赛制选择：个人混战 vs 固定组队 2v2 */}
+                <div className="mt-3">
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-500">⚔️ 对战赛制</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateConfig({ teamMode: 'ffa' })}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                        (room.config.teamMode ?? 'ffa') === 'ffa'
+                          ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
+                          : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
+                      } disabled:cursor-not-allowed`}
+                    >
+                      <div className="text-[11px] font-black">🐾 个人混战</div>
+                      <div
+                        className={`text-[9.5px] font-medium ${
+                          (room.config.teamMode ?? 'ffa') === 'ffa' ? 'text-amber-50' : 'text-slate-400'
+                        }`}
+                      >
+                        2~8 人各自为战
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateConfig({ teamMode: 'fixed_2v2' })}
+                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                        room.config.teamMode === 'fixed_2v2'
+                          ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
+                          : 'border-indigo-200 bg-indigo-50/50 text-slate-700 hover:bg-indigo-100/70'
+                      } disabled:cursor-not-allowed`}
+                    >
+                      <div className="text-[11px] font-black">🤝 固定组队 2v2</div>
+                      <div
+                        className={`text-[9.5px] font-medium ${
+                          room.config.teamMode === 'fixed_2v2' ? 'text-indigo-100' : 'text-slate-400'
+                        }`}
+                      >
+                        4/6/8 人双人小队整局对抗
+                      </div>
+                    </button>
+                  </div>
+                </div>
+
                 <div className="mt-3.5 space-y-3">
                   <div>
                     <div className="flex justify-between text-xs font-bold text-slate-600">
@@ -1240,22 +1452,46 @@ export function LobbyView({
                     />
                   </div>
 
-                  <div>
-                    <div className="flex justify-between text-xs font-bold text-slate-600">
-                      <span>获胜所需动物数量</span>
-                      <span className="text-amber-700">{room.config.winAnimalCount} 只</span>
+                  {room.config.teamMode === 'fixed_2v2' ? (
+                    <div>
+                      <div className="flex justify-between text-xs font-bold text-indigo-800">
+                        <span>🤝 全队获胜所需动物总数</span>
+                        <span className="font-black text-indigo-700">
+                          {room.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={6}
+                        max={40}
+                        step={1}
+                        disabled={!isHost}
+                        value={room.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS}
+                        onChange={(e) => onUpdateConfig({ teamWinAnimalCount: Number(e.target.value) })}
+                        className="mt-1 w-full accent-indigo-600"
+                      />
+                      <div className="text-[10px] text-slate-400">
+                        队内两人动物合计达标即整队夺冠 · 踩队友地免租 · 字牌共享平分 · 代出无懈/0元保释
+                      </div>
                     </div>
-                    <input
-                      type="range"
-                      min={3}
-                      max={25}
-                      step={1}
-                      disabled={!isHost}
-                      value={room.config.winAnimalCount}
-                      onChange={(e) => onUpdateConfig({ winAnimalCount: Number(e.target.value) })}
-                      className="mt-1 w-full accent-amber-500"
-                    />
-                  </div>
+                  ) : (
+                    <div>
+                      <div className="flex justify-between text-xs font-bold text-slate-600">
+                        <span>获胜所需动物数量</span>
+                        <span className="text-amber-700">{room.config.winAnimalCount} 只</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={3}
+                        max={25}
+                        step={1}
+                        disabled={!isHost}
+                        value={room.config.winAnimalCount}
+                        onChange={(e) => onUpdateConfig({ winAnimalCount: Number(e.target.value) })}
+                        className="mt-1 w-full accent-amber-500"
+                      />
+                    </div>
+                  )}
 
                   <div>
                     <div className="flex justify-between text-xs font-bold text-slate-600">
@@ -1461,77 +1697,85 @@ export function LobbyView({
                       />
                     </label>
 
-                    <label
-                      className={`flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
-                        room.slots.length > 4 && isHost ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
-                      }`}
-                    >
-                      <span className="min-w-0">
-                        🤝 红星双打组队擂台（2v2，需 &gt;4 人开启）
-                        {room.slots.length <= 4 && (
-                          <span className="ml-1 text-[10px] font-extrabold text-rose-600">
-                            · 当前 {room.slots.length} 人（满5人解锁）
-                          </span>
-                        )}
-                      </span>
-                      <input
-                        type="checkbox"
-                        disabled={!isHost || room.slots.length <= 4}
-                        checked={room.slots.length > 4 && Boolean(room.config.redStarTeamDuel)}
-                        onChange={(e) => onUpdateConfig({ redStarTeamDuel: e.target.checked })}
-                        className="h-4 w-4 shrink-0 accent-rose-600"
-                      />
-                    </label>
-                    {room.slots.length > 4 && room.config.redStarTeamDuel && (
-                      <div className="ml-3 rounded-xl border border-rose-200/80 bg-rose-50/60 px-3 py-2 text-[10.5px] font-bold text-rose-900">
-                        <div className="mb-1.5 text-[10.5px] font-extrabold text-rose-900">
-                          ↳ 红星触发时对战模式决定方式：
-                        </div>
-                        <div className="grid grid-cols-2 gap-1.5">
-                          <button
-                            type="button"
-                            disabled={!isHost}
-                            onClick={() => onUpdateConfig({ redStarTeamMode: 'player_choice' })}
-                            className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
-                              (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
-                                ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
-                                : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
-                            } disabled:cursor-not-allowed`}
-                          >
-                            🎯 玩家自选
-                            <div
-                              className={`text-[9.5px] font-medium ${
-                                (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
-                                  ? 'text-rose-100'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              踩红星时自选1v1或2v2
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={!isHost}
-                            onClick={() => onUpdateConfig({ redStarTeamMode: 'random' })}
-                            className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
-                              room.config.redStarTeamMode === 'random'
-                                ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
-                                : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
-                            } disabled:cursor-not-allowed`}
-                          >
-                            🎲 系统随机
-                            <div
-                              className={`text-[9.5px] font-medium ${
-                                room.config.redStarTeamMode === 'random'
-                                  ? 'text-rose-100'
-                                  : 'text-slate-500'
-                              }`}
-                            >
-                              50%概率随机抽1v1/2v2
-                            </div>
-                          </button>
-                        </div>
+                    {room.config.teamMode === 'fixed_2v2' ? (
+                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-bold text-indigo-800">
+                        🤝 固定组队红星规则：双方皆满 2 人有坐骑直接 2v2 对决（&gt;2 队时自选敌队）；若任一方不足 2 人，则自动按 1v1 主将单挑开打
                       </div>
+                    ) : (
+                      <>
+                        <label
+                          className={`flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
+                            room.slots.length > 4 && isHost ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                          }`}
+                        >
+                          <span className="min-w-0">
+                            🤝 红星双打组队擂台（2v2，需 &gt;4 人开启）
+                            {room.slots.length <= 4 && (
+                              <span className="ml-1 text-[10px] font-extrabold text-rose-600">
+                                · 当前 {room.slots.length} 人（满5人解锁）
+                              </span>
+                            )}
+                          </span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost || room.slots.length <= 4}
+                            checked={room.slots.length > 4 && Boolean(room.config.redStarTeamDuel)}
+                            onChange={(e) => onUpdateConfig({ redStarTeamDuel: e.target.checked })}
+                            className="h-4 w-4 shrink-0 accent-rose-600"
+                          />
+                        </label>
+                        {room.slots.length > 4 && room.config.redStarTeamDuel && (
+                          <div className="ml-3 rounded-xl border border-rose-200/80 bg-rose-50/60 px-3 py-2 text-[10.5px] font-bold text-rose-900">
+                            <div className="mb-1.5 text-[10.5px] font-extrabold text-rose-900">
+                              ↳ 红星触发时对战模式决定方式：
+                            </div>
+                            <div className="grid grid-cols-2 gap-1.5">
+                              <button
+                                type="button"
+                                disabled={!isHost}
+                                onClick={() => onUpdateConfig({ redStarTeamMode: 'player_choice' })}
+                                className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
+                                  (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
+                                    ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
+                                    : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
+                                } disabled:cursor-not-allowed`}
+                              >
+                                🎯 玩家自选
+                                <div
+                                  className={`text-[9.5px] font-medium ${
+                                    (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
+                                      ? 'text-rose-100'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  踩红星时自选1v1或2v2
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!isHost}
+                                onClick={() => onUpdateConfig({ redStarTeamMode: 'random' })}
+                                className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
+                                  room.config.redStarTeamMode === 'random'
+                                    ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
+                                    : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
+                                } disabled:cursor-not-allowed`}
+                              >
+                                🎲 系统随机
+                                <div
+                                  className={`text-[9.5px] font-medium ${
+                                    room.config.redStarTeamMode === 'random'
+                                      ? 'text-rose-100'
+                                      : 'text-slate-500'
+                                  }`}
+                                >
+                                  50%概率随机抽1v1/2v2
+                                </div>
+                              </button>
+                            </div>
+                          </div>
+                        )}
+                      </>
                     )}
 
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
@@ -1621,23 +1865,36 @@ export function LobbyView({
               </div>
 
               <div className="mt-4">
-                {isHost ? (
-                  <div className="space-y-1.5">
-                    <button
-                      onClick={onStartGame}
-                      disabled={room.slots.length < 2}
-                      className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
-                    >
-                      <Dices className="h-5 w-5" />
-                      {room.slots.length < 2 ? '至少需要 2 名玩家才能开始' : '开始动物大富翁！'}
-                    </button>
-                    {room.slots.length < 2 && (
-                      <p className="text-center text-xs font-semibold text-amber-700">
-                        请先在上方添加至少 1 位 AI 对手，或将房间码分享给好友加入后再开局
-                      </p>
-                    )}
-                  </div>
-                ) : (
+                {isHost ? (() => {
+                  const isTeamMode = room.config.teamMode === 'fixed_2v2';
+                  const teamCheck = isTeamMode ? validateFixed2v2Roster(room.slots) : null;
+                  const canStart = isTeamMode ? Boolean(teamCheck?.ok) : room.slots.length >= 2;
+                  return (
+                    <div className="space-y-1.5">
+                      <button
+                        onClick={onStartGame}
+                        disabled={!canStart}
+                        className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <Dices className="h-5 w-5" />
+                        {isTeamMode
+                          ? teamCheck?.ok
+                            ? `开始 ${teamCheck.teamCount} 队 2v2 对决！`
+                            : '请先凑齐 4/6/8 人且每队 2 人'
+                          : room.slots.length < 2
+                            ? '至少需要 2 名玩家才能开始'
+                            : '开始动物大富翁！'}
+                      </button>
+                      {!canStart && (
+                        <p className="text-center text-xs font-semibold text-amber-700">
+                          {isTeamMode && teamCheck && !teamCheck.ok
+                            ? teamCheck.reason
+                            : '请先在上方添加至少 1 位 AI 对手，或将房间码分享给好友加入后再开局'}
+                        </p>
+                      )}
+                    </div>
+                  );
+                })() : (
                   <div className="rounded-2xl bg-slate-100 py-3.5 text-center text-sm font-bold text-slate-600">
                     等待房主开始游戏...
                   </div>

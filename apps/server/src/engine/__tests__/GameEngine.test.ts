@@ -14,6 +14,7 @@ import {
   TEAM_DUEL_CHANCE_CARDS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
+  WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
   calcDefense,
@@ -33,12 +34,14 @@ import {
   findNearestAnimalTile,
   findStarTargetFromNeighborPlayer,
   getAnimalDef,
+  getAvailableWordCoopOptions,
   getPendingActorId,
   pickChanceCardByMode,
   resolveChanceWheelCategory,
   splitFateBondGain,
   splitFateBondPay,
   type LobbyPlayerSlot,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
 import { AIController } from '../AIController.js';
@@ -4811,5 +4814,412 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
     expect(state.players[1].cash).toBe(p2Before2 - 525);
     expect(state.players[0].cash).toBe(p1Before2 + 525);
+  });
+
+  // ==================== 固定组队 2v2 玩法测试 ====================
+
+  function makeFixedTeamSlots(count: 4 | 6 | 8): LobbyPlayerSlot[] {
+    const teamIds: TeamId[] = ['red', 'blue', 'yellow', 'green'];
+    const numTeams = count / 2;
+    return makeSlots(count).map((s, idx) => ({
+      ...s,
+      teamId: teamIds[Math.floor(idx / 2) % numTeams],
+    }));
+  }
+
+  it('固定组队 2v2：踩到队友领地免交过路费，且不共享生态套装羁绊', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEAM_TOLL_SYNERGY', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      teamWinAnimalCount: 16,
+      ecosystemSynergy: true,
+    });
+
+    // 红队：p1 持有 2 只森林动物（松鼠+猴子），p2 持有 1 只森林动物（猫头鹰）-> 队内共 3 只但个人各 <=2 只
+    state.board['seg_forest_2'].animalId = 'm_squirrel'; // forest, defense = 200
+    state.board['seg_forest_2'].ownerId = 'p1';
+    state.board['seg_forest_4'].animalId = 'm_monkey'; // forest
+    state.board['seg_forest_4'].ownerId = 'p1';
+    state.players[0].animals = [
+      { instanceId: 'a1', animalId: 'm_squirrel', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a2', animalId: 'm_monkey', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.board['seg_forest_5'].animalId = 'b_owl'; // forest
+    state.board['seg_forest_5'].ownerId = 'p2';
+    state.players[1].animals = [
+      { instanceId: 'a3', animalId: 'b_owl', tileId: 'seg_forest_5', bonusAttack: 0, acquiredRound: 1 },
+    ];
+
+    // 1) 同队队友 p2 踩到 p1 的松鼠格：完全免交过路费
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = 'seg_forest_1';
+    const p1Cash0 = state.players[0].cash;
+    const p2Cash0 = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(p1Cash0);
+    expect(state.players[1].cash).toBe(p2Cash0);
+
+    // 2) 蓝队 p3 踩到 p1 的松鼠格（原防御=getAnimalDef('m_squirrel').defense）：不共享 p2 的生态动物，不能激活 +20% 羁绊
+    const expectedBaseToll = calcEffectiveAnimalToll(
+      getAnimalDef('m_squirrel').defense,
+      2,
+      state.config
+    ).totalToll;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.players[2].position = 'seg_forest_1';
+    const p1Cash1 = state.players[0].cash;
+    const p3Cash1 = state.players[2].cash;
+    engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    expect(state.players[2].cash).toBe(p3Cash1 - expectedBaseToll);
+    expect(state.players[0].cash).toBe(p1Cash1 + expectedBaseToll);
+  });
+
+  it('固定组队 2v2：共享字牌收集进度并在凑齐时平分奖金，同队之间不弹合作拼字邀请', () => {
+    const wordSet = WORD_SETS[0]; // 4字套，例如【动物世界】
+    const wordCardIdx = CHANCE_CARDS.findIndex(
+      (c) => c.effect.kind === 'collect_word' && c.effect.setId === wordSet.id
+    );
+    expect(wordCardIdx).toBeGreaterThanOrEqual(0);
+    const hitWordRng = (wordCardIdx + 0.5) / CHANCE_CARDS.length;
+
+    const engine = new GameEngine(fixedRng([0.01, hitWordRng]));
+    const state = new GameEngine().createInitialGameState('TEAM_WORD_SHARE', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+    });
+
+    // 红队 p1 与 p2 共享进度的同时，getAvailableWordCoopOptions 不再对队友发起拼字邀请
+    state.players[0].wordProgress[wordSet.id] = wordSet.chars.slice(0, 2);
+    state.players[1].wordProgress[wordSet.id] = wordSet.chars.slice(2, -1);
+    const coopOpts = getAvailableWordCoopOptions(state.players[0], state.players);
+    expect(coopOpts.some((o) => o.partnerId === 'p2')).toBe(false);
+
+    // 奇遇抽中最后 1 个缺字（由于 pickMissingWordChar 排除两人并集已有，必抽最后一个字符）
+    const p1CashBefore = state.players[0].cash;
+    const p2CashBefore = state.players[1].cash;
+    state.players[0].position = 'seg_forest_2'; // 下 1 步 seg_forest_3 (chance)
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 奖金平分给 p1 和 p2，双方进度耗尽归零且完成计数均 +1
+    const expectedMy = Math.ceil(wordSet.reward / 2);
+    const expectedAlly = Math.floor(wordSet.reward / 2);
+    expect(state.players[0].cash).toBe(p1CashBefore + expectedMy);
+    expect(state.players[1].cash).toBe(p2CashBefore + expectedAlly);
+    expect(state.players[0].wordProgress[wordSet.id]).toEqual([]);
+    expect(state.players[1].wordProgress[wordSet.id]).toEqual([]);
+    expect(state.players[0].completedWordSets).toBe(1);
+    expect(state.players[1].completedWordSets).toBe(1);
+  });
+
+  it('固定组队 2v2：踩红星直接整队对战（2队直战不选人；3队只选敌队；1人残阵携拼点兜底）', () => {
+    const prevRedNodeId = MAP_NODE_MAP['n_red_star_east'].prev[0];
+
+    // 1) 4 人 2 队局：直接进入 2v2 战果，不弹 1v1 也不弹选敌队弹窗
+    const engine4 = new GameEngine(fixedRng([0.01]));
+    const state4 = new GameEngine().createInitialGameState('TEAM_RED_4', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+    });
+    const mounts4: Array<[number, string, string]> = [
+      [0, 'm_lion', 'seg_forest_1'],     // 红主将 1250
+      [1, 'm_wolf', 'seg_forest_2'],     // 红副将 660
+      [2, 'm_tiger', 'seg_forest_4'],    // 蓝主将 1180
+      [3, 'm_cat', 'seg_forest_5'],      // 蓝副将 320
+    ];
+    for (const [idx, aid, tid] of mounts4) {
+      state4.board[tid].animalId = aid;
+      state4.board[tid].ownerId = state4.players[idx].id;
+      state4.players[idx].animals = [
+        { instanceId: `m4_${idx}`, animalId: aid, tileId: tid, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      state4.players[idx].ridingAnimalId = `m4_${idx}`;
+    }
+    state4.players[0].position = prevRedNodeId; // 下 1 步红星 n_red_star_east
+    const p2Before = state4.players[1].cash;
+    const p4Before = state4.players[3].cash;
+    engine4.applyAction(state4, 'p1', { type: 'ROLL_DICE' });
+    // 不弹 STAR_RED_SELECT，直接开打且红队获胜：p1 夺走蓝主将的老虎，蓝副将 p4 赔 200 给 p2，p2 坐骑+100攻
+    expect(state4.phase).toBe('WAIT_ROLL');
+    expect(state4.players[0].animals.some((a) => a.animalId === 'm_tiger')).toBe(true);
+    expect(state4.players[2].animals).toHaveLength(0);
+    expect(state4.players[3].cash).toBe(p4Before - 200);
+    expect(state4.players[1].cash).toBe(p2Before + 200);
+    expect(state4.players[1].animals[0].bonusAttack).toBe(100);
+
+    // 2) 6 人 3 队局 + 黄队仅有 1 人持骑行动物 + 拼点开启：选黄队时自动降级按 1v1 主将拼点单挑！
+    const engine6 = new GameEngine(fixedRng([0.01, 0.99, 0.01]));
+    const state6 = new GameEngine().createInitialGameState('TEAM_RED_6', makeFixedTeamSlots(6), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      redStarDuelDice: true,
+    });
+    const mounts6: Array<[number, string, string]> = [
+      [0, 'm_lion', 'seg_forest_1'],     // 红主将
+      [1, 'm_wolf', 'seg_forest_2'],     // 红副将
+      [2, 'm_tiger', 'seg_forest_4'],    // 蓝主将
+      [3, 'm_cat', 'seg_forest_5'],      // 蓝副将
+      [4, 'm_mouse', 'seg_forest_7'],    // 黄队仅 p5 出战（p6 没买动物=仅1人有坐骑）
+    ];
+    for (const [idx, aid, tid] of mounts6) {
+      state6.board[tid].animalId = aid;
+      state6.board[tid].ownerId = state6.players[idx].id;
+      state6.players[idx].animals = [
+        { instanceId: `m6_${idx}`, animalId: aid, tileId: tid, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      state6.players[idx].ridingAnimalId = `m6_${idx}`;
+    }
+    state6.players[0].position = prevRedNodeId; // 下 1 步红星 n_red_star_east
+    engine6.applyAction(state6, 'p1', { type: 'ROLL_DICE' });
+    expect(state6.phase).toBe('STAR_RED_SELECT');
+    expect(state6.pendingAction?.type).toBe('STAR_RED_SELECT');
+    if (state6.pendingAction?.type === 'STAR_RED_SELECT') {
+      expect(state6.pendingAction.isFixedTeamMode).toBe(true);
+      expect(state6.pendingAction.teamCandidates?.map((t) => t.teamId)).toEqual(['blue', 'yellow']);
+    }
+
+    // 选中只有 1 名可战骑手的黄队：直接进入 STAR_RED_DUEL_ROLL（1v1 主将单挑拼点），副将 p2 不参与也不加攻
+    engine6.applyAction(state6, 'p1', {
+      type: 'STAR_RED_CHOOSE',
+      targetPlayerId: 'p5',
+      targetTeamId: 'yellow',
+    });
+    expect(state6.phase).toBe('STAR_RED_DUEL_ROLL');
+    engine6.applyAction(state6, 'p1', { type: 'STAR_RED_DUEL_ROLL' }); // attacker p1
+    engine6.applyAction(state6, 'p5', { type: 'STAR_RED_DUEL_ROLL' }); // defender p5（1v1 直接结算）
+    expect(state6.phase).toBe('WAIT_ROLL');
+    expect(state6.players[0].animals.some((a) => a.animalId === 'm_mouse')).toBe(true);
+    expect(state6.players[1].animals[0].bonusAttack).toBe(0);
+    expect(state6.lastStep?.battleSummary?.teamBattle).toBeUndefined();
+
+    // 3) 4 人 2 队局：若己方队友（p2）未买坐骑，尽管蓝队满2人，p1踩红星仍直接按 1v1 主将单挑结算（不扣蓝副将200金）
+    const engineSolo = new GameEngine(fixedRng([0.01]));
+    const stateSolo = new GameEngine().createInitialGameState('TEAM_RED_SOLO_1V1', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+    });
+    const mountsSolo: Array<[number, string, string]> = [
+      [0, 'm_lion', 'seg_forest_1'],     // 红主将 1250
+      [2, 'm_tiger', 'seg_forest_4'],    // 蓝主将 1180
+      [3, 'm_cat', 'seg_forest_5'],      // 蓝副将 320（红方p2无坐骑）
+    ];
+    for (const [idx, aid, tid] of mountsSolo) {
+      stateSolo.board[tid].animalId = aid;
+      stateSolo.board[tid].ownerId = stateSolo.players[idx].id;
+      stateSolo.players[idx].animals = [
+        { instanceId: `ms_${idx}`, animalId: aid, tileId: tid, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      stateSolo.players[idx].ridingAnimalId = `ms_${idx}`;
+    }
+    const soloP4Cash = stateSolo.players[3].cash;
+    stateSolo.players[0].position = prevRedNodeId;
+    engineSolo.applyAction(stateSolo, 'p1', { type: 'ROLL_DICE' });
+    expect(stateSolo.phase).toBe('WAIT_ROLL');
+    expect(stateSolo.players[0].animals.some((a) => a.animalId === 'm_tiger')).toBe(true);
+    expect(stateSolo.players[3].cash).toBe(soloP4Cash); // 蓝副将未扣钱
+    expect(stateSolo.lastStep?.battleSummary?.teamBattle).toBeUndefined();
+  });
+
+  it('固定组队 2v2：支持替队友出无懈可击、0元免费保释队友出狱、禁止帮队友垫付欠款且单人破产队友继续战斗', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEAM_RESCUE_DEBT', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      strategyCards: true,
+    });
+
+    // 1) 替队友出【无懈可击】：蓝队 p3 对红队 p1（无无懈、有1只动物）发动【断魂暗箭】，由持有无懈的红队队友 p2 响应
+    state.board['seg_forest_1'].animalId = 'm_squirrel';
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.players[0].animals = [
+      { instanceId: 'p1_sq', animalId: 'm_squirrel', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[1].strategyCards = ['nullify'];
+    state.players[2].strategyCards = ['cull_animal'];
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+
+    // 首先验证策略卡禁止误伤队友：p3 不能对同队 p4 发动断魂暗箭
+    expect(() =>
+      engine.applyAction(state, 'p3', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'cull_animal',
+        targetPlayerId: 'p4',
+      })
+    ).toThrow(/不能对同队队友/);
+
+    engine.applyAction(state, 'p3', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cull_animal',
+      targetPlayerId: 'p1',
+    });
+    expect(state.phase).toBe('COUNTER_OFFER');
+    expect(getPendingActorId(state)).toBe('p2');
+    expect(state.pendingAction?.type === 'COUNTER_OFFER' && state.pendingAction.isAllyRescue).toBe(true);
+
+    // p2 替队友打出无懈可击，成功保住 p1 的动物并消耗 p2 手牌
+    engine.applyAction(state, 'p2', { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.players[0].animals).toHaveLength(1);
+    expect(state.players[1].strategyCards).toEqual([]);
+
+    // 2) 0 元免费保释队友出狱：p1 坐牢且现金只有 0 元，p2 有 1 张出狱券
+    state.players[0].cash = 0;
+    state.players[0].jailTurnsLeft = 2;
+    state.players[1].jailFreeCards = 1;
+    state.players[1].cash = 1000;
+    state.currentPlayerIndex = 3; // 从 p4 结束回合切到 p1（index 0）进 JAIL_TURN
+    engine.applyAction(state, 'p4', { type: 'ROLL_DICE' });
+    if ((state.phase as string) === 'BUY_PROMPT') {
+      engine.applyAction(state, 'p4', { type: 'BUY_DECISION', buy: false });
+    }
+    expect(state.phase).toBe('JAIL_TURN');
+    expect(getPendingActorId(state)).toBe('p1');
+    if (state.pendingAction?.type === 'JAIL_TURN') {
+      const mateSeller = state.pendingAction.sellers.find((s) => s.playerId === 'p2');
+      expect(mateSeller?.isTeammate).toBe(true);
+      expect(mateSeller?.price).toBe(0);
+      expect(state.pendingAction.canAffordBuy).toBe(true);
+    }
+
+    engine.applyAction(state, 'p1', {
+      type: 'JAIL_DECISION',
+      choice: 'buy_from_player',
+      sellerId: 'p2',
+    });
+    expect(state.phase).toBe('JAIL_PASS_OFFER');
+    expect(getPendingActorId(state)).toBe('p2');
+    expect(state.pendingAction?.type === 'JAIL_PASS_OFFER' && state.pendingAction.cardPrice).toBe(0);
+
+    engine.applyAction(state, 'p2', { type: 'JAIL_PASS_RESPONSE', accept: true });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.players[0].jailTurnsLeft).toBe(0);
+    expect(state.players[0].cash).toBe(0);
+    expect(state.players[1].jailFreeCards).toBe(0);
+    expect(state.players[1].cash).toBe(1000);
+
+    // 3) 不能帮队友垫付欠款：p1 现金 0 无动物（清空刚才动物）踩到蓝队 p3 高额过路费，必须个人破产；p2 现金不受影响且比赛不结束
+    state.players[0].animals = [];
+    state.board['seg_forest_1'].ownerId = null;
+    state.board['seg_forest_2'].animalId = 'm_elephant';
+    state.board['seg_forest_2'].ownerId = 'p3';
+    state.players[2].animals = [
+      { instanceId: 'p3_el', animalId: 'm_elephant', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[0].position = 'seg_forest_1';
+    state.players[1].cash = 5000;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('DEBT_SETTLE');
+    engine.applyAction(state, 'p1', { type: 'DEBT_DECLARE_BANKRUPT' });
+    expect(state.players[0].bankrupt).toBe(true);
+    expect(state.players[1].cash).toBe(5000);
+    expect(state.phase).not.toBe('GAME_OVER'); // 红队 p2 仍在战斗，不会提前判定蓝队胜
+  });
+
+  it('固定组队 2v2：全队动物合计数达标即整队夺冠共享积分，4人/6人全AI固定组队完整对局稳定至终局', () => {
+    // 1) 团队动物冲线 & 共享排名验证
+    const engineWin = new GameEngine(fixedRng([0.01]));
+    const st = engineWin.createInitialGameState('TEAM_WIN', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      teamWinAnimalCount: 5,
+    });
+    // p1 先放 4 只动物，再让 p2 买下第 5 只（总和 4+1=5 立即触发红队获胜）
+    const dummyTiles = ['seg_forest_4', 'seg_forest_5', 'seg_forest_7', 'seg_forest_8'];
+    dummyTiles.forEach((tid, i) => {
+      st.board[tid].animalId = 'm_squirrel';
+      st.board[tid].ownerId = 'p1';
+      st.players[0].animals.push({
+        instanceId: `w_${i}`,
+        animalId: 'm_squirrel',
+        tileId: tid,
+        bonusAttack: 0,
+        acquiredRound: 1,
+      });
+    });
+    st.players[1].position = 'seg_forest_1';
+    st.currentPlayerIndex = 1;
+    engineWin.applyAction(st, 'p2', { type: 'ROLL_DICE' });
+    expect(st.phase).toBe('BUY_PROMPT');
+    engineWin.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: true });
+    expect(st.phase).toBe('GAME_OVER');
+    expect(st.winnerTeamId).toBe('red');
+    expect(st.rankings?.filter((r) => r.teamId === 'red').every((r) => r.rank === 1 && r.isWinner)).toBe(true);
+    expect(st.rankings?.filter((r) => r.teamId === 'blue').every((r) => r.rank === 2 && !r.isWinner)).toBe(true);
+
+    // 2) 全 AI 模拟：分别跑 4 人 2v2 与 6 人 2v2v2（含拼点+策略卡+天气），验证永不卡死并正常完赛
+    for (const total of [4, 6] as const) {
+      const simEngine = new GameEngine();
+      const ai = new AIController();
+      const simState = simEngine.createInitialGameState(`SIM_${total}`, makeFixedTeamSlots(total), {
+        ...DEFAULT_GAME_CONFIG,
+        teamMode: 'fixed_2v2',
+        teamWinAnimalCount: total === 4 ? 12 : 10,
+        strategyCards: true,
+        redStarDuelDice: true,
+        ecoWeather: true,
+        ecosystemSynergy: true,
+        startWithFreeAnimal: true,
+      });
+      let steps = 0;
+      while (simState.phase !== 'GAME_OVER' && steps < 2500) {
+        const actorId = getPendingActorId(simState);
+        expect(actorId).toBeTruthy();
+        const act = ai.decideAction(simState);
+        expect(act).not.toBeNull();
+        simEngine.applyAction(simState, actorId!, act!);
+        steps += 1;
+      }
+      expect(simState.phase).toBe('GAME_OVER');
+      expect(simState.winnerTeamId).toBeTruthy();
+      expect(simState.rankings).toHaveLength(total);
+    }
+  });
+
+  it('固定组队 2v2：棋盘黑星增至 8 格（不减少动物格）且奇遇卡黑星抽率显著提升', () => {
+    const eng = new GameEngine();
+    const ffaState = eng.createInitialGameState('BLACK_FFA', makeSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'ffa',
+      dynamicMap: true,
+    });
+    const teamState = eng.createInitialGameState('BLACK_TEAM', makeFixedTeamSlots(4), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      dynamicMap: true,
+    });
+
+    const ffaBlackCount = (ffaState.mapNodes ?? MAP_NODES).filter(
+      (n) => n.type === 'star' && n.starColor === 'black'
+    ).length;
+    const teamBlackCount = (teamState.mapNodes ?? MAP_NODES).filter(
+      (n) => n.type === 'star' && n.starColor === 'black'
+    ).length;
+    const ffaAnimalCount = (ffaState.mapNodes ?? MAP_NODES).filter((n) => n.type === 'animal').length;
+    const teamAnimalCount = (teamState.mapNodes ?? MAP_NODES).filter((n) => n.type === 'animal').length;
+
+    expect(ffaBlackCount).toBe(5);
+    expect(teamBlackCount).toBe(8);
+    expect(teamAnimalCount).toBe(ffaAnimalCount);
+
+    // 抽卡分布校验：经典模式下固定组队黑星权重 1.5 倍，抽率温和高于普通模式且不至于刷屏
+    const sampleSize = 1500;
+    let ffaHits = 0;
+    let teamHits = 0;
+    for (let i = 0; i < sampleSize; i++) {
+      const r = (i + 0.5) / sampleSize;
+      const cFfa = pickChanceCardByMode('classic', () => r, false, null, false, false);
+      const cTeam = pickChanceCardByMode('classic', () => r, false, null, false, true);
+      if (cFfa.effect.kind === 'trigger_star' && cFfa.effect.starColor === 'black') ffaHits += 1;
+      if (cTeam.effect.kind === 'trigger_star' && cTeam.effect.starColor === 'black') teamHits += 1;
+    }
+    expect(teamHits).toBeGreaterThan(ffaHits * 1.3);
+    expect(teamHits).toBeLessThan(ffaHits * 1.8);
   });
 });

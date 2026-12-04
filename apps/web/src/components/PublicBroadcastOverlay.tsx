@@ -532,12 +532,12 @@ function TeamBattleSideCard({
   mainBasePower: number;
   mainDice?: number;
   allyPlayer?: GameState['players'][number];
-  allyFallbackId: string;
-  allyFallbackName: string;
-  allyFallbackEmoji: string;
+  allyFallbackId?: string;
+  allyFallbackName?: string;
+  allyFallbackEmoji?: string;
   allyFallbackAvatarImage?: string;
-  allyAnimalId: string;
-  allyBasePower: number;
+  allyAnimalId?: string;
+  allyBasePower?: number;
   allyDice?: number;
   totalPower: number;
   synergyLabels: string[];
@@ -553,7 +553,7 @@ function TeamBattleSideCard({
   const isWinner = outcome === 'win';
   const isLoser = outcome === 'lose';
   const mainDef = getAnimalDef(mainAnimalId);
-  const allyDef = getAnimalDef(allyAnimalId);
+  const allyDef = allyAnimalId ? getAnimalDef(allyAnimalId) : null;
 
   const shellCls = isWinner
     ? 'border-amber-300 bg-gradient-to-b from-amber-500/25 via-slate-900/90 to-amber-950/85 shadow-[0_14px_30px_rgba(251,191,36,0.36)] ring-2 ring-amber-300/60'
@@ -572,8 +572,8 @@ function TeamBattleSideCard({
           {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
         </div>
 
-        {/* 主将 & 副将并排卡 */}
-        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+        {/* 主将 & 副将并排卡（残阵时单骑居中展示） */}
+        <div className={`mt-1.5 grid gap-1.5 ${allyDef ? 'grid-cols-2' : 'grid-cols-1'}`}>
           {[
             {
               roleLabel: isBalanceExhibition ? '领跑/次席' : '主将',
@@ -587,18 +587,22 @@ function TeamBattleSideCard({
               dice: mainDice,
               isMainLoser: isLoser && !isBalanceExhibition,
             },
-            {
-              roleLabel: isBalanceExhibition ? '逆袭搭档' : '副将',
-              player: allyPlayer,
-              id: allyFallbackId,
-              name: allyFallbackName,
-              emoji: allyFallbackEmoji,
-              avatarImage: allyFallbackAvatarImage,
-              def: allyDef,
-              basePower: allyBasePower,
-              dice: allyDice,
-              isMainLoser: false,
-            },
+            ...(allyDef && allyFallbackId
+              ? [
+                  {
+                    roleLabel: isBalanceExhibition ? '逆袭搭档' : '副将',
+                    player: allyPlayer,
+                    id: allyFallbackId,
+                    name: allyFallbackName ?? '队友',
+                    emoji: allyFallbackEmoji ?? '🐾',
+                    avatarImage: allyFallbackAvatarImage,
+                    def: allyDef,
+                    basePower: allyBasePower ?? 0,
+                    dice: allyDice,
+                    isMainLoser: false,
+                  },
+                ]
+              : []),
           ].map((member) => (
             <div
               key={member.id}
@@ -721,8 +725,8 @@ function BattleStage3D({
   const defOutcome: 'win' | 'lose' | 'tie' = isTie ? 'tie' : defenderWon ? 'win' : 'lose';
 
   if (tb) {
-    const atkAlly = players.find((p) => p.id === tb.attackerAllyId);
-    const defAlly = players.find((p) => p.id === tb.defenderAllyId);
+    const atkAlly = tb.attackerAllyId ? players.find((p) => p.id === tb.attackerAllyId) : undefined;
+    const defAlly = tb.defenderAllyId ? players.find((p) => p.id === tb.defenderAllyId) : undefined;
     return (
       <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-2.5 sm:top-16 sm:px-3">
         <div
@@ -733,7 +737,11 @@ function BattleStage3D({
             <div className="relative z-10 flex items-center justify-between gap-2">
               <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-600 to-amber-600 px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md">
                 <Swords className="h-3.5 w-3.5" />{' '}
-                {tb.isBalanceExhibition ? '🎭 3D 强弱平衡混双大乱斗' : '3D 2v2 双打兽王擂台'}
+                {tb.isBalanceExhibition
+                  ? '🎭 3D 强弱平衡混双大乱斗'
+                  : tb.isFixedTeamDuel
+                    ? '🤝 3D 固定组队兽王擂台'
+                    : '3D 2v2 双打兽王擂台'}
               </span>
               <span
                 className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${

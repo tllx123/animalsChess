@@ -65,9 +65,18 @@ export class AIController {
         if (pending.hasOwnCard) {
           return { type: 'JAIL_DECISION', choice: 'use_own' };
         }
-        // AI 若资金宽裕（留足 300 缓冲后能买出狱券），向尚未拒绝过的持有者请求购买
         const declined = pending.declinedSellerIds ?? [];
         const availableSellers = pending.sellers.filter((s) => !declined.includes(s.playerId));
+        // 固定组队下若队友持有出狱券且未拒绝，0 元免费保释优先于付费买券或等待
+        const freeMateSeller = availableSellers.find((s) => s.isTeammate);
+        if (freeMateSeller) {
+          return {
+            type: 'JAIL_DECISION',
+            choice: 'buy_from_player',
+            sellerId: freeMateSeller.playerId,
+          };
+        }
+        // AI 若资金宽裕（留足 300 缓冲后能买出狱券），向尚未拒绝过的持有者请求购买
         if (
           availableSellers.length > 0 &&
           pending.canAffordBuy &&
@@ -86,6 +95,16 @@ export class AIController {
         const pending = state.pendingAction;
         if (pending?.type !== 'JAIL_PASS_OFFER') return null;
         const buyer = state.players.find((p) => p.id === pending.buyerId);
+        // 固定组队模式下同队队友请求 0 元免费保释：无条件立刻放行队友出狱
+        if (
+          pending.isTeammate ||
+          (buyer &&
+            state.config.teamMode === 'fixed_2v2' &&
+            buyer.teamId &&
+            buyer.teamId === currentPlayer.teamId)
+        ) {
+          return { type: 'JAIL_PASS_RESPONSE', accept: true };
+        }
         const personality = currentPlayer.aiPersonality ?? 'steady';
         const buyerNearWin = Boolean(buyer && buyer.animals.length >= state.config.winAnimalCount - 1);
         if (buyerNearWin) {
@@ -135,10 +154,12 @@ export class AIController {
       case 'COUNTER_OFFER': {
         const pending = state.pendingAction;
         if (pending?.type !== 'COUNTER_OFFER') return null;
+        // 队友代打无懈可击时，基于受击队友（victim）的实际境况决定是否挺身而出
+        const victim = state.players.find((p) => p.id === pending.targetId) ?? currentPlayer;
         const card = pending.cardKind;
         const ck = pending.chanceTargetKind;
         const winTarget = state.config.winAnimalCount;
-        const nearWin = currentPlayer.animals.length >= winTarget - 2;
+        const nearWin = victim.animals.length >= winTarget - 2;
         const highThreat =
           card === 'cull_animal' ||
           card === 'banish_loop' ||
@@ -147,8 +168,8 @@ export class AIController {
           ck === 'send_loop' ||
           ck === 'swap_riding' ||
           ck === 'debuff_riding' ||
-          (ck === 'fate_bond' && (nearWin || currentPlayer.cash >= 1600 || currentPlayer.animals.length >= 3)) ||
-          (card === 'swap_position' && (nearWin || currentPlayer.animals.length >= 3));
+          (ck === 'fate_bond' && (nearWin || victim.cash >= 1600 || victim.animals.length >= 3)) ||
+          (card === 'swap_position' && (nearWin || victim.animals.length >= 3));
 
         if (highThreat) {
           return { type: 'COUNTER_RESPONSE', nullify: true };
@@ -156,12 +177,12 @@ export class AIController {
         if (card === 'cash_raid' || ck === 'steal_cash') {
           const estLoss =
             ck === 'steal_cash'
-              ? Math.min(currentPlayer.cash, pending.chanceAmount ?? 350)
+              ? Math.min(victim.cash, pending.chanceAmount ?? 350)
               : Math.min(
-                  currentPlayer.cash,
-                  Math.min(600, Math.max(200, Math.round(currentPlayer.cash * 0.2)))
+                  victim.cash,
+                  Math.min(600, Math.max(200, Math.round(victim.cash * 0.2)))
                 );
-          return { type: 'COUNTER_RESPONSE', nullify: estLoss >= 300 || currentPlayer.cash < 800 };
+          return { type: 'COUNTER_RESPONSE', nullify: estLoss >= 300 || victim.cash < 800 };
         }
         if (card === 'duel_challenge' || card === 'team_duel_challenge') {
           const attacker = state.players.find((p) => p.id === pending.attackerId);
@@ -172,7 +193,7 @@ export class AIController {
           };
           return {
             type: 'COUNTER_RESPONSE',
-            nullify: card === 'team_duel_challenge' || getPow(attacker) > getPow(currentPlayer),
+            nullify: card === 'team_duel_challenge' || getPow(attacker) > getPow(victim),
           };
         }
         return { type: 'COUNTER_RESPONSE', nullify: nearWin };
@@ -262,6 +283,31 @@ export class AIController {
       case 'STAR_RED_SELECT': {
         const pending = state.pendingAction;
         if (pending?.type !== 'STAR_RED_SELECT') return null;
+
+        // 固定组队：选定敌方队伍（若任一方不满 2 名可战骑手则实际按 1v1 主将对比战力）
+        if (pending.isFixedTeamMode && pending.teamCandidates?.length) {
+          const myFull = (pending.myTeamPreview?.fighters.length ?? 1) >= 2;
+          const myTeamPower = pending.myTeamPreview?.totalBasePower ?? pending.myAttack;
+          const evalTeamMatchup = (tc: NonNullable<typeof pending.teamCandidates>[number]) => {
+            const is2v2Fight = myFull && tc.fighters.length >= 2;
+            const myPow = is2v2Fight ? myTeamPower : pending.myAttack;
+            const enemyPow = is2v2Fight ? tc.totalBasePower : (tc.fighters[0]?.basePower ?? tc.totalBasePower);
+            return { tc, myPow, enemyPow };
+          };
+          const scored = pending.teamCandidates.map(evalTeamMatchup);
+          const winnableTeams = scored
+            .filter((x) => x.myPow > x.enemyPow)
+            .sort((a, b) => b.enemyPow - a.enemyPow);
+          const picked =
+            winnableTeams[0]?.tc ??
+            scored.sort((a, b) => a.enemyPow - b.enemyPow)[0].tc;
+          return {
+            type: 'STAR_RED_CHOOSE',
+            targetPlayerId: picked.fighters[0].playerId,
+            targetTeamId: picked.teamId,
+          };
+        }
+
         const personality = currentPlayer.aiPersonality ?? 'steady';
         const winnable = pending.candidates
           .filter((c) => pending.myAttack > c.attack)
@@ -600,6 +646,10 @@ export class AIController {
     const hand = player.strategyCards ?? [];
     if (hand.length === 0) return null;
 
+    const isMate = (other: PlayerState) =>
+      state.config.teamMode === 'fixed_2v2' &&
+      Boolean(player.teamId && other.teamId && player.teamId === other.teamId);
+
     const nodeMap = new Map<string, MapNode>(
       (state.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
     );
@@ -622,6 +672,8 @@ export class AIController {
           return player.cash >= def.attack ? 200 + def.attack * 0.2 : 10;
         }
         if (tile.ownerId === player.id) return 30;
+        const ownerPlayer = state.players.find((p) => p.id === tile.ownerId);
+        if (ownerPlayer && isMate(ownerPlayer)) return 30;
         return -def.defense;
       }
       if (target.type === 'star') return 140;
@@ -641,10 +693,17 @@ export class AIController {
       return getAnimalDef(m.animalId).attack + m.bonusAttack + (p.tempAttackBoost ?? 0);
     };
 
-    // 1. 断魂暗箭：锁定资产/动物数量领先且活跃的对手，随机斩掉 1 只动物
+    // 1. 断魂暗箭：锁定资产/动物数量领先且活跃的非队友对手，随机斩掉 1 只动物
     if (hand.includes('cull_animal')) {
       const target = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.animals.length > 0)
+        .filter(
+          (p) =>
+            p.id !== player.id &&
+            !isMate(p) &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.animals.length > 0
+        )
         .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash)[0];
       if (target) {
         return { type: 'USE_STRATEGY_CARD', cardKind: 'cull_animal', targetPlayerId: target.id };
@@ -655,7 +714,9 @@ export class AIController {
     if (hand.includes('swap_mount') && player.ridingAnimalId) {
       const myPow = getEffPower(player);
       const bestSwap = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
+        .filter(
+          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+        )
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => x.pow >= myPow + 200)
         .sort((a, b) => b.pow - a.pow)[0];
@@ -670,6 +731,7 @@ export class AIController {
         .filter(
           (p) =>
             p.id !== player.id &&
+            !isMate(p) &&
             !p.bankrupt &&
             p.jailTurnsLeft === 0 &&
             !p.position.startsWith('branch_c2_')
@@ -699,7 +761,7 @@ export class AIController {
     // 2. 移形换影卡：困在魔鬼转盘或落后较多时，与最领先且非入狱的对手互换
     if (hand.includes('swap_position')) {
       const nonJailOthers = state.players.filter(
-        (p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0
+        (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0
       );
       const inLoop = player.position.startsWith('branch_c2_');
       const leader = [...nonJailOthers].sort((a, b) => b.animals.length - a.animals.length)[0];
@@ -712,12 +774,14 @@ export class AIController {
       }
     }
 
-    // 3. 擂台战帖卡：自身战力可稳压（或拼点占优）某位拥有坐骑的对手时直接开战
+    // 3. 擂台战帖卡：自身战力可稳压（或拼点占优）某位拥有坐骑的敌方选手时直接开战
     if (hand.includes('duel_challenge') && player.ridingAnimalId) {
       const myPow = getEffPower(player);
       const margin = state.config.redStarDuelDice ? 100 : 1;
       const target = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
+        .filter(
+          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+        )
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => myPow >= x.pow + margin)
         .sort((a, b) => b.pow - a.pow)[0];
@@ -730,19 +794,22 @@ export class AIController {
       }
     }
 
-    // 3.5 双打战帖卡：开启红星双打且活跃持坐骑玩家 >= 4 时主动拉人开团
+    // 3.5 双打战帖卡：开启红星双打（或固定组队 2v2）且有活跃敌方坐骑时主动开团
     if (
       hand.includes('team_duel_challenge') &&
-      state.config.redStarTeamDuel &&
+      (state.config.redStarTeamDuel || state.config.teamMode === 'fixed_2v2') &&
       player.ridingAnimalId
     ) {
       const mountPlayers = state.players.filter(
         (p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
       );
-      if (mountPlayers.length >= TEAM_DUEL_MIN_ACTIVE_RIDING) {
+      const canTrigger =
+        state.config.teamMode === 'fixed_2v2' ||
+        mountPlayers.length >= TEAM_DUEL_MIN_ACTIVE_RIDING;
+      if (canTrigger) {
         const myPow = getEffPower(player);
         const candidates = mountPlayers
-          .filter((p) => p.id !== player.id)
+          .filter((p) => p.id !== player.id && !isMate(p))
           .map((p) => ({ p, pow: getEffPower(p) }))
           .sort((a, b) => b.pow - a.pow);
         // 优先挑战能吃下的较强对手，或自己战力偏低时挑战最强对手借队友翻盘
@@ -764,6 +831,7 @@ export class AIController {
         .filter(
           (p) =>
             p.id !== player.id &&
+            !isMate(p) &&
             !p.bankrupt &&
             p.jailTurnsLeft === 0 &&
             (p.skipTurnsLeft ?? 0) === 0
@@ -784,7 +852,9 @@ export class AIController {
     // 5. 寒冰拖步咒：贴给未受诅咒且最具威胁的活跃对手
     if (hand.includes('slow_curse')) {
       const threat = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && !p.tempSlowCurse && p.jailTurnsLeft === 0)
+        .filter(
+          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && !p.tempSlowCurse && p.jailTurnsLeft === 0
+        )
         .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash)[0];
       if (threat) {
         return { type: 'USE_STRATEGY_CARD', cardKind: 'slow_curse', targetPlayerId: threat.id };
@@ -794,7 +864,7 @@ export class AIController {
     // 8. 劫富掠夺令：现金最充裕的对手 >= 800 或自身现金偏紧 (<1400) 时主动出手掠夺
     if (hand.includes('cash_raid')) {
       const richTarget = state.players
-        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.cash > 0)
+        .filter((p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.cash > 0)
         .sort((a, b) => b.cash - a.cash)[0];
       if (richTarget && (richTarget.cash >= 800 || player.cash < 1400)) {
         return { type: 'USE_STRATEGY_CARD', cardKind: 'cash_raid', targetPlayerId: richTarget.id };

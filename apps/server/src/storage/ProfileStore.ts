@@ -13,6 +13,7 @@ import {
   type GameState,
   type LeaderboardPeriod,
   type LeaderboardSortBy,
+  type LeaderboardTeamMode,
   type MatchAnimalSnapshot,
   type MatchDetailRecord,
   type MatchPlayerDetail,
@@ -323,6 +324,7 @@ export class ProfileStore {
         rankings_json TEXT NOT NULL,
         players_json TEXT,
         highlights_json TEXT,
+        team_mode TEXT NOT NULL DEFAULT 'ffa',
         finished_at INTEGER NOT NULL
       );
 
@@ -403,6 +405,12 @@ export class ProfileStore {
     if (!colNames.has('highlights_json')) {
       this.db.exec('ALTER TABLE match_history ADD COLUMN highlights_json TEXT;');
     }
+    if (!colNames.has('team_mode')) {
+      this.db.exec("ALTER TABLE match_history ADD COLUMN team_mode TEXT NOT NULL DEFAULT 'ffa';");
+    }
+    this.db.exec(
+      'CREATE INDEX IF NOT EXISTS idx_match_history_team_mode ON match_history (team_mode, finished_at DESC);'
+    );
   }
 
   /** 若 SQLite 尚无历史数据且存在旧 JSON 文件，自动在事务内无损迁移并重命名备份 */
@@ -684,8 +692,8 @@ export class ProfileStore {
     const insertMatch = this.db.prepare(`
       INSERT INTO match_history (
         room_id, round_count, win_animal_count, player_count,
-        winner_name, rankings_json, players_json, highlights_json, finished_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        winner_name, rankings_json, players_json, highlights_json, team_mode, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertParticipant = this.db.prepare(`
       INSERT OR REPLACE INTO match_participants (
@@ -738,11 +746,10 @@ export class ProfileStore {
           ensureAvatarProfile.run(name, fallbackEmoji, fallbackImg, now);
         }
 
-        const scoreEarned = getRankRewardScore(
-          entry.rank,
-          game.players.length,
-          entry.bankrupt
-        );
+        const scoreEarned =
+          typeof entry.scoreEarned === 'number'
+            ? entry.scoreEarned
+            : getRankRewardScore(entry.rank, game.players.length, entry.bankrupt);
         const prev = selectExisting.get(name) as
           | {
               is_ai: number;
@@ -855,8 +862,12 @@ export class ProfileStore {
         });
       }
 
+      const matchTeamMode = game.config?.teamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
       const winnerName = game.rankings![0]?.playerName ?? null;
-      const winAnimalCount = game.config?.winAnimalCount ?? 10;
+      const winAnimalCount =
+        matchTeamMode === 'fixed_2v2'
+          ? (game.config?.teamWinAnimalCount ?? 16)
+          : (game.config?.winAnimalCount ?? 10);
       const highlights = (game.logs ?? []).slice(0, 15).map((l) => `[第${l.round}轮] ${l.message}`);
 
       const res = insertMatch.run(
@@ -868,6 +879,7 @@ export class ProfileStore {
         JSON.stringify(game.rankings),
         JSON.stringify(detailedPlayers),
         JSON.stringify(highlights),
+        matchTeamMode,
         now
       );
       const matchId = Number(res.lastInsertRowid);
@@ -890,18 +902,19 @@ export class ProfileStore {
     });
   }
 
-  /** 查询按玩家名字累计的成长积分排行榜（支持筛选含AI/仅真人、时间段与多种排序维度） */
+  /** 查询按玩家名字累计的成长积分排行榜（支持筛选含AI/仅真人、时间段、对局模式与多种排序维度） */
   public getLeaderboard(
     limit = 50,
     filter: 'all' | 'human' = 'all',
     period: LeaderboardPeriod = 'all',
     sortBy: LeaderboardSortBy = 'score',
-    nowMs = Date.now()
+    nowMs = Date.now(),
+    teamMode: LeaderboardTeamMode = 'all'
   ): PlayerHistoryRecord[] {
     const range = resolveLeaderboardTimeRange(period, nowMs);
 
     let records: PlayerHistoryRecord[];
-    if (!range) {
+    if (!range && teamMode === 'all') {
       const sql =
         filter === 'human'
           ? `SELECT
@@ -923,15 +936,24 @@ export class ProfileStore {
       const rows = this.db.prepare(sql).all() as unknown as LeaderboardRow[];
       records = rows.map(rowToHistoryRecord);
     } else {
-      const conditions = ['mp.finished_at >= ?'];
-      const params: Array<number> = [range.startMs];
-      if (range.endMs !== null) {
-        conditions.push('mp.finished_at < ?');
-        params.push(range.endMs);
+      const conditions: string[] = [];
+      const params: Array<number | string> = [];
+      if (range) {
+        conditions.push('mp.finished_at >= ?');
+        params.push(range.startMs);
+        if (range.endMs !== null) {
+          conditions.push('mp.finished_at < ?');
+          params.push(range.endMs);
+        }
       }
       if (filter === 'human') {
         conditions.push('mp.is_ai = 0');
       }
+      if (teamMode !== 'all') {
+        conditions.push('mh.team_mode = ?');
+        params.push(teamMode);
+      }
+      const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
       const sql = `
         SELECT
@@ -948,8 +970,9 @@ export class ProfileStore {
           MAX(pp.avatar_emoji) AS avatar_emoji,
           MAX(pp.avatar_image) AS avatar_image
         FROM match_participants mp
+        INNER JOIN match_history mh ON mh.id = mp.match_id
         LEFT JOIN player_profiles pp ON pp.name = mp.player_name
-        WHERE ${conditions.join(' AND ')}
+        ${whereClause}
         GROUP BY mp.player_name
       `;
 

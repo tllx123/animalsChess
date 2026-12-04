@@ -256,6 +256,71 @@ export interface PlayerDexProgress {
   updatedAt: number;
 }
 
+export type TeamId = 'red' | 'blue' | 'yellow' | 'green';
+
+export const TEAM_IDS: TeamId[] = ['red', 'blue', 'yellow', 'green'];
+
+export interface TeamMeta {
+  id: TeamId;
+  name: string;
+  shortName: string;
+  emoji: string;
+  color: string;
+  /** 高对比度浅色徽章底色，保证红/蓝/黄/绿圆点图标与文字均清晰可见 */
+  badgeBg: string;
+  /** 高对比度文字色（用于白底或浅色徽章） */
+  textColor: string;
+  bgTint: string;
+  borderTint: string;
+}
+
+export const TEAM_META: Record<TeamId, TeamMeta> = {
+  red: {
+    id: 'red',
+    name: '红炎队',
+    shortName: '红队',
+    emoji: '🔴',
+    color: '#EF4444',
+    badgeBg: '#FEF2F2',
+    textColor: '#B91C1C',
+    bgTint: 'rgba(239,68,68,0.14)',
+    borderTint: 'rgba(239,68,68,0.45)',
+  },
+  blue: {
+    id: 'blue',
+    name: '苍穹队',
+    shortName: '蓝队',
+    emoji: '🔵',
+    color: '#3B82F6',
+    badgeBg: '#EFF6FF',
+    textColor: '#1D4ED8',
+    bgTint: 'rgba(59,130,246,0.14)',
+    borderTint: 'rgba(59,130,246,0.45)',
+  },
+  yellow: {
+    id: 'yellow',
+    name: '金耀队',
+    shortName: '黄队',
+    emoji: '🟡',
+    color: '#EAB308',
+    badgeBg: '#FEFCE8',
+    textColor: '#A16207',
+    bgTint: 'rgba(234,179,8,0.14)',
+    borderTint: 'rgba(234,179,8,0.45)',
+  },
+  green: {
+    id: 'green',
+    name: '翠林队',
+    shortName: '绿队',
+    emoji: '🟢',
+    color: '#10B981',
+    badgeBg: '#ECFDF5',
+    textColor: '#047857',
+    bgTint: 'rgba(16,185,129,0.14)',
+    borderTint: 'rgba(16,185,129,0.45)',
+  },
+};
+
 export interface PlayerState {
   id: string;
   name: string;
@@ -263,6 +328,8 @@ export interface PlayerState {
   /** 玩家上传的自定义静态头像 DataURL（可选，展示优先于 avatarEmoji） */
   avatarImage?: string;
   color: string;
+  /** 固定组队 2v2 模式下的所属队伍 */
+  teamId?: TeamId;
   isAI: boolean;
   isLocalHuman: boolean; // 是否为房主本机热座操作玩家
   ownerSocketId: string | null;
@@ -445,6 +512,17 @@ export interface PendingFork {
   branches: ForkBranch[];
 }
 
+export interface TeamDuelTeamCandidate {
+  teamId: TeamId;
+  teamName: string;
+  teamEmoji: string;
+  teamColor: string;
+  fighters: TeamDuelFighter[];
+  totalBasePower: number;
+  synergyBonus: number;
+  synergyLabels: string[];
+}
+
 export interface PendingStarRed {
   type: 'STAR_RED_SELECT';
   playerId: string;
@@ -458,6 +536,12 @@ export interface PendingStarRed {
   teamDuelMode?: 'player_choice' | 'random';
   /** 随机抽取模式锁定的本场对决类型 */
   resolvedDuelFormat?: '1v1' | '2v2';
+  /** 固定组队 2v2 模式：直接整队对战，仅需选敌队 */
+  isFixedTeamMode?: boolean;
+  /** 固定组队 2v2 己方出战阵容预览 */
+  myTeamPreview?: TeamDuelTeamCandidate;
+  /** 固定组队 2v2 可迎战的敌方队伍列表 */
+  teamCandidates?: TeamDuelTeamCandidate[];
   candidates: Array<{
     playerId: string;
     playerName: string;
@@ -489,9 +573,9 @@ export interface PendingStarRedTeamPick {
 export interface PendingStarRedTeamDuelRoll {
   type: 'STAR_RED_TEAM_DUEL_ROLL';
   attacker: TeamDuelFighter;
-  attackerAlly: TeamDuelFighter;
+  attackerAlly: TeamDuelFighter | null;
   defender: TeamDuelFighter;
-  defenderAlly: TeamDuelFighter;
+  defenderAlly: TeamDuelFighter | null;
   attackerSynergyBonus: number;
   attackerSynergyLabels: string[];
   defenderSynergyBonus: number;
@@ -507,6 +591,10 @@ export interface PendingStarRedTeamDuelRoll {
   resumeWaitRollAfterDuel?: boolean;
   /** 强弱平衡混双表演赛标记：胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱 */
   isBalanceExhibition?: boolean;
+  /** 固定组队 2v2 模式整队红星/战帖对决标记 */
+  isFixedTeamDuel?: boolean;
+  attackerTeamId?: TeamId;
+  defenderTeamId?: TeamId;
 }
 
 export interface PendingStarRedDuelRoll {
@@ -681,6 +769,9 @@ export interface PendingJailTurn {
     avatarEmoji: string;
     avatarImage?: string;
     cardCount: number;
+    /** 固定组队模式下若为同队队友，则支持 0 元保释出狱 */
+    isTeammate?: boolean;
+    price?: number;
   }>;
   canAffordBuy: boolean;
   /** 本回合已拒绝过购买请求且不可再选的持券玩家 ID 列表 */
@@ -700,6 +791,8 @@ export interface PendingJailPassOffer {
   sellerEmoji: string;
   sellerAvatarImage?: string;
   cardPrice: number;
+  /** 是否为同队队友发起的 0 元保释请求 */
+  isTeammate?: boolean;
   jailTurnsLeft: number;
   sellerCardCount: number;
   declinedSellerIds: string[];
@@ -743,6 +836,10 @@ export interface PendingCounterOffer {
   targetName: string;
   targetEmoji: string;
   targetAvatarImage?: string;
+  /** 实际拥有【无懈可击】并需要作出响应的玩家 ID（受击者本人优先，否则为持有无懈的同队队友） */
+  responderId?: string;
+  /** 是否为同队队友代为打出无懈可击挡刀 */
+  isAllyRescue?: boolean;
   actionTitle: string;
   actionEmoji: string;
   actionSummary: string;
@@ -795,6 +892,8 @@ export interface RankingEntry {
   avatarEmoji: string;
   avatarImage?: string;
   color: string;
+  /** 固定组队 2v2 模式下的所属队伍 */
+  teamId?: TeamId;
   animalCount: number;
   cash: number;
   animalValue: number;
@@ -867,6 +966,19 @@ export type LeaderboardPeriod =
 
 /** 排行榜排序维度 */
 export type LeaderboardSortBy = 'score' | 'wins' | 'winRate' | 'avgScore' | 'games';
+
+/** 排行榜赛制筛选范围 */
+export type LeaderboardTeamMode = 'all' | 'ffa' | 'fixed_2v2';
+
+/** 排行榜赛制筛选展示选项 */
+export const LEADERBOARD_TEAM_MODE_OPTIONS: Array<{
+  value: LeaderboardTeamMode;
+  label: string;
+}> = [
+  { value: 'all', label: '全部' },
+  { value: 'ffa', label: '个人混战' },
+  { value: 'fixed_2v2', label: '固定组队' },
+];
 
 /** 排行榜时间筛选展示选项 */
 export const LEADERBOARD_PERIOD_OPTIONS: Array<{
@@ -1012,8 +1124,10 @@ export interface GameConfig {
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
   ecosystemSynergy?: boolean;  // 默认 false：启用生态套装羁绊（同生态凑3只，过路费+20%上限+200）
   redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
-  redStarTeamDuel?: boolean;   // 默认 false：启用红星双打组队擂台（2v2，仅 >4 人局生效）
+  redStarTeamDuel?: boolean;   // 默认 false：启用红星双打组队擂台（2v2，仅 >4 人局生效，与固定组队模式互斥）
   redStarTeamMode?: 'player_choice' | 'random'; // 默认 'player_choice'：玩家自选或系统随机决定单挑/双打
+  teamMode?: 'ffa' | 'fixed_2v2'; // 默认 'ffa'：个人混战；'fixed_2v2' 为 4/6/8 人固定 2v2 组队赛
+  teamWinAnimalCount?: number; // 固定组队 2v2 模式下的全队获胜目标动物数（默认 16，房主可自设 6~40）
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
   ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
   ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
@@ -1082,6 +1196,8 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   redStarDuelDice: false,
   redStarTeamDuel: false,
   redStarTeamMode: 'player_choice',
+  teamMode: 'ffa',
+  teamWinAnimalCount: 16,
   strategyCards: false,
   ecoWeather: false,
   ecoWeatherRandom: true,
@@ -1102,12 +1218,15 @@ export function sanitizeGameConfig(
   const src = patch ?? {};
   const startingCashRaw = Number(src.startingCash ?? base.startingCash);
   const winAnimalRaw = Number(src.winAnimalCount ?? base.winAnimalCount);
+  const teamWinAnimalRaw = Number(src.teamWinAnimalCount ?? base.teamWinAnimalCount ?? 16);
   const boardAnimalRaw = Number(src.boardAnimalCount ?? base.boardAnimalCount ?? 90);
   const jailTurnsRaw = Number(src.jailTurns ?? base.jailTurns ?? 3);
   const nextTollMult = Number(src.tollMultiplier ?? base.tollMultiplier ?? 1);
   const nextMode = (src.chanceCardMode ?? base.chanceCardMode ?? 'classic') as ChanceCardMode;
   const nextSpeed = Number(src.aiSpeed ?? base.aiSpeed ?? 1);
   const nextTimeout = Number(src.turnTimeoutSeconds ?? base.turnTimeoutSeconds ?? 0);
+  const nextTeamMode =
+    (src.teamMode ?? base.teamMode) === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
 
   return {
     ...base,
@@ -1118,6 +1237,10 @@ export function sanitizeGameConfig(
     winAnimalCount: Number.isFinite(winAnimalRaw)
       ? Math.max(3, Math.min(25, Math.round(winAnimalRaw)))
       : DEFAULT_GAME_CONFIG.winAnimalCount,
+    teamMode: nextTeamMode,
+    teamWinAnimalCount: Number.isFinite(teamWinAnimalRaw)
+      ? Math.max(6, Math.min(40, Math.round(teamWinAnimalRaw)))
+      : (DEFAULT_GAME_CONFIG.teamWinAnimalCount ?? 16),
     boardAnimalCount: Number.isFinite(boardAnimalRaw)
       ? Math.max(30, Math.min(90, Math.round(boardAnimalRaw)))
       : 90,
@@ -1134,7 +1257,11 @@ export function sanitizeGameConfig(
     homeTileBonus: Boolean(src.homeTileBonus ?? base.homeTileBonus ?? false),
     ecosystemSynergy: Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false),
     redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
-    redStarTeamDuel: Boolean(src.redStarTeamDuel ?? base.redStarTeamDuel ?? false),
+    // 固定组队 2v2 下默认直接整队对战，与混战红星双打开关互斥
+    redStarTeamDuel:
+      nextTeamMode === 'fixed_2v2'
+        ? false
+        : Boolean(src.redStarTeamDuel ?? base.redStarTeamDuel ?? false),
     redStarTeamMode:
       (src.redStarTeamMode ?? base.redStarTeamMode) === 'random' ? 'random' : 'player_choice',
     strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
@@ -1338,21 +1465,21 @@ export interface LastStepResult {
     attackerDice?: number;
     defenderDice?: number;
     teamBattle?: {
-      attackerAllyId: string;
-      attackerAllyName: string;
-      attackerAllyEmoji: string;
+      attackerAllyId?: string;
+      attackerAllyName?: string;
+      attackerAllyEmoji?: string;
       attackerAllyAvatarImage?: string;
-      attackerAllyColor: string;
-      attackerAllyAnimalId: string;
-      attackerAllyBasePower: number;
+      attackerAllyColor?: string;
+      attackerAllyAnimalId?: string;
+      attackerAllyBasePower?: number;
       attackerAllyDice?: number;
-      defenderAllyId: string;
-      defenderAllyName: string;
-      defenderAllyEmoji: string;
+      defenderAllyId?: string;
+      defenderAllyName?: string;
+      defenderAllyEmoji?: string;
       defenderAllyAvatarImage?: string;
-      defenderAllyColor: string;
-      defenderAllyAnimalId: string;
-      defenderAllyBasePower: number;
+      defenderAllyColor?: string;
+      defenderAllyAnimalId?: string;
+      defenderAllyBasePower?: number;
       defenderAllyDice?: number;
       attackerSynergyBonus: number;
       attackerSynergyLabels: string[];
@@ -1366,6 +1493,9 @@ export interface LastStepResult {
       allyRewardCash?: number;
       allyBonusAttack?: number;
       isBalanceExhibition?: boolean;
+      isFixedTeamDuel?: boolean;
+      attackerTeamId?: TeamId;
+      defenderTeamId?: TeamId;
     };
   };
   floatingNotice?: {
@@ -1539,6 +1669,8 @@ export interface GameState {
   logs: GameLogEntry[];
   rankings: RankingEntry[] | null;
   winnerId: string | null;
+  /** 固定组队 2v2 模式获胜队伍 ID */
+  winnerTeamId?: TeamId | null;
   ecoWeather?: EcoWeatherState;
   turnDeadlineAt?: number | null; // 当前真人回合行动截止时间戳（ms），0/null 表示无倒计时
 }
@@ -1550,6 +1682,8 @@ export interface LobbyPlayerSlot {
   /** 玩家上传的自定义静态头像 DataURL（可选，展示优先于 avatarEmoji） */
   avatarImage?: string;
   color: string;
+  /** 固定组队 2v2 模式下的大厅分队 */
+  teamId?: TeamId;
   isAI: boolean;
   isLocalHuman: boolean;
   aiPersonality?: AIPersonality;
@@ -1594,7 +1728,7 @@ export type GameActionPayload =
   | { type: 'ROLL_FORK_DICE' }
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
   | { type: 'TOLL_DECISION'; useFreeToll: boolean }
-  | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string; duelFormat?: '1v1' | '2v2' }
+  | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string; duelFormat?: '1v1' | '2v2'; targetTeamId?: TeamId }
   | { type: 'STAR_RED_TEAM_PICK_ALLY'; allyPlayerId: string }
   | { type: 'STAR_RED_DUEL_ROLL' }
   | { type: 'STAR_BLUE_CONFIRM' }
@@ -1708,7 +1842,7 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
     return game.pendingAction.partnerId;
   }
   if (game.phase === 'COUNTER_OFFER' && game.pendingAction?.type === 'COUNTER_OFFER') {
-    return game.pendingAction.targetId;
+    return game.pendingAction.responderId ?? game.pendingAction.targetId;
   }
   if (game.phase === 'STAR_RED_DUEL_ROLL' && game.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
     return game.pendingAction.turnRole === 'attacker'
@@ -1728,11 +1862,11 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
       case 'attacker':
         return game.pendingAction.attacker.playerId;
       case 'attackerAlly':
-        return game.pendingAction.attackerAlly.playerId;
+        return game.pendingAction.attackerAlly?.playerId ?? game.pendingAction.attacker.playerId;
       case 'defender':
         return game.pendingAction.defender.playerId;
       case 'defenderAlly':
-        return game.pendingAction.defenderAlly.playerId;
+        return game.pendingAction.defenderAlly?.playerId ?? game.pendingAction.defender.playerId;
     }
   }
   if (game.phase === 'DEBT_SETTLE' && game.pendingAction?.type === 'DEBT_SETTLE') {
