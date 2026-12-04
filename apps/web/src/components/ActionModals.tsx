@@ -30,6 +30,7 @@ import {
   getTerritoryColor,
   getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
+  groupRankingsByTeam,
   resolveChanceWheelCategory,
   type ChanceCardDef,
   type ChanceWheelCategory,
@@ -261,6 +262,7 @@ export function ActionModals({
   const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
   const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
   const [blackIntelCollapsed, setBlackIntelCollapsed] = useState(false);
+  const [expandedGameOverTeams, setExpandedGameOverTeams] = useState<Record<string, boolean>>({});
   const [redDuelFormat, setRedDuelFormat] = useState<'1v1' | '2v2'>('1v1');
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
@@ -295,6 +297,12 @@ export function ActionModals({
     }
     spinTimersRef.current = [];
   };
+
+  useEffect(() => {
+    if (game.phase !== 'GAME_OVER') {
+      setExpandedGameOverTeams({});
+    }
+  }, [game.phase]);
 
   useEffect(() => {
     setReplaceStrategyIdx(null);
@@ -710,8 +718,12 @@ export function ActionModals({
         ? [winner]
         : [];
     const teamTotalAnimals = winningEntries.reduce((s, r) => s + (r.bankrupt ? 0 : r.animalCount), 0);
+
+    // 固定组队模式下按队伍归并（保留原始队伍排名顺序），默认收起队员明细
+    const groupedTeams = isFixedTeamOver ? groupRankingsByTeam(game.rankings) : [];
+
     const rewardScopeCount = isFixedTeamOver
-      ? new Set(game.rankings.map((r) => r.teamId).filter(Boolean)).size || 2
+      ? groupedTeams.length || 2
       : game.players.length;
     // 名次徽章配色：金 / 银 / 铜 / 普通
     const rankStyle = (rank: number) =>
@@ -723,36 +735,36 @@ export function ActionModals({
             ? { medal: 'from-amber-200 via-orange-400 to-amber-700 text-white', ring: '#EA580C', label: '🥉' }
             : { medal: 'from-slate-100 to-slate-200 text-slate-600', ring: '#CBD5E1', label: '' };
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-3 backdrop-blur-sm sm:p-4">
-        <div className="flex max-h-[92vh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl">
-          {/* 顶部冠军横幅：手机端压缩高度，头像与标题横排 */}
-          <div className="relative shrink-0 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-4 py-4 text-white sm:p-6">
-            <div className="flex items-center gap-3 sm:flex-col sm:gap-2 sm:text-center">
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2.5 backdrop-blur-sm sm:p-4">
+        <div className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:max-h-[90dvh] sm:rounded-3xl">
+          {/* 顶部冠军横幅：手机端使用 dvh 与紧凑内边距，防止顶部标题超出屏幕视口 */}
+          <div className="relative shrink-0 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-3.5 py-2.5 text-white sm:p-5">
+            <div className="flex items-center gap-2.5 sm:flex-col sm:gap-2 sm:text-center">
               <div className="relative shrink-0">
-                <div className="flex h-14 w-14 items-center justify-center overflow-hidden rounded-full bg-white/25 shadow-inner ring-2 ring-white/60 sm:h-16 sm:w-16">
+                <div className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full bg-white/25 shadow-inner ring-2 ring-white/60 sm:h-16 sm:w-16">
                   {winnerTeamMeta ? (
-                    <span className="text-3xl sm:text-4xl">{winnerTeamMeta.emoji}</span>
+                    <span className="text-2xl sm:text-4xl">{winnerTeamMeta.emoji}</span>
                   ) : (
                     <PlayerAvatar
                       avatarEmoji={winner?.avatarEmoji ?? '🏆'}
                       avatarImage={winner?.avatarImage}
                       alt={winner?.playerName ?? '冠军'}
                       className="h-full w-full"
-                      emojiClassName="text-3xl sm:text-4xl"
+                      emojiClassName="text-2xl sm:text-4xl"
                     />
                   )}
                 </div>
-                <span className="absolute -right-1 -top-2 text-lg drop-shadow sm:text-xl">👑</span>
+                <span className="absolute -right-1 -top-1.5 text-base drop-shadow sm:-top-2 sm:text-xl">👑</span>
               </div>
               <div className="min-w-0 flex-1">
-                <h2 className="flex items-center gap-1.5 text-lg font-black sm:justify-center sm:text-2xl">
-                  <Trophy className="h-5 w-5 shrink-0 sm:h-7 sm:w-7" />
+                <h2 className="flex items-center gap-1.5 text-[15px] font-black leading-tight sm:justify-center sm:text-2xl">
+                  <Trophy className="h-4 w-4 shrink-0 sm:h-6 sm:w-6" />
                   <span className="truncate">
                     {isFixedTeamOver ? '动物大富翁 · 2v2 组队终局结算' : '动物大富翁 · 终局结算'}
                   </span>
                 </h2>
                 {winnerTeamMeta ? (
-                  <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
+                  <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-50 sm:text-sm">
                     🎉 恭喜 {winnerTeamMeta.emoji} <b>{winnerTeamMeta.name}</b>（
                     {winningEntries.map((m, idx) => (
                       <span key={m.playerId}>
@@ -769,7 +781,7 @@ export function ActionModals({
                     ）以 {teamTotalAnimals} 只动物夺得冠军！
                   </p>
                 ) : (
-                  <p className="mt-0.5 text-xs font-semibold leading-snug text-amber-50 sm:text-sm">
+                  <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-50 sm:text-sm">
                     🎉 恭喜{' '}
                     <PlayerNameTag
                       playerId={winner?.playerId}
@@ -785,8 +797,8 @@ export function ActionModals({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-3 sm:p-6">
-            <div className="mb-3 space-y-1.5 text-[11px] font-semibold text-slate-500 sm:text-xs">
+          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5 sm:p-5">
+            <div className="mb-2.5 space-y-1 text-[10.5px] font-semibold text-slate-500 sm:mb-3 sm:space-y-1.5 sm:text-xs">
               <p className="leading-snug">
                 {isFixedTeamOver
                   ? `固定组队 2v2 按队伍总动物数与总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
@@ -807,119 +819,328 @@ export function ActionModals({
               </div>
             </div>
 
-            <div className="space-y-2.5">
-              {game.rankings.map((r) => {
-                const st = rankStyle(r.rank);
-                const rTeamMeta = isFixedTeamOver && r.teamId ? TEAM_META[r.teamId] : null;
-                return (
-                  <div
-                    key={r.playerId}
-                    className={`rounded-2xl border-2 p-3 ${
-                      r.isWinner
-                        ? 'border-amber-400 bg-gradient-to-br from-amber-50 to-yellow-50 shadow-[0_4px_14px_rgba(245,158,11,0.18)]'
-                        : r.bankrupt
-                          ? 'border-slate-200 bg-slate-100 opacity-70'
-                          : 'border-amber-200/70 bg-white'
-                    }`}
-                  >
-                    {/* 第一行：头像（带名次角标） · 名称 · 总资产 */}
-                    <div className="flex items-center gap-3">
-                      <div className="relative shrink-0">
-                        <div
-                          className="flex h-12 w-12 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white"
-                          style={{ borderColor: st.ring }}
-                        >
-                          <PlayerAvatar
-                            avatarEmoji={r.avatarEmoji}
-                            avatarImage={r.avatarImage}
-                            alt={r.playerName}
-                            className="h-full w-full"
-                            emojiClassName="text-2xl"
-                          />
-                        </div>
-                        <span
-                          className={`absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-br px-1 text-[10px] font-black shadow ring-2 ring-white ${st.medal}`}
-                        >
-                          {r.rank}
-                        </span>
-                      </div>
+            {isFixedTeamOver ? (
+              <div className="space-y-2.5">
+                {groupedTeams.map((team) => {
+                  const st = rankStyle(team.rank);
+                  const teamMeta = team.teamId ? TEAM_META[team.teamId] : null;
+                  const isExpanded = Boolean(expandedGameOverTeams[team.teamKey]);
+                  const earned =
+                    team.earnedPerMember ||
+                    getRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
 
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1 text-[11px] font-bold text-slate-400">
-                          {st.label && <span className="text-sm leading-none">{st.label}</span>}
-                          {isFixedTeamOver ? `第 ${r.rank} 队` : `第 ${r.rank} 名`}
-                          {rTeamMeta && (
-                            <span
-                              className="ml-1 inline-flex items-center gap-0.5 rounded border px-1.5 py-0.2 text-[10px] font-black"
-                              style={{
-                                backgroundColor: rTeamMeta.badgeBg,
-                                borderColor: rTeamMeta.borderTint,
-                                color: rTeamMeta.textColor,
-                              }}
-                            >
-                              {rTeamMeta.emoji} {rTeamMeta.name}
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <PlayerNameTag
-                            playerId={r.playerId}
-                            playerName={r.playerName}
-                            mySlotId={mySlotId}
-                            className="truncate text-base font-black text-slate-900"
-                          />
-                          {r.isAI && (
-                            <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
-                              AI
-                            </span>
-                          )}
-                          {r.bankrupt && (
-                            <span className="shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                              破产
-                            </span>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="shrink-0 text-right">
-                        <div className="text-[10px] font-semibold text-slate-400">总资产</div>
-                        <div className="text-xl font-black leading-tight text-amber-700">{r.totalAssets}</div>
-                      </div>
-                    </div>
-
-                    {(() => {
-                      const earned =
-                        r.scoreEarned ?? getRankRewardScore(r.rank, game.players.length, r.bankrupt);
-                      return (
-                        <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px] font-semibold">
-                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-700">
-                            🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                  return (
+                    <div
+                      key={team.teamKey}
+                      className={`rounded-2xl border-2 p-2.5 transition sm:p-3 ${
+                        team.isWinner
+                          ? 'border-amber-400 bg-gradient-to-br from-amber-50 to-yellow-50 shadow-[0_4px_14px_rgba(245,158,11,0.18)]'
+                          : team.allBankrupt
+                            ? 'border-slate-200 bg-slate-100 opacity-75'
+                            : 'border-amber-200/70 bg-white'
+                      }`}
+                    >
+                      {/* 队伍汇总行 */}
+                      <div className="flex items-center gap-2.5 sm:gap-3">
+                        <div className="relative shrink-0">
+                          <div
+                            className="flex h-11 w-11 items-center justify-center rounded-full border-[3px] bg-white text-xl shadow-2xs sm:h-12 sm:w-12 sm:text-2xl"
+                            style={{ borderColor: st.ring }}
+                          >
+                            {teamMeta?.emoji ?? '🏆'}
+                          </div>
+                          <span
+                            className={`absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-br px-1 text-[10px] font-black shadow ring-2 ring-white ${st.medal}`}
+                          >
+                            {team.rank}
                           </span>
-                          <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">💰 现金 {r.cash}</span>
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-slate-500">
+                              {st.label && <span className="text-sm leading-none">{st.label}</span>}
+                              第 {team.rank} 队
+                            </span>
+                            {teamMeta && (
+                              <span
+                                className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.2 text-[10.5px] font-black"
+                                style={{
+                                  backgroundColor: teamMeta.badgeBg,
+                                  borderColor: teamMeta.borderTint,
+                                  color: teamMeta.textColor,
+                                }}
+                              >
+                                {teamMeta.emoji} {teamMeta.name}
+                              </span>
+                            )}
+                            {team.allBankrupt && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                全队破产
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-black text-slate-900">
+                            {team.members.map((m, idx) => (
+                              <span key={m.playerId} className="inline-flex items-center gap-1">
+                                {idx > 0 && <span className="text-slate-300">&</span>}
+                                <PlayerAvatar
+                                  avatarEmoji={m.avatarEmoji}
+                                  avatarImage={m.avatarImage}
+                                  alt={m.playerName}
+                                  className="h-4 w-4 shrink-0 border bg-white"
+                                  emojiClassName="text-[10px]"
+                                />
+                                <PlayerNameTag
+                                  playerId={m.playerId}
+                                  playerName={m.playerName}
+                                  mySlotId={mySlotId}
+                                  className="max-w-[80px] truncate text-xs font-black"
+                                />
+                                {m.isAI && (
+                                  <span className="rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-bold text-indigo-700">
+                                    AI
+                                  </span>
+                                )}
+                                {m.bankrupt && (
+                                  <span className="rounded bg-rose-100 px-1 py-0.2 text-[9px] font-bold text-rose-700">
+                                    破产
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <div className="text-[10px] font-semibold text-slate-400">全队总资产</div>
+                          <div className="text-lg font-black leading-tight text-amber-700 sm:text-xl">
+                            {team.totalAssets}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 队伍汇总徽章 + 展开队员完整数据开关 */}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[10.5px] font-semibold sm:text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-extrabold text-emerald-700">
+                            🐾 全队 {team.totalAnimals} 只 · 折算 {team.totalAnimalValue}
+                          </span>
+                          <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">
+                            💰 现金 {team.totalCash}
+                          </span>
                           {earned > 0 && (
                             <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
-                              +{earned} 积分
-                            </span>
-                          )}
-                          {r.totalScore !== undefined && (
-                            <span className="rounded-lg bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
-                              历史总分 {r.totalScore}
+                              +{earned} 积分/人
                             </span>
                           )}
                         </div>
-                      );
-                    })()}
-                  </div>
-                );
-              })}
-            </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedGameOverTeams((prev) => ({
+                              ...prev,
+                              [team.teamKey]: !prev[team.teamKey],
+                            }))
+                          }
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-amber-300 bg-amber-50/90 px-2 py-0.5 text-[10.5px] font-black text-amber-900 transition hover:bg-amber-100 active:scale-95"
+                        >
+                          <span>{isExpanded ? '收起队员' : `查看队员 (${team.members.length})`}</span>
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {/* 展开后的队员个人完整数据明细 */}
+                      {isExpanded && (
+                        <div className="mt-2 space-y-1.5 border-t border-amber-200/70 pt-2">
+                          {team.members.map((r) => {
+                            const memberEarned =
+                              r.scoreEarned ??
+                              getRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
+                            return (
+                              <div
+                                key={r.playerId}
+                                className={`rounded-xl border p-2 ${
+                                  r.bankrupt
+                                    ? 'border-slate-200 bg-slate-100/80 opacity-75'
+                                    : 'border-amber-200/70 bg-white/95'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <PlayerAvatar
+                                      avatarEmoji={r.avatarEmoji}
+                                      avatarImage={r.avatarImage}
+                                      alt={r.playerName}
+                                      className="h-7 w-7 shrink-0 border bg-white"
+                                      emojiClassName="text-sm"
+                                    />
+                                    <div className="flex min-w-0 items-center gap-1">
+                                      <PlayerNameTag
+                                        playerId={r.playerId}
+                                        playerName={r.playerName}
+                                        mySlotId={mySlotId}
+                                        className="truncate text-xs font-black text-slate-900"
+                                      />
+                                      {r.isAI && (
+                                        <span className="shrink-0 rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-bold text-indigo-700">
+                                          AI
+                                        </span>
+                                      )}
+                                      {r.bankrupt && (
+                                        <span className="shrink-0 rounded bg-rose-100 px-1 py-0.2 text-[9px] font-bold text-rose-700">
+                                          破产
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      个人资产{' '}
+                                    </span>
+                                    <span className="text-sm font-black text-amber-700">
+                                      {r.totalAssets}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
+                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                                    🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                                  </span>
+                                  <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
+                                    💰 现金 {r.cash}
+                                  </span>
+                                  {memberEarned > 0 && (
+                                    <span className="rounded bg-amber-500 px-1.5 py-0.5 font-black text-white">
+                                      +{memberEarned} 积分
+                                    </span>
+                                  )}
+                                  {r.totalScore !== undefined && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">
+                                      历史总分 {r.totalScore}
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {game.rankings.map((r) => {
+                  const st = rankStyle(r.rank);
+                  return (
+                    <div
+                      key={r.playerId}
+                      className={`rounded-2xl border-2 p-2.5 sm:p-3 ${
+                        r.isWinner
+                          ? 'border-amber-400 bg-gradient-to-br from-amber-50 to-yellow-50 shadow-[0_4px_14px_rgba(245,158,11,0.18)]'
+                          : r.bankrupt
+                            ? 'border-slate-200 bg-slate-100 opacity-70'
+                            : 'border-amber-200/70 bg-white'
+                      }`}
+                    >
+                      {/* 第一行：头像（带名次角标） · 名称 · 总资产 */}
+                      <div className="flex items-center gap-2.5 sm:gap-3">
+                        <div className="relative shrink-0">
+                          <div
+                            className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white sm:h-12 sm:w-12"
+                            style={{ borderColor: st.ring }}
+                          >
+                            <PlayerAvatar
+                              avatarEmoji={r.avatarEmoji}
+                              avatarImage={r.avatarImage}
+                              alt={r.playerName}
+                              className="h-full w-full"
+                              emojiClassName="text-xl sm:text-2xl"
+                            />
+                          </div>
+                          <span
+                            className={`absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-br px-1 text-[10px] font-black shadow ring-2 ring-white ${st.medal}`}
+                          >
+                            {r.rank}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-1 text-[11px] font-bold text-slate-400">
+                            {st.label && <span className="text-sm leading-none">{st.label}</span>}
+                            第 {r.rank} 名
+                          </div>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <PlayerNameTag
+                              playerId={r.playerId}
+                              playerName={r.playerName}
+                              mySlotId={mySlotId}
+                              className="truncate text-sm font-black text-slate-900 sm:text-base"
+                            />
+                            {r.isAI && (
+                              <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
+                                AI
+                              </span>
+                            )}
+                            {r.bankrupt && (
+                              <span className="shrink-0 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                破产
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <div className="text-[10px] font-semibold text-slate-400">总资产</div>
+                          <div className="text-lg font-black leading-tight text-amber-700 sm:text-xl">
+                            {r.totalAssets}
+                          </div>
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const earned =
+                          r.scoreEarned ?? getRankRewardScore(r.rank, game.players.length, r.bankrupt);
+                        return (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[10.5px] font-semibold sm:text-[11px]">
+                            <span className="rounded-lg bg-emerald-50 px-2 py-0.5 text-emerald-700">
+                              🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                            </span>
+                            <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">
+                              💰 现金 {r.cash}
+                            </span>
+                            {earned > 0 && (
+                              <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
+                                +{earned} 积分
+                              </span>
+                            )}
+                            {r.totalScore !== undefined && (
+                              <span className="rounded-lg bg-amber-100 px-2 py-0.5 font-bold text-amber-800">
+                                历史总分 {r.totalScore}
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          <div className="flex shrink-0 justify-end gap-3 border-t border-amber-200 bg-white/80 px-3 py-3 sm:px-6 sm:py-4">
+          <div className="flex shrink-0 justify-end gap-3 border-t border-amber-200 bg-white/80 px-3 py-2.5 sm:px-6 sm:py-4">
             {isHost && onRestartToLobby ? (
               <button
                 onClick={onRestartToLobby}
-                className="w-full rounded-xl bg-amber-500 px-6 py-3 text-sm font-extrabold text-white shadow hover:bg-amber-600 sm:w-auto sm:py-2.5"
+                className="w-full rounded-xl bg-amber-500 px-6 py-2.5 text-xs font-extrabold text-white shadow hover:bg-amber-600 sm:w-auto sm:text-sm"
               >
                 返回房间大厅再来一局
               </button>

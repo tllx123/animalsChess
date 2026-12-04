@@ -1501,7 +1501,7 @@ export class GameEngine {
       if (!myAnimal || !targetAnimal) return state;
       const myDef = getAnimalDef(myAnimal.animalId);
       const tgtDef = getAnimalDef(targetAnimal.animalId);
-      const tgtAttack = this.getAnimalPower(targetAnimal);
+      const summary = this.buildSwapStealSummary(myAnimal, target, targetAnimal, meta.name);
       this.swapPlayerMounts(state, player, myAnimal, target, targetAnimal);
       this.addLog(
         state,
@@ -1515,21 +1515,7 @@ export class GameEngine {
         'chance',
         {
           animalId: tgtDef.id,
-          stealAnimalSummary: {
-            starColor: 'swap',
-            animalId: tgtDef.id,
-            animalName: tgtDef.name,
-            animalAttack: tgtAttack,
-            animalDefense: tgtDef.defense,
-            victimId: target.id,
-            victimName: target.name,
-            victimEmoji: target.avatarEmoji,
-            victimAvatarImage: target.avatarImage,
-            victimColor: target.color,
-            paidPrice: 0,
-            sourceLabel: meta.name,
-            swappedAnimalName: myDef.name,
-          },
+          stealAnimalSummary: summary,
         }
       );
       return state;
@@ -5024,27 +5010,12 @@ export class GameEngine {
           ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)!
           : target.animals[0];
 
-        const tgtAttack = this.getAnimalPower(targetMount);
+        pendingStealAnimal = this.buildSwapStealSummary(myMount, target, targetMount, card.title);
         this.swapPlayerMounts(state, player, myMount, target, targetMount);
 
         const myDef = getAnimalDef(myMount.animalId);
         const tgtDef = getAnimalDef(targetMount.animalId);
         outcomeText = `顺手牵羊成功！你用「${myDef.name}」换走了 ${target.name} 的「${tgtDef.name}」（含领地一并交换）！`;
-        pendingStealAnimal = {
-          starColor: 'swap',
-          animalId: tgtDef.id,
-          animalName: tgtDef.name,
-          animalAttack: tgtAttack,
-          animalDefense: tgtDef.defense,
-          victimId: target.id,
-          victimName: target.name,
-          victimEmoji: target.avatarEmoji,
-          victimAvatarImage: target.avatarImage,
-          victimColor: target.color,
-          paidPrice: 0,
-          sourceLabel: card.title,
-          swappedAnimalName: myDef.name,
-        };
         break;
       }
 
@@ -5673,6 +5644,35 @@ export class GameEngine {
     return this.endTurn(state);
   }
 
+  /** 构建坐骑互换双向 3D 舞台所需的双方坐骑汇总数据 */
+  private buildSwapStealSummary(
+    myMount: OwnedAnimal,
+    target: PlayerState,
+    targetMount: OwnedAnimal,
+    sourceLabel: string
+  ): NonNullable<PublicBroadcast['stealAnimalSummary']> {
+    const myDef = getAnimalDef(myMount.animalId);
+    const tgtDef = getAnimalDef(targetMount.animalId);
+    return {
+      starColor: 'swap',
+      animalId: tgtDef.id,
+      animalName: tgtDef.name,
+      animalAttack: this.getAnimalPower(targetMount),
+      animalDefense: tgtDef.defense,
+      victimId: target.id,
+      victimName: target.name,
+      victimEmoji: target.avatarEmoji,
+      victimAvatarImage: target.avatarImage,
+      victimColor: target.color,
+      paidPrice: 0,
+      sourceLabel,
+      swappedAnimalId: myDef.id,
+      swappedAnimalName: myDef.name,
+      swappedAnimalAttack: this.getAnimalPower(myMount),
+      swappedAnimalDefense: myDef.defense,
+    };
+  }
+
   /** 对调两位玩家的坐骑与关联地块所有权（兼容无地块的初始随身动物） */
   private swapPlayerMounts(
     state: GameState,
@@ -5782,7 +5782,7 @@ export class GameEngine {
       if (myMount && tgtMount) {
         const myDef = getAnimalDef(myMount.animalId);
         const tgtDef = getAnimalDef(tgtMount.animalId);
-        const tgtAttack = this.getAnimalPower(tgtMount);
+        const summary = this.buildSwapStealSummary(myMount, target, tgtMount, cardTitle);
         this.swapPlayerMounts(state, player, myMount, target, tgtMount);
         this.addLog(
           state,
@@ -5796,21 +5796,7 @@ export class GameEngine {
           'chance',
           {
             animalId: tgtDef.id,
-            stealAnimalSummary: {
-              starColor: 'swap',
-              animalId: tgtDef.id,
-              animalName: tgtDef.name,
-              animalAttack: tgtAttack,
-              animalDefense: tgtDef.defense,
-              victimId: target.id,
-              victimName: target.name,
-              victimEmoji: target.avatarEmoji,
-              victimAvatarImage: target.avatarImage,
-              victimColor: target.color,
-              paidPrice: 0,
-              sourceLabel: cardTitle,
-              swappedAnimalName: myDef.name,
-            },
+            stealAnimalSummary: summary,
           }
         );
       }

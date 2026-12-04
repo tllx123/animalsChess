@@ -1078,6 +1078,7 @@ export interface PlayerMatchSummary {
   roomId: string;
   roundCount: number;
   playerCount: number;
+  teamMode?: 'ffa' | 'fixed_2v2';
   winnerName: string | null;
   finishedAt: number;
   rank: number;
@@ -1097,6 +1098,7 @@ export interface MatchDetailRecord {
   roundCount: number;
   winAnimalCount: number;
   playerCount: number;
+  teamMode?: 'ffa' | 'fixed_2v2';
   winnerName: string | null;
   finishedAt: number;
   players: MatchPlayerDetail[];
@@ -1554,7 +1556,10 @@ export interface StealAnimalSummary {
   victimColor?: string;
   paidPrice: number;
   sourceLabel: string;
+  swappedAnimalId?: string;
   swappedAnimalName?: string;
+  swappedAnimalAttack?: number;
+  swappedAnimalDefense?: number;
 }
 
 export interface KillMountSummary {
@@ -1904,4 +1909,62 @@ export function getTerritoryOwnerLabel(
     if (meta) return `${meta.emoji}${meta.shortName} · ${displayName}`;
   }
   return displayName;
+}
+
+export interface GroupedTeamRanking<T extends RankingEntry = RankingEntry> {
+  teamKey: string;
+  teamId: TeamId | null;
+  rank: number;
+  isWinner: boolean;
+  allBankrupt: boolean;
+  members: T[];
+  totalAnimals: number;
+  totalAnimalValue: number;
+  totalCash: number;
+  totalAssets: number;
+  earnedPerMember: number;
+}
+
+/**
+ * 将固定组队模式的终局/历史结算条目按队伍归并汇总并按名次排序，
+ * 供局内终局结算弹窗与大厅历史战绩详单共用。
+ */
+export function groupRankingsByTeam<T extends RankingEntry>(
+  rankings: T[]
+): Array<GroupedTeamRanking<T>> {
+  const map = new Map<string, GroupedTeamRanking<T>>();
+  for (const r of rankings) {
+    const key = r.teamId ?? `solo_${r.playerId}`;
+    let group = map.get(key);
+    if (!group) {
+      group = {
+        teamKey: key,
+        teamId: r.teamId ?? null,
+        rank: r.rank,
+        isWinner: Boolean(r.isWinner),
+        allBankrupt: true,
+        members: [],
+        totalAnimals: 0,
+        totalAnimalValue: 0,
+        totalCash: 0,
+        totalAssets: 0,
+        earnedPerMember: r.scoreEarned ?? 0,
+      };
+      map.set(key, group);
+    }
+    group.members.push(r);
+    group.rank = Math.min(group.rank, r.rank);
+    if (r.isWinner) group.isWinner = true;
+    if (!r.bankrupt) {
+      group.allBankrupt = false;
+      group.totalAnimals += r.animalCount;
+    }
+    group.totalAnimalValue += r.animalValue;
+    group.totalCash += r.cash;
+    group.totalAssets += r.totalAssets;
+    if ((r.scoreEarned ?? 0) > group.earnedPerMember) {
+      group.earnedPerMember = r.scoreEarned ?? 0;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.rank - b.rank);
 }

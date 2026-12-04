@@ -1464,7 +1464,135 @@ function StealAnimalStage3D({
           </span>
         </div>
 
-        {/* 三段式 3D 夺兽移主主舞台 */}
+        {/* 三段式 3D 舞台：互换坐骑展示双向交错动物对调，其余展示单向夺兽移主 */}
+        {isSwap ? (
+          <div
+            className="preserve-3d relative z-10 mt-3.5 grid grid-cols-2 items-stretch gap-2 sm:mt-5 sm:grid-cols-[0.95fr_1.35fr_0.95fr] sm:items-center sm:gap-3"
+            style={{ perspective: '1100px' }}
+          >
+            {/* 左侧：交换发起者（手机端第1列，桌面端第1列） */}
+            <div className="order-1 relative flex min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-fuchsia-300/75 bg-gradient-to-b from-fuchsia-500/20 via-slate-900/90 to-purple-950/90 px-2 py-2.5 text-center shadow-[0_12px_28px_rgba(217,70,239,0.28)] sm:py-3">
+              <div className="absolute -top-2.5 left-2 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-fuchsia-500 to-purple-500 px-2 py-0.5 text-[9.5px] font-black text-white shadow-md">
+                <Sparkles className="h-2.5 w-2.5" /> 发起换骑
+              </div>
+              <span
+                className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-md"
+                style={{ borderColor: gainerPlayer?.color ?? broadcast.actorColor }}
+              >
+                <PlayerAvatar
+                  avatarEmoji={gainerPlayer?.avatarEmoji ?? broadcast.actorEmoji}
+                  avatarImage={gainerPlayer?.avatarImage ?? broadcast.actorAvatarImage}
+                  alt={broadcast.actorName}
+                  className="h-full w-full"
+                  emojiClassName="text-lg"
+                />
+              </span>
+              <PlayerNameTag
+                playerId={broadcast.actorId}
+                playerName={broadcast.actorName}
+                mySlotId={mySlotId}
+                variant="dark"
+                className="mt-1.5 max-w-[100px] truncate text-xs font-black text-white"
+              />
+              <span className="mt-1 max-w-full truncate rounded-full bg-emerald-500/25 px-2 py-0.5 text-[9.5px] font-bold text-emerald-200">
+                🎁 换得 {steal.animalName}
+              </span>
+            </div>
+
+            {/* 中央：上下双向 3D 飞跃交换的双方动物卡（手机端跨满第二行，桌面端居中间列） */}
+            <div className="preserve-3d relative col-span-2 order-3 flex min-w-0 flex-col items-center gap-1.5 px-0.5 sm:col-span-1 sm:order-2">
+              {/* 上轨：发起者原有坐骑 ───▶ 飞向对方 */}
+              <div className="animate-battle-left-3d flex w-full items-center justify-between gap-2 rounded-xl border border-fuchsia-300/70 bg-gradient-to-r from-fuchsia-950/90 via-slate-900/95 to-purple-950/90 px-2.5 py-1.5 shadow-[0_8px_20px_rgba(217,70,239,0.35)]">
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-fuchsia-200/70 bg-white/95 shadow-sm sm:h-10 sm:w-10">
+                  {steal.swappedAnimalId ? (
+                    <AnimalAvatar
+                      animalId={steal.swappedAnimalId}
+                      className="h-7 w-7 sm:h-8 sm:w-8"
+                      emojiClassName="text-xl"
+                    />
+                  ) : (
+                    <span className="text-lg">🐾</span>
+                  )}
+                </div>
+                <div className="min-w-0 flex-1 text-left leading-tight">
+                  <div className="truncate text-[11px] font-black text-white">
+                    {steal.swappedAnimalName ?? '原坐骑'}
+                  </div>
+                  {steal.swappedAnimalAttack !== undefined && (
+                    <div className="text-[9.5px] font-bold text-fuchsia-200">
+                      攻 {steal.swappedAnimalAttack} · 防 {steal.swappedAnimalDefense ?? '-'}
+                    </div>
+                  )}
+                </div>
+                <div className="animate-steal-beam flex shrink-0 items-center text-fuchsia-300">
+                  <ArrowRight className="h-4 w-4" />
+                </div>
+              </div>
+
+              {/* 中心对调标志 */}
+              <div className="flex items-center gap-1 rounded-full border border-amber-300/60 bg-slate-950/90 px-2.5 py-0.5 text-[9.5px] font-black text-amber-300 shadow">
+                <ArrowLeftRight className="h-3 w-3" /> 双向掉包
+              </div>
+
+              {/* 下轨：◀─── 对方原有坐骑 飞向发起者 */}
+              <div className="animate-battle-right-3d flex w-full items-center justify-between gap-2 rounded-xl border border-amber-300/75 bg-gradient-to-r from-amber-950/90 via-slate-900/95 to-amber-950/90 px-2.5 py-1.5 shadow-[0_8px_20px_rgba(245,158,11,0.35)]">
+                <div className="animate-steal-beam flex shrink-0 rotate-180 items-center text-amber-300">
+                  <ArrowRight className="h-4 w-4" />
+                </div>
+                <div className="min-w-0 flex-1 text-right leading-tight">
+                  <div className="truncate text-[11px] font-black text-white">
+                    {steal.animalName}
+                  </div>
+                  <div className="text-[9.5px] font-bold text-amber-200">
+                    攻 {steal.animalAttack} · 防 {steal.animalDefense}
+                  </div>
+                </div>
+                <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-amber-200/70 bg-white/95 shadow-sm sm:h-10 sm:w-10">
+                  <AnimalAvatar
+                    animalId={steal.animalId}
+                    className="h-7 w-7 sm:h-8 sm:w-8"
+                    emojiClassName="text-xl"
+                  />
+                </div>
+              </div>
+            </div>
+
+            {/* 右侧：被互换对象（手机端第2列，桌面端第3列） */}
+            <div className="order-2 relative flex min-w-0 flex-col items-center justify-center rounded-2xl border-2 border-amber-300/70 bg-gradient-to-b from-amber-500/20 via-slate-900/90 to-amber-950/90 px-2 py-2.5 text-center shadow-[0_12px_28px_rgba(245,158,11,0.28)] sm:order-3 sm:py-3">
+              <div className="absolute -top-2.5 right-2 flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[9.5px] font-black text-slate-950 shadow-md">
+                🔄 对调目标
+              </div>
+              {hasVictim ? (
+                <>
+                  <span
+                    className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-md"
+                    style={{ borderColor: victimPlayer?.color ?? steal.victimColor ?? '#F59E0B' }}
+                  >
+                    <PlayerAvatar
+                      avatarEmoji={victimPlayer?.avatarEmoji ?? steal.victimEmoji}
+                      avatarImage={victimPlayer?.avatarImage ?? steal.victimAvatarImage}
+                      alt={steal.victimName}
+                      className="h-full w-full"
+                      emojiClassName="text-lg"
+                    />
+                  </span>
+                  <PlayerNameTag
+                    playerId={steal.victimId!}
+                    playerName={steal.victimName!}
+                    mySlotId={mySlotId}
+                    variant="dark"
+                    className="mt-1.5 max-w-[100px] truncate text-xs font-black text-white"
+                  />
+                  <span className="mt-1 max-w-full truncate rounded-full bg-fuchsia-500/25 px-2 py-0.5 text-[9.5px] font-bold text-fuchsia-200">
+                    🔄 换得 {steal.swappedAnimalName ?? '新坐骑'}
+                  </span>
+                </>
+              ) : (
+                <div className="text-xs font-black text-amber-100">交换对象</div>
+              )}
+            </div>
+          </div>
+        ) : (
         <div
           className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-2 sm:mt-5 sm:gap-3"
           style={{ perspective: '1100px' }}
@@ -1572,6 +1700,7 @@ function StealAnimalStage3D({
             </span>
           </div>
         </div>
+        )}
 
         {/* 底部战报摘要条 */}
         <div className="relative z-10 mt-3.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">

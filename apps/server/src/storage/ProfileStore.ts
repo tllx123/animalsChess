@@ -105,6 +105,7 @@ interface MatchHistoryRow {
   round_count: number;
   win_animal_count: number;
   player_count: number;
+  team_mode?: string | null;
   winner_name: string | null;
   rankings_json: string;
   players_json: string | null;
@@ -117,6 +118,7 @@ interface PlayerMatchJoinRow {
   room_id: string;
   round_count: number;
   player_count: number;
+  team_mode?: string | null;
   winner_name: string | null;
   finished_at: number;
   rank: number;
@@ -1045,6 +1047,7 @@ export class ProfileStore {
            mh.room_id,
            mh.round_count,
            mh.player_count,
+           mh.team_mode,
            mh.winner_name,
            mh.finished_at,
            mp.rank,
@@ -1068,6 +1071,7 @@ export class ProfileStore {
       roomId: r.room_id,
       roundCount: r.round_count,
       playerCount: r.player_count,
+      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: r.winner_name,
       finishedAt: r.finished_at,
       rank: r.rank,
@@ -1204,7 +1208,7 @@ export class ProfileStore {
   public getMatchDetail(matchId: number): MatchDetailRecord | null {
     const row = this.db
       .prepare(
-        `SELECT id, room_id, round_count, win_animal_count, player_count, winner_name, rankings_json, players_json, highlights_json, finished_at
+        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, finished_at
          FROM match_history WHERE id = ?`
       )
       .get(matchId) as unknown as MatchHistoryRow | undefined;
@@ -1234,6 +1238,7 @@ export class ProfileStore {
       roundCount: row.round_count,
       winAnimalCount: row.win_animal_count,
       playerCount: row.player_count || players.length,
+      teamMode: row.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: row.winner_name,
       finishedAt: row.finished_at,
       players,
@@ -1247,12 +1252,13 @@ export class ProfileStore {
     roomId: string;
     roundCount: number;
     playerCount: number;
+    teamMode: 'ffa' | 'fixed_2v2';
     winnerName: string | null;
     finishedAt: number;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, room_id, round_count, win_animal_count, player_count, winner_name, rankings_json, players_json, highlights_json, finished_at
+        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, finished_at
          FROM match_history ORDER BY finished_at DESC, id DESC LIMIT ?`
       )
       .all(limit) as unknown as MatchHistoryRow[];
@@ -1262,6 +1268,7 @@ export class ProfileStore {
       roomId: r.room_id,
       roundCount: r.round_count,
       playerCount: r.player_count,
+      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: r.winner_name,
       finishedAt: r.finished_at,
     }));
