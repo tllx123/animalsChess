@@ -72,8 +72,8 @@ const WHEEL_SLOT_BASE: LotteryWheelSlot[] = [
   { icon: '⚖️', label: '均贫劫富', tone: 'from-orange-300 to-amber-200 border-orange-500 text-orange-950', categories: ['wealth_balance'] },
   { icon: '🔄', label: '互换位置', tone: 'from-indigo-400 to-violet-300 border-indigo-500 text-indigo-950', categories: ['swap_pos'] },
   { icon: '🃏', label: '策略手卡', tone: 'from-violet-500 to-fuchsia-400 border-violet-600 text-white', categories: ['strategy'] },
-  { icon: '🐉', label: '十二生肖', tone: 'from-orange-400 to-amber-300 border-orange-500 text-orange-950', categories: ['zodiac'] },
-  { icon: '🦁', label: '斗兽棋', tone: 'from-teal-400 to-emerald-300 border-teal-500 text-teal-950', categories: ['doushouqi'] },
+  { icon: '🏅', label: '生肖斗兽', tone: 'from-orange-400 to-amber-300 border-orange-500 text-orange-950', categories: ['theme_bond'] },
+  { icon: '🌿', label: '生态奇遇', tone: 'from-teal-400 to-emerald-300 border-teal-500 text-teal-950', categories: ['eco_synergy'] },
   { icon: '⭐', label: '五色星辰', tone: 'from-sky-400 to-blue-300 border-sky-500 text-sky-950', categories: ['star'] },
   { icon: '🎲', label: '额外再投', tone: 'from-cyan-400 to-teal-300 border-cyan-500 text-cyan-950', categories: ['extra_turn'] },
   { icon: '⚡', label: '罚金惩罚', tone: 'from-red-500 to-orange-400 border-red-600 text-white', categories: ['penalty'] },
@@ -3982,8 +3982,8 @@ export function ActionModals({
                 : drawSpinning
                   ? '祈祷好运降临（或让对手替你买单）！'
                   : enableStrategyCards
-                    ? '涵盖现金红包、策略手卡、互换位置、送收钱、生肖斗兽棋等全部事件，点击抽奖！'
-                    : '涵盖现金红包、互换位置、每人送收钱、生肖斗兽棋等全部事件，点击中央或任意格抽奖！'}
+                    ? '涵盖现金红包、策略手卡、互换位置、生态奇遇、生肖斗兽等全部事件，点击抽奖！'
+                    : '涵盖现金红包、互换位置、每人送收钱、生态奇遇等全部事件，点击中央或任意格抽奖！'}
             </p>
 
             {/* 5x6(18格) / 5x7(20格含策略手卡) 精细大类幸运抽奖大转盘 */}

@@ -872,9 +872,12 @@ describe('GameEngine 核心规则引擎', () => {
     expect(minDist).toBeGreaterThanOrEqual(80);
   });
 
-  it('奇遇卡十二生肖与斗兽棋玩法：达标重赏、安慰奖、御驾强化与双倍集字正常结算', () => {
+  it('奇遇卡精简生肖斗兽与动态新卡：合理门槛达标、安慰奖、生态多样性、反差组合、天时共鸣与双倍集字正常结算', () => {
     const setupEngine = new GameEngine();
-    const state = setupEngine.createInitialGameState('TEST_ZODIAC', makeSlots(2), FIXED_START_CFG);
+    const state = setupEngine.createInitialGameState('TEST_ZODIAC', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+    });
 
     state.players[0].animals.push(
       { instanceId: 'z1', animalId: 'm_tiger', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
@@ -883,21 +886,22 @@ describe('GameEngine 核心规则引擎', () => {
     );
     state.players[0].ridingAnimalId = 'z1';
 
-    // 1) 十二生肖三阳开泰（需要>=3只生肖，已满足：虎/鼠/马）-> +1500 金币
-    const zodiac3Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_zodiac_2');
-    const engine1 = new GameEngine(fixedRng([0.01, (zodiac3Idx + 0.5) / CHANCE_CARDS.length]));
+    // 1) 十二生肖 · 双星献瑞赏（需要>=2只生肖，已满足：虎/鼠/马）-> +650 金币
+    const zodiac2Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_zodiac_2');
+    const engine1 = new GameEngine(fixedRng([0.01, (zodiac2Idx + 0.5) / CHANCE_CARDS.length]));
     const cash0 = state.players[0].cash;
     state.players[0].position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
     engine1.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('CHANCE_DRAW');
     engine1.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
-    expect(state.players[0].cash).toBe(cash0 + 1500);
+    expect(state.players[0].cash).toBe(cash0 + 650);
     engine1.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
 
-    // 2) 斗兽棋四强阵（需要>=4只斗兽棋，当前仅虎+鼠2只未达标）-> 触发安慰奖 +350
-    const dsq4Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_dsq_2');
-    const engine2 = new GameEngine(fixedRng([0.01, (dsq4Idx + 0.5) / CHANCE_CARDS.length]));
+    // 2) 斗兽棋 · 双雄会盟奖（需要>=2只斗兽棋）：给 p1 移除 z2 后仅余 1 只 -> 触发安慰奖 +180
+    const removedMouse = state.players[0].animals.splice(1, 1)[0];
+    const dsq1Idx = CHANCE_CARDS.findIndex((c) => c.id === 'c_dsq_1');
+    const engine2 = new GameEngine(fixedRng([0.01, (dsq1Idx + 0.5) / CHANCE_CARDS.length]));
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_2';
@@ -905,22 +909,96 @@ describe('GameEngine 核心规则引擎', () => {
     engine2.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('CHANCE_DRAW');
     engine2.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
-    expect(state.players[0].cash).toBe(cash1 + 350);
+    expect(state.players[0].cash).toBe(cash1 + 180);
     engine2.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    state.players[0].animals.splice(1, 0, removedMouse);
 
-    // 3) 十二生肖本命守护神力：骑行 m_tiger（生肖）攻击永久 +300
-    const buffIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_zodiac_5');
-    const engine3 = new GameEngine(fixedRng([0.01, (buffIdx + 0.5) / CHANCE_CARDS.length]));
+    // 3) 顺应天时 · 御兽战意觉醒：seg_forest_3 为 forest，拥有 m_tiger(forest) 且正在骑行 -> 攻击永久 +200
+    const syncIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_weather_sync_2');
+    const engine3 = new GameEngine(fixedRng([0.01, (syncIdx + 0.5) / CHANCE_CARDS.length]));
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].position = 'seg_forest_2';
     engine3.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('CHANCE_DRAW');
     engine3.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
-    expect(state.players[0].animals[0].bonusAttack).toBe(300);
+    expect(state.players[0].animals[0].bonusAttack).toBe(200);
     engine3.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
 
-    // 4) 双字集字卡：一口气连抽 2 张【森林之王】字牌
+    // 4) 生态多样性巡礼：虎/鼠(forest) + 马(savanna) 共 2 种生态 -> 2 * 130 = +260
+    const divIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_eco_div_1');
+    const engineDiv = new GameEngine(fixedRng([0.01, (divIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const cashDiv = state.players[0].cash;
+    engineDiv.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engineDiv.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].cash).toBe(cashDiv + 260);
+    engineDiv.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 5) 大小通吃 · 反差奇兵组合（虎 1180 >= 700 且 鼠 150 <= 350）-> +600
+    const contrastIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_tier_contrast');
+    const engineCon = new GameEngine(fixedRng([0.01, (contrastIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const cashCon = state.players[0].cash;
+    engineCon.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engineCon.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].cash).toBe(cashCon + 600);
+    engineCon.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 6) 黄金命运骰：掷出 6 点（rng=0.95）-> 6 * 100 + 200 = +800
+    const gambleIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_gamble_gold_dice');
+    const engineGamble = new GameEngine(fixedRng([0.01, (gambleIdx + 0.5) / CHANCE_CARDS.length, 0.95]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const cashGamble = state.players[0].cash;
+    engineGamble.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engineGamble.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].cash).toBe(cashGamble + 800);
+    engineGamble.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 7) 生态平衡调节费：p1 当前 3 只中有 2 只 forest（>50%）-> 扣 300
+    const monoIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_pen_biome_tax');
+    const engineMono = new GameEngine(fixedRng([0.01, (monoIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    const cashMono = state.players[0].cash;
+    engineMono.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engineMono.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.players[0].cash).toBe(cashMono - 300);
+    engineMono.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+
+    // 8) 追赶扶持基金：p2 当前 0 只动物（落后于 p1），抽中后半价券 +1 且现金 +150
+    const catchIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_catchup_animal');
+    const engineCatch = new GameEngine(fixedRng([0.01, (catchIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = 'seg_forest_2';
+    const cashCatch = state.players[1].cash;
+    engineCatch.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    engineCatch.applyAction(state, 'p2', { type: 'CHANCE_DRAW' });
+    expect(state.players[1].cash).toBe(cashCatch + 150);
+    expect(state.players[1].halfPriceBuyCharges).toBe(1);
+    engineCatch.applyAction(state, 'p2', { type: 'CHANCE_CONFIRM' });
+
+    // 9) 沙尘暴迷途（多标签耐受）：p2 无任何动物 -> 扣 320
+    const sandIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_pen_7');
+    const engineSand = new GameEngine(fixedRng([0.01, (sandIdx + 0.5) / CHANCE_CARDS.length]));
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = 'seg_forest_2';
+    const cashSand = state.players[1].cash;
+    engineSand.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    engineSand.applyAction(state, 'p2', { type: 'CHANCE_DRAW' });
+    expect(state.players[1].cash).toBe(cashSand - 320);
+    engineSand.applyAction(state, 'p2', { type: 'CHANCE_CONFIRM' });
+
+    // 10) 双字集字卡：一口气连抽 2 张【森林之王】字牌
     const doubleIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_word_double_forest');
     const engine4 = new GameEngine(fixedRng([0.01, (doubleIdx + 0.5) / CHANCE_CARDS.length, 0.01, 0.01]));
     state.currentPlayerIndex = 0;

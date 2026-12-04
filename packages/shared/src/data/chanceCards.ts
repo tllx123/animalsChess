@@ -167,10 +167,10 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
   // ================= 奖励类（16 张） =================
   {
     id: 'c_rew_1',
-    title: '斗兽棋大师赛',
+    title: '斗兽棋 · 名将集结赛',
     category: 'reward',
-    description: '如果你拥有任意【斗兽棋】动物，立即获得 500 金币赛马奖！',
-    effect: { kind: 'bonus_if_has_tag', tag: 'douShouQi', amount: 500 },
+    description: '拥有任意 1 只【斗兽棋】动物即可获得 480 金币赛马奖；暂未拥有亦可获 150 金币参战补贴！',
+    effect: { kind: 'bonus_if_tag_count', tag: 'douShouQi', minCount: 1, amount: 480, fallbackAmount: 150 },
   },
   {
     id: 'c_rew_2',
@@ -315,18 +315,18 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'penalty_if_missing_tag', tag: 'climb', amount: 350 },
   },
   {
-    id: 'c_pen_6',
-    title: '斗兽棋挑战书',
-    category: 'penalty',
-    description: '如果你没有【斗兽棋】系列动物应战，认输缴付 450 金币！',
-    effect: { kind: 'penalty_if_missing_tag', tag: 'douShouQi', amount: 450 },
-  },
-  {
     id: 'c_pen_7',
     title: '沙尘暴迷途',
     category: 'penalty',
-    description: '如果你没有【沙漠】耐旱动物带路，雇佣向导支付 360 金币！',
-    effect: { kind: 'penalty_if_missing_tag', tag: 'desert', amount: 360 },
+    description: '如果你没有任何【沙漠 / 极地 / 会飞翔】动物领航，雇佣向导支付 320 金币！',
+    effect: { kind: 'penalty_if_missing_any_tag', tags: ['desert', 'polar', 'fly'], amount: 320 },
+  },
+  {
+    id: 'c_pen_biome_tax',
+    title: '生态平衡调节费',
+    category: 'penalty',
+    description: '若名下拥有 ≥3 只动物且超过半数挤在同一种生态地形，需缴 300 金币生态调节费；多元化发展则免缴！',
+    effect: { kind: 'penalty_monoculture', minAnimals: 3, amount: 300 },
   },
   {
     id: 'c_pen_8',
@@ -423,32 +423,32 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'all_players_bonus', amount: 400 },
   },
   {
-    id: 'c_lotto_zodiac_1',
-    title: '抽奖狂欢 · 十二生肖双福星',
+    id: 'c_gamble_gold_dice',
+    title: '抽奖狂欢 · 黄金命运骰',
     category: 'reward',
-    description: '拥有至少 2 只【十二生肖】动物立即中奖 1000 金币；不足亦可领 300 金币抽奖参与奖！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 2, amount: 1000, fallbackAmount: 300 },
+    description: '即时投掷 1 颗黄金幸运骰！立即获得「点数 × 100」金币奖金，掷出 6 点再额外暴击 +200 金币（最高 800）！',
+    effect: { kind: 'bonus_dice_gamble', perPoint: 100, critSixBonus: 200 },
   },
   {
-    id: 'c_lotto_zodiac_2',
-    title: '抽奖狂欢 · 生肖护符赏金',
+    id: 'c_gamble_chest',
+    title: '抽奖狂欢 · 双面幸运宝箱',
     category: 'reward',
-    description: '正在骑行【十二生肖】动物即刻兑奖 900 金币；否则也能带走 250 金币阳光普照奖！',
-    effect: { kind: 'bonus_if_riding_tag', tag: 'zodiac', amount: 900, fallbackAmount: 250 },
+    description: '掷骰开箱试手气！投出 4~6 点狂揽 650 金币宝藏，投出 1~3 点也能稳拿 150 金币鼓励红包！',
+    effect: { kind: 'bonus_dice_gamble', highMinDice: 4, highAmount: 650, lowAmount: 150 },
   },
   {
-    id: 'c_lotto_dsq_1',
-    title: '抽奖狂欢 · 斗兽棋三强奖',
+    id: 'c_eco_div_1',
+    title: '抽奖狂欢 · 生态多样性巡礼',
     category: 'reward',
-    description: '集齐至少 3 只【斗兽棋】动物立即抱走 1600 金币；不足亦领 300 金币练兵红包！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'douShouQi', minCount: 3, amount: 1600, fallbackAmount: 300 },
+    description: '名下每解锁 1 种不同生态地形（森林/草原/海洋/极地/山地/湿地）的动物，获得 130 金币奖励（最高 780）！',
+    effect: { kind: 'bonus_per_unique_biome', amountPerBiome: 130, maxCap: 780 },
   },
   {
-    id: 'c_lotto_dsq_2',
-    title: '抽奖狂欢 · 斗兽王牌武器库',
+    id: 'c_rew_omnivore',
+    title: '抽奖狂欢 · 杂食美食嘉年华',
     category: 'reward',
-    description: '当前骑行【斗兽棋】成员获得秘宝祝福，攻击力永久 +300（非斗兽棋改领 200 金币）！',
-    effect: { kind: 'buff_riding_attack', amount: 300, requiredTag: 'douShouQi' },
+    description: '每拥有 1 只【杂食】动物即领 140 金币美食补贴（最高 700 金币）！',
+    effect: { kind: 'bonus_per_tag', tag: 'omnivore', amountPerAnimal: 140, maxCap: 700 },
   },
   {
     id: 'c_lotto_tax_rich',
@@ -630,20 +630,6 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'gain_jail_card' },
   },
   {
-    id: 'c_card_3',
-    title: '森林律师保释函 · 出狱券',
-    category: 'reward',
-    description: '获得【出狱券】1 张！坐牢时可自用，或 500 金币出售给他人！',
-    effect: { kind: 'gain_jail_card' },
-  },
-  {
-    id: 'c_card_4',
-    title: '奇遇通行特许 · 出狱券',
-    category: 'reward',
-    description: '获得【出狱券】1 张！坐牢免停 3 回合，还可交易变现 500 金币！',
-    effect: { kind: 'gain_jail_card' },
-  },
-  {
     id: 'c_move_1',
     title: '顺风热气球',
     category: 'reward',
@@ -763,84 +749,77 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     description: '召唤黑星指引！确认后可从名下动物中自由替换当前骑行坐骑！',
     effect: { kind: 'trigger_star', starColor: 'black' },
   },
-  // ================= 十二生肖主题奇遇卡 =================
+  // ================= 十二生肖 & 斗兽棋精选主题卡（精简为高达成率核心卡） =================
   {
     id: 'c_zodiac_1',
     title: '十二生肖 · 新春压岁礼',
     category: 'reward',
-    description: '拥有任意 1 只【十二生肖】动物即可领取 500 金币新春红包；暂未拥有也可得 200 金币祝贺奖！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 1, amount: 500, fallbackAmount: 200 },
+    description: '拥有任意 1 只【十二生肖】动物即可领取 450 金币新春红包；暂未拥有也可得 150 金币祝贺奖！',
+    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 1, amount: 450, fallbackAmount: 150 },
   },
   {
     id: 'c_zodiac_2',
-    title: '十二生肖 · 三阳开泰赏',
+    title: '十二生肖 · 双星献瑞赏',
     category: 'reward',
-    description: '名下拥有至少 3 只【十二生肖】动物，喜获 1500 金币三福大奖；不足则得 300 金币安慰奖！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 3, amount: 1500, fallbackAmount: 300 },
+    description: '名下拥有至少 2 只【十二生肖】动物，喜获 650 金币双福大奖；不足则得 180 金币安慰奖！',
+    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 2, amount: 650, fallbackAmount: 180 },
   },
-  {
-    id: 'c_zodiac_3',
-    title: '十二生肖 · 五福临门奖',
-    category: 'reward',
-    description: '集齐至少 5 只【十二生肖】动物者，独占 2800 金币至尊生肖大赏；不足亦可获 400 金币参与奖！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 5, amount: 2800, fallbackAmount: 400 },
-  },
-  {
-    id: 'c_zodiac_4',
-    title: '十二生肖 · 本命年出征',
-    category: 'reward',
-    description: '当前骑行动物属于【十二生肖】时直接获赏 850 金币；否则领取 250 金币探险补贴！',
-    effect: { kind: 'bonus_if_riding_tag', tag: 'zodiac', amount: 850, fallbackAmount: 250 },
-  },
-  {
-    id: 'c_zodiac_5',
-    title: '十二生肖 · 本命守护神力',
-    category: 'reward',
-    description: '若当前骑行【十二生肖】动物，攻击力永久 +300；否则改为发 200 金币强化基金！',
-    effect: { kind: 'buff_riding_attack', amount: 300, requiredTag: 'zodiac' },
-  },
-  {
-    id: 'c_zodiac_6',
-    title: '十二生肖 · 贺岁大游行',
-    category: 'reward',
-    description: '每拥有 1 只【十二生肖】动物发放 350 金币巡游奖金（最高 2450 金币）！',
-    effect: { kind: 'bonus_per_tag', tag: 'zodiac', amountPerAnimal: 350, maxCap: 2450 },
-  },
-  // ================= 斗兽棋主题奇遇卡 =================
   {
     id: 'c_dsq_1',
     title: '斗兽棋 · 双雄会盟奖',
     category: 'reward',
-    description: '名下拥有至少 2 只【斗兽棋】棋子动物获赏 1100 金币；不足亦可领 250 金币练兵费！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'douShouQi', minCount: 2, amount: 1100, fallbackAmount: 250 },
+    description: '名下拥有至少 2 只【斗兽棋】棋子动物获赏 700 金币；不足亦可领 180 金币练兵费！',
+    effect: { kind: 'bonus_if_tag_count', tag: 'douShouQi', minCount: 2, amount: 700, fallbackAmount: 180 },
+  },
+  // ================= 动态生态与战力结构奇遇卡（不绑定固定单一物种） =================
+  {
+    id: 'c_tier_giant',
+    title: '巨兽殿堂 · 顶级战力赏',
+    category: 'reward',
+    description: '名下拥有至少 1 只高阶动物（基础战力 ≥800）获 500 金币门票分成；暂未拥有也可得 150 金币侦察补贴！',
+    effect: { kind: 'bonus_if_price_tier', tier: 'high', minHighPrice: 800, minCount: 1, amount: 500, fallbackAmount: 150 },
   },
   {
-    id: 'c_dsq_2',
-    title: '斗兽棋 · 四强方阵霸主',
+    id: 'c_tier_tiny',
+    title: '萌宠乐园 · 亲民人气赏',
     category: 'reward',
-    description: '名下集齐至少 4 只【斗兽棋】成员获 2200 金币统帅重赏；不足则得 350 金币军饷！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'douShouQi', minCount: 4, amount: 2200, fallbackAmount: 350 },
+    description: '名下拥有至少 3 只亲民小动物（基础战力 ≤380）获 550 金币人气大奖；不足可得 160 金币游园礼！',
+    effect: { kind: 'bonus_if_price_tier', tier: 'low', maxLowPrice: 380, minCount: 3, amount: 550, fallbackAmount: 160 },
   },
   {
-    id: 'c_dsq_3',
-    title: '斗兽棋 · 兽王御驾亲征',
+    id: 'c_tier_contrast',
+    title: '大小通吃 · 反差奇兵组合',
     category: 'reward',
-    description: '当前正骑乘【斗兽棋】动物立即获得 800 金币赏金；否则获 200 金币候补补贴！',
-    effect: { kind: 'bonus_if_riding_tag', tag: 'douShouQi', amount: 800, fallbackAmount: 200 },
+    description: '同时拥有高阶强兽（≥700）与亲民小兽（≤350）各至少 1 只，赢取 600 金币组合奖；未齐亦可领 180 金币！',
+    effect: { kind: 'bonus_if_price_tier', tier: 'contrast', minHighPrice: 700, maxLowPrice: 350, amount: 600, fallbackAmount: 180 },
   },
   {
-    id: 'c_dsq_4',
-    title: '斗兽棋 · 棋魂战意觉醒',
+    id: 'c_combo_sea_sky',
+    title: '海陆空协同 · 双栖联合展',
     category: 'reward',
-    description: '当前骑乘【斗兽棋】动物攻击力永久 +250；若非斗兽棋坐骑则改为获 200 金币补助！',
-    effect: { kind: 'buff_riding_attack', amount: 250, requiredTag: 'douShouQi' },
+    description: '同时拥有【会飞翔】与【会游水】能力动物（单只兼备亦可）即获 580 金币联展奖金；不足得 160 金币！',
+    effect: { kind: 'bonus_if_all_tags', tags: ['fly', 'swim'], amount: 580, fallbackAmount: 160 },
   },
   {
-    id: 'c_dsq_5',
-    title: '斗兽棋 · 大师联赛分红',
+    id: 'c_combo_night_climb',
+    title: '暗夜潜行团 · 夜游攀岩节',
     category: 'reward',
-    description: '每拥有 1 只【斗兽棋】成员获 320 金币联赛奖金（最高 2240 金币）！',
-    effect: { kind: 'bonus_per_tag', tag: 'douShouQi', amountPerAnimal: 320, maxCap: 2240 },
+    description: '同时拥有【夜行】与【会爬树】能力动物（单只兼备亦可）即获 600 金币夜游分成；不足得 160 金币！',
+    effect: { kind: 'bonus_if_all_tags', tags: ['nocturnal', 'climb'], amount: 600, fallbackAmount: 160 },
+  },
+  {
+    id: 'c_weather_sync_1',
+    title: '天时地利 · 生态共鸣赏',
+    category: 'reward',
+    description: '拥有符合【当前生态天气受益标签】或【当前所在格地形】的动物即可领 520 金币共鸣奖；否则领 160 金币补贴！',
+    effect: { kind: 'bonus_weather_or_biome', mode: 'cash', amount: 520, fallbackAmount: 160 },
+  },
+  {
+    id: 'c_weather_sync_2',
+    title: '顺应天时 · 御兽战意觉醒',
+    category: 'reward',
+    description: '拥有符合【当前生态天气】或【当前地形】的动物且正在骑乘坐骑时，当前坐骑攻击力永久 +200（否则得 160 金币）！',
+    effect: { kind: 'bonus_weather_or_biome', mode: 'buff_attack', amount: 200, fallbackAmount: 160 },
   },
   // ================= 更多玩法奇遇卡（动物园分红 / 通用强化 / 双倍集字 / 冲刺） =================
   {
@@ -1021,11 +1000,18 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     effect: { kind: 'gain_buff_charge', buff: 'half_price_buy', count: 1 },
   },
   {
-    id: 'c_zodiac_dragon_slam',
-    title: '十二生肖 · 龙腾虎跃大满贯',
+    id: 'c_catchup_animal',
+    title: '后起之秀 · 驯兽扶持基金',
     category: 'reward',
-    description: '集齐至少 6 只【十二生肖】神兽狂揽 3600 金币超级大奖；未集齐亦可领 500 金币祥瑞红包！',
-    effect: { kind: 'bonus_if_tag_count', tag: 'zodiac', minCount: 6, amount: 3600, fallbackAmount: 500 },
+    description: '若你的动物数未领先且 ≤ 场上均值，立赠 1 张【半价驯兽券】+ 150 金币；领跑者也可获 220 金币巡馆分红！',
+    effect: { kind: 'bonus_catch_up', mode: 'animal_lag', rewardAmount: 150, fallbackAmount: 220, bonusHalfCoupon: true },
+  },
+  {
+    id: 'c_catchup_cash',
+    title: '雪中送炭 · 生态周转金库',
+    category: 'reward',
+    description: '若你当前现金少于场上平均值，立刻获拨 480 金币助跑周转金；现金充裕者亦获 200 金币稳健红利！',
+    effect: { kind: 'bonus_catch_up', mode: 'cash_lag', rewardAmount: 480, fallbackAmount: 200 },
   },
   // ================= 不幸失去骑行动物卡（2 张，未骑行时平安无事） =================
   {
@@ -1415,8 +1401,8 @@ export type ChanceWheelCategory =
   | 'wealth_balance'
   | 'swap_pos'
   | 'strategy'
-  | 'zodiac'
-  | 'doushouqi'
+  | 'theme_bond'
+  | 'eco_synergy'
   | 'star'
   | 'extra_turn'
   | 'penalty'
@@ -1461,6 +1447,8 @@ export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCate
     case 'penalty_flat':
     case 'penalty_per_animal':
     case 'penalty_if_missing_tag':
+    case 'penalty_if_missing_any_tag':
+    case 'penalty_monoculture':
     case 'penalty_cash_percent':
       return 'penalty';
     case 'steal_cash_target':
@@ -1489,9 +1477,16 @@ export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCate
     case 'bonus_if_riding_tag':
     case 'bonus_per_tag':
     case 'bonus_if_has_tag':
-      if (eff.tag === 'zodiac') return 'zodiac';
-      if (eff.tag === 'douShouQi') return 'doushouqi';
+      if (eff.tag === 'zodiac' || eff.tag === 'douShouQi') return 'theme_bond';
       return 'cash';
+    case 'bonus_if_all_tags':
+      return 'theme_bond';
+    case 'bonus_per_unique_biome':
+    case 'bonus_if_price_tier':
+    case 'bonus_weather_or_biome':
+    case 'bonus_catch_up':
+    case 'bonus_dice_gamble':
+      return 'eco_synergy';
     case 'bonus_per_animal':
     case 'bonus_if_has_category':
     case 'bonus_flat':

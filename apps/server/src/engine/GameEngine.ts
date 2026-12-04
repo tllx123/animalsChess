@@ -4417,6 +4417,280 @@ export class GameEngine {
         break;
       }
 
+      case 'bonus_if_all_tags': {
+        const tagLabels = eff.tags.map((t) => TAG_LABELS[t] ?? t);
+        const matchedIds: string[] = [];
+        const hasEachTag = eff.tags.every((t) => {
+          const hit = player.animals.filter((a) => getAnimalDef(a.animalId).tags.includes(t));
+          for (const a of hit) {
+            if (!matchedIds.includes(a.animalId)) matchedIds.push(a.animalId);
+          }
+          return hit.length > 0;
+        });
+        if (hasEachTag) {
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
+          cashDelta = eff.amount;
+          matchedAnimalsInfo = {
+            label: `✅ 已凑齐【${tagLabels.join(' + ')}】全能编队（${matchedIds.length} 只代表）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `双栖联动达成！拥有【${tagLabels.join(' + ')}】动物（${formatNamesPreview(matchedIds)}），荣获 +${eff.amount} 金币！`;
+        } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
+          this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】鼓励奖`, fateBondNotes);
+          cashDelta = eff.fallbackAmount;
+          matchedAnimalsInfo = {
+            label: `📋 尚未凑齐【${tagLabels.join(' + ')}】`,
+            animalIds: matchedIds,
+            tone: matchedIds.length > 0 ? 'neutral' : 'bad',
+          };
+          outcomeText = `暂未凑齐【${tagLabels.join(' + ')}】组合，发放鼓励奖 +${eff.fallbackAmount} 金币！`;
+        } else {
+          matchedAnimalsInfo = {
+            label: `❌ 尚未凑齐【${tagLabels.join(' + ')}】`,
+            animalIds: matchedIds,
+            tone: 'bad',
+          };
+          outcomeText = `暂未凑齐【${tagLabels.join(' + ')}】组合，未能领奖。`;
+        }
+        break;
+      }
+
+      case 'bonus_per_unique_biome': {
+        const biomeCounts = getPlayerBiomeCounts(player.animals);
+        const activeBiomes = (Object.entries(biomeCounts) as Array<[keyof typeof biomeCounts, number]>)
+          .filter(([, cnt]) => cnt > 0)
+          .map(([b]) => b);
+        const count = activeBiomes.length;
+        const raw = count * eff.amountPerBiome;
+        const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
+        if (total > 0) {
+          this.grantChanceReward(state, player, total, `奇遇卡【${card.title}】`, fateBondNotes);
+          cashDelta = total;
+          const biomeNames = activeBiomes.map((b) => BIOME_SHORT_LABELS[b] ?? b).join('·');
+          // 每个已解锁生态取代表动物用于展示
+          const repIds: string[] = [];
+          for (const b of activeBiomes) {
+            const first = player.animals.find((a) => getAnimalDef(a.animalId).biome === b);
+            if (first) repIds.push(first.animalId);
+          }
+          matchedAnimalsInfo = {
+            label: `🌿 已解锁 ${count} 种生态地形（${biomeNames}）`,
+            animalIds: repIds,
+            tone: 'good',
+          };
+          outcomeText = `生物多样性达标！集齐 ${count} 种生态地形（${biomeNames}），获赏 +${total} 金币！`;
+        } else {
+          matchedAnimalsInfo = {
+            label: '📋 名下暂无任何生态动物',
+            animalIds: [],
+            tone: 'neutral',
+          };
+          outcomeText = '名下暂无动物，本次未能领到生态多样性奖。';
+        }
+        break;
+      }
+
+      case 'bonus_if_price_tier': {
+        const minHigh = eff.minHighPrice ?? 800;
+        const maxLow = eff.maxLowPrice ?? 380;
+        const minCnt = eff.minCount ?? 1;
+        const highAnimals = player.animals.filter((a) => getAnimalDef(a.animalId).attack >= minHigh);
+        const lowAnimals = player.animals.filter((a) => getAnimalDef(a.animalId).attack <= maxLow);
+        let matched = false;
+        let showIds: string[] = [];
+        let tierDesc = '';
+        if (eff.tier === 'high') {
+          matched = highAnimals.length >= minCnt;
+          showIds = highAnimals.map((a) => a.animalId);
+          tierDesc = `高阶强兽（战力 ≥${minHigh}，需 ${minCnt} 只）`;
+        } else if (eff.tier === 'low') {
+          matched = lowAnimals.length >= minCnt;
+          showIds = lowAnimals.map((a) => a.animalId);
+          tierDesc = `亲民萌宠（战力 ≤${maxLow}，需 ${minCnt} 只）`;
+        } else {
+          matched = highAnimals.length >= 1 && lowAnimals.length >= 1;
+          showIds = [
+            ...(highAnimals[0] ? [highAnimals[0].animalId] : []),
+            ...(lowAnimals[0] ? [lowAnimals[0].animalId] : []),
+          ];
+          tierDesc = `强弱反差组合（≥${minHigh} 与 ≤${maxLow} 各 1 只）`;
+        }
+
+        if (matched) {
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
+          cashDelta = eff.amount;
+          matchedAnimalsInfo = {
+            label: `✅ 达成【${tierDesc}】`,
+            animalIds: showIds,
+            tone: 'good',
+          };
+          outcomeText = `阵容构筑达标！拥有${tierDesc}（${formatNamesPreview(showIds)}），荣获 +${eff.amount} 金币！`;
+        } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
+          this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`, fateBondNotes);
+          cashDelta = eff.fallbackAmount;
+          matchedAnimalsInfo = {
+            label: `📋 未达标【${tierDesc}】`,
+            animalIds: showIds,
+            tone: showIds.length > 0 ? 'neutral' : 'bad',
+          };
+          outcomeText = `暂未满足${tierDesc}，改发鼓励补贴 +${eff.fallbackAmount} 金币！`;
+        } else {
+          matchedAnimalsInfo = {
+            label: `❌ 未达标【${tierDesc}】`,
+            animalIds: showIds,
+            tone: 'bad',
+          };
+          outcomeText = `暂未满足${tierDesc}，未能领奖。`;
+        }
+        break;
+      }
+
+      case 'bonus_weather_or_biome': {
+        const curNode = this.getStateNode(state, player.position);
+        const weatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
+        const matchedIds = weatherMeta
+          ? player.animals
+              .filter((a) =>
+                getAnimalDef(a.animalId).tags.some((t) => weatherMeta.benefitedTags.includes(t))
+              )
+              .map((a) => a.animalId)
+          : player.animals
+              .filter((a) => getAnimalDef(a.animalId).biome === curNode.biome)
+              .map((a) => a.animalId);
+        const envLabel = weatherMeta
+          ? `${weatherMeta.emoji} ${weatherMeta.name}受益标签`
+          : `🌍 当前所在【${BIOME_SHORT_LABELS[curNode.biome] ?? curNode.biome}】地形`;
+
+        if (eff.mode === 'cash') {
+          if (matchedIds.length > 0) {
+            this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
+            cashDelta = eff.amount;
+            matchedAnimalsInfo = {
+              label: `✅ 契合${envLabel}的动物（${matchedIds.length} 只）`,
+              animalIds: matchedIds,
+              tone: 'good',
+            };
+            outcomeText = `天时地利大顺！拥有契合${envLabel}的动物（${formatNamesPreview(matchedIds)}），获赏 +${eff.amount} 金币！`;
+          } else {
+            this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`, fateBondNotes);
+            cashDelta = eff.fallbackAmount;
+            matchedAnimalsInfo = {
+              label: `📋 暂无契合${envLabel}的动物`,
+              animalIds: [],
+              tone: 'neutral',
+            };
+            outcomeText = `暂无契合${envLabel}的动物，发放探险补贴 +${eff.fallbackAmount} 金币！`;
+          }
+        } else {
+          const riding = player.ridingAnimalId
+            ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+            : undefined;
+          const rDef = riding ? getAnimalDef(riding.animalId) : null;
+          if (matchedIds.length > 0 && riding && rDef) {
+            const prevPower = this.getAnimalPower(riding);
+            riding.bonusAttack += eff.amount;
+            const newPower = this.getAnimalPower(riding);
+            pendingPowerUp = {
+              animalId: riding.animalId,
+              animalName: rDef.name,
+              delta: eff.amount,
+              prevPower,
+              newPower,
+              sourceLabel: card.title,
+            };
+            matchedAnimalsInfo = {
+              label: `⚔️ 契合${envLabel}，强化当前坐骑`,
+              animalIds: [riding.animalId],
+              tone: 'good',
+            };
+            outcomeText = `顺应${envLabel}！当前坐骑【${rDef.name}】攻击力永久 +${eff.amount}（当前战力 ${newPower}）！`;
+          } else {
+            this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`, fateBondNotes);
+            cashDelta = eff.fallbackAmount;
+            matchedAnimalsInfo = riding
+              ? {
+                  label: `📋 未同时满足${envLabel}与骑行条件`,
+                  animalIds: [riding.animalId],
+                  tone: 'neutral',
+                }
+              : {
+                  label: `📋 暂未满足强化条件（${envLabel}）`,
+                  animalIds: [],
+                  tone: 'neutral',
+                };
+            outcomeText = `暂未满足${envLabel}御兽强化条件，改发 +${eff.fallbackAmount} 金币战备补助！`;
+          }
+        }
+        break;
+      }
+
+      case 'bonus_catch_up': {
+        const activePlayers = state.players.filter((p) => !p.bankrupt);
+        if (eff.mode === 'animal_lag') {
+          const maxAnimals = Math.max(0, ...activePlayers.map((p) => p.animals.length));
+          const avgAnimals =
+            activePlayers.length > 0
+              ? activePlayers.reduce((s, p) => s + p.animals.length, 0) / activePlayers.length
+              : 0;
+          const isLagging = player.animals.length < maxAnimals && player.animals.length <= avgAnimals;
+          if (isLagging) {
+            this.grantChanceReward(state, player, eff.rewardAmount, `奇遇卡【${card.title}】`, fateBondNotes);
+            cashDelta = eff.rewardAmount;
+            if (eff.bonusHalfCoupon) {
+              player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 0) + 1;
+            }
+            outcomeText = eff.bonusHalfCoupon
+              ? `后起之秀！触发驯兽追赶扶持，获得 1 张【半价驯兽券】+ ${eff.rewardAmount} 金币！`
+              : `触发追赶扶持，获发 +${eff.rewardAmount} 金币！`;
+          } else {
+            this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】分红`, fateBondNotes);
+            cashDelta = eff.fallbackAmount;
+            outcomeText = `你当前阵容已领先或齐平均值，获发巡馆分红 +${eff.fallbackAmount} 金币！`;
+          }
+        } else {
+          const avgCash =
+            activePlayers.length > 0
+              ? activePlayers.reduce((s, p) => s + p.cash, 0) / activePlayers.length
+              : 0;
+          if (player.cash < avgCash) {
+            this.grantChanceReward(state, player, eff.rewardAmount, `奇遇卡【${card.title}】`, fateBondNotes);
+            cashDelta = eff.rewardAmount;
+            outcomeText = `雪中送炭！你当前现金低于全场均值，立刻获拨 +${eff.rewardAmount} 金币周转金！`;
+          } else {
+            this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】红利`, fateBondNotes);
+            cashDelta = eff.fallbackAmount;
+            outcomeText = `你当前现金高于全场均值，获发稳健经营红利 +${eff.fallbackAmount} 金币！`;
+          }
+        }
+        break;
+      }
+
+      case 'bonus_dice_gamble': {
+        const dice = Math.min(6, Math.max(1, Math.floor(this.rng() * 6) + 1));
+        let gain = 0;
+        if (eff.perPoint) {
+          const crit = dice === 6 ? (eff.critSixBonus ?? 0) : 0;
+          gain = dice * eff.perPoint + crit;
+          this.grantChanceReward(state, player, gain, `奇遇卡【${card.title}】`, fateBondNotes);
+          cashDelta = gain;
+          outcomeText =
+            crit > 0
+              ? `🎲 命运骰狂飙掷出 6 点大暴击！狂揽 +${gain} 金币（含满点暴击 +${crit}）！`
+              : `🎲 命运骰掷出 ${dice} 点，立即获得 +${gain} 金币奖金！`;
+        } else {
+          const highMin = eff.highMinDice ?? 4;
+          const isHigh = dice >= highMin;
+          gain = isHigh ? (eff.highAmount ?? 900) : (eff.lowAmount ?? 200);
+          this.grantChanceReward(state, player, gain, `奇遇卡【${card.title}】`, fateBondNotes);
+          cashDelta = gain;
+          outcomeText = isHigh
+            ? `🎲 幸运开箱掷出 ${dice} 点（≥${highMin}）！恭喜开启大奖 +${gain} 金币！`
+            : `🎲 开箱掷出 ${dice} 点，获得保底鼓励红包 +${gain} 金币！`;
+        }
+        break;
+      }
+
       case 'buff_riding_attack': {
         const riding = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
@@ -4571,6 +4845,73 @@ export class GameEngine {
             tone: 'bad',
           };
           outcomeText = `缺少【${tagLabel}】能力动物，需扣除 ${eff.amount} 金币！`;
+        }
+        break;
+      }
+
+      case 'penalty_if_missing_any_tag': {
+        const matchedIds = player.animals
+          .filter((a) => {
+            const tags = getAnimalDef(a.animalId).tags;
+            return eff.tags.some((t) => tags.includes(t));
+          })
+          .map((a) => a.animalId);
+        const tagLabels = eff.tags.map((t) => TAG_LABELS[t] ?? t).join(' / ');
+        if (matchedIds.length > 0) {
+          matchedAnimalsInfo = {
+            label: `🛡️ 助你化解危机的【${tagLabels}】动物（${matchedIds.length} 只）`,
+            animalIds: matchedIds,
+            tone: 'good',
+          };
+          outcomeText = `凭借【${tagLabels}】动物（${formatNamesPreview(matchedIds)}）的帮助成功脱险，免于罚款！`;
+        } else {
+          cashDelta = -eff.amount;
+          matchedAnimalsInfo = {
+            label:
+              player.animals.length > 0
+                ? `❌ 名下动物均不含【${tagLabels}】，无法抵御`
+                : `❌ 你尚未收服任何【${tagLabels}】动物`,
+            animalIds: player.animals.map((a) => a.animalId),
+            tone: 'bad',
+          };
+          outcomeText = `缺少【${tagLabels}】任意能力动物，需扣除 ${eff.amount} 金币！`;
+        }
+        break;
+      }
+
+      case 'penalty_monoculture': {
+        const total = player.animals.length;
+        if (total < eff.minAnimals) {
+          matchedAnimalsInfo = {
+            label: `🛡️ 名下动物不足 ${eff.minAnimals} 只，免缴生态调节费`,
+            animalIds: player.animals.map((a) => a.animalId),
+            tone: 'good',
+          };
+          outcomeText = `目前名下仅 ${total} 只动物，结构尚轻，免缴生态平衡调节费！`;
+        } else {
+          const biomeCounts = getPlayerBiomeCounts(player.animals);
+          const entries = (Object.entries(biomeCounts) as Array<[keyof typeof biomeCounts, number]>)
+            .sort((a, b) => b[1] - a[1]);
+          const [topBiome, topCount] = entries[0];
+          if (topCount * 2 > total) {
+            cashDelta = -eff.amount;
+            const bName = BIOME_SHORT_LABELS[topBiome] ?? topBiome;
+            matchedAnimalsInfo = {
+              label: `⚠️ 【${bName}】生态过度集中（${topCount}/${total} 只）`,
+              animalIds: player.animals
+                .filter((a) => getAnimalDef(a.animalId).biome === topBiome)
+                .map((a) => a.animalId),
+              tone: 'bad',
+            };
+            outcomeText = `旗下 ${total} 只动物中有 ${topCount} 只集中在【${bName}】生态，缴纳生态平衡调节费 ${eff.amount} 金币！`;
+          } else {
+            matchedAnimalsInfo = {
+              label: `🌿 各生态均衡发展，成功免缴调节费`,
+              animalIds: [],
+              tone: 'good',
+            };
+            outcomeText = '你的动物园生态分布均衡多元，顺利通过环保审查，免缴调节费！';
+          }
         }
         break;
       }

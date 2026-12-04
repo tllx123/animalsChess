@@ -130,12 +130,41 @@ export type ChanceEffect =
   | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
   | { kind: 'bonus_if_tag_count'; tag: AnimalTag; minCount: number; amount: number; fallbackAmount?: number }
   | { kind: 'bonus_if_riding_tag'; tag: AnimalTag; amount: number; fallbackAmount?: number }
+  | { kind: 'bonus_if_all_tags'; tags: AnimalTag[]; amount: number; fallbackAmount?: number }
+  | { kind: 'bonus_per_unique_biome'; amountPerBiome: number; maxCap?: number }
+  | {
+      kind: 'bonus_if_price_tier';
+      tier: 'high' | 'low' | 'contrast';
+      minHighPrice?: number;
+      maxLowPrice?: number;
+      minCount?: number;
+      amount: number;
+      fallbackAmount?: number;
+    }
+  | { kind: 'bonus_weather_or_biome'; mode: 'cash' | 'buff_attack'; amount: number; fallbackAmount: number }
+  | {
+      kind: 'bonus_catch_up';
+      mode: 'animal_lag' | 'cash_lag';
+      rewardAmount: number;
+      fallbackAmount: number;
+      bonusHalfCoupon?: boolean;
+    }
+  | {
+      kind: 'bonus_dice_gamble';
+      perPoint?: number;
+      critSixBonus?: number;
+      highMinDice?: number;
+      highAmount?: number;
+      lowAmount?: number;
+    }
   | { kind: 'buff_riding_attack'; amount: number; requiredTag?: AnimalTag }
   | { kind: 'bonus_per_tag'; tag: AnimalTag; amountPerAnimal: number; maxCap?: number }
   | { kind: 'bonus_per_animal'; amountPerAnimal: number; maxCap?: number }
   | { kind: 'bonus_if_has_category'; category: AnimalCategory; amount: number }
   | { kind: 'bonus_flat'; amount: number }
   | { kind: 'penalty_if_missing_tag'; tag: AnimalTag; amount: number }
+  | { kind: 'penalty_if_missing_any_tag'; tags: AnimalTag[]; amount: number }
+  | { kind: 'penalty_monoculture'; minAnimals: number; amount: number }
   | { kind: 'penalty_per_animal'; amountPerAnimal: number }
   | { kind: 'penalty_flat'; amount: number }
   | { kind: 'penalty_cash_percent'; percent: number; minAmount?: number }
