@@ -107,7 +107,12 @@ export type StrategyCardKind =
   | 'duel_challenge' // 擂台战帖卡（主动发起红星决斗）
   | 'slow_curse'     // 寒冰拖步咒（限对手下次移动最多 2 步）
   | 'freeze_turn'    // 禁足封锁令（强制限制指定对手停赛 1 回合）
-  | 'swap_position'; // 移形换影卡（与对手互换位置）
+  | 'swap_position'  // 移形换影卡（与对手互换位置）
+  | 'cull_animal'    // 断魂暗箭（指定对手随机死 1 只动物含骑行，触发碎裂阵亡特效）
+  | 'nullify'        // 无懈可击（抵消对手对你打出的策略攻击卡或奇遇狙击）
+  | 'cash_raid'      // 劫富掠夺令（抢夺指定对手 20% 现金，保底 200 / 封顶 600）
+  | 'banish_loop'    // 放逐魔鬼卡（将指定对手直接传送进南境魔鬼转盘）
+  | 'swap_mount';    // 坐骑掉包卡（双方互换当前骑行动物）
 
 export const STRATEGY_HAND_LIMIT = 3;
 /** @deprecated 当前手牌满槽已改为支持玩家自选替换或放弃，保留常量仅作旧引用兼容 */
@@ -305,6 +310,17 @@ export interface BankruptBuybackPromptItem {
 }
 
 export const BANKRUPT_BUYBACK_MAX_ROUNDS = 8;
+export const BANKRUPT_BUYBACK_MAX_PER_TURN = 1;
+
+/**
+ * 计算指定获胜动物数下允许通过「破产回购」持有的动物数上限（严格禁止靠赎回直接凑齐冲线）：
+ * - 公式：max(1, min(winAnimalCount - 2, floor(winAnimalCount * 0.75)))
+ * - 例：15 只获胜 -> 上限 11 只；10 只获胜 -> 上限 7 只；8 只获胜 -> 上限 6 只
+ * - 拥有动物数量 >= 该上限时不再触发赎回，最多只能通过赎回达到该上限。
+ */
+export function calcBankruptBuybackAnimalCap(winAnimalCount: number): number {
+  return Math.max(1, Math.min(winAnimalCount - 2, Math.floor(winAnimalCount * 0.75)));
+}
 
 /**
  * 计算破产抵债变卖动物在指定大轮次下的赎回报价（按市场原价 120% 起，每 2 轮 +5%，最多保留 8 轮）：
@@ -347,6 +363,7 @@ export type TurnPhase =
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
   | 'WORD_COOP_OFFER'    // 集字合作拼字请求等待搭档同意或拒绝
+  | 'COUNTER_OFFER'      // 对手打出单点攻击/狙击卡：等待持有【无懈可击】的目标回应是否抵消
   | 'BUYBACK_PROMPT'     // 回合开始前：破产抵债卖出动物回购决策
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
@@ -517,6 +534,10 @@ export interface PendingChance {
   powerUpSummary?: PowerUpSummary;
   /** 本次抽卡直接触发了坐骑阵亡（用于确认关闭卡面后展示 3D 陨落舞台） */
   killMountSummary?: KillMountSummary;
+  /** 本次抽卡触发了劫富掠夺（用于确认关闭卡面后展示 3D 金库强夺舞台） */
+  cashRaidSummary?: CashRaidSummary;
+  /** 本次抽卡触发了随机互换坐骑（用于确认关闭卡面后展示 3D 坐骑掉包舞台） */
+  stealAnimalSummary?: StealAnimalSummary;
   /** 满 3 张策略手牌时抽中待决定的新策略卡（玩家可自选替换或放弃） */
   pendingStrategyCard?: StrategyCardKind;
   /** 条件奖励/缺失惩罚/按兽计费卡涉及到的具体动物明细，供抽卡面板直观列出 */
@@ -630,12 +651,33 @@ export interface PendingBankruptBuyback {
   items: BankruptBuybackPromptItem[];
 }
 
+export interface PendingCounterOffer {
+  type: 'COUNTER_OFFER';
+  sourceKind: 'strategy_card' | 'chance_target';
+  attackerId: string;
+  attackerName: string;
+  attackerEmoji: string;
+  attackerAvatarImage?: string;
+  targetId: string;
+  targetName: string;
+  targetEmoji: string;
+  targetAvatarImage?: string;
+  actionTitle: string;
+  actionEmoji: string;
+  actionSummary: string;
+  cardKind?: StrategyCardKind;
+  chanceTargetKind?: ChanceTargetKind;
+  chanceCardTitle?: string;
+  chanceAmount?: number;
+}
+
 export type PendingAction =
   | PendingStartCornerRoll
   | PendingStartCornerPick
   | PendingJailTurn
   | PendingJailPassOffer
   | PendingWordCoopOffer
+  | PendingCounterOffer
   | PendingBankruptBuyback
   | PendingBuy
   | PendingTollChoice
@@ -890,7 +932,7 @@ export interface GameConfig {
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
   ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
   ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
-  bankruptBuyback?: boolean;   // 默认 false：启用“破产回购动物”（抵债卖出的动物保留8轮回购权，120%起每2轮+5%）
+  bankruptBuyback?: boolean;   // 默认 false：启用“破产回购动物”（抵债卖出的动物保留8轮回购权，120%起每2轮+5%，每回合限1只且封顶不可靠赎回获胜）
   enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
 }
 
@@ -1237,7 +1279,7 @@ export interface PowerUpSummary {
 }
 
 export interface StealAnimalSummary {
-  starColor: 'blue' | 'yellow';
+  starColor: 'blue' | 'yellow' | 'swap';
   animalId: string;
   animalName: string;
   animalAttack: number;
@@ -1249,6 +1291,7 @@ export interface StealAnimalSummary {
   victimColor?: string;
   paidPrice: number;
   sourceLabel: string;
+  swappedAnimalName?: string;
 }
 
 export interface KillMountSummary {
@@ -1257,6 +1300,50 @@ export interface KillMountSummary {
   prevPower: number;
   sourceLabel: string;
   returnedToWild: boolean;
+  isRiding?: boolean;
+  targetPlayerId?: string;
+  targetPlayerName?: string;
+  targetPlayerEmoji?: string;
+  targetPlayerAvatarImage?: string;
+  targetPlayerColor?: string;
+}
+
+export interface NullifySummary {
+  attackerId: string;
+  attackerName: string;
+  attackerEmoji: string;
+  attackerAvatarImage?: string;
+  attackerColor: string;
+  actionTitle: string;
+  actionEmoji: string;
+  actionSummary: string;
+}
+
+export interface CashRaidSummary {
+  victimId: string;
+  victimName: string;
+  victimEmoji: string;
+  victimAvatarImage?: string;
+  victimColor: string;
+  amount: number;
+  victimCashAfter: number;
+  raiderCashAfter: number;
+  sourceLabel: string;
+}
+
+export type ControlEffectKind = 'slow_curse' | 'freeze_turn' | 'swap_position' | 'banish_loop';
+
+export interface ControlEffectSummary {
+  kind: ControlEffectKind;
+  targetId: string;
+  targetName: string;
+  targetEmoji: string;
+  targetAvatarImage?: string;
+  targetColor: string;
+  sourceLabel: string;
+  effectBadge: string;
+  fromTileName?: string;
+  toTileName?: string;
 }
 
 export interface PublicBroadcast {
@@ -1280,6 +1367,9 @@ export interface PublicBroadcast {
   powerUpSummary?: PowerUpSummary;
   stealAnimalSummary?: StealAnimalSummary;
   killMountSummary?: KillMountSummary;
+  nullifySummary?: NullifySummary;
+  cashRaidSummary?: CashRaidSummary;
+  controlEffectSummary?: ControlEffectSummary;
 }
 
 export interface GameState {
@@ -1341,6 +1431,7 @@ export type GameActionPayload =
   | { type: 'JAIL_PASS_RESPONSE'; accept: boolean }
   | { type: 'WORD_COOP_PROPOSE'; targetPlayerId: string; setId: string }
   | { type: 'WORD_COOP_RESPONSE'; accept: boolean }
+  | { type: 'COUNTER_RESPONSE'; nullify: boolean }
   | { type: 'BANKRUPT_BUYBACK_DECISION'; tileIds: string[] }
   | { type: 'ROLL_DICE' }
   | {
@@ -1463,6 +1554,9 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
   }
   if (game.phase === 'WORD_COOP_OFFER' && game.pendingAction?.type === 'WORD_COOP_OFFER') {
     return game.pendingAction.partnerId;
+  }
+  if (game.phase === 'COUNTER_OFFER' && game.pendingAction?.type === 'COUNTER_OFFER') {
+    return game.pendingAction.targetId;
   }
   if (game.phase === 'STAR_RED_DUEL_ROLL' && game.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
     return game.pendingAction.turnRole === 'attacker'

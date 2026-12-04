@@ -1158,13 +1158,13 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
 /** 高压惩罚危机卡集合（经典 / 混乱 / 困难卡池均包含，困难模式中权重显著提升） */
 export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = CHANCE_CARDS.filter((c) => c.hardcoreOnly);
 
-/** 开启「策略手牌槽」模式后并入奇遇卡池的 30 张主动策略卡（按 4/4/4/4/3/3/2/2/2/2 梯度分布） */
+/** 开启「策略手牌槽」模式后并入奇遇卡池的 41 张主动策略卡（按 4/4/4/4/3/3/3/3/2/2/2/2/2/2/1 梯度分布） */
 export const STRATEGY_CHANCE_CARDS: ChanceCardDef[] = STRATEGY_CARD_LIST.flatMap((meta) =>
   Array.from({ length: meta.poolCount }, (_, idx) => ({
     id: `c_strat_${meta.kind}_${idx + 1}`,
     title: `策略手牌 · ${meta.emoji} ${meta.name}`,
     category: meta.category,
-    description: `【${meta.tierLabel}】加入策略手牌栏，轮到你投骰前可随时使用（上限 3 张，满槽时可自选替换或放弃）：${meta.description}`,
+    description: `【${meta.tierLabel}】加入策略手牌栏（上限 3 张，满槽时可自选替换或放弃）：${meta.description}`,
     effect: { kind: 'gain_strategy_card', cardKind: meta.kind },
     strategyPoolOnly: true,
   }))
@@ -1212,30 +1212,33 @@ export function pickChanceCardByMode(
     const isBlackStar = card.effect.kind === 'trigger_star' && card.effect.starColor === 'black';
     const isCombatInteract =
       NIGHT_HUNT_COMBAT_KINDS.has(card.effect.kind) ||
-      (card.effect.kind === 'gain_strategy_card' && card.effect.cardKind === 'duel_challenge');
+      (card.effect.kind === 'gain_strategy_card' &&
+        (card.effect.cardKind === 'duel_challenge' ||
+          card.effect.cardKind === 'cull_animal' ||
+          card.effect.cardKind === 'swap_mount'));
 
     let w = 1.0;
     if (mode === 'classic') {
-      // 经典模式开启策略手牌时适度回调策略卡权重，避免频繁抽满手牌挤占传统奇遇体验（约 11.0%）
-      w = card.strategyPoolOnly ? 0.56 : 1.0;
+      // 经典模式开启策略手牌时按 41 张池容量等比回调单卡权重，避免挤占传统奇遇体验（约 11.0%）
+      w = card.strategyPoolOnly ? 0.41 : 1.0;
     } else {
       const punitive = isPunitiveEffect(card);
       if (mode === 'hardcore') {
         if (card.hardcoreOnly) w = 5.5;
         else if (punitive) w = 4.2;
-        else if (card.strategyPoolOnly) w = 0.86;
+        else if (card.strategyPoolOnly) w = 0.63;
         else if (isBlackStar) w = 1.0;
         else if (card.category === 'interact') w = 1.0;
         else w = 0.45; // 困难模式明显压低白给奖励卡占比，惩罚类占比显著超过半数
       } else if (mode === 'chaos') {
-        if (card.strategyPoolOnly) w = 1.08;
+        if (card.strategyPoolOnly) w = 0.79;
         else if (isBlackStar) w = 1.0;
         else if (card.category === 'interact') w = 4.5;
         else if (punitive) w = 1.1;
         else w = 0.65;
       } else {
         // welfare 模式：大幅提升奖励/集字权重，极少出现恶性惩罚
-        if (card.strategyPoolOnly) w = 1.08;
+        if (card.strategyPoolOnly) w = 0.79;
         else if (punitive) w = 0.15;
         else if (card.category === 'reward' || card.category === 'collect') w = 3.2;
         else w = 1.0;

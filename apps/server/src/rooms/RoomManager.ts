@@ -46,6 +46,9 @@ function getAIPersonalityLine(
     if (actionType === 'JAIL_PASS_RESPONSE' || actionType === 'WORD_COOP_RESPONSE') {
       return { emote: '💰', text: '稳赚不赔的合作！' };
     }
+    if (actionType === 'COUNTER_RESPONSE') {
+      return { emote: '🛡️', text: '无懈可击，稳住防线！' };
+    }
     if (actionType === 'TOLL_DECISION') return { emote: '🛡️', text: '省钱才是硬道理' };
   }
   return null;
@@ -729,6 +732,7 @@ export class RoomManager {
     const isInteractiveCrossActor =
       room.game.phase === 'JAIL_PASS_OFFER' ||
       room.game.phase === 'WORD_COOP_OFFER' ||
+      room.game.phase === 'COUNTER_OFFER' ||
       room.game.phase === 'STAR_RED_DUEL_ROLL';
     const isActorChanged =
       !isInteractiveCrossActor &&
@@ -822,12 +826,22 @@ export class RoomManager {
     const specialMoveFloorMs = isNewStep
       ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
       : 0;
-    // 绿星 / 奇遇卡加攻击力会弹出 3D 能量觉醒舞台，需为其预留演出时间，避免下一位 AI 立刻掷骰抢镜
-    const broadcastSeq = room.game.publicBroadcast?.seq ?? 0;
-    const lastPowerUpSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
+    // 所有 3D 播报大舞台（加攻觉醒/坐骑掉包/断魂阵亡/无懈盾反/金库掠夺/控场封印）均需预留足够展示时长，避免后续 AI 秒掷骰抢镜覆盖
+    const pb = room.game.publicBroadcast;
+    const broadcastSeq = pb?.seq ?? 0;
+    const lastStageSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
+    const has3DStageSummary = Boolean(
+      pb &&
+        (pb.powerUpSummary ||
+          pb.stealAnimalSummary ||
+          pb.killMountSummary ||
+          pb.nullifySummary ||
+          pb.cashRaidSummary ||
+          pb.controlEffectSummary)
+    );
     const hasFreshPowerUp =
-      Boolean(room.game.publicBroadcast?.powerUpSummary) &&
-      broadcastSeq > lastPowerUpSeq &&
+      has3DStageSummary &&
+      broadcastSeq > lastStageSeq &&
       room.game.phase !== 'CHANCE_DISPLAY' &&
       room.game.phase !== 'CHANCE_DRAW';
     if (hasFreshPowerUp) {
@@ -859,8 +873,10 @@ export class RoomManager {
           ? 2850
           : room.game.phase === 'CHANCE_DRAW'
             ? 450
-            : room.game.phase === 'JAIL_PASS_OFFER' || room.game.phase === 'WORD_COOP_OFFER'
-              ? 360
+            : room.game.phase === 'JAIL_PASS_OFFER' ||
+              room.game.phase === 'WORD_COOP_OFFER' ||
+              room.game.phase === 'COUNTER_OFFER'
+              ? 380
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
                 ? 1500
                 : 1150) +

@@ -13,6 +13,7 @@ import {
   TAG_LABELS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
+  calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
   calcDefense,
   calcEffectiveAnimalToll,
@@ -2034,13 +2035,18 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBeNull();
   });
 
-  it('策略手牌槽：默认关闭；开启后 30 张按 4/4/4/4/3/3/2/2/2/2 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），10 种卡机制与每回合限 1 张完整生效', () => {
+  it('策略手牌槽：默认关闭；开启后 41 张按 4/4/4/4/3/3/3/3/2/2/2/2/2/2/1 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），15 种卡机制与每回合限 1 张完整生效', () => {
     expect(DEFAULT_GAME_CONFIG.strategyCards).toBe(false);
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(30);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(41);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'odd_dice')).toHaveLength(2);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'even_dice')).toHaveLength(2);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'duel_challenge')).toHaveLength(4);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'freeze_turn')).toHaveLength(3);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'nullify')).toHaveLength(3);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'cash_raid')).toHaveLength(3);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'cull_animal')).toHaveLength(2);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'banish_loop')).toHaveLength(2);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'swap_mount')).toHaveLength(1);
 
     // 1) 未开启时不会抽到策略手牌；开启后满 3 张再抽策略卡不再自动折算 200 金币，支持自选替换旧牌或放弃新牌
     const classicPool = [...CHANCE_CARDS, ...STRATEGY_CHANCE_CARDS];
@@ -2052,7 +2058,7 @@ describe('GameEngine 核心规则引擎', () => {
       expect(cOff.strategyPoolOnly).toBeFalsy();
     }
 
-    // classic 模式下策略卡权重为 0.56，基础卡占 136 / 152.8 ≈ 89.0%，故 rng >= 0.90 稳定命中策略手牌
+    // classic 模式下策略卡权重为 0.41，基础卡占 136 / 152.81 ≈ 89.0%，故 rng >= 0.90 稳定命中策略手牌
     const drawEngine = new GameEngine(fixedRng([0.01, 0.99]));
     const sDraw = new GameEngine().createInitialGameState('STRAT_DRAW', makeSlots(2), {
       ...FIXED_START_CFG,
@@ -2380,6 +2386,208 @@ describe('GameEngine 核心规则引擎', () => {
     });
   });
 
+  it('断魂暗箭、劫富掠夺、放逐魔鬼、坐骑掉包及【无懈可击】反制策略/奇遇狙击全流程完整生效', () => {
+    // 1) 断魂暗箭 (cull_animal)：随机处死对手 1 只动物（含骑行）并输出 killMountSummary 触发 3D 碎裂阵亡特效
+    const engineKillRide = new GameEngine(fixedRng([0.0])); // 命中第 0 只（骑行动物）
+    const st = engineKillRide.createInitialGameState('NEW_CARDS', makeSlots(2), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+      bankruptBuyback: true,
+    });
+    st.players[0].strategyCards = ['cull_animal', 'nullify'];
+    st.players[1].animals = [
+      { instanceId: 'p2_ride', animalId: 'm_lion', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'p2_land', animalId: 'm_goat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[1].ridingAnimalId = 'p2_ride';
+    st.board['seg_forest_1'].animalId = 'm_lion';
+    st.board['seg_forest_1'].ownerId = 'p2';
+    st.board['seg_forest_2'].animalId = 'm_goat';
+    st.board['seg_forest_2'].ownerId = 'p2';
+
+    // 无懈可击不可主动向空打出
+    expect(() =>
+      engineKillRide.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'nullify' })
+    ).toThrow(/被动防御反制卡/);
+
+    engineKillRide.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cull_animal',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[1].animals).toHaveLength(1);
+    expect(st.players[1].ridingAnimalId).toBeNull();
+    expect(st.board['seg_forest_1'].ownerId).toBeNull();
+    expect(st.players[1].bankruptBuybacks).toBeUndefined(); // 暗杀退场不给回购权
+    expect(st.publicBroadcast?.killMountSummary?.animalId).toBe('m_lion');
+    expect(st.publicBroadcast?.killMountSummary?.targetPlayerId).toBe('p2');
+    expect(st.publicBroadcast?.killMountSummary?.isRiding).toBe(true);
+
+    // 2) 断魂暗箭击中非骑行领地动物时，保留骑行、格子无主且 isRiding=false 仍触发 3D 阵亡特效
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['cull_animal'];
+    st.players[1].animals = [
+      { instanceId: 'p2_a0', animalId: 'm_goat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'p2_a1', animalId: 'm_wolf', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[1].ridingAnimalId = 'p2_a0';
+    st.board['seg_forest_2'].ownerId = 'p2';
+    st.board['seg_forest_4'].animalId = 'm_wolf';
+    st.board['seg_forest_4'].ownerId = 'p2';
+    const engineKillLand = new GameEngine(fixedRng([0.99])); // 命中第 1 只非骑行 m_wolf
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cull_animal',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[1].ridingAnimalId).toBe('p2_a0');
+    expect(st.board['seg_forest_4'].ownerId).toBeNull();
+    expect(st.publicBroadcast?.killMountSummary?.animalId).toBe('m_wolf');
+    expect(st.publicBroadcast?.killMountSummary?.isRiding).toBe(false);
+
+    // 3) 劫富掠夺令 (cash_raid) + 放逐魔鬼卡 (banish_loop) + 坐骑掉包卡 (swap_mount)
+    st.players[0].cash = 1000;
+    st.players[1].cash = 2000; // 20% = 400 (在200~600区间)
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['cash_raid'];
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cash_raid',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[0].cash).toBe(1400);
+    expect(st.players[1].cash).toBe(1600);
+    expect(st.publicBroadcast?.cashRaidSummary?.amount).toBe(400);
+    expect(st.publicBroadcast?.cashRaidSummary?.victimId).toBe('p2');
+
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['banish_loop'];
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'banish_loop',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[1].position).toBe('branch_c2_1');
+    expect(st.lastStep?.specialMoves?.[0]?.kind).toBe('devil_loop');
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('banish_loop');
+
+    // 验证 slow_curse / freeze_turn / swap_position 均有专属 controlEffectSummary 3D 控场/位移特效
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['slow_curse'];
+    engineKillLand.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'slow_curse', targetPlayerId: 'p2' });
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('slow_curse');
+
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['freeze_turn'];
+    engineKillLand.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'freeze_turn', targetPlayerId: 'p2' });
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('freeze_turn');
+
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['swap_position'];
+    engineKillLand.applyAction(st, 'p1', { type: 'USE_STRATEGY_CARD', cardKind: 'swap_position', targetPlayerId: 'p2' });
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('swap_position');
+    st.players[1].skipTurnsLeft = 0;
+
+    // 坐骑掉包卡：双方有骑行时互换，含领地归属互换与 3D 换兽特效
+    st.players[0].animals = [
+      { instanceId: 'p1_rat', animalId: 'm_mouse', tileId: 'seg_forest_5', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[0].ridingAnimalId = 'p1_rat';
+    st.board['seg_forest_5'].animalId = 'm_mouse';
+    st.board['seg_forest_5'].ownerId = 'p1';
+    st.players[1].animals = [
+      { instanceId: 'p2_goat', animalId: 'm_goat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    st.players[1].ridingAnimalId = 'p2_goat';
+    st.board['seg_forest_2'].ownerId = 'p2';
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['swap_mount'];
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'swap_mount',
+      targetPlayerId: 'p2',
+    });
+    expect(st.players[0].ridingAnimalId).toBe('p2_goat');
+    expect(st.players[1].ridingAnimalId).toBe('p1_rat');
+    expect(st.board['seg_forest_2'].ownerId).toBe('p1');
+    expect(st.board['seg_forest_5'].ownerId).toBe('p2');
+    expect(st.publicBroadcast?.stealAnimalSummary?.starColor).toBe('swap');
+
+    // 4) 无懈可击 (nullify)：抵消策略攻击与奇遇狙击、放行保留手牌、AI 自动防身
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['cull_animal'];
+    st.players[1].strategyCards = ['nullify'];
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cull_animal',
+      targetPlayerId: 'p2',
+    });
+    expect(st.phase).toBe('COUNTER_OFFER');
+    expect(getPendingActorId(st)).toBe('p2');
+
+    // AIController 面临断魂暗箭应果断打出无懈可击
+    const ai = new AIController();
+    st.players[1].isAI = true;
+    expect(ai.decideAction(st)).toEqual({ type: 'COUNTER_RESPONSE', nullify: true });
+
+    // p2 打出无懈可击抵消：双方扣牌，p2 动物安然无恙，回到 WAIT_ROLL 让 p1 继续投骰
+    engineKillLand.applyAction(st, 'p2', { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(st.phase).toBe('WAIT_ROLL');
+    expect(st.currentPlayerIndex).toBe(0);
+    expect(st.players[1].animals).toHaveLength(1);
+    expect(st.players[1].strategyCards).toEqual([]);
+    expect(st.publicBroadcast?.title).toContain('无懈可击');
+    expect(st.publicBroadcast?.nullifySummary?.attackerId).toBe('p1');
+    expect(st.publicBroadcast?.nullifySummary?.actionTitle).toContain('断魂暗箭');
+
+    // 若目标选择保留底牌放行，则正常执行扣钱且保留手中 nullify
+    st.players[0].usedStrategyCardThisTurn = false;
+    st.players[0].strategyCards = ['cash_raid'];
+    st.players[1].strategyCards = ['nullify'];
+    const p2CashBefore = st.players[1].cash;
+    engineKillLand.applyAction(st, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cash_raid',
+      targetPlayerId: 'p2',
+    });
+    expect(st.phase).toBe('COUNTER_OFFER');
+    engineKillLand.applyAction(st, 'p2', { type: 'COUNTER_RESPONSE', nullify: false });
+    expect(st.phase).toBe('WAIT_ROLL');
+    expect(st.players[1].cash).toBeLessThan(p2CashBefore);
+    expect(st.players[1].strategyCards).toEqual(['nullify']);
+
+    // 奇遇狙击 (CHANCE_TARGET_SELECT) 同样触发无懈可击抵消并在抵消后正常切换回合
+    st.phase = 'CHANCE_TARGET_SELECT';
+    st.pendingAction = {
+      type: 'CHANCE_TARGET_SELECT',
+      playerId: 'p1',
+      targetKind: 'send_loop',
+      cardTitle: '强力流放奇遇',
+      candidates: [
+        {
+          playerId: 'p2',
+          playerName: st.players[1].name,
+          avatarEmoji: st.players[1].avatarEmoji,
+          color: st.players[1].color,
+          cash: st.players[1].cash,
+          animalCount: st.players[1].animals.length,
+          ridingAnimalId: st.players[1].ridingAnimalId,
+          ridingAnimalName: null,
+          ridingPower: 0,
+        },
+      ],
+    };
+    st.players[1].position = 'seg_forest_1';
+    st.players[1].strategyCards = ['nullify'];
+    engineKillLand.applyAction(st, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p2' });
+    expect(st.phase).toBe('COUNTER_OFFER');
+    engineKillLand.applyAction(st, 'p2', { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(st.players[1].position).toBe('seg_forest_1'); // 未被流放
+    expect(st.currentPlayerIndex).toBe(1); // 奇遇结束已自动推进回合给 p2
+    expect(st.publicBroadcast?.nullifySummary?.actionTitle).toBe('强力流放奇遇');
+    expect(st.publicBroadcast?.controlEffectSummary).toBeUndefined(); // 被无懈可击抵消后不再弹出原流放 3D 特效
+  });
+
   it('AI 三种人格分化：面对高安全线动物购买时，囤地型果断入手而稳健型保持高现金垫拒绝购买', () => {
     const ai = new AIController();
     const engine = new GameEngine(fixedRng([0.01]));
@@ -2471,7 +2679,7 @@ describe('GameEngine 核心规则引擎', () => {
   });
 
   it('全量奇遇卡与策略手牌应精确归入对应转盘大类，不误落入现金大奖', () => {
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(30);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(41);
     for (const card of STRATEGY_CHANCE_CARDS) {
       expect(resolveChanceWheelCategory(card)).toBe('strategy');
     }
@@ -2838,6 +3046,89 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(st.publicBroadcast?.powerUpSummary?.animalId).toBe('m_lion');
     expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+
+    // 4) 大型奇遇（向首富征税、随机换坐骑、随机换位、恶作剧送魔鬼转盘）在 CHANCE_CONFIRM 后均能输出全桌 3D 大舞台摘要
+    const stealRichCard = CHANCE_CARDS.find((c) => c.effect.kind === 'steal_from_richest')!;
+    const swapRideCard = CHANCE_CARDS.find((c) => c.effect.kind === 'swap_riding_random')!;
+    const swapPosCard = CHANCE_CARDS.find((c) => c.effect.kind === 'swap_position_random')!;
+    const sendLoopCard = CHANCE_CARDS.find((c) => c.effect.kind === 'send_opponent_loop')!;
+
+    st.currentPlayerIndex = 0;
+    st.phase = 'CHANCE_DISPLAY';
+    st.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: stealRichCard,
+      outcomeText: '向首富征收 350 金币',
+      cashDelta: 350,
+      needsDebtSettle: false,
+      cashRaidSummary: {
+        victimId: 'p2',
+        victimName: st.players[1].name,
+        victimEmoji: st.players[1].avatarEmoji,
+        victimColor: st.players[1].color,
+        amount: 350,
+        victimCashAfter: 1650,
+        raiderCashAfter: 2350,
+        sourceLabel: stealRichCard.title,
+      },
+    };
+    engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.cashRaidSummary?.amount).toBe(350);
+    expect(st.publicBroadcast?.audiencePlayerIds).toBeUndefined();
+
+    st.currentPlayerIndex = 0;
+    st.phase = 'CHANCE_DISPLAY';
+    st.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: swapRideCard,
+      outcomeText: '互换坐骑成功',
+      cashDelta: 0,
+      needsDebtSettle: false,
+      stealAnimalSummary: {
+        starColor: 'swap',
+        animalId: 'm_goat',
+        animalName: '山羊',
+        animalAttack: 460,
+        animalDefense: 230,
+        victimId: 'p2',
+        victimName: st.players[1].name,
+        paidPrice: 0,
+        sourceLabel: swapRideCard.title,
+        swappedAnimalName: '小猫',
+      },
+    };
+    engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.stealAnimalSummary?.starColor).toBe('swap');
+
+    st.currentPlayerIndex = 0;
+    st.phase = 'CHANCE_DISPLAY';
+    st.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: swapPosCard,
+      outcomeText: '时空换位',
+      cashDelta: 0,
+      needsDebtSettle: false,
+      pendingSwapRandomTargetId: 'p2',
+    };
+    engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('swap_position');
+
+    st.currentPlayerIndex = 0;
+    st.phase = 'CHANCE_DISPLAY';
+    st.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: sendLoopCard,
+      outcomeText: '飞送魔鬼转盘',
+      cashDelta: 0,
+      needsDebtSettle: false,
+      pendingSendLoopTargetId: 'p2',
+    };
+    engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(st.publicBroadcast?.controlEffectSummary?.kind).toBe('banish_loop');
   });
 
   it('坐牢玩家全场隔离：踩其动物格免收过路费，且每人给钱/均贫富/蓝星夺兽/红星决斗/策略卡均完全绕开坐牢者', () => {
@@ -3015,8 +3306,14 @@ describe('GameEngine 核心规则引擎', () => {
     expect(st.pendingAction).toBeNull();
   });
 
-  it('破产回购动物（可选开关，默认关）：抵债卖出保留8大轮回购权，120%~135%每2轮+5%，支持多选赎回、抢购作废、过期清除及AI决策', () => {
+  it('破产回购动物（可选开关，默认关）：抵债卖出保留8大轮回购权，每回合限赎1只且达到上限后禁止再赎回', () => {
     expect(DEFAULT_GAME_CONFIG.bankruptBuyback).toBe(false);
+    expect(calcBankruptBuybackAnimalCap(15)).toBe(11);
+    expect(calcBankruptBuybackAnimalCap(12)).toBe(9);
+    expect(calcBankruptBuybackAnimalCap(10)).toBe(7);
+    expect(calcBankruptBuybackAnimalCap(8)).toBe(6);
+    expect(calcBankruptBuybackAnimalCap(6)).toBe(4);
+    expect(calcBankruptBuybackAnimalCap(3)).toBe(1);
 
     // 1) 校验 8 大轮阶梯报价纯函数：1-2轮 120%，3-4轮 125%，5-6轮 130%，7-8轮 135%，第9轮失效
     expect(calcBankruptBuybackQuote(500, 1, 2)).toEqual({
@@ -3148,19 +3445,87 @@ describe('GameEngine 核心规则引擎', () => {
       expect(afterSkip.pendingAction.items[0].remainingRounds).toBe(6);
     }
 
-    // 一次性多选赎回 seg_forest_1 与 seg_forest_2
+    // 验证单回合多选超过 1 只时被严格拦截，改为单选赎回 1 只（seg_forest_1），剩余 1 只保留待下轮
+    expect(() =>
+      engine.applyAction(st, 'p1', {
+        type: 'BANKRUPT_BUYBACK_DECISION',
+        tileIds: ['seg_forest_1', 'seg_forest_2'],
+      })
+    ).toThrow(/每回合最多只能赎回 1 只动物/);
+
     engine.applyAction(st, 'p1', {
       type: 'BANKRUPT_BUYBACK_DECISION',
-      tileIds: ['seg_forest_1', 'seg_forest_2'],
+      tileIds: ['seg_forest_1'],
     });
-    expect(st.players[0].cash).toBe(100);
-    expect(st.players[0].animals).toHaveLength(2);
+    expect(st.players[0].cash).toBe(catCost125 + 100);
+    expect(st.players[0].animals).toHaveLength(1);
     expect(st.board['seg_forest_1'].ownerId).toBe('p1');
-    expect(st.board['seg_forest_2'].ownerId).toBe('p1');
-    expect(st.players[0].bankruptBuybacks).toBeUndefined();
+    expect(st.board['seg_forest_2'].ownerId).toBeNull();
+    expect(st.players[0].bankruptBuybacks).toHaveLength(1);
     expect(st.phase).toBe('WAIT_ROLL');
 
-    // 4) 验证第 9 轮（超过 8 轮）自动到期清理 + AIController 决策
+    // 4) 验证达到赎回上限（如 15 只获胜时已有 11 只）时不再触发赎回，跌回 10 只可恢复至 11 只
+    const stCap = engine.createInitialGameState('BB_CAP15', makeSlots(2), {
+      ...FIXED_START_CFG,
+      winAnimalCount: 15,
+      bankruptBuyback: true,
+    });
+    stCap.round = 1;
+    stCap.currentPlayerIndex = 1;
+    stCap.players[0].cash = 5000;
+    stCap.players[0].animals = Array.from({ length: 11 }, (_, i) => ({
+      instanceId: `cap_${i}`,
+      animalId: 'm_goat',
+      tileId: `cap_tile_${i}`,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }));
+    stCap.board['seg_forest_1'].animalId = 'm_lion';
+    stCap.board['seg_forest_1'].ownerId = null;
+    stCap.players[0].bankruptBuybacks = [
+      { tileId: 'seg_forest_1', animalId: 'm_lion', soldRound: 1, expiresAtRound: 9 },
+    ];
+    stCap.phase = 'BUY_PROMPT';
+    stCap.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_5',
+      animalId: 'm_rabbit',
+      price: getAnimalDef('m_rabbit').attack,
+    };
+    engine.applyAction(stCap, 'p2', { type: 'BUY_DECISION', buy: false });
+    // 当前已达 11 只上限：静默跳过不弹窗且保留未过期权益
+    expect(stCap.currentPlayerIndex).toBe(0);
+    expect(stCap.phase).toBe('WAIT_ROLL');
+    expect(stCap.players[0].bankruptBuybacks).toHaveLength(1);
+
+    // 若之后掉回 10 只动物且权益仍在有效期内，下轮恢复触发弹窗并可赎回 1 只凑到 11 只
+    stCap.players[0].animals.pop();
+    expect(stCap.players[0].animals).toHaveLength(10);
+    stCap.players[0].position = 'n_start';
+    engine.applyAction(stCap, 'p1', { type: 'ROLL_DICE' });
+    if (stCap.phase === 'BUY_PROMPT') {
+      engine.applyAction(stCap, 'p1', { type: 'BUY_DECISION', buy: false });
+    }
+    stCap.phase = 'BUY_PROMPT';
+    stCap.pendingAction = {
+      type: 'BUY_PROMPT',
+      playerId: 'p2',
+      tileId: 'seg_forest_5',
+      animalId: 'm_rabbit',
+      price: getAnimalDef('m_rabbit').attack,
+    };
+    engine.applyAction(stCap, 'p2', { type: 'BUY_DECISION', buy: false });
+    expect(stCap.currentPlayerIndex).toBe(0);
+    expect(stCap.phase).toBe('BUYBACK_PROMPT');
+    engine.applyAction(stCap, 'p1', {
+      type: 'BANKRUPT_BUYBACK_DECISION',
+      tileIds: ['seg_forest_1'],
+    });
+    expect(stCap.players[0].animals).toHaveLength(11);
+    expect(stCap.phase).toBe('WAIT_ROLL');
+
+    // 5) 验证第 9 轮（超过 8 轮）自动到期清理 + AIController 单选决策 + AI 已达上限自动跳过
     st.players[0].bankruptBuybacks = [
       { tileId: 'seg_forest_10', animalId: 'm_fox', soldRound: 1, expiresAtRound: 9 },
     ];
@@ -3236,6 +3601,20 @@ describe('GameEngine 核心规则引擎', () => {
     };
     const aiDecision = aiCtrl.decideAction(aiBuybackState);
     expect(aiDecision).toEqual({ type: 'BANKRUPT_BUYBACK_DECISION', tileIds: ['seg_forest_1'] });
+
+    // 验证 AIController 在 15 只获胜、已有 11 只时即使出现弹窗也会拒绝赎回
+    aiBuybackState.config.winAnimalCount = 15;
+    aiBuybackState.players[0].animals = Array.from({ length: 11 }, (_, i) => ({
+      instanceId: `ai_cap_${i}`,
+      animalId: 'm_goat',
+      tileId: `ai_cap_t_${i}`,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }));
+    expect(aiCtrl.decideAction(aiBuybackState)).toEqual({
+      type: 'BANKRUPT_BUYBACK_DECISION',
+      tileIds: [],
+    });
   });
 
   it('减攻击力奇遇（自伤与狙击对手）均输出负向 powerUpSummary 供 3D 削弱下跌舞台呈现', () => {

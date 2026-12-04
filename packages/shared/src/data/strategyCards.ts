@@ -3,8 +3,11 @@ import type { StrategyCardKind } from '../types.js';
 export type StrategyCardTargetType =
   | 'remote_num'
   | 'opponent_riding'
+  | 'opponent_with_animal'
   | 'opponent_any'
   | 'opponent_non_jail'
+  | 'opponent_non_jail_non_loop'
+  | 'passive_counter'
   | 'none';
 
 export interface StrategyCardMeta {
@@ -140,6 +143,66 @@ export const STRATEGY_CARD_LIST: StrategyCardMeta[] = [
     description: '极稀有王牌！立即与一名未入狱的对手互换棋盘位置，随后你继续本回合掷骰！',
     targetType: 'opponent_non_jail',
     badgeColor: 'indigo',
+  },
+  {
+    kind: 'nullify',
+    name: '无懈可击',
+    emoji: '🛡️',
+    tierLabel: '强力对抗',
+    category: 'interact',
+    poolCount: 3,
+    shortHint: '被动反制抵消对手攻击/狙击',
+    description: '持牌防身王牌！当对手对你使用单点策略攻击卡或奇遇狙击卡时，自动弹窗询问打出，直接令对方卡牌失效！',
+    targetType: 'passive_counter',
+    badgeColor: 'emerald',
+  },
+  {
+    kind: 'cash_raid',
+    name: '劫富掠夺令',
+    emoji: '💰',
+    tierLabel: '强力对抗',
+    category: 'interact',
+    poolCount: 3,
+    shortHint: '抢夺对手 20% 现金（200~600）',
+    description: '点名一名活跃对手，直接劫走其当前现金的 20%（最低 200、封顶 600；不足 200 则有多少抢多少）！',
+    targetType: 'opponent_any',
+    badgeColor: 'amber',
+  },
+  {
+    kind: 'cull_animal',
+    name: '断魂暗箭',
+    emoji: '💀',
+    tierLabel: '稀有王牌',
+    category: 'interact',
+    poolCount: 2,
+    shortHint: '随机处死对手 1 只动物（含骑行）',
+    description: '极稀有杀手锏！锁定一名拥有动物的活跃对手，随机击杀其 1 只动物（含骑行动物），对应领地恢复无主并触发碎裂阵亡特效！',
+    targetType: 'opponent_with_animal',
+    badgeColor: 'rose',
+  },
+  {
+    kind: 'banish_loop',
+    name: '放逐魔鬼卡',
+    emoji: '😈',
+    tierLabel: '稀有王牌',
+    category: 'interact',
+    poolCount: 2,
+    shortHint: '直接将对手传送进魔鬼转盘',
+    description: '极稀有王牌！锁定一名未入狱且未在转盘内的活跃对手，直接空投放逐进南境魔鬼转盘内绕圈！',
+    targetType: 'opponent_non_jail_non_loop',
+    badgeColor: 'purple',
+  },
+  {
+    kind: 'swap_mount',
+    name: '坐骑掉包卡',
+    emoji: '🔀',
+    tierLabel: '稀有王牌',
+    category: 'interact',
+    poolCount: 1,
+    shortHint: '双方互换当前骑行动物',
+    description: '孤品王牌！双方均拥有骑行动物时发动，强行用你的当前坐骑互换走对手的强力骑行战兽（对应领地归属同步互换）！',
+    targetType: 'opponent_riding',
+    badgeColor: 'fuchsia',
   },
 ];
 

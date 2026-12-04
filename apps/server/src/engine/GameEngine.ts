@@ -1,5 +1,6 @@
 import {
   ANIMALS,
+  BANKRUPT_BUYBACK_MAX_PER_TURN,
   BANKRUPT_BUYBACK_MAX_ROUNDS,
   BIOME_SHORT_LABELS,
   CATEGORY_LABELS,
@@ -17,6 +18,7 @@ import {
   WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
+  calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
   calcEffectiveAnimalToll,
   calcWeatherBuyDiscountPrice,
@@ -106,6 +108,9 @@ export class GameEngine {
       powerUpSummary?: PublicBroadcast['powerUpSummary'];
       stealAnimalSummary?: PublicBroadcast['stealAnimalSummary'];
       killMountSummary?: PublicBroadcast['killMountSummary'];
+      nullifySummary?: PublicBroadcast['nullifySummary'];
+      cashRaidSummary?: PublicBroadcast['cashRaidSummary'];
+      controlEffectSummary?: PublicBroadcast['controlEffectSummary'];
     }
   ): void {
     // 全场看到“他”，当事人本人视角保留“你”
@@ -126,6 +131,9 @@ export class GameEngine {
       powerUpSummary: extra?.powerUpSummary,
       stealAnimalSummary: extra?.stealAnimalSummary,
       killMountSummary: extra?.killMountSummary,
+      nullifySummary: extra?.nullifySummary,
+      cashRaidSummary: extra?.cashRaidSummary,
+      controlEffectSummary: extra?.controlEffectSummary,
     };
   }
 
@@ -389,6 +397,8 @@ export class GameEngine {
         return this.handleWordCoopPropose(state, currentPlayer, action.targetPlayerId, action.setId);
       case 'WORD_COOP_RESPONSE':
         return this.handleWordCoopResponse(state, currentPlayer, action.accept);
+      case 'COUNTER_RESPONSE':
+        return this.handleCounterResponse(state, currentPlayer, action.nullify);
       case 'BANKRUPT_BUYBACK_DECISION':
         return this.handleBankruptBuybackDecision(state, currentPlayer, action.tileIds);
       case 'ROLL_FORK_DICE':
@@ -679,17 +689,101 @@ export class GameEngine {
       return nextState;
     }
 
-    if (action.cardKind === 'slow_curse') {
+    if (action.cardKind === 'nullify') {
+      throw new Error('【无懈可击】为被动防御反制卡，仅在对手对你发动指定攻击或狙击时弹出使用');
+    }
+
+    if (
+      action.cardKind === 'slow_curse' ||
+      action.cardKind === 'freeze_turn' ||
+      action.cardKind === 'swap_position' ||
+      action.cardKind === 'duel_challenge' ||
+      action.cardKind === 'cash_raid' ||
+      action.cardKind === 'cull_animal' ||
+      action.cardKind === 'banish_loop' ||
+      action.cardKind === 'swap_mount'
+    ) {
       if (!action.targetPlayerId) {
-        throw new Error('请选择寒冰拖步咒的目标对手');
+        throw new Error(`请选择【${meta.name}】的目标对手`);
       }
       const target = this.getPlayer(state, action.targetPlayerId);
       if (target.id === player.id || !this.isActiveOnBoard(target)) {
-        throw new Error('请选择活跃且未处于监狱中的对手施放诅咒');
+        throw new Error(`请选择活跃且未处于监狱停赛中的对手施放【${meta.name}】`);
       }
+
+      if (action.cardKind === 'freeze_turn' && (target.skipTurnsLeft ?? 0) > 0) {
+        throw new Error('该对手已被禁足封锁，无法重复叠加');
+      }
+      if (action.cardKind === 'banish_loop' && target.position.startsWith('branch_c2_')) {
+        throw new Error('该对手已经在南境魔鬼转盘中，无需重复放逐');
+      }
+      if (action.cardKind === 'cash_raid' && target.cash <= 0) {
+        throw new Error('该对手当前身无分文，无法掠夺现金');
+      }
+      if (action.cardKind === 'cull_animal' && target.animals.length === 0) {
+        throw new Error('该对手名下没有任何动物，无法发动断魂暗箭');
+      }
+      if (action.cardKind === 'duel_challenge' || action.cardKind === 'swap_mount') {
+        const myAnimal = player.ridingAnimalId
+          ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+          : undefined;
+        if (!myAnimal) {
+          throw new Error(`你当前没有骑行任何动物，无法发动【${meta.name}】`);
+        }
+        const targetAnimal = target.ridingAnimalId
+          ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
+          : undefined;
+        if (!targetAnimal) {
+          throw new Error(`目标玩家当前没有骑行动物，无法对其发动【${meta.name}】`);
+        }
+      }
+
       hand.splice(cardIdx, 1);
       player.strategyCards = hand;
       player.usedStrategyCardThisTurn = true;
+
+      if (target.strategyCards?.includes('nullify')) {
+        state.phase = 'COUNTER_OFFER';
+        state.pendingAction = {
+          type: 'COUNTER_OFFER',
+          sourceKind: 'strategy_card',
+          attackerId: player.id,
+          attackerName: player.name,
+          attackerEmoji: player.avatarEmoji,
+          attackerAvatarImage: player.avatarImage,
+          targetId: target.id,
+          targetName: target.name,
+          targetEmoji: target.avatarEmoji,
+          targetAvatarImage: target.avatarImage,
+          actionTitle: `${meta.emoji} ${meta.name}`,
+          actionEmoji: meta.emoji,
+          actionSummary: meta.shortHint,
+          cardKind: action.cardKind,
+        };
+        this.addLog(
+          state,
+          'chance',
+          `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${meta.name}】，等待对方决定是否打出【无懈可击】...`
+        );
+        return state;
+      }
+
+      return this.executeTargetedStrategyCard(state, player, action.cardKind, target);
+    }
+
+    throw new Error('暂不支持的策略卡类型');
+  }
+
+  /** 正式结算已被指定的单点攻击/控制策略卡（直放或目标放弃无懈可击后进入此统一入口） */
+  private executeTargetedStrategyCard(
+    state: GameState,
+    player: PlayerState,
+    cardKind: StrategyCardKind,
+    target: PlayerState
+  ): GameState {
+    const meta = STRATEGY_CARD_META[cardKind];
+
+    if (cardKind === 'slow_curse') {
       target.tempSlowCurse = true;
       this.addLog(
         state,
@@ -700,25 +794,24 @@ export class GameEngine {
         player,
         `🧊 ${meta.name} 命中！`,
         `${player.name} 冻结了 ${target.name}，其下一次移动步数封顶最多 2 步！`,
-        'chance'
+        'chance',
+        {
+          controlEffectSummary: {
+            kind: 'slow_curse',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: meta.name,
+            effectBadge: '🧊 下次移动 ≤2 步',
+          },
+        }
       );
       return state;
     }
 
-    if (action.cardKind === 'freeze_turn') {
-      if (!action.targetPlayerId) {
-        throw new Error('请选择禁足封锁令的目标对手');
-      }
-      const target = this.getPlayer(state, action.targetPlayerId);
-      if (target.id === player.id || !this.isActiveOnBoard(target)) {
-        throw new Error('请选择活跃且未处于监狱停赛中的对手施放禁足封锁令');
-      }
-      if ((target.skipTurnsLeft ?? 0) > 0) {
-        throw new Error('该对手已被禁足封锁，无法重复叠加');
-      }
-      hand.splice(cardIdx, 1);
-      player.strategyCards = hand;
-      player.usedStrategyCardThisTurn = true;
+    if (cardKind === 'freeze_turn') {
       target.skipTurnsLeft = 1;
       this.addLog(
         state,
@@ -729,24 +822,27 @@ export class GameEngine {
         player,
         `🔒 ${meta.name} 锁定！`,
         `你对 ${target.name} 施放了【${meta.name}】，对方下回合将被限制停赛 1 回合！`,
-        'chance'
+        'chance',
+        {
+          controlEffectSummary: {
+            kind: 'freeze_turn',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: meta.name,
+            effectBadge: '🔒 下回合强制跳过',
+          },
+        }
       );
       return state;
     }
 
-    if (action.cardKind === 'swap_position') {
-      if (!action.targetPlayerId) {
-        throw new Error('请选择移形换影的目标对手');
-      }
-      const target = this.getPlayer(state, action.targetPlayerId);
-      if (target.id === player.id || target.bankrupt || target.jailTurnsLeft > 0) {
-        throw new Error('请选择活跃且未处于监狱停赛中的对手互换位置');
-      }
-      hand.splice(cardIdx, 1);
-      player.strategyCards = hand;
-      player.usedStrategyCardThisTurn = true;
+    if (cardKind === 'swap_position') {
       const myPos = player.position;
       const targetPos = target.position;
+      const myPrevTileName = this.getStateNode(state, myPos).name;
       player.position = targetPos;
       target.position = myPos;
       const newTileName = this.getStateNode(state, player.position).name;
@@ -776,33 +872,31 @@ export class GameEngine {
         player,
         `🔄 ${meta.name}！`,
         `${player.name} 与 ${target.name} 互换了位置（当前位于【${newTileName}】），准备继续投骰！`,
-        'chance'
+        'chance',
+        {
+          controlEffectSummary: {
+            kind: 'swap_position',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: meta.name,
+            effectBadge: '🔄 棋盘位置互换',
+            fromTileName: myPrevTileName,
+            toTileName: newTileName,
+          },
+        }
       );
       return state;
     }
 
-    if (action.cardKind === 'duel_challenge') {
-      if (!player.ridingAnimalId) {
-        throw new Error('你当前没有骑行任何动物，无法发起擂台战帖决斗');
-      }
+    if (cardKind === 'duel_challenge') {
       const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
-      if (!myAnimal) {
-        throw new Error('你当前没有骑行任何动物，无法发起擂台战帖决斗');
-      }
-      if (!action.targetPlayerId) {
-        throw new Error('请选择擂台战帖的挑战目标');
-      }
-      const target = this.getPlayer(state, action.targetPlayerId);
-      if (target.id === player.id || !this.isActiveOnBoard(target) || !target.ridingAnimalId) {
-        throw new Error('请选择拥有骑行动物且未在监狱中的活跃对手发起挑战');
-      }
       const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
-      if (!targetAnimal) {
-        throw new Error('目标玩家当前没有有效骑行动物');
+      if (!myAnimal || !targetAnimal) {
+        return state;
       }
-      hand.splice(cardIdx, 1);
-      player.strategyCards = hand;
-      player.usedStrategyCardThisTurn = true;
       this.addLog(
         state,
         'battle',
@@ -820,7 +914,251 @@ export class GameEngine {
       return duelState;
     }
 
+    if (cardKind === 'cash_raid') {
+      const rawSteal = Math.min(600, Math.max(200, Math.round(target.cash * 0.2)));
+      const actualSteal = Math.min(target.cash, rawSteal);
+      if (actualSteal > 0) {
+        this.changeCash(target, -actualSteal, `遭 ${player.name} 发动【${meta.name}】掠夺`);
+        this.changeCash(player, actualSteal, `对 ${target.name} 发动【${meta.name}】掠夺`);
+      }
+      this.addLog(
+        state,
+        'chance',
+        `💰 ${player.avatarEmoji} ${player.name} 对 ${target.avatarEmoji} ${target.name} 发动【${meta.name}】，强行掠夺 ${actualSteal} 金币！`
+      );
+      this.setBroadcast(
+        player,
+        `💰 ${meta.name} 命中！`,
+        `你对 ${target.name} 发动【${meta.name}】，劫走了对方 ${actualSteal} 金币！`,
+        'chance',
+        actualSteal > 0
+          ? {
+              cashRaidSummary: {
+                victimId: target.id,
+                victimName: target.name,
+                victimEmoji: target.avatarEmoji,
+                victimAvatarImage: target.avatarImage,
+                victimColor: target.color,
+                amount: actualSteal,
+                victimCashAfter: target.cash,
+                raiderCashAfter: player.cash,
+                sourceLabel: meta.name,
+              },
+            }
+          : undefined
+      );
+      return state;
+    }
+
+    if (cardKind === 'banish_loop') {
+      const prevPos = target.position;
+      target.position = 'branch_c2_1';
+      this.markEnteredDevilLoop(target);
+      this.appendSpecialMove(
+        state,
+        {
+          kind: 'devil_loop',
+          playerId: target.id,
+          fromNodeId: prevPos,
+          toNodeId: 'branch_c2_1',
+          label: `😈 ${target.name} 被放逐进魔鬼转盘！`,
+        },
+        true
+      );
+      this.addLog(
+        state,
+        'chance',
+        `😈 ${player.avatarEmoji} ${player.name} 祭出【${meta.name}】，将 ${target.avatarEmoji} ${target.name} 直接空投进【南境魔鬼转盘】！`
+      );
+      this.setBroadcast(
+        player,
+        `😈 ${meta.name}！`,
+        `你发动【${meta.name}】把 ${target.name} 放逐进南境魔鬼转盘绕圈！`,
+        'bad',
+        {
+          controlEffectSummary: {
+            kind: 'banish_loop',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: meta.name,
+            effectBadge: '😈 直坠南境魔鬼转盘',
+            fromTileName: this.getStateNode(state, prevPos).name,
+            toTileName: '南境魔鬼转盘',
+          },
+        }
+      );
+      return state;
+    }
+
+    if (cardKind === 'cull_animal') {
+      if (target.animals.length === 0) return state;
+      const pickIdx = Math.floor(this.rng() * target.animals.length);
+      const [removed] = target.animals.splice(pickIdx, 1);
+      const wasRiding = target.ridingAnimalId === removed.instanceId;
+      if (wasRiding) {
+        target.ridingAnimalId = null;
+      }
+      const prevPower = this.getAnimalPower(removed);
+      const deadDef = getAnimalDef(removed.animalId);
+      let returnedToWild = false;
+      if (state.board[removed.tileId]?.ownerId === target.id) {
+        state.board[removed.tileId].ownerId = null;
+        returnedToWild = true;
+      }
+      this.addLog(
+        state,
+        'chance',
+        `💀 ${player.avatarEmoji} ${player.name} 射出【${meta.name}】！${target.avatarEmoji} ${target.name} 的${wasRiding ? '骑行战兽' : '领地动物'}【${deadDef.name}】不幸阵亡${returnedToWild ? '，对应领地恢复无主' : ''}！`
+      );
+      this.setBroadcast(
+        player,
+        `💀 ${meta.name} 绝杀！`,
+        `你射出【${meta.name}】，击杀了 ${target.name} 的【${deadDef.name}】${returnedToWild ? '（领地恢复无主）' : ''}！`,
+        'bad',
+        {
+          animalId: deadDef.id,
+          killMountSummary: {
+            animalId: deadDef.id,
+            animalName: deadDef.name,
+            prevPower,
+            sourceLabel: meta.name,
+            returnedToWild,
+            isRiding: wasRiding,
+            targetPlayerId: target.id,
+            targetPlayerName: target.name,
+            targetPlayerEmoji: target.avatarEmoji,
+            targetPlayerAvatarImage: target.avatarImage,
+            targetPlayerColor: target.color,
+          },
+        }
+      );
+      return state;
+    }
+
+    if (cardKind === 'swap_mount') {
+      const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+      const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
+      if (!myAnimal || !targetAnimal) return state;
+      const myDef = getAnimalDef(myAnimal.animalId);
+      const tgtDef = getAnimalDef(targetAnimal.animalId);
+      const tgtAttack = this.getAnimalPower(targetAnimal);
+      this.swapPlayerMounts(state, player, myAnimal, target, targetAnimal);
+      this.addLog(
+        state,
+        'chance',
+        `🔀 ${player.avatarEmoji} ${player.name} 发动【${meta.name}】，用【${myDef.name}】强行掉包换走了 ${target.avatarEmoji} ${target.name} 的骑行神兽【${tgtDef.name}】！`
+      );
+      this.setBroadcast(
+        player,
+        `🔀 ${meta.name}！`,
+        `你用【${myDef.name}】强行掉包换走了 ${target.name} 的【${tgtDef.name}】！`,
+        'chance',
+        {
+          animalId: tgtDef.id,
+          stealAnimalSummary: {
+            starColor: 'swap',
+            animalId: tgtDef.id,
+            animalName: tgtDef.name,
+            animalAttack: tgtAttack,
+            animalDefense: tgtDef.defense,
+            victimId: target.id,
+            victimName: target.name,
+            victimEmoji: target.avatarEmoji,
+            victimAvatarImage: target.avatarImage,
+            victimColor: target.color,
+            paidPrice: 0,
+            sourceLabel: meta.name,
+            swappedAnimalName: myDef.name,
+          },
+        }
+      );
+      return state;
+    }
+
     throw new Error('暂不支持的策略卡类型');
+  }
+
+  /** 目标玩家对单点攻击/狙击响应【无懈可击】 */
+  private handleCounterResponse(state: GameState, player: PlayerState, nullify: boolean): GameState {
+    if (state.phase !== 'COUNTER_OFFER' || state.pendingAction?.type !== 'COUNTER_OFFER') {
+      throw new Error('当前不在无懈可击反制响应阶段');
+    }
+    const pending = state.pendingAction;
+    if (player.id !== pending.targetId) {
+      throw new Error('只能由受击目标本人决定是否打出无懈可击');
+    }
+    const attacker = this.getPlayer(state, pending.attackerId);
+
+    if (nullify) {
+      const hand = [...(player.strategyCards ?? [])];
+      const idx = hand.indexOf('nullify');
+      if (idx === -1) {
+        throw new Error('你手头没有【无懈可击】策略卡');
+      }
+      hand.splice(idx, 1);
+      player.strategyCards = hand;
+      state.pendingAction = null;
+
+      this.addLog(
+        state,
+        'chance',
+        `🛡️ 【无懈可击】生效！${player.avatarEmoji} ${player.name} 亮出底牌反制成功，彻底抵消了 ${attacker.avatarEmoji} ${attacker.name} 的【${pending.actionTitle}】！`
+      );
+      this.setBroadcast(
+        player,
+        '🛡️ 无懈可击 · 反制成功！',
+        `你打出【无懈可击】，直接无效化了 ${attacker.name} 对你发动的【${pending.actionTitle}】！`,
+        'good',
+        {
+          nullifySummary: {
+            attackerId: attacker.id,
+            attackerName: attacker.name,
+            attackerEmoji: attacker.avatarEmoji,
+            attackerAvatarImage: attacker.avatarImage,
+            attackerColor: attacker.color,
+            actionTitle: pending.actionTitle,
+            actionEmoji: pending.actionEmoji,
+            actionSummary: pending.actionSummary,
+          },
+        }
+      );
+
+      if (pending.sourceKind === 'strategy_card') {
+        state.phase = 'WAIT_ROLL';
+        return state;
+      }
+      return this.endTurn(state);
+    }
+
+    state.pendingAction = null;
+    this.addLog(
+      state,
+      'chance',
+      `😮 ${player.avatarEmoji} ${player.name} 选择保留手牌，放行【${pending.actionTitle}】结算。`
+    );
+
+    if (pending.sourceKind === 'strategy_card' && pending.cardKind) {
+      state.phase = 'WAIT_ROLL';
+      return this.executeTargetedStrategyCard(state, attacker, pending.cardKind, player);
+    }
+
+    if (pending.sourceKind === 'chance_target' && pending.chanceTargetKind) {
+      this.executeChanceTargetEffect(
+        state,
+        attacker,
+        player,
+        pending.chanceTargetKind,
+        pending.chanceCardTitle ?? '奇遇狙击',
+        pending.chanceAmount
+      );
+      return this.endTurn(state);
+    }
+
+    state.phase = 'WAIT_ROLL';
+    return state;
   }
 
   private handleRollDice(state: GameState, player: PlayerState): GameState {
@@ -2294,6 +2632,8 @@ export class GameEngine {
     let overrideMoveDelta: number | undefined;
     let pendingPowerUp: PublicBroadcast['powerUpSummary'];
     let pendingKillMount: PublicBroadcast['killMountSummary'];
+    let pendingCashRaid: PublicBroadcast['cashRaidSummary'];
+    let pendingStealAnimal: PublicBroadcast['stealAnimalSummary'];
     let pendingTargetKind: ChanceTargetKind | undefined;
     let pendingTargetAmount: number | undefined;
     let pendingStrategyCard: StrategyCardKind | undefined;
@@ -2828,6 +3168,19 @@ export class GameEngine {
           this.changeCash(player, taken, `向首富 ${richest.name} 征税（${card.title}）`);
           cashDelta = taken;
           outcomeText = `向现金最多的 ${richest.name} 征收了 ${taken} 金币！`;
+          if (taken > 0) {
+            pendingCashRaid = {
+              victimId: richest.id,
+              victimName: richest.name,
+              victimEmoji: richest.avatarEmoji,
+              victimAvatarImage: richest.avatarImage,
+              victimColor: richest.color,
+              amount: taken,
+              victimCashAfter: richest.cash,
+              raiderCashAfter: player.cash,
+              sourceLabel: card.title,
+            };
+          }
         }
         break;
       }
@@ -3008,11 +3361,27 @@ export class GameEngine {
           ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)!
           : target.animals[0];
 
+        const tgtAttack = this.getAnimalPower(targetMount);
         this.swapPlayerMounts(state, player, myMount, target, targetMount);
 
         const myDef = getAnimalDef(myMount.animalId);
         const tgtDef = getAnimalDef(targetMount.animalId);
         outcomeText = `顺手牵羊成功！你用「${myDef.name}」换走了 ${target.name} 的「${tgtDef.name}」（含领地一并交换）！`;
+        pendingStealAnimal = {
+          starColor: 'swap',
+          animalId: tgtDef.id,
+          animalName: tgtDef.name,
+          animalAttack: tgtAttack,
+          animalDefense: tgtDef.defense,
+          victimId: target.id,
+          victimName: target.name,
+          victimEmoji: target.avatarEmoji,
+          victimAvatarImage: target.avatarImage,
+          victimColor: target.color,
+          paidPrice: 0,
+          sourceLabel: card.title,
+          swappedAnimalName: myDef.name,
+        };
         break;
       }
 
@@ -3194,6 +3563,8 @@ export class GameEngine {
       pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
       killMountSummary: pendingKillMount,
+      cashRaidSummary: pendingCashRaid,
+      stealAnimalSummary: pendingStealAnimal,
       pendingStrategyCard,
       matchedAnimalsInfo,
     };
@@ -3353,6 +3724,7 @@ export class GameEngine {
       if (target && target.id !== player.id) {
         const myPos = player.position;
         const targetPos = target.position;
+        const myPrevTileName = this.getStateNode(state, myPos).name;
         player.position = targetPos;
         target.position = myPos;
         const newTileName = this.getStateNode(state, player.position).name;
@@ -3370,12 +3742,25 @@ export class GameEngine {
           },
           true
         );
-        this.setActorFloatingNotice(
-          state,
+        this.setBroadcast(
           player,
-          `🔄 与 ${target.name} 互换来到【${newTileName}】！`,
-          'gold',
-          `🔄 ${player.name} 与 ${target.name} 互换位置`
+          `🔄 ${pending.card.title}`,
+          `你与 ${target.name} 互换了位置（当前位于【${newTileName}】）！`,
+          'chance',
+          {
+            controlEffectSummary: {
+              kind: 'swap_position',
+              targetId: target.id,
+              targetName: target.name,
+              targetEmoji: target.avatarEmoji,
+              targetAvatarImage: target.avatarImage,
+              targetColor: target.color,
+              sourceLabel: pending.card.title,
+              effectBadge: '🔄 棋盘位置互换',
+              fromTileName: myPrevTileName,
+              toTileName: newTileName,
+            },
+          }
         );
       }
     }
@@ -3399,10 +3784,25 @@ export class GameEngine {
           },
           true
         );
-        this.setFloatingNotice(
-          state,
-          `😈 ${target.name} 被飞送进【南境魔鬼转盘】！`,
-          'bad'
+        this.setBroadcast(
+          player,
+          `😈 ${pending.card.title}`,
+          `${player.name} 将 ${target.name} 直接飞送进南境魔鬼转盘入口！`,
+          'bad',
+          {
+            controlEffectSummary: {
+              kind: 'banish_loop',
+              targetId: target.id,
+              targetName: target.name,
+              targetEmoji: target.avatarEmoji,
+              targetAvatarImage: target.avatarImage,
+              targetColor: target.color,
+              sourceLabel: pending.card.title,
+              effectBadge: '😈 直坠南境魔鬼转盘',
+              fromTileName: this.getStateNode(state, prevPos).name,
+              toTileName: '南境魔鬼转盘',
+            },
+          }
         );
       }
     }
@@ -3495,6 +3895,31 @@ export class GameEngine {
       );
     }
 
+    if (pending.cashRaidSummary) {
+      const cr = pending.cashRaidSummary;
+      this.setBroadcast(
+        player,
+        `💰 ${cr.sourceLabel}`,
+        `你向现金最多的 ${cr.victimName} 强行征收了 ${cr.amount} 金币！`,
+        'chance',
+        { cashRaidSummary: cr }
+      );
+    }
+
+    if (pending.stealAnimalSummary) {
+      const sa = pending.stealAnimalSummary;
+      this.setBroadcast(
+        player,
+        `🔀 ${sa.sourceLabel}`,
+        `你用【${sa.swappedAnimalName ?? '坐骑'}】换走了 ${sa.victimName ?? '对手'} 的【${sa.animalName}】！`,
+        'chance',
+        {
+          animalId: sa.animalId,
+          stealAnimalSummary: sa,
+        }
+      );
+    }
+
     return this.endTurn(state);
   }
 
@@ -3536,7 +3961,61 @@ export class GameEngine {
     const target = this.getPlayer(state, targetPlayerId);
     state.pendingAction = null;
 
-    if (pending.targetKind === 'swap_riding') {
+    if (target.strategyCards?.includes('nullify')) {
+      const summaryMap: Record<ChanceTargetKind, { emoji: string; summary: string }> = {
+        swap_riding: { emoji: '🔀', summary: '强行互换你的骑行动物' },
+        send_loop: { emoji: '😈', summary: '直接放逐你进入南境魔鬼转盘' },
+        steal_cash: { emoji: '💸', summary: `向你强行征收 ${pending.amount ?? 350} 金币` },
+        debuff_riding: { emoji: '💥', summary: `削弱你坐骑攻击力 -${pending.amount ?? 200}` },
+      };
+      const info = summaryMap[pending.targetKind];
+      state.phase = 'COUNTER_OFFER';
+      state.pendingAction = {
+        type: 'COUNTER_OFFER',
+        sourceKind: 'chance_target',
+        attackerId: player.id,
+        attackerName: player.name,
+        attackerEmoji: player.avatarEmoji,
+        attackerAvatarImage: player.avatarImage,
+        targetId: target.id,
+        targetName: target.name,
+        targetEmoji: target.avatarEmoji,
+        targetAvatarImage: target.avatarImage,
+        actionTitle: pending.cardTitle,
+        actionEmoji: info.emoji,
+        actionSummary: info.summary,
+        chanceTargetKind: pending.targetKind,
+        chanceCardTitle: pending.cardTitle,
+        chanceAmount: pending.amount,
+      };
+      this.addLog(
+        state,
+        'chance',
+        `🛡️ ${player.avatarEmoji} ${player.name} 锁定 ${target.avatarEmoji} ${target.name} 发动【${pending.cardTitle}】，等待对方决定是否打出【无懈可击】...`
+      );
+      return state;
+    }
+
+    this.executeChanceTargetEffect(
+      state,
+      player,
+      target,
+      pending.targetKind,
+      pending.cardTitle,
+      pending.amount
+    );
+    return this.endTurn(state);
+  }
+
+  private executeChanceTargetEffect(
+    state: GameState,
+    player: PlayerState,
+    target: PlayerState,
+    targetKind: ChanceTargetKind,
+    cardTitle: string,
+    amount?: number
+  ): void {
+    if (targetKind === 'swap_riding') {
       const myMount = player.ridingAnimalId
         ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
         : player.animals[0];
@@ -3547,21 +4026,39 @@ export class GameEngine {
       if (myMount && tgtMount) {
         const myDef = getAnimalDef(myMount.animalId);
         const tgtDef = getAnimalDef(tgtMount.animalId);
+        const tgtAttack = this.getAnimalPower(tgtMount);
         this.swapPlayerMounts(state, player, myMount, target, tgtMount);
         this.addLog(
           state,
           'chance',
-          `🎯 ${player.avatarEmoji} ${player.name} 点名【${target.name}】强行互换坐骑！用【${myDef.name}】换走了对方的【${tgtDef.name}】！`
+          `🔀 ${player.avatarEmoji} ${player.name} 点名【${target.name}】强行互换坐骑！用【${myDef.name}】换走了对方的【${tgtDef.name}】！`
         );
         this.setBroadcast(
           player,
-          `🎯 ${pending.cardTitle}`,
+          `🔀 ${cardTitle}`,
           `你用【${myDef.name}】强行换走了 ${target.name} 的【${tgtDef.name}】！`,
           'chance',
-          { animalId: tgtDef.id }
+          {
+            animalId: tgtDef.id,
+            stealAnimalSummary: {
+              starColor: 'swap',
+              animalId: tgtDef.id,
+              animalName: tgtDef.name,
+              animalAttack: tgtAttack,
+              animalDefense: tgtDef.defense,
+              victimId: target.id,
+              victimName: target.name,
+              victimEmoji: target.avatarEmoji,
+              victimAvatarImage: target.avatarImage,
+              victimColor: target.color,
+              paidPrice: 0,
+              sourceLabel: cardTitle,
+              swappedAnimalName: myDef.name,
+            },
+          }
         );
       }
-    } else if (pending.targetKind === 'send_loop') {
+    } else if (targetKind === 'send_loop') {
       const prevPos = target.position;
       target.position = 'branch_c2_1';
       this.markEnteredDevilLoop(target);
@@ -3579,20 +4076,53 @@ export class GameEngine {
       this.addLog(
         state,
         'chance',
-        `🎯 ${player.avatarEmoji} ${player.name} 发动【${pending.cardTitle}】，把 ${target.name} 直接送进【南境魔鬼转盘】！`
+        `🎯 ${player.avatarEmoji} ${player.name} 发动【${cardTitle}】，把 ${target.name} 直接送进【南境魔鬼转盘】！`
       );
       this.setBroadcast(
         player,
         `😈 精准放逐进魔鬼转盘！`,
         `${player.name} 将 ${target.name} 直接打入了南境魔鬼转盘入口！`,
-        'bad'
+        'bad',
+        {
+          controlEffectSummary: {
+            kind: 'banish_loop',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: cardTitle,
+            effectBadge: '😈 直坠南境魔鬼转盘',
+            fromTileName: this.getStateNode(state, prevPos).name,
+            toTileName: '南境魔鬼转盘',
+          },
+        }
       );
-    } else if (pending.targetKind === 'steal_cash') {
-      const amount = pending.amount ?? 350;
-      const taken = Math.min(target.cash, amount);
+    } else if (targetKind === 'steal_cash') {
+      const stealAmt = amount ?? 350;
+      const taken = Math.min(target.cash, stealAmt);
       if (taken > 0) {
-        this.changeCash(target, -taken, `被 ${player.name} 点名收取（${pending.cardTitle}）`);
-        this.changeCash(player, taken, `点名向 ${target.name} 征收（${pending.cardTitle}）`);
+        this.changeCash(target, -taken, `被 ${player.name} 点名收取（${cardTitle}）`);
+        this.changeCash(player, taken, `点名向 ${target.name} 征收（${cardTitle}）`);
+        this.setBroadcast(
+          player,
+          `💰 ${cardTitle}`,
+          `你锁定 ${target.name} 强行征收了 ${taken} 金币！`,
+          'chance',
+          {
+            cashRaidSummary: {
+              victimId: target.id,
+              victimName: target.name,
+              victimEmoji: target.avatarEmoji,
+              victimAvatarImage: target.avatarImage,
+              victimColor: target.color,
+              amount: taken,
+              victimCashAfter: target.cash,
+              raiderCashAfter: player.cash,
+              sourceLabel: cardTitle,
+            },
+          }
+        );
       } else {
         this.setActorFloatingNotice(state, player, `向 ${target.name} 征税 0 金币`, 'neutral', `${player.name} 向 ${target.name} 征税（对方空手）`);
       }
@@ -3601,24 +4131,24 @@ export class GameEngine {
         'chance',
         `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 征收了 ${taken} 金币！`
       );
-    } else if (pending.targetKind === 'debuff_riding') {
+    } else if (targetKind === 'debuff_riding') {
       const tgtMount = target.ridingAnimalId
         ? target.animals.find((a) => a.instanceId === target.ridingAnimalId)
         : target.animals[0];
       if (tgtMount) {
         const tgtDef = getAnimalDef(tgtMount.animalId);
         const prevPow = this.getAnimalPower(tgtMount);
-        const actualDrop = Math.max(0, Math.min(pending.amount ?? 200, prevPow - 100));
+        const actualDrop = Math.max(0, Math.min(amount ?? 200, prevPow - 100));
         tgtMount.bonusAttack -= actualDrop;
         const nextPow = this.getAnimalPower(tgtMount);
         this.addLog(
           state,
           'chance',
-          `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 发动【${pending.cardTitle}】，【${tgtDef.name}】攻击力 -${actualDrop}（当前 ${nextPow}）！`
+          `🎯 ${player.avatarEmoji} ${player.name} 锁定 ${target.name} 发动【${cardTitle}】，【${tgtDef.name}】攻击力 -${actualDrop}（当前 ${nextPow}）！`
         );
         this.setBroadcast(
           player,
-          `💥 ${pending.cardTitle}`,
+          `💥 ${cardTitle}`,
           `${player.name} 削弱了 ${target.name} 的【${tgtDef.name}】攻击力 -${actualDrop}（当前战力 ${nextPow}）！`,
           'bad',
           {
@@ -3631,7 +4161,7 @@ export class GameEngine {
                     delta: -actualDrop,
                     prevPower: prevPow,
                     newPower: nextPow,
-                    sourceLabel: pending.cardTitle,
+                    sourceLabel: cardTitle,
                     targetPlayerId: target.id,
                     targetPlayerName: target.name,
                   }
@@ -3640,8 +4170,6 @@ export class GameEngine {
         );
       }
     }
-
-    return this.endTurn(state);
   }
 
   private handleDebtSellAnimal(state: GameState, player: PlayerState, animalInstanceId: string): GameState {
@@ -4242,6 +4770,14 @@ export class GameEngine {
 
     player.bankruptBuybacks = keptOffers.length > 0 ? keptOffers : undefined;
 
+    // 防止玩家通过蹲坑攒钱原地赎回直接凑齐胜利：达到赎回动物数上限时静默跳过，不触发弹窗（但保留未过期权益）
+    const buybackCap = calcBankruptBuybackAnimalCap(state.config.winAnimalCount);
+    if (player.animals.length >= buybackCap) {
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      return state;
+    }
+
     if (promptItems.length > 0 && promptItems.some((item) => item.canAfford)) {
       state.phase = 'BUYBACK_PROMPT';
       state.pendingAction = {
@@ -4274,6 +4810,20 @@ export class GameEngine {
       state.phase = 'WAIT_ROLL';
       state.pendingAction = null;
       return state;
+    }
+
+    if (uniqueTileIds.length > BANKRUPT_BUYBACK_MAX_PER_TURN) {
+      throw new Error(`每回合最多只能赎回 ${BANKRUPT_BUYBACK_MAX_PER_TURN} 只动物`);
+    }
+
+    const buybackCap = calcBankruptBuybackAnimalCap(state.config.winAnimalCount);
+    if (
+      player.animals.length >= buybackCap ||
+      player.animals.length + uniqueTileIds.length > buybackCap
+    ) {
+      throw new Error(
+        `已有 ≥ ${buybackCap} 只动物时不可再触发赎回（最多通过赎回达到 ${buybackCap} 只，不可靠赎回获胜）`
+      );
     }
 
     const itemByTile = new Map(pending.items.map((item) => [item.tileId, item]));

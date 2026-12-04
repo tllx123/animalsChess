@@ -10,6 +10,7 @@ import {
   MAP_NODES,
   PLAYER_AVATARS,
   RANK_SCORE_BY_PLAYERS,
+  calcBankruptBuybackAnimalCap,
   type ChanceCardMode,
   type GameConfig,
   type LeaderboardPeriod,
@@ -1495,7 +1496,11 @@ export function LobbyView({
                     )}
 
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
-                      <span>🔄 破产回购动物（抵债卖出保留8轮回购权，120%起每2轮+5%）</span>
+                      <span>
+                        🔄 破产回购动物（120%起每2轮+5%，每回合限赎1只，最高赎回至{' '}
+                        {calcBankruptBuybackAnimalCap(room.config.winAnimalCount)}/
+                        {room.config.winAnimalCount} 只）
+                      </span>
                       <input
                         type="checkbox"
                         disabled={!isHost}

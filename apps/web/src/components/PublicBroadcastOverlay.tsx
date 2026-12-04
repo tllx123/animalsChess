@@ -1,14 +1,18 @@
 import { useEffect, useState } from 'react';
 import {
   getAnimalDef,
+  type CashRaidSummary,
+  type ControlEffectKind,
+  type ControlEffectSummary,
   type GameState,
   type KillMountSummary,
   type LastStepResult,
+  type NullifySummary,
   type PowerUpSummary,
   type PublicBroadcast,
   type StealAnimalSummary,
 } from '@animal-monopoly/shared';
-import { ArrowRight, Crown, Flame, Skull, Sparkles, Swords, TrendingDown, Zap } from 'lucide-react';
+import { ArrowLeftRight, ArrowRight, Coins, Crown, Flame, Lock, Shield, Skull, Snowflake, Sparkles, Swords, TrendingDown, Zap } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
 import { HighlightSelfText, PlayerNameTag } from '../utils/playerView';
@@ -622,6 +626,7 @@ function StealAnimalStage3D({
   mySlotId?: string | null;
 }) {
   const isBlue = steal.starColor === 'blue';
+  const isSwap = steal.starColor === 'swap';
   const hasVictim = Boolean(steal.victimId && steal.victimName);
   const victimPlayer = hasVictim ? players.find((p) => p.id === steal.victimId) : undefined;
   const gainerPlayer = players.find((p) => p.id === broadcast.actorId);
@@ -630,9 +635,11 @@ function StealAnimalStage3D({
     <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
       <div
         className={`animate-arena-enter-3d preserve-3d relative w-full max-w-[540px] overflow-hidden rounded-[28px] border-2 px-4 pt-3.5 pb-4 text-white backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5 ${
-          isBlue
-            ? 'border-sky-400/80 bg-gradient-to-b from-slate-950/95 via-sky-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(14,165,233,0.45)]'
-            : 'border-amber-400/80 bg-gradient-to-b from-slate-950/95 via-amber-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(245,158,11,0.45)]'
+          isSwap
+            ? 'border-fuchsia-400/80 bg-gradient-to-b from-slate-950/95 via-fuchsia-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(217,70,239,0.45)]'
+            : isBlue
+              ? 'border-sky-400/80 bg-gradient-to-b from-slate-950/95 via-sky-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(14,165,233,0.45)]'
+              : 'border-amber-400/80 bg-gradient-to-b from-slate-950/95 via-amber-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(245,158,11,0.45)]'
         }`}
         style={{ perspective: '1200px' }}
       >
@@ -640,17 +647,21 @@ function StealAnimalStage3D({
         <div
           className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
           style={{
-            background: isBlue
-              ? 'radial-gradient(circle, rgba(56,189,248,0.6) 0%, rgba(99,102,241,0.3) 55%, transparent 75%)'
-              : 'radial-gradient(circle, rgba(251,191,36,0.6) 0%, rgba(245,158,11,0.35) 55%, transparent 75%)',
+            background: isSwap
+              ? 'radial-gradient(circle, rgba(217,70,239,0.58) 0%, rgba(168,85,247,0.32) 55%, transparent 75%)'
+              : isBlue
+                ? 'radial-gradient(circle, rgba(56,189,248,0.6) 0%, rgba(99,102,241,0.3) 55%, transparent 75%)'
+                : 'radial-gradient(circle, rgba(251,191,36,0.6) 0%, rgba(245,158,11,0.35) 55%, transparent 75%)',
           }}
         />
         <div className="pointer-events-none absolute inset-x-0 bottom-7 flex justify-center opacity-55">
           <div
             className={`animate-arena-spin-3d h-44 w-44 rounded-full border-2 border-dashed ${
-              isBlue
-                ? 'border-sky-300/60 shadow-[0_0_32px_rgba(56,189,248,0.4)]'
-                : 'border-amber-300/60 shadow-[0_0_32px_rgba(251,191,36,0.4)]'
+              isSwap
+                ? 'border-fuchsia-300/60 shadow-[0_0_32px_rgba(217,70,239,0.4)]'
+                : isBlue
+                  ? 'border-sky-300/60 shadow-[0_0_32px_rgba(56,189,248,0.4)]'
+                  : 'border-amber-300/60 shadow-[0_0_32px_rgba(251,191,36,0.4)]'
             }`}
           />
         </div>
@@ -659,22 +670,30 @@ function StealAnimalStage3D({
         <div className="relative z-10 flex items-center justify-between gap-2">
           <span
             className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md ${
-              isBlue
-                ? 'border-sky-300/55 bg-gradient-to-r from-sky-600 to-indigo-600'
-                : 'border-amber-300/55 bg-gradient-to-r from-amber-500 to-orange-600'
+              isSwap
+                ? 'border-fuchsia-300/55 bg-gradient-to-r from-fuchsia-600 to-purple-600'
+                : isBlue
+                  ? 'border-sky-300/55 bg-gradient-to-r from-sky-600 to-indigo-600'
+                  : 'border-amber-300/55 bg-gradient-to-r from-amber-500 to-orange-600'
             }`}
           >
             <Zap className="h-3.5 w-3.5" />
-            {hasVictim ? '3D 重大掠夺事件' : '3D 疾风奇遇收服'} · {steal.sourceLabel}
+            {isSwap ? '3D 坐骑掉包大作战' : hasVictim ? '3D 重大掠夺事件' : '3D 疾风奇遇收服'} · {steal.sourceLabel}
           </span>
           <span
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
-              steal.paidPrice === 0
-                ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-200'
-                : 'border-amber-300/60 bg-amber-500/25 text-amber-200'
+              isSwap
+                ? 'border-fuchsia-300/60 bg-fuchsia-500/25 text-fuchsia-200'
+                : steal.paidPrice === 0
+                  ? 'border-emerald-300/60 bg-emerald-500/25 text-emerald-200'
+                  : 'border-amber-300/60 bg-amber-500/25 text-amber-200'
             }`}
           >
-            {steal.paidPrice === 0 ? '⚡ 零成本强夺' : `💰 半价强买 ${steal.paidPrice}`}
+            {isSwap
+              ? `🔀 换出【${steal.swappedAnimalName ?? '坐骑'}】`
+              : steal.paidPrice === 0
+                ? '⚡ 零成本强夺'
+                : `💰 半价强买 ${steal.paidPrice}`}
           </span>
         </div>
 
@@ -808,6 +827,14 @@ function KillMountStage3D({
   players: GameState['players'];
   mySlotId?: string | null;
 }) {
+  const hasVictim = Boolean(killMount.targetPlayerId && killMount.targetPlayerName);
+  const victimId = killMount.targetPlayerId ?? broadcast.actorId;
+  const victimName = killMount.targetPlayerName ?? broadcast.actorName;
+  const victimEmoji = killMount.targetPlayerEmoji ?? broadcast.actorEmoji;
+  const victimAvatar = killMount.targetPlayerAvatarImage ?? broadcast.actorAvatarImage;
+  const victimColor = killMount.targetPlayerColor ?? broadcast.actorColor;
+  const isRiding = killMount.isRiding !== false;
+
   return (
     <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
       <div
@@ -831,26 +858,26 @@ function KillMountStage3D({
           <div className="flex items-center gap-2">
             <span
               className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
-              style={{ borderColor: broadcast.actorColor }}
+              style={{ borderColor: victimColor }}
             >
               <PlayerAvatar
-                avatarEmoji={broadcast.actorEmoji}
-                avatarImage={broadcast.actorAvatarImage}
-                alt={broadcast.actorName}
+                avatarEmoji={victimEmoji}
+                avatarImage={victimAvatar}
+                alt={victimName}
                 className="h-full w-full"
                 emojiClassName="text-sm"
               />
             </span>
             <PlayerNameTag
-              playerId={broadcast.actorId}
-              playerName={broadcast.actorName}
+              playerId={victimId}
+              playerName={victimName}
               mySlotId={mySlotId}
               variant="dark"
               className="text-xs font-black text-rose-100"
             />
           </div>
           <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-600 to-red-700 px-3 py-0.5 text-[11px] font-black text-white shadow-md">
-            <Skull className="h-3.5 w-3.5" /> 3D 坐骑陨落 · {killMount.sourceLabel}
+            <Skull className="h-3.5 w-3.5" /> {hasVictim ? `${broadcast.actorName} · ${killMount.sourceLabel}` : `3D 坐骑陨落 · ${killMount.sourceLabel}`}
           </span>
         </div>
 
@@ -875,7 +902,7 @@ function KillMountStage3D({
 
           <div className="flex flex-col items-start">
             <div className="inline-flex items-center gap-1 rounded-full border border-rose-400/70 bg-rose-600/90 px-3 py-0.5 text-xs font-black text-white shadow-md">
-              💀 骑行战兽失去
+              💀 {isRiding ? '骑行战兽阵亡' : '领地动物陨落'}
             </div>
             <div className="mt-2.5 flex items-baseline gap-2">
               <span className="text-sm font-bold text-slate-400 line-through">
@@ -889,13 +916,509 @@ function KillMountStage3D({
             <div className="mt-1 text-[11px] font-bold text-rose-200/90">
               {killMount.returnedToWild
                 ? '🐾 该动物领地已重返公海无主状态'
-                : '🐾 当前暂变为未骑行状态'}
+                : isRiding
+                  ? '🐾 当前暂变为未骑行状态'
+                  : '🐾 已从对手兽栏永久除名'}
             </div>
           </div>
         </div>
 
         {/* 底部详情条 */}
         <div className="relative z-10 mt-3.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-rose-100 backdrop-blur-xs">
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 3D 无懈可击 · 护盾反制抵消大舞台 */
+function NullifyCounterStage3D({
+  broadcast,
+  nullify,
+  players,
+  mySlotId = null,
+}: {
+  broadcast: PublicBroadcast;
+  nullify: NullifySummary;
+  players: GameState['players'];
+  mySlotId?: string | null;
+}) {
+  const attackerPlayer = players.find((p) => p.id === nullify.attackerId);
+  const defenderPlayer = players.find((p) => p.id === broadcast.actorId);
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
+      <div
+        className="animate-arena-enter-3d preserve-3d relative w-full max-w-[540px] overflow-hidden rounded-[28px] border-2 border-emerald-400/80 bg-gradient-to-b from-slate-950/96 via-teal-950/92 to-slate-950/96 px-4 pt-3.5 pb-4 text-white shadow-[0_26px_70px_rgba(16,185,129,0.48)] backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5"
+        style={{ perspective: '1200px' }}
+      >
+        <div
+          className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(52,211,153,0.58) 0%, rgba(20,184,166,0.34) 55%, transparent 75%)',
+          }}
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-7 flex justify-center opacity-55">
+          <div className="animate-arena-spin-3d h-44 w-44 rounded-full border-2 border-dashed border-emerald-300/60 shadow-[0_0_32px_rgba(52,211,153,0.45)]" />
+        </div>
+        <div className="pointer-events-none absolute inset-x-0 bottom-10 flex justify-center">
+          <div className="animate-battle-shockwave-3d h-36 w-36 rounded-full border-4 border-emerald-300/90 shadow-[0_0_40px_rgba(52,211,153,0.9)]" />
+        </div>
+
+        {/* 顶栏 */}
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300/60 bg-gradient-to-r from-emerald-600 to-teal-600 px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md">
+            <Shield className="h-3.5 w-3.5" /> 3D 无懈可击 · 绝对防御
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full border border-emerald-300/60 bg-emerald-500/20 px-2.5 py-0.5 text-[11px] font-black text-emerald-200">
+            🛡️ 反制成功 · 攻击无效
+          </span>
+        </div>
+
+        {/* 三段式弹反主舞台 */}
+        <div
+          className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-2 sm:mt-5 sm:gap-3"
+          style={{ perspective: '1100px' }}
+        >
+          {/* 左侧：被弹碎的来袭攻击牌 */}
+          <div className="animate-battle-loser-3d preserve-3d relative flex min-w-0 flex-1 flex-col items-center overflow-hidden rounded-2xl border-2 border-rose-500/55 bg-slate-900/85 px-2.5 py-3 text-center">
+            <div className="flex items-center gap-1.5">
+              <span
+                className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950"
+                style={{ borderColor: attackerPlayer?.color ?? nullify.attackerColor }}
+              >
+                <PlayerAvatar
+                  avatarEmoji={attackerPlayer?.avatarEmoji ?? nullify.attackerEmoji}
+                  avatarImage={attackerPlayer?.avatarImage ?? nullify.attackerAvatarImage}
+                  alt={nullify.attackerName}
+                  className="h-full w-full"
+                  emojiClassName="text-sm"
+                />
+              </span>
+              <PlayerNameTag
+                playerId={nullify.attackerId}
+                playerName={nullify.attackerName}
+                mySlotId={mySlotId}
+                variant="dark"
+                className="max-w-[76px] truncate text-xs font-black text-rose-100"
+              />
+            </div>
+            <div className="mt-2 flex h-12 w-12 items-center justify-center rounded-xl border border-rose-400/50 bg-rose-950/70 text-2xl opacity-80">
+              {nullify.actionEmoji}
+            </div>
+            <div className="mt-1.5 truncate text-xs font-black text-slate-400 line-through">
+              {nullify.actionTitle}
+            </div>
+            <div className="animate-battle-defeat-stamp pointer-events-none absolute inset-x-2 top-[45%] z-20 flex justify-center">
+              <span className="rounded-lg border border-rose-300/85 bg-rose-700/95 px-2 py-0.5 text-[10px] font-black text-white shadow-lg">
+                ✖ 已失效
+              </span>
+            </div>
+          </div>
+
+          {/* 中央：3D 翡翠金盾弹反核 */}
+          <div className="preserve-3d relative z-20 flex shrink-0 flex-col items-center px-1">
+            <div className="animate-shield-deflect-3d flex h-16 w-16 flex-col items-center justify-center rounded-2xl border-2 border-emerald-200 bg-gradient-to-br from-emerald-400 via-teal-500 to-cyan-500 text-white shadow-[0_0_32px_rgba(52,211,153,0.95)] sm:h-18 sm:w-18">
+              <span className="text-3xl leading-none drop-shadow">🛡️</span>
+            </div>
+            <div className="mt-1.5 rounded-full bg-emerald-950/90 px-2.5 py-0.5 text-[10px] font-black text-emerald-200 ring-1 ring-emerald-400/55">
+              ⚡ 弹反抵消
+            </div>
+          </div>
+
+          {/* 右侧：亮出底牌反制的防御赢家 */}
+          <div className="animate-battle-winner-3d preserve-3d relative flex min-w-0 flex-1 flex-col items-center overflow-hidden rounded-2xl border-2 border-emerald-300 bg-gradient-to-b from-emerald-500/30 via-slate-900/90 to-teal-950/95 px-2.5 py-3 text-center shadow-[0_14px_30px_rgba(16,185,129,0.38)]">
+            <div
+              className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(167,243,208,0.42) 50%, transparent 100%)',
+              }}
+            />
+            <span
+              className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-md"
+              style={{ borderColor: defenderPlayer?.color ?? broadcast.actorColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={defenderPlayer?.avatarEmoji ?? broadcast.actorEmoji}
+                avatarImage={defenderPlayer?.avatarImage ?? broadcast.actorAvatarImage}
+                alt={broadcast.actorName}
+                className="h-full w-full"
+                emojiClassName="text-lg"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={broadcast.actorId}
+              playerName={broadcast.actorName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="relative z-10 mt-1.5 max-w-[88px] truncate text-xs font-black text-white"
+            />
+            <span className="relative z-10 mt-1 rounded-full bg-emerald-500/30 px-2 py-0.5 text-[10px] font-black text-emerald-100 ring-1 ring-emerald-300/60">
+              🛡️ 安然无恙
+            </span>
+          </div>
+        </div>
+
+        <div className="relative z-10 mt-3.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-emerald-100 backdrop-blur-xs">
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 3D 劫富掠夺令 / 点名征税 · 金库强夺大舞台 */
+function CashRaidStage3D({
+  broadcast,
+  raid,
+  players,
+  mySlotId = null,
+}: {
+  broadcast: PublicBroadcast;
+  raid: CashRaidSummary;
+  players: GameState['players'];
+  mySlotId?: string | null;
+}) {
+  const animatedAmt = useAnimatedCounter(0, raid.amount, 720);
+  const victimPlayer = players.find((p) => p.id === raid.victimId);
+  const raiderPlayer = players.find((p) => p.id === broadcast.actorId);
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
+      <div
+        className="animate-arena-enter-3d preserve-3d relative w-full max-w-[540px] overflow-hidden rounded-[28px] border-2 border-amber-400/85 bg-gradient-to-b from-slate-950/96 via-amber-950/90 to-slate-950/96 px-4 pt-3.5 pb-4 text-white shadow-[0_26px_70px_rgba(245,158,11,0.48)] backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5"
+        style={{ perspective: '1200px' }}
+      >
+        <div
+          className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
+          style={{
+            background:
+              'radial-gradient(circle, rgba(251,191,36,0.62) 0%, rgba(245,158,11,0.35) 55%, transparent 75%)',
+          }}
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-7 flex justify-center opacity-55">
+          <div className="animate-arena-spin-3d h-44 w-44 rounded-full border-2 border-dashed border-amber-300/60 shadow-[0_0_32px_rgba(251,191,36,0.42)]" />
+        </div>
+
+        {/* 顶栏 */}
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-300/60 bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md">
+            <Coins className="h-3.5 w-3.5" /> 3D 强行掠夺金币 · {raid.sourceLabel}
+          </span>
+          <span className="inline-flex items-center gap-1 rounded-full border border-amber-300/60 bg-amber-500/25 px-2.5 py-0.5 text-[11px] font-black text-amber-200">
+            💸 资金强制划转
+          </span>
+        </div>
+
+        {/* 三段式掠夺金流舞台 */}
+        <div
+          className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-2 sm:mt-5 sm:gap-3"
+          style={{ perspective: '1100px' }}
+        >
+          {/* 左侧：失血被劫方 */}
+          <div className="animate-battle-loser-3d preserve-3d flex min-w-0 flex-1 flex-col items-center rounded-2xl border border-rose-400/50 bg-slate-900/85 px-2.5 py-3 text-center">
+            <span
+              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
+              style={{ borderColor: victimPlayer?.color ?? raid.victimColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={victimPlayer?.avatarEmoji ?? raid.victimEmoji}
+                avatarImage={victimPlayer?.avatarImage ?? raid.victimAvatarImage}
+                alt={raid.victimName}
+                className="h-full w-full"
+                emojiClassName="text-lg"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={raid.victimId}
+              playerName={raid.victimName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="mt-1.5 max-w-[88px] truncate text-xs font-black text-rose-100"
+            />
+            <span className="mt-1 rounded-full bg-rose-600/35 px-2 py-0.5 text-[11px] font-black text-rose-200 ring-1 ring-rose-400/50">
+              -{raid.amount} 金币
+            </span>
+            <span className="mt-0.5 text-[10px] font-bold text-slate-400">
+              余 {raid.victimCashAfter}
+            </span>
+          </div>
+
+          {/* 中央：流光金流 + 动态滚动金额 */}
+          <div className="preserve-3d relative flex shrink-0 flex-col items-center px-1">
+            <div className="relative flex h-9 items-center gap-1">
+              {[0, 0.25, 0.5].map((delay, idx) => (
+                <span
+                  key={idx}
+                  className="animate-coin-stream-3d text-lg drop-shadow-[0_0_8px_rgba(251,191,36,0.9)]"
+                  style={{ animationDelay: `${delay}s` }}
+                >
+                  🪙
+                </span>
+              ))}
+            </div>
+            <div className="animate-power-delta-3d rounded-2xl border border-amber-200/80 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 px-3 py-1 text-base font-black text-slate-950 shadow-[0_0_24px_rgba(251,191,36,0.8)]">
+              +{animatedAmt}
+            </div>
+            <div className="mt-1 text-[10px] font-black text-amber-200">▶ 资金入账 ▶</div>
+          </div>
+
+          {/* 右侧：掠夺暴富方 */}
+          <div className="animate-battle-winner-3d preserve-3d relative flex min-w-0 flex-1 flex-col items-center overflow-hidden rounded-2xl border-2 border-amber-300 bg-gradient-to-b from-amber-500/30 via-slate-900/90 to-amber-950/95 px-2.5 py-3 text-center shadow-[0_14px_30px_rgba(251,191,36,0.38)]">
+            <div
+              className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
+              style={{
+                background:
+                  'linear-gradient(90deg, transparent 0%, rgba(254,249,195,0.45) 50%, transparent 100%)',
+              }}
+            />
+            <span
+              className="relative z-10 flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-md"
+              style={{ borderColor: raiderPlayer?.color ?? broadcast.actorColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={raiderPlayer?.avatarEmoji ?? broadcast.actorEmoji}
+                avatarImage={raiderPlayer?.avatarImage ?? broadcast.actorAvatarImage}
+                alt={broadcast.actorName}
+                className="h-full w-full"
+                emojiClassName="text-lg"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={broadcast.actorId}
+              playerName={broadcast.actorName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="relative z-10 mt-1.5 max-w-[88px] truncate text-xs font-black text-white"
+            />
+            <span className="relative z-10 mt-1 rounded-full bg-amber-500/30 px-2 py-0.5 text-[11px] font-black text-amber-100 ring-1 ring-amber-300/60">
+              +{raid.amount} 进账
+            </span>
+            <span className="relative z-10 mt-0.5 text-[10px] font-bold text-amber-200/90">
+              当前 {raid.raiderCashAfter}
+            </span>
+          </div>
+        </div>
+
+        <div className="relative z-10 mt-3.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+const CONTROL_STAGE_THEMES: Record<
+  ControlEffectKind,
+  {
+    headerTitle: string;
+    centerEmoji: string;
+    centerBadge: string;
+    outerCls: string;
+    glowBg: string;
+    ringCls: string;
+    shockwaveCls: string;
+    pillCls: string;
+    centerOrbCls: string;
+    targetStamp: string | null;
+    targetBoxCls: string;
+    detailCls: string;
+  }
+> = {
+  slow_curse: {
+    headerTitle: '3D 极寒冰封诅咒',
+    centerEmoji: '🧊',
+    centerBadge: '❄ 冻结减速',
+    outerCls: 'border-cyan-400/80 bg-gradient-to-b from-slate-950/96 via-cyan-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(6,182,212,0.45)]',
+    glowBg: 'radial-gradient(circle, rgba(34,211,238,0.58) 0%, rgba(14,116,144,0.34) 55%, transparent 75%)',
+    ringCls: 'border-cyan-300/60 shadow-[0_0_32px_rgba(34,211,238,0.45)]',
+    shockwaveCls: 'border-cyan-300/90 shadow-[0_0_40px_rgba(34,211,238,0.9)]',
+    pillCls: 'border-cyan-300/60 bg-gradient-to-r from-cyan-600 to-sky-600',
+    centerOrbCls: 'border-cyan-100 bg-gradient-to-br from-cyan-400 via-sky-500 to-blue-600 shadow-[0_0_32px_rgba(34,211,238,0.9)]',
+    targetStamp: '🧊 冰封 ≤2步',
+    targetBoxCls: 'animate-battle-loser-3d border-cyan-400/70 bg-gradient-to-b from-cyan-950/80 via-slate-900/90 to-slate-950/95',
+    detailCls: 'text-cyan-100',
+  },
+  freeze_turn: {
+    headerTitle: '3D 禁足锁链封印',
+    centerEmoji: '🔒',
+    centerBadge: '⛓ 强行禁动',
+    outerCls: 'border-orange-400/80 bg-gradient-to-b from-slate-950/96 via-orange-950/92 to-zinc-950/96 shadow-[0_26px_70px_rgba(249,115,22,0.48)]',
+    glowBg: 'radial-gradient(circle, rgba(251,146,60,0.58) 0%, rgba(225,29,72,0.34) 55%, transparent 75%)',
+    ringCls: 'border-orange-300/60 shadow-[0_0_32px_rgba(249,115,22,0.45)]',
+    shockwaveCls: 'border-orange-400/90 shadow-[0_0_40px_rgba(249,115,22,0.9)]',
+    pillCls: 'border-orange-300/60 bg-gradient-to-r from-orange-600 to-rose-600',
+    centerOrbCls: 'border-amber-100 bg-gradient-to-br from-orange-500 via-amber-500 to-red-600 shadow-[0_0_32px_rgba(249,115,22,0.95)]',
+    targetStamp: '🔒 禁足停 1 轮',
+    targetBoxCls: 'animate-battle-loser-3d border-orange-400/70 bg-gradient-to-b from-orange-950/80 via-zinc-900/90 to-zinc-950/95',
+    detailCls: 'text-orange-100',
+  },
+  swap_position: {
+    headerTitle: '3D 时空星轨换位',
+    centerEmoji: '🔄',
+    centerBadge: '⇄ 空间置换',
+    outerCls: 'border-indigo-400/80 bg-gradient-to-b from-slate-950/96 via-indigo-950/92 to-slate-950/96 shadow-[0_26px_70px_rgba(99,102,241,0.48)]',
+    glowBg: 'radial-gradient(circle, rgba(129,140,248,0.58) 0%, rgba(168,85,247,0.34) 55%, transparent 75%)',
+    ringCls: 'border-indigo-300/60 shadow-[0_0_32px_rgba(129,140,248,0.45)]',
+    shockwaveCls: 'border-indigo-300/90 shadow-[0_0_40px_rgba(129,140,248,0.9)]',
+    pillCls: 'border-indigo-300/60 bg-gradient-to-r from-indigo-600 to-violet-600',
+    centerOrbCls: 'border-indigo-100 bg-gradient-to-br from-indigo-500 via-violet-500 to-fuchsia-600 shadow-[0_0_32px_rgba(129,140,248,0.95)]',
+    targetStamp: null,
+    targetBoxCls: 'animate-battle-right-3d border-indigo-400/65 bg-slate-900/85',
+    detailCls: 'text-indigo-100',
+  },
+  banish_loop: {
+    headerTitle: '3D 深渊魔鬼放逐',
+    centerEmoji: '😈',
+    centerBadge: '🌀 打入转盘',
+    outerCls: 'border-purple-400/80 bg-gradient-to-b from-slate-950/96 via-purple-950/92 to-rose-950/96 shadow-[0_26px_70px_rgba(168,85,247,0.5)]',
+    glowBg: 'radial-gradient(circle, rgba(192,132,252,0.58) 0%, rgba(225,29,72,0.36) 55%, transparent 75%)',
+    ringCls: 'border-purple-300/60 shadow-[0_0_32px_rgba(168,85,247,0.48)]',
+    shockwaveCls: 'border-purple-400/90 shadow-[0_0_40px_rgba(192,132,252,0.92)]',
+    pillCls: 'border-purple-300/60 bg-gradient-to-r from-purple-600 to-rose-600',
+    centerOrbCls: 'border-purple-100 bg-gradient-to-br from-purple-500 via-fuchsia-600 to-rose-600 shadow-[0_0_32px_rgba(192,132,252,0.95)]',
+    targetStamp: '😈 坠入魔鬼转盘',
+    targetBoxCls: 'animate-battle-loser-3d border-purple-400/70 bg-gradient-to-b from-purple-950/80 via-slate-900/90 to-zinc-950/95',
+    detailCls: 'text-purple-100',
+  },
+};
+
+/** 3D 控场诅咒与空间位移大舞台（寒冰减速 / 禁足封锁 / 移形换影 / 放逐魔鬼转盘） */
+function ControlEffectStage3D({
+  broadcast,
+  effect,
+  players,
+  mySlotId = null,
+}: {
+  broadcast: PublicBroadcast;
+  effect: ControlEffectSummary;
+  players: GameState['players'];
+  mySlotId?: string | null;
+}) {
+  const theme = CONTROL_STAGE_THEMES[effect.kind];
+  const actorPlayer = players.find((p) => p.id === broadcast.actorId);
+  const targetPlayer = players.find((p) => p.id === effect.targetId);
+  const isSwap = effect.kind === 'swap_position';
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
+      <div
+        className={`animate-arena-enter-3d preserve-3d relative w-full max-w-[540px] overflow-hidden rounded-[28px] border-2 px-4 pt-3.5 pb-4 text-white backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5 ${theme.outerCls}`}
+        style={{ perspective: '1200px' }}
+      >
+        <div
+          className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
+          style={{ background: theme.glowBg }}
+        />
+        <div className="pointer-events-none absolute inset-x-0 bottom-7 flex justify-center opacity-55">
+          <div className={`animate-arena-spin-3d h-44 w-44 rounded-full border-2 border-dashed ${theme.ringCls}`} />
+        </div>
+        <div className="pointer-events-none absolute inset-x-0 bottom-10 flex justify-center">
+          <div className={`animate-battle-shockwave-3d h-36 w-36 rounded-full border-4 ${theme.shockwaveCls}`} />
+        </div>
+
+        {/* 顶栏 */}
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <span className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md ${theme.pillCls}`}>
+            {effect.kind === 'slow_curse' ? (
+              <Snowflake className="h-3.5 w-3.5" />
+            ) : effect.kind === 'freeze_turn' ? (
+              <Lock className="h-3.5 w-3.5" />
+            ) : effect.kind === 'swap_position' ? (
+              <ArrowLeftRight className="h-3.5 w-3.5" />
+            ) : (
+              <Zap className="h-3.5 w-3.5" />
+            )}
+            {theme.headerTitle} · {effect.sourceLabel}
+          </span>
+          <span className="rounded-full border border-white/25 bg-white/10 px-2.5 py-0.5 text-[11px] font-black text-white/95">
+            {effect.effectBadge}
+          </span>
+        </div>
+
+        {/* 三段式施法主体与受击目标舞台 */}
+        <div
+          className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-2 sm:mt-5 sm:gap-3"
+          style={{ perspective: '1100px' }}
+        >
+          {/* 左侧：施法发起者 */}
+          <div className="animate-battle-left-3d preserve-3d relative flex min-w-0 flex-1 flex-col items-center rounded-2xl border-2 border-white/25 bg-slate-900/85 px-2.5 py-3 text-center shadow-lg">
+            <span
+              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
+              style={{ borderColor: actorPlayer?.color ?? broadcast.actorColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={actorPlayer?.avatarEmoji ?? broadcast.actorEmoji}
+                avatarImage={actorPlayer?.avatarImage ?? broadcast.actorAvatarImage}
+                alt={broadcast.actorName}
+                className="h-full w-full"
+                emojiClassName="text-lg"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={broadcast.actorId}
+              playerName={broadcast.actorName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="mt-1.5 max-w-[88px] truncate text-xs font-black text-white"
+            />
+            <span className="mt-1 rounded-full bg-white/15 px-2 py-0.5 text-[10px] font-bold text-slate-200">
+              {isSwap && effect.toTileName ? `📍 抵【${effect.toTileName}】` : '⚡ 精准发动'}
+            </span>
+          </div>
+
+          {/* 中央：3D 核能咒印 / 时空传送门 */}
+          <div className="preserve-3d relative z-20 flex shrink-0 flex-col items-center px-1">
+            <div className={`animate-shield-deflect-3d flex h-16 w-16 items-center justify-center rounded-2xl border-2 text-white sm:h-18 sm:w-18 ${theme.centerOrbCls}`}>
+              <span className="text-3xl leading-none drop-shadow">{theme.centerEmoji}</span>
+            </div>
+            <div className="mt-1.5 rounded-full bg-slate-950/90 px-2.5 py-0.5 text-[10px] font-black text-white/90 ring-1 ring-white/25">
+              {theme.centerBadge}
+            </div>
+          </div>
+
+          {/* 右侧：中招/互换对象 */}
+          <div className={`preserve-3d relative flex min-w-0 flex-1 flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-3 text-center ${theme.targetBoxCls}`}>
+            <span
+              className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-md"
+              style={{ borderColor: targetPlayer?.color ?? effect.targetColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={targetPlayer?.avatarEmoji ?? effect.targetEmoji}
+                avatarImage={targetPlayer?.avatarImage ?? effect.targetAvatarImage}
+                alt={effect.targetName}
+                className="h-full w-full"
+                emojiClassName="text-lg"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={effect.targetId}
+              playerName={effect.targetName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="mt-1.5 max-w-[88px] truncate text-xs font-black text-white"
+            />
+            <span className="mt-1 rounded-full bg-white/10 px-2 py-0.5 text-[10px] font-bold text-slate-200">
+              {isSwap && effect.fromTileName
+                ? `📍 抵【${effect.fromTileName}】`
+                : effect.kind === 'banish_loop' && effect.fromTileName
+                  ? `自【${effect.fromTileName}】流放`
+                  : '🎯 已锁定命中'}
+            </span>
+            {theme.targetStamp && (
+              <div className="animate-battle-defeat-stamp pointer-events-none absolute inset-x-1 top-[42%] z-20 flex justify-center">
+                <span className="rounded-lg border border-white/75 bg-slate-950/90 px-2 py-0.5 text-[10px] font-black text-white shadow-lg">
+                  {theme.targetStamp}
+                </span>
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div className={`relative z-10 mt-3.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold backdrop-blur-xs ${theme.detailCls}`}>
           <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
         </div>
       </div>
@@ -952,6 +1475,42 @@ export function PublicBroadcastOverlay({
       <KillMountStage3D
         broadcast={broadcast}
         killMount={broadcast.killMountSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
+  }
+
+  // 5. 无懈可击 3D 护盾弹反大事件舞台
+  if (broadcast.nullifySummary) {
+    return (
+      <NullifyCounterStage3D
+        broadcast={broadcast}
+        nullify={broadcast.nullifySummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
+  }
+
+  // 6. 劫富掠夺令 / 点名征税 3D 金库掠夺大事件舞台
+  if (broadcast.cashRaidSummary) {
+    return (
+      <CashRaidStage3D
+        broadcast={broadcast}
+        raid={broadcast.cashRaidSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
+  }
+
+  // 7. 寒冰减速 / 禁足封锁 / 移形换影 / 放逐魔鬼 3D 控场与位移大事件舞台
+  if (broadcast.controlEffectSummary) {
+    return (
+      <ControlEffectStage3D
+        broadcast={broadcast}
+        effect={broadcast.controlEffectSummary}
         players={players}
         mySlotId={mySlotId}
       />

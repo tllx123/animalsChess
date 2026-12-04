@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import {
+  BANKRUPT_BUYBACK_MAX_PER_TURN,
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
   CHANCE_CARDS,
@@ -10,6 +11,7 @@ import {
   STRATEGY_CARD_META,
   STRATEGY_CHANCE_CARDS,
   WORD_SETS,
+  calcBankruptBuybackAnimalCap,
   calcEffectiveAnimalToll,
   calcWeatherTollAdjust,
   evaluateDebtSellOptions,
@@ -1329,8 +1331,75 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 0.6 回合开始：破产抵债变卖动物限时回购（支持多选，120%~135%阶梯溢价） */}
+        {/* 0.66 无懈可击即时反制：受击目标选择打出【无懈可击】抵消或留牌放行 */}
+        {pending.type === 'COUNTER_OFFER' && (() => {
+          const targetPlayer = game.players.find((p) => p.id === pending.targetId);
+          const nullifyCount = (targetPlayer?.strategyCards ?? []).filter(
+            (k) => k === 'nullify'
+          ).length;
+          return (
+            <div className="p-6">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-emerald-700">
+                  <span className="text-2xl">🛡️</span>
+                  <h3 className="text-xl font-black">遭遇打击 · 是否打出无懈可击？</h3>
+                </div>
+                <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
+                  余 {nullifyCount} 张
+                </span>
+              </div>
+
+              <div className="mt-4 rounded-2xl border border-rose-200 bg-rose-50/80 p-3.5">
+                <div className="flex items-center gap-2.5">
+                  <span className="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-full border border-rose-300 bg-white">
+                    <PlayerAvatar
+                      avatarEmoji={pending.attackerEmoji}
+                      avatarImage={pending.attackerAvatarImage}
+                      alt={pending.attackerName}
+                      className="h-full w-full"
+                      emojiClassName="text-base"
+                    />
+                  </span>
+                  <div className="min-w-0 text-xs font-bold text-slate-700">
+                    <div>
+                      <b className="text-rose-700">{pending.attackerName}</b> 对你发动了{' '}
+                      <b className="text-slate-900">{pending.actionTitle}</b>
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-rose-700">
+                      效果：{pending.actionEmoji} {pending.actionSummary}
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <p className="mt-3 text-xs font-semibold text-slate-600">
+                你可以消耗手中 1 张【无懈可击】直接令对方的这张牌失效；或选择保留底牌，承受此次结算。
+              </p>
+
+              <div className="mt-5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  disabled={nullifyCount <= 0}
+                  onClick={() => send({ type: 'COUNTER_RESPONSE', nullify: true })}
+                  className="rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                >
+                  🛡️ 打出无懈可击（抵消）
+                </button>
+                <button
+                  type="button"
+                  onClick={() => send({ type: 'COUNTER_RESPONSE', nullify: false })}
+                  className="rounded-2xl border-2 border-slate-300 bg-white py-3 text-sm font-black text-slate-700 transition hover:bg-slate-50"
+                >
+                  😤 留牌防身，承受结算
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 0.6 回合开始：破产抵债变卖动物限时回购（每回合限赎1只，且严禁超过赎回封顶线直接获胜） */}
         {pending.type === 'BUYBACK_PROMPT' && (() => {
+          const buybackCap = calcBankruptBuybackAnimalCap(game.config.winAnimalCount);
           const selectedSet = new Set(selectedBuybackTileIds);
           const totalSelectedCost = pending.items.reduce(
             (sum, item) => (selectedSet.has(item.tileId) ? sum + item.buybackPrice : sum),
@@ -1338,12 +1407,13 @@ export function ActionModals({
           );
           const remainingCashAfter = currentPlayer.cash - totalSelectedCost;
           const canConfirmBuyback =
-            selectedBuybackTileIds.length > 0 && remainingCashAfter >= 0;
+            selectedBuybackTileIds.length > 0 &&
+            selectedBuybackTileIds.length <= BANKRUPT_BUYBACK_MAX_PER_TURN &&
+            currentPlayer.animals.length + selectedBuybackTileIds.length <= buybackCap &&
+            remainingCashAfter >= 0;
 
           const toggleSelectBuyback = (tileId: string) => {
-            setSelectedBuybackTileIds((prev) =>
-              prev.includes(tileId) ? prev.filter((id) => id !== tileId) : [...prev, tileId]
-            );
+            setSelectedBuybackTileIds((prev) => (prev.includes(tileId) ? [] : [tileId]));
           };
 
           return (
@@ -1354,19 +1424,25 @@ export function ActionModals({
                   <h3 className="text-lg font-black sm:text-xl">破产动物限时回购</h3>
                 </div>
                 <span className="rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
-                  第 {pending.round} 轮 · 可多选
+                  第 {pending.round} 轮 · 每回合限 {BANKRUPT_BUYBACK_MAX_PER_TURN} 只
                 </span>
               </div>
               <p className="mt-1 text-xs font-semibold text-slate-600">
-                以下是你抵债卖出且尚未被他人买走的动物（每 2 轮上涨 5%，最多保留 8 轮）；可同时勾选多只赎回或直接跳过投骰。
+                以下是你抵债卖出且尚未被他人买走的动物（每 2 轮上涨 5%，最多保留 8 轮）；每回合限赎 1 只，且仅当拥有动物 &lt; {buybackCap} 只（当前 {currentPlayer.animals.length}/{buybackCap}，{game.config.winAnimalCount} 只获胜，严禁靠赎回冲线）时可赎回。
               </p>
 
               <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-emerald-200 bg-emerald-50/80 px-3.5 py-2.5 text-xs font-bold">
                 <span className="text-slate-700">当前现金：{currentPlayer.cash}</span>
                 <span className="text-emerald-800">
-                  已选 <b className="text-sm">{selectedBuybackTileIds.length}</b> 只 · 合计{' '}
-                  <b className="text-sm text-rose-600">{totalSelectedCost}</b> · 剩{' '}
-                  <b className="text-sm">{Math.max(0, remainingCashAfter)}</b>
+                  {selectedBuybackTileIds.length > 0 ? (
+                    <>
+                      已选 <b className="text-sm">1</b> 只 · 需付{' '}
+                      <b className="text-sm text-rose-600">{totalSelectedCost}</b> · 剩{' '}
+                      <b className="text-sm">{Math.max(0, remainingCashAfter)}</b>
+                    </>
+                  ) : (
+                    <>当前动物 {currentPlayer.animals.length}/{buybackCap} · 可选 1 只赎回</>
+                  )}
                 </span>
               </div>
 
@@ -1374,24 +1450,24 @@ export function ActionModals({
                 {pending.items.map((item) => {
                   const def = getAnimalDef(item.animalId);
                   const isSelected = selectedSet.has(item.tileId);
-                  const canAdd = isSelected || remainingCashAfter >= item.buybackPrice;
+                  const canSelectThis = currentPlayer.cash >= item.buybackPrice;
                   return (
                     <button
                       key={item.tileId}
                       type="button"
-                      disabled={!canAdd}
+                      disabled={!canSelectThis}
                       onClick={() => toggleSelectBuyback(item.tileId)}
                       className={`flex w-full items-center justify-between gap-2 rounded-2xl border p-2.5 text-left transition ${
                         isSelected
                           ? 'border-emerald-500 bg-emerald-50/90 shadow-xs ring-2 ring-emerald-400/50'
-                          : canAdd
+                          : canSelectThis
                             ? 'border-slate-200 bg-white hover:border-emerald-300 hover:bg-emerald-50/40'
                             : 'cursor-not-allowed border-slate-100 bg-slate-50 opacity-55'
                       }`}
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <div
-                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-md border text-[11px] font-black transition ${
+                          className={`flex h-5 w-5 shrink-0 items-center justify-center rounded-full border text-[11px] font-black transition ${
                             isSelected
                               ? 'border-emerald-600 bg-emerald-600 text-white'
                               : 'border-slate-300 bg-white text-transparent'
@@ -1430,14 +1506,14 @@ export function ActionModals({
                           className={`rounded-xl px-2.5 py-1 text-xs font-black ${
                             isSelected
                               ? 'bg-emerald-600 text-white'
-                              : canAdd
+                              : canSelectThis
                                 ? 'bg-amber-100 text-amber-900'
                                 : 'bg-slate-200 text-slate-500'
                           }`}
                         >
                           -{item.buybackPrice}
                         </div>
-                        {!canAdd && (
+                        {!canSelectThis && (
                           <div className="mt-0.5 text-[10px] font-bold text-rose-500">余额不足</div>
                         )}
                       </div>
@@ -1460,8 +1536,8 @@ export function ActionModals({
                   className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-green-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:bg-none disabled:text-slate-400 disabled:shadow-none"
                 >
                   {canConfirmBuyback
-                    ? `✅ 确认赎回所选 ${selectedBuybackTileIds.length} 只（-${totalSelectedCost} 金币）`
-                    : '请勾选要赎回的动物'}
+                    ? `✅ 确认赎回所选动物（-${totalSelectedCost} 金币）`
+                    : '请选择要赎回的 1 只动物'}
                 </button>
                 <button
                   type="button"

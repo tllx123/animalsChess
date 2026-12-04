@@ -1,7 +1,9 @@
 import {
+  BANKRUPT_BUYBACK_MAX_PER_TURN,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   START_CORNERS,
+  calcBankruptBuybackAnimalCap,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
   evaluateDebtSellOptions,
@@ -125,6 +127,48 @@ export class AIController {
         }
         // 稳健型 / 囤地型：只要不资助即将绝杀的领跑者且有稳定分红，乐意合作双赢
         return { type: 'WORD_COOP_RESPONSE', accept: !proposerNearWin || currentPlayer.cash < 700 };
+      }
+
+      case 'COUNTER_OFFER': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'COUNTER_OFFER') return null;
+        const card = pending.cardKind;
+        const ck = pending.chanceTargetKind;
+        const winTarget = state.config.winAnimalCount;
+        const nearWin = currentPlayer.animals.length >= winTarget - 2;
+        const highThreat =
+          card === 'cull_animal' ||
+          card === 'banish_loop' ||
+          card === 'freeze_turn' ||
+          card === 'swap_mount' ||
+          ck === 'send_loop' ||
+          ck === 'swap_riding' ||
+          ck === 'debuff_riding' ||
+          (card === 'swap_position' && (nearWin || currentPlayer.animals.length >= 3));
+
+        if (highThreat) {
+          return { type: 'COUNTER_RESPONSE', nullify: true };
+        }
+        if (card === 'cash_raid' || ck === 'steal_cash') {
+          const estLoss =
+            ck === 'steal_cash'
+              ? Math.min(currentPlayer.cash, pending.chanceAmount ?? 350)
+              : Math.min(
+                  currentPlayer.cash,
+                  Math.min(600, Math.max(200, Math.round(currentPlayer.cash * 0.2)))
+                );
+          return { type: 'COUNTER_RESPONSE', nullify: estLoss >= 300 || currentPlayer.cash < 800 };
+        }
+        if (card === 'duel_challenge') {
+          const attacker = state.players.find((p) => p.id === pending.attackerId);
+          const getPow = (pl: PlayerState | undefined) => {
+            if (!pl?.ridingAnimalId) return 0;
+            const m = pl.animals.find((a) => a.instanceId === pl.ridingAnimalId);
+            return m ? getAnimalDef(m.animalId).attack + m.bonusAttack + (pl.tempAttackBoost ?? 0) : 0;
+          };
+          return { type: 'COUNTER_RESPONSE', nullify: getPow(attacker) > getPow(currentPlayer) };
+        }
+        return { type: 'COUNTER_RESPONSE', nullify: nearWin };
       }
 
       case 'FORK_CHOICE':
@@ -293,14 +337,24 @@ export class AIController {
             switch (k) {
               case 'remote_dice':
                 return 95;
+              case 'cull_animal':
+                return 94;
+              case 'banish_loop':
+                return 91;
               case 'duel_challenge':
                 return 90;
+              case 'nullify':
+                return 88;
+              case 'swap_mount':
+                return 87;
               case 'swap_position':
                 return 84;
               case 'slow_curse':
                 return 80;
               case 'freeze_turn':
                 return 78;
+              case 'cash_raid':
+                return 76;
               case 'power_rage':
                 return 74;
               case 'toll_boost':
@@ -385,7 +439,14 @@ export class AIController {
           return valB - valA;
         });
 
-        const needToWin = Math.max(0, state.config.winAnimalCount - currentPlayer.animals.length);
+        const buybackCap = calcBankruptBuybackAnimalCap(state.config.winAnimalCount);
+        if (currentPlayer.animals.length >= buybackCap) {
+          return { type: 'BANKRUPT_BUYBACK_DECISION', tileIds: [] };
+        }
+        const maxSelectable = Math.min(
+          BANKRUPT_BUYBACK_MAX_PER_TURN,
+          buybackCap - currentPlayer.animals.length
+        );
         const safetyFloor =
           personality === 'hoarder' ? 150 : personality === 'hunter' ? 250 : 450;
 
@@ -393,14 +454,12 @@ export class AIController {
         let remainingCash = currentPlayer.cash;
 
         for (const item of scored) {
+          if (chosenTileIds.length >= maxSelectable) break;
           if (remainingCash < item.buybackPrice) continue;
-          const willWinNow = chosenTileIds.length + 1 >= needToWin;
           const def = getAnimalDef(item.animalId);
-          const nearWin = chosenTileIds.length + currentPlayer.animals.length >= state.config.winAnimalCount - 2;
-          const floor = willWinNow ? 0 : nearWin ? 80 : safetyFloor;
+          const nearCap = chosenTileIds.length + currentPlayer.animals.length + 1 >= buybackCap;
+          const floor = nearCap ? Math.min(200, safetyFloor) : safetyFloor;
           const worthIt =
-            willWinNow ||
-            nearWin ||
             def.attack >= 500 ||
             item.ratePercent <= 125 ||
             personality === 'hoarder';
@@ -477,7 +536,46 @@ export class AIController {
       return getAnimalDef(m.animalId).attack + m.bonusAttack + (p.tempAttackBoost ?? 0);
     };
 
-    // 1. 遥控命运骰：若前方 1..6 格有明显高收益落点（>=120分），直接精准发射
+    // 1. 断魂暗箭：锁定资产/动物数量领先且活跃的对手，随机斩掉 1 只动物
+    if (hand.includes('cull_animal')) {
+      const target = state.players
+        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.animals.length > 0)
+        .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash)[0];
+      if (target) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'cull_animal', targetPlayerId: target.id };
+      }
+    }
+
+    // 2. 坐骑掉包卡：若对手骑着明显强于自己的战兽（战力高出 >= 200），果断强换
+    if (hand.includes('swap_mount') && player.ridingAnimalId) {
+      const myPow = getEffPower(player);
+      const bestSwap = state.players
+        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
+        .map((p) => ({ p, pow: getEffPower(p) }))
+        .filter((x) => x.pow >= myPow + 200)
+        .sort((a, b) => b.pow - a.pow)[0];
+      if (bestSwap) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'swap_mount', targetPlayerId: bestSwap.p.id };
+      }
+    }
+
+    // 3. 放逐魔鬼卡：把未在转盘内且领先的活跃对手丢进魔鬼转盘
+    if (hand.includes('banish_loop')) {
+      const target = state.players
+        .filter(
+          (p) =>
+            p.id !== player.id &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            !p.position.startsWith('branch_c2_')
+        )
+        .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash)[0];
+      if (target) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'banish_loop', targetPlayerId: target.id };
+      }
+    }
+
+    // 4. 遥控命运骰：若前方 1..6 格有明显高收益落点（>=110分），直接精准发射
     if (hand.includes('remote_dice') && !player.tempSlowCurse) {
       let bestStep = 1;
       let bestScore = -9999;
@@ -560,7 +658,17 @@ export class AIController {
       }
     }
 
-    // 5. 领地暴击印：手头至少 2 只动物即开启收租增幅
+    // 8. 劫富掠夺令：现金最充裕的对手 >= 800 或自身现金偏紧 (<1400) 时主动出手掠夺
+    if (hand.includes('cash_raid')) {
+      const richTarget = state.players
+        .filter((p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0 && p.cash > 0)
+        .sort((a, b) => b.cash - a.cash)[0];
+      if (richTarget && (richTarget.cash >= 800 || player.cash < 1400)) {
+        return { type: 'USE_STRATEGY_CARD', cardKind: 'cash_raid', targetPlayerId: richTarget.id };
+      }
+    }
+
+    // 9. 领地暴击印：手头至少 2 只动物即开启收租增幅
     if (hand.includes('toll_boost') && player.animals.length >= 2) {
       return { type: 'USE_STRATEGY_CARD', cardKind: 'toll_boost' };
     }

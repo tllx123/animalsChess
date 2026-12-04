@@ -16,6 +16,7 @@ import {
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
   WORD_SETS,
+  calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
   calcEffectiveAnimalToll,
   calcWeatherDuelPowerBonus,
@@ -85,7 +86,13 @@ import { socketService } from '../services/socket';
 function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
   return Boolean(
     b &&
-      (b.battleSummary || b.powerUpSummary || b.stealAnimalSummary || b.killMountSummary)
+      (b.battleSummary ||
+        b.powerUpSummary ||
+        b.stealAnimalSummary ||
+        b.killMountSummary ||
+        b.nullifySummary ||
+        b.cashRaidSummary ||
+        b.controlEffectSummary)
   );
 }
 
@@ -500,6 +507,8 @@ export function GameView({
     setActiveBroadcast(b);
     if (b.killMountSummary || (b.powerUpSummary && b.powerUpSummary.delta < 0)) {
       soundService.playLoseCoins();
+    } else if (b.cashRaidSummary) {
+      soundService.playCoin();
     } else if (isBigStageBroadcast(b)) {
       soundService.playStar();
     }
@@ -2622,6 +2631,11 @@ export function GameView({
                         ? `🤖 ${pendingActor.name} 考虑拼字合作`
                         : `⏳ 等 ${pendingActor?.name} 回应拼字合作`;
                     }
+                    if (game.phase === 'COUNTER_OFFER') {
+                      return pendingActor?.isAI
+                        ? `🤖 ${pendingActor.name} 考虑打出【无懈可击】`
+                        : `🛡️ 等 ${pendingActor?.name} 回应无懈可击`;
+                    }
                     if (game.phase === 'STAR_RED_DUEL_ROLL') {
                       return `🎲 拼点中：等 ${pendingActor?.name} 投骰`;
                     }
@@ -3087,9 +3101,19 @@ export function GameView({
                             );
                           });
                           if (activeBuybacks.length === 0) return null;
+                          const buybackCap = calcBankruptBuybackAnimalCap(game.config.winAnimalCount);
+                          const pausedByCap = p.animals.length >= buybackCap;
                           return (
                             <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-dashed border-emerald-200 pt-1.5">
                               <span className="text-[10px] font-black text-emerald-700">🔄 待回购:</span>
+                              {pausedByCap && (
+                                <span
+                                  className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-500"
+                                  title={`当前已拥有 ${p.animals.length} 只（已达赎回上限 ${buybackCap} 只），暂不触发赎回`}
+                                >
+                                  已达{buybackCap}只暂停
+                                </span>
+                              )}
                               {activeBuybacks.map((offer) => {
                                 const def = getAnimalDef(offer.animalId);
                                 const quote = calcBankruptBuybackQuote(
