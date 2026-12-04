@@ -7,7 +7,8 @@ import fs from 'node:fs';
 import { Server } from 'socket.io';
 import type { GameActionPayload, GameConfig, TeamId } from '@animal-monopoly/shared';
 import { RoomManager } from './rooms/RoomManager.js';
-import { ProfileStore, normalizeClientIp, sanitizeAvatarImage } from './storage/ProfileStore.js';
+import { ProfileStore, DEFAULT_DB_PATH, normalizeClientIp, sanitizeAvatarImage } from './storage/ProfileStore.js';
+import { SnapshotStore } from './storage/SnapshotStore.js';
 
 const PORT = Number(process.env.PORT ?? 3011);
 
@@ -24,7 +25,19 @@ const io = new Server(httpServer, {
   },
 });
 
-const profileStore = new ProfileStore();
+// 容器每次重新部署都是新文件系统：启动前先从对象存储回灌 db 快照，再打开 SQLite
+const dbPath = process.env.ANIMALS_DB_PATH
+  ? path.resolve(process.env.ANIMALS_DB_PATH)
+  : DEFAULT_DB_PATH;
+const snapshotStore = new SnapshotStore();
+const restoreResult = await snapshotStore.restore(dbPath);
+const profileStore = new ProfileStore(dbPath);
+if (snapshotStore.enabled) {
+  profileStore.onMutation(() => snapshotStore.schedule(dbPath));
+  console.log(
+    `[snapshot] 持久化快照已启用（启动状态：${restoreResult}），落盘目录：${path.dirname(dbPath)}`
+  );
+}
 const roomManager = new RoomManager(
   (room) => {
     io.to(room.roomId).emit('room:state', room);
@@ -46,7 +59,11 @@ function extractSocketIp(socket: { handshake: { headers: Record<string, unknown>
 }
 
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, rooms: roomManager.listPublicRooms().length });
+  res.json({
+    ok: true,
+    rooms: roomManager.listPublicRooms().length,
+    snapshot: snapshotStore.enabled ? 's3' : 'off',
+  });
 });
 
 app.get('/api/rooms', (_req, res) => {
@@ -392,3 +409,19 @@ httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`🌐 局域网联机地址: ${lans.map((ip) => `http://${ip}:${PORT}`).join(', ')}\n`);
   }
 });
+
+// 平台重建容器前会发 SIGTERM：把去抖队列里还没上传的快照先推上去
+let shuttingDown = false;
+async function gracefulShutdown(signal: string): Promise<void> {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`[server] 收到 ${signal}，正在上传最终快照后退出`);
+  setTimeout(() => process.exit(0), 8000).unref();
+  try {
+    await snapshotStore.flush();
+  } finally {
+    httpServer.close(() => process.exit(0));
+  }
+}
+process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => void gracefulShutdown('SIGINT'));

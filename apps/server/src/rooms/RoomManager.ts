@@ -1049,7 +1049,7 @@ export class RoomManager {
     const duelFloor =
       Math.max(
         room.game.phase === 'STAR_RED_DUEL_ROLL' || room.game.phase === 'STAR_RED_TEAM_DUEL_ROLL'
-          ? 950
+          ? 1180
           : 0,
         room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
         room.game.phase === 'CHANCE_DRAW' ? 260 : 0,

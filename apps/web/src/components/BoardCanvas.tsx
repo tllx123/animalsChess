@@ -13,6 +13,7 @@ import {
   STAR_LABELS,
   START_CORNER_MAP,
   TAG_LABELS,
+  TEAM_META,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   ECO_WEATHER_META,
@@ -21,6 +22,7 @@ import {
   calcWeatherTollAdjust,
   getAnimalDef,
   getPlayerBiomeCounts,
+  getTerritoryColor,
   type AnimalDef,
   type BiomeType,
   type EcoWeatherId,
@@ -2151,6 +2153,11 @@ export function BoardCanvas({
           const tileState = game.board[node.id];
           const animal = tileState?.animalId ? getAnimalDef(tileState.animalId) : null;
           const owner = tileState?.ownerId ? ownerLookup[tileState.ownerId] : null;
+          const territoryColor = getTerritoryColor(owner, game.config.teamMode);
+          const ownerTeamMeta =
+            owner && game.config.teamMode === 'fixed_2v2' && owner.teamId
+              ? TEAM_META[owner.teamId]
+              : null;
           const weatherAdj =
             animal && game.config.ecoWeather
               ? calcWeatherTollAdjust(animal.defense, animal.tags, game.ecoWeather?.currentId)
@@ -2207,9 +2214,7 @@ export function BoardCanvas({
           let bg = displayNode.type === 'animal' ? '#FFFFFF' : BIOME_TILE_BG[displayNode.biome];
           let borderColor =
             displayNode.type === 'animal'
-              ? owner
-                ? owner.color
-                : '#E6DEC8'
+              ? territoryColor ?? '#E6DEC8'
               : BIOME_RING[displayNode.biome];
           if (displayNode.type === 'star' && displayNode.starColor) {
             bg = STAR_STYLE[displayNode.starColor].bg;
@@ -2301,9 +2306,9 @@ export function BoardCanvas({
                 height: h,
                 backgroundColor: bg,
                 ...(displayNode.type === 'animal'
-                  ? owner
+                  ? owner && territoryColor
                     ? {
-                        backgroundImage: `linear-gradient(180deg, ${owner.color}42 0%, ${owner.color}20 60%, #FFFFFF 100%)`,
+                        backgroundImage: `linear-gradient(180deg, ${territoryColor}42 0%, ${territoryColor}20 60%, #FFFFFF 100%)`,
                       }
                     : {
                         backgroundImage: 'linear-gradient(180deg, #FFFFFF 0%, #FDF9F0 100%)',
@@ -2334,7 +2339,7 @@ export function BoardCanvas({
                       tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
                     }${tollInfo?.tollBoostActive ? ` 暴击印+${tollInfo.tollBoostExtra}` : ''}）${
                       owner
-                        ? ` - 归属：${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
+                        ? ` - 归属：${ownerTeamMeta ? `${ownerTeamMeta.shortName}·` : ''}${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
                         : ' - 无主'
                     }`
                     : displayNode.type === 'star' && displayNode.starColor
@@ -2447,14 +2452,14 @@ export function BoardCanvas({
                       : `🔍 第${starScanUi.stepIdx}格`}
                 </div>
               )}
-              {/* 顶部归属旗帜（严格跟随所属玩家棋子颜色，加亮白边与未买格子形成强烈反差） */}
+              {/* 顶部归属旗帜（混战跟随所属玩家棋子颜色，固定组队模式下使用队伍颜色，加亮白边与未买格子形成强烈反差） */}
               {owner && (
                 <div
                   className={`absolute -top-3.5 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full border border-white/95 py-0.5 pl-0.5 pr-1.5 text-[9px] font-black whitespace-nowrap text-white shadow-md ${
                     owner.id === mySlotId ? 'ring-2 ring-amber-300/90' : ''
                   }`}
                   style={{
-                    backgroundColor: owner.color,
+                    backgroundColor: territoryColor ?? owner.color,
                     textShadow: '0 1px 1px rgba(0,0,0,0.45)',
                   }}
                 >

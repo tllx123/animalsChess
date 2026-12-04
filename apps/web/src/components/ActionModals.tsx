@@ -27,6 +27,8 @@ import {
   getPlayerBiomeCounts,
   getRankRewardList,
   getRankRewardScore,
+  getTerritoryColor,
+  getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
   resolveChanceWheelCategory,
   type ChanceCardDef,
@@ -36,6 +38,8 @@ import {
   type LastStepResult,
 } from '@animal-monopoly/shared';
 import {
+  ChevronDown,
+  ChevronUp,
   Coins,
   Compass,
   Dices,
@@ -256,6 +260,7 @@ export function ActionModals({
   const [selectedDebtAnimalIds, setSelectedDebtAnimalIds] = useState<string[]>([]);
   const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
   const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
+  const [blackIntelCollapsed, setBlackIntelCollapsed] = useState(false);
   const [redDuelFormat, setRedDuelFormat] = useState<'1v1' | '2v2'>('1v1');
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
@@ -264,9 +269,9 @@ export function ActionModals({
   const drawSpinningRef = useRef(false);
   drawSpinningRef.current = drawSpinning;
 
-  // 红星决斗轮流拼点：内嵌立体骰子翻滚 -> 定格出点数动画状态
+  // 红星决斗（1v1 / 2v2）轮流拼点：内嵌立体骰子翻滚 -> 定格出点数动画状态
   const [duelRollAnim, setDuelRollAnim] = useState<{
-    role: 'attacker' | 'defender';
+    role: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly';
     stage: 'rolling' | 'result';
     finalDice: number;
   } | null>(null);
@@ -274,6 +279,8 @@ export function ActionModals({
   const duelTimersRef = useRef<number[]>([]);
   const lastPlayedAtkDuelKeyRef = useRef<string | null>(null);
   const lastPlayedDefDuelSeqRef = useRef<number | null>(null);
+  const lastTeamBattleKeyRef = useRef<string | null>(null);
+  const lastPlayedTeamRollKeysRef = useRef<Set<string>>(new Set());
 
   const clearDuelTimers = () => {
     for (const id of duelTimersRef.current) {
@@ -302,6 +309,9 @@ export function ActionModals({
     setSelectedBlackRidingId(
       pending?.type === 'STAR_BLACK_SELECT' ? pending.currentRidingId : null
     );
+    if (pending?.type !== 'STAR_BLACK_SELECT') {
+      setBlackIntelCollapsed(false);
+    }
   }, [
     pending?.type,
     pending?.type === 'STAR_BLACK_SELECT' ? pending.currentRidingId : null,
@@ -329,6 +339,16 @@ export function ActionModals({
     pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerId : undefined;
   const duelPendingDefId =
     pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.defenderId : undefined;
+  const teamDuelPendingKey =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL'
+      ? `${game.round}_${pending.attacker.playerId}_${pending.defender.playerId}`
+      : null;
+  const teamDuelAtkDice =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerDice : undefined;
+  const teamDuelAtkAllyDice =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerAllyDice : undefined;
+  const teamDuelDefDice =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.defenderDice : undefined;
 
   useEffect(() => {
     if (pending?.type === 'STAR_RED_SELECT') {
@@ -346,25 +366,31 @@ export function ActionModals({
 
   useEffect(() => {
     if (duelOutro) {
-      if (duelOutro.teamBattle) {
-        clearDuelTimers();
-        setDuelRollAnim(null);
-        return;
-      }
+      lastTeamBattleKeyRef.current = null;
+      lastPlayedTeamRollKeysRef.current.clear();
       if (lastPlayedDefDuelSeqRef.current !== duelOutro.seq) {
         lastPlayedDefDuelSeqRef.current = duelOutro.seq;
         clearDuelTimers();
+        const tb = duelOutro.teamBattle;
+        const lastRole: 'defender' | 'defenderAlly' =
+          tb?.defenderAllyAnimalId && tb.defenderAllyDice !== undefined
+            ? 'defenderAlly'
+            : 'defender';
+        const lastDice =
+          lastRole === 'defenderAlly'
+            ? (tb?.defenderAllyDice ?? duelOutro.defenderDice)
+            : duelOutro.defenderDice;
         setDuelRollAnim({
-          role: 'defender',
+          role: lastRole,
           stage: 'rolling',
-          finalDice: duelOutro.defenderDice,
+          finalDice: lastDice,
         });
         soundService.playDice();
         const t1 = window.setTimeout(() => {
           setDuelRollAnim({
-            role: 'defender',
+            role: lastRole,
             stage: 'result',
-            finalDice: duelOutro.defenderDice,
+            finalDice: lastDice,
           });
           soundService.playCoin();
         }, 620);
@@ -372,6 +398,62 @@ export function ActionModals({
       }
       return;
     }
+
+    if (suppressModal) {
+      return;
+    }
+
+    if (pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' && teamDuelPendingKey) {
+      lastPlayedAtkDuelKeyRef.current = null;
+      if (lastTeamBattleKeyRef.current !== teamDuelPendingKey) {
+        lastTeamBattleKeyRef.current = teamDuelPendingKey;
+        lastPlayedTeamRollKeysRef.current.clear();
+        clearDuelTimers();
+        setDuelRollAnim(null);
+      }
+
+      const rollSteps: Array<{
+        role: 'attacker' | 'attackerAlly' | 'defender';
+        dice: number | undefined;
+      }> = [
+        { role: 'attacker', dice: teamDuelAtkDice },
+        { role: 'attackerAlly', dice: teamDuelAtkAllyDice },
+        { role: 'defender', dice: teamDuelDefDice },
+      ];
+      const newRolls = rollSteps.filter(
+        (s): s is { role: 'attacker' | 'attackerAlly' | 'defender'; dice: number } =>
+          s.dice !== undefined && !lastPlayedTeamRollKeysRef.current.has(s.role)
+      );
+      if (newRolls.length > 0) {
+        const latest = newRolls[newRolls.length - 1];
+        for (const r of newRolls) {
+          lastPlayedTeamRollKeysRef.current.add(r.role);
+        }
+        clearDuelTimers();
+        setDuelRollAnim({
+          role: latest.role,
+          stage: 'rolling',
+          finalDice: latest.dice,
+        });
+        soundService.playDice();
+        const t1 = window.setTimeout(() => {
+          setDuelRollAnim({
+            role: latest.role,
+            stage: 'result',
+            finalDice: latest.dice,
+          });
+          soundService.playCoin();
+        }, 560);
+        const t2 = window.setTimeout(() => {
+          setDuelRollAnim(null);
+        }, 1080);
+        duelTimersRef.current.push(t1, t2);
+      }
+      return;
+    }
+
+    lastTeamBattleKeyRef.current = null;
+    lastPlayedTeamRollKeysRef.current.clear();
 
     if (pending?.type === 'STAR_RED_DUEL_ROLL') {
       if (duelPendingAtkDice !== undefined && duelPendingAtkId && duelPendingDefId) {
@@ -409,7 +491,19 @@ export function ActionModals({
     lastPlayedAtkDuelKeyRef.current = null;
     clearDuelTimers();
     setDuelRollAnim(null);
-  }, [duelOutro?.seq, pending?.type, duelPendingAtkDice, duelPendingAtkId, duelPendingDefId, game.round]);
+  }, [
+    duelOutro?.seq,
+    suppressModal,
+    pending?.type,
+    duelPendingAtkDice,
+    duelPendingAtkId,
+    duelPendingDefId,
+    teamDuelPendingKey,
+    teamDuelAtkDice,
+    teamDuelAtkAllyDice,
+    teamDuelDefDice,
+    game.round,
+  ]);
 
   const enableStrategyCards = Boolean(game.config.strategyCards);
   const enableTeamDuel = Boolean(
@@ -866,17 +960,17 @@ export function ActionModals({
     onAction(getPendingActorId(game) ?? currentPlayer?.id ?? '', action);
 
   return (
-    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
+    <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-[2px] sm:p-4">
       <div
-        className={`max-h-[90dvh] w-full ${
+        className={`max-h-[94dvh] w-full ${
           pending?.type === 'STAR_BLACK_SELECT' ||
           pending?.type === 'STAR_RED_TEAM_PICK' ||
           hasActiveTeamDuelModal
             ? 'max-w-xl'
             : 'max-w-lg'
-        } overflow-y-auto rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl`}
+        } overflow-y-auto rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:rounded-3xl`}
       >
-        {/* 红星 2v2 双打拼点波动（四人依次投掷拼点骰界面） */}
+        {/* 红星 2v2 双打拼点波动（四人依次投掷拼点骰界面，含立体骰子动画） */}
         {hasActiveTeamDuelModal && (() => {
           const tbData = duelOutro?.teamBattle
             ? {
@@ -930,7 +1024,9 @@ export function ActionModals({
                 defenderSynergyLabels: duelOutro.teamBattle.defenderSynergyLabels,
                 attackerMousePenalty: duelOutro.teamBattle.attackerMousePenalty ?? 0,
                 defenderMousePenalty: duelOutro.teamBattle.defenderMousePenalty ?? 0,
-                turnRole: 'defenderAlly' as const,
+                turnRole: duelOutro.teamBattle.defenderAllyAnimalId
+                  ? ('defenderAlly' as const)
+                  : ('defender' as const),
               }
             : pending?.type === 'STAR_RED_TEAM_DUEL_ROLL'
               ? {
@@ -969,16 +1065,29 @@ export function ActionModals({
               : null;
           if (!tbData) return null;
 
+          const getVisibleDice = (
+            roleKey: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly',
+            rawDice: number | undefined
+          ) =>
+            duelRollAnim?.role === roleKey && duelRollAnim.stage === 'rolling'
+              ? undefined
+              : rawDice;
+
+          const atkVisibleDice = getVisibleDice('attacker', tbData.attacker.dice);
+          const atkAllyVisibleDice = getVisibleDice('attackerAlly', tbData.attackerAlly?.dice);
+          const defVisibleDice = getVisibleDice('defender', tbData.defender.dice);
+          const defAllyVisibleDice = getVisibleDice('defenderAlly', tbData.defenderAlly?.dice);
+
           const atkPairBonus =
-            tbData.attacker.dice !== undefined &&
-            tbData.attackerAlly?.dice !== undefined &&
-            tbData.attacker.dice === tbData.attackerAlly.dice
+            atkVisibleDice !== undefined &&
+            atkAllyVisibleDice !== undefined &&
+            atkVisibleDice === atkAllyVisibleDice
               ? TEAM_DUEL_PAIR_BONUS
               : 0;
           const defPairBonus =
-            tbData.defender.dice !== undefined &&
-            tbData.defenderAlly?.dice !== undefined &&
-            tbData.defender.dice === tbData.defenderAlly.dice
+            defVisibleDice !== undefined &&
+            defAllyVisibleDice !== undefined &&
+            defVisibleDice === defAllyVisibleDice
               ? TEAM_DUEL_PAIR_BONUS
               : 0;
 
@@ -987,8 +1096,8 @@ export function ActionModals({
             (tbData.attackerAlly?.basePower ?? 0) +
             tbData.attackerSynergyBonus -
             tbData.attackerMousePenalty +
-            (tbData.attacker.dice ? tbData.attacker.dice * 50 : 0) +
-            (tbData.attackerAlly?.dice ? tbData.attackerAlly.dice * 50 : 0) +
+            (atkVisibleDice ? atkVisibleDice * 50 : 0) +
+            (atkAllyVisibleDice ? atkAllyVisibleDice * 50 : 0) +
             atkPairBonus;
 
           const defTotal =
@@ -996,39 +1105,81 @@ export function ActionModals({
             (tbData.defenderAlly?.basePower ?? 0) +
             tbData.defenderSynergyBonus -
             tbData.defenderMousePenalty +
-            (tbData.defender.dice ? tbData.defender.dice * 50 : 0) +
-            (tbData.defenderAlly?.dice ? tbData.defenderAlly.dice * 50 : 0) +
+            (defVisibleDice ? defVisibleDice * 50 : 0) +
+            (defAllyVisibleDice ? defAllyVisibleDice * 50 : 0) +
             defPairBonus;
 
-          const activeRoller =
-            tbData.turnRole === 'attacker'
-              ? tbData.attacker
-              : tbData.turnRole === 'attackerAlly'
-                ? (tbData.attackerAlly ?? tbData.attacker)
-                : tbData.turnRole === 'defender'
-                  ? tbData.defender
-                  : (tbData.defenderAlly ?? tbData.defender);
+          const lastDefVisible = tbData.defenderAlly ? defAllyVisibleDice : defVisibleDice;
+          const outroResolved = Boolean(duelOutro && lastDefVisible !== undefined);
+          const atkOutcome = outroResolved
+            ? atkTotal > defTotal
+              ? 'win'
+              : atkTotal < defTotal
+                ? 'lose'
+                : 'tie'
+            : null;
+          const defOutcome = outroResolved
+            ? defTotal > atkTotal
+              ? 'win'
+              : defTotal < atkTotal
+                ? 'lose'
+                : 'tie'
+            : null;
+
+          const roleActorMap = {
+            attacker: tbData.attacker,
+            attackerAlly: tbData.attackerAlly ?? tbData.attacker,
+            defender: tbData.defender,
+            defenderAlly: tbData.defenderAlly ?? tbData.defender,
+          };
+          const activeRoller = roleActorMap[tbData.turnRole];
+          const animActor = duelRollAnim ? roleActorMap[duelRollAnim.role] : null;
+          const lastRolledDice =
+            defAllyVisibleDice ?? defVisibleDice ?? atkAllyVisibleDice ?? atkVisibleDice;
+          const lastRolledActor =
+            defAllyVisibleDice !== undefined
+              ? tbData.defenderAlly
+              : defVisibleDice !== undefined
+                ? tbData.defender
+                : atkAllyVisibleDice !== undefined
+                  ? tbData.attackerAlly
+                  : atkVisibleDice !== undefined
+                    ? tbData.attacker
+                    : null;
 
           return (
-            <div className="p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
-                  <Swords className="h-3.5 w-3.5" /> 组队决斗 · 依次拼点
+            <div className="p-3 sm:p-5">
+              <div className="flex items-center justify-between gap-1.5">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm sm:px-3 sm:py-1 sm:text-xs">
+                  <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> 组队决斗 · 依次拼点
                 </span>
-                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                  🎲 每人点数×50 · 同队对子+{TEAM_DUEL_PAIR_BONUS}
+                <span className="truncate rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800 sm:px-2.5 sm:text-[11px]">
+                  🎲 点数×50 · 对子+{TEAM_DUEL_PAIR_BONUS}
                 </span>
               </div>
 
-              <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <div className="mt-2 grid grid-cols-1 gap-1.5 sm:mt-3 sm:grid-cols-2 sm:gap-2.5">
                 {[
                   {
                     title: '🔥 进攻阵营',
                     tone: 'rose' as const,
+                    outcome: atkOutcome,
                     members: [
-                      { ...tbData.attacker, roleTag: '主将', roleKey: 'attacker' as const },
+                      {
+                        ...tbData.attacker,
+                        roleTag: '主将',
+                        roleKey: 'attacker' as const,
+                        visibleDice: atkVisibleDice,
+                      },
                       ...(tbData.attackerAlly
-                        ? [{ ...tbData.attackerAlly, roleTag: '副将', roleKey: 'attackerAlly' as const }]
+                        ? [
+                            {
+                              ...tbData.attackerAlly,
+                              roleTag: '副将',
+                              roleKey: 'attackerAlly' as const,
+                              visibleDice: atkAllyVisibleDice,
+                            },
+                          ]
                         : []),
                     ],
                     synergyLabels: tbData.attackerSynergyLabels,
@@ -1039,10 +1190,23 @@ export function ActionModals({
                   {
                     title: '🛡️ 防守阵营',
                     tone: 'sky' as const,
+                    outcome: defOutcome,
                     members: [
-                      { ...tbData.defender, roleTag: '主将', roleKey: 'defender' as const },
+                      {
+                        ...tbData.defender,
+                        roleTag: '主将',
+                        roleKey: 'defender' as const,
+                        visibleDice: defVisibleDice,
+                      },
                       ...(tbData.defenderAlly
-                        ? [{ ...tbData.defenderAlly, roleTag: '副将', roleKey: 'defenderAlly' as const }]
+                        ? [
+                            {
+                              ...tbData.defenderAlly,
+                              roleTag: '副将',
+                              roleKey: 'defenderAlly' as const,
+                              visibleDice: defAllyVisibleDice,
+                            },
+                          ]
                         : []),
                     ],
                     synergyLabels: tbData.defenderSynergyLabels,
@@ -1053,106 +1217,142 @@ export function ActionModals({
                 ].map((side) => (
                   <div
                     key={side.title}
-                    className={`rounded-2xl border-2 p-3 ${
-                      side.tone === 'rose'
-                        ? 'border-rose-200 bg-rose-50/60'
-                        : 'border-sky-200 bg-sky-50/60'
+                    className={`rounded-xl border-2 p-2 transition-all sm:rounded-2xl sm:p-3 ${
+                      side.outcome === 'win'
+                        ? 'border-amber-400 bg-gradient-to-b from-amber-50/90 to-yellow-50/70 ring-2 ring-amber-300'
+                        : side.outcome === 'lose'
+                          ? 'border-slate-300 bg-slate-100/80 opacity-80'
+                          : side.tone === 'rose'
+                            ? 'border-rose-200 bg-rose-50/60'
+                            : 'border-sky-200 bg-sky-50/60'
                     }`}
                   >
-                    <div className="flex items-center justify-between">
-                      <span
-                        className={`text-xs font-black ${
-                          side.tone === 'rose' ? 'text-rose-700' : 'text-sky-700'
-                        }`}
-                      >
-                        {side.title}
-                      </span>
-                      <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-black text-amber-300">
+                    <div className="flex items-center justify-between gap-1">
+                      <div className="flex items-center gap-1">
+                        <span
+                          className={`text-[11px] font-black sm:text-xs ${
+                            side.tone === 'rose' ? 'text-rose-700' : 'text-sky-700'
+                          }`}
+                        >
+                          {side.title}
+                        </span>
+                        {side.outcome === 'win' && (
+                          <span className="rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
+                            👑胜出
+                          </span>
+                        )}
+                        {side.outcome === 'lose' && (
+                          <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[9px] font-black text-white">
+                            战败
+                          </span>
+                        )}
+                      </div>
+                      <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-black text-amber-300 sm:text-[11px]">
                         总战力 {side.total}
                       </span>
                     </div>
 
-                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                    <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:mt-2">
                       {side.members.map((m) => {
                         const aDef = getAnimalDef(m.animalId);
-                        const isRollingNow = !duelOutro && tbData.turnRole === m.roleKey;
+                        const isAnimRollingThis =
+                          duelRollAnim?.role === m.roleKey && duelRollAnim.stage === 'rolling';
+                        const isAnimResultThis =
+                          duelRollAnim?.role === m.roleKey && duelRollAnim.stage === 'result';
+                        const isRollingTurn =
+                          !duelOutro && duelRollAnim === null && tbData.turnRole === m.roleKey;
                         return (
                           <div
                             key={m.playerId}
-                            className={`flex flex-col items-center rounded-xl border p-2 text-center ${
-                              isRollingNow
-                                ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-300'
+                            className={`flex flex-col rounded-lg border p-1.5 transition-all sm:rounded-xl sm:p-2 ${
+                              isAnimRollingThis || isAnimResultThis || isRollingTurn
+                                ? 'border-amber-500 bg-amber-50/90 ring-1 ring-amber-300 sm:ring-2'
                                 : 'border-white bg-white'
                             }`}
                           >
-                            <div className="flex items-center gap-1 text-[11px] font-black text-slate-900">
-                              <PlayerAvatar
-                                avatarEmoji={m.avatarEmoji}
-                                avatarImage={m.avatarImage}
-                                alt={m.playerName}
-                                className="h-4 w-4 border bg-white"
-                                emojiClassName="text-[10px]"
+                            <div className="flex items-center justify-between gap-1">
+                              <div className="flex min-w-0 items-center gap-1 text-[10px] font-black text-slate-900 sm:text-[11px]">
+                                <PlayerAvatar
+                                  avatarEmoji={m.avatarEmoji}
+                                  avatarImage={m.avatarImage}
+                                  alt={m.playerName}
+                                  className="h-3.5 w-3.5 shrink-0 border bg-white sm:h-4 sm:w-4"
+                                  emojiClassName="text-[9px] sm:text-[10px]"
+                                />
+                                <PlayerNameTag
+                                  playerId={m.playerId}
+                                  playerName={m.playerName}
+                                  mySlotId={mySlotId}
+                                  className="truncate"
+                                />
+                              </div>
+                              <span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[8.5px] leading-none font-bold text-slate-500 sm:text-[9px]">
+                                {m.roleTag}
+                              </span>
+                            </div>
+
+                            <div className="mt-1 flex items-center justify-center gap-1.5 sm:flex-col sm:gap-0.5 sm:text-center">
+                              <AnimalAvatar
+                                animalId={aDef.id}
+                                className="h-7 w-7 shrink-0 sm:h-9 sm:w-9"
+                                emojiClassName="text-xl sm:text-2xl"
                               />
-                              <PlayerNameTag
-                                playerId={m.playerId}
-                                playerName={m.playerName}
-                                mySlotId={mySlotId}
-                                className="max-w-[66px] truncate"
-                              />
-                            </div>
-                            <span className="mt-0.5 text-[9.5px] font-bold text-slate-500">
-                              {m.roleTag}
-                            </span>
-                            <AnimalAvatar
-                              animalId={aDef.id}
-                              className="mt-1 h-9 w-9"
-                              emojiClassName="text-2xl"
-                            />
-                            <div className="mt-0.5 truncate text-[10.5px] font-extrabold text-slate-800">
-                              {aDef.name}
-                            </div>
-                            <div className="text-[10px] font-semibold text-slate-500">
-                              攻 {m.basePower}
-                            </div>
-                            {m.dice !== undefined ? (
-                              <div
-                                className={`mt-1 rounded-lg px-2 py-0.5 text-[10.5px] font-black text-white ${
-                                  side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
-                                }`}
-                              >
-                                🎲 {m.dice} (+{m.dice * 50})
+                              <div className="min-w-0 leading-tight">
+                                <div className="truncate text-[10px] font-extrabold text-slate-800 sm:text-[10.5px]">
+                                  {aDef.name}
+                                </div>
+                                <div className="text-[9.5px] font-semibold text-slate-500 sm:text-[10px]">
+                                  攻 {m.basePower}
+                                </div>
                               </div>
-                            ) : isRollingNow ? (
-                              <div className="mt-1 animate-pulse rounded-lg bg-amber-200 px-2 py-0.5 text-[10px] font-black text-amber-900">
-                                轮到投骰
-                              </div>
-                            ) : (
-                              <div className="mt-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">
-                                待投骰
-                              </div>
-                            )}
+                            </div>
+
+                            <div className="mt-1 flex justify-center">
+                              {m.visibleDice !== undefined ? (
+                                <div
+                                  className={`w-full rounded-md py-0.5 text-center text-[10px] font-black text-white sm:rounded-lg ${
+                                    side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
+                                  }`}
+                                >
+                                  🎲 {m.visibleDice} (+{m.visibleDice * 50})
+                                </div>
+                              ) : isAnimRollingThis ? (
+                                <div className="flex w-full animate-pulse items-center justify-center gap-1 rounded-md bg-amber-200 py-0.5 text-center text-[9.5px] font-black text-amber-900 sm:rounded-lg sm:text-[10px]">
+                                  <Dices className="h-3 w-3 animate-spin" />
+                                  <span>扔骰中...</span>
+                                </div>
+                              ) : isRollingTurn ? (
+                                <div className="w-full animate-pulse rounded-md bg-amber-100 py-0.5 text-center text-[9.5px] font-black text-amber-900 sm:rounded-lg sm:text-[10px]">
+                                  轮到投骰
+                                </div>
+                              ) : (
+                                <div className="w-full rounded-md bg-slate-100 py-0.5 text-center text-[9.5px] font-bold text-slate-400 sm:rounded-lg sm:text-[10px]">
+                                  待投骰
+                                </div>
+                              )}
+                            </div>
                           </div>
                         );
                       })}
                     </div>
 
                     {(side.synergyLabels.length > 0 || side.mousePenalty > 0 || side.pairBonus > 0) && (
-                      <div className="mt-2 flex flex-wrap gap-1">
+                      <div className="mt-1.5 flex flex-wrap gap-1">
                         {side.synergyLabels.map((lbl) => (
                           <span
                             key={lbl}
-                            className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800"
+                            className="rounded-full bg-emerald-100 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-800 sm:px-2 sm:text-[10px]"
                           >
                             {lbl}
                           </span>
                         ))}
                         {side.pairBonus > 0 && (
-                          <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black text-amber-900">
+                          <span className="rounded-full bg-amber-200 px-1.5 py-0.5 text-[9px] font-black text-amber-900 sm:px-2 sm:text-[10px]">
                             ✨ 对子暴击 +{side.pairBonus}
                           </span>
                         )}
                         {side.mousePenalty > 0 && (
-                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-700">
+                          <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[9px] font-black text-rose-700 sm:px-2 sm:text-[10px]">
                             🐭 遭鼠象破防 -{side.mousePenalty}
                           </span>
                         )}
@@ -1162,26 +1362,79 @@ export function ActionModals({
                 ))}
               </div>
 
-              <div className="mt-4">
+              {/* 内嵌紧凑立体点阵骰台：真人与 AI 投骰均有真实翻滚 -> 定格动画 */}
+              <div className="mt-2 flex items-center gap-3 rounded-xl border-2 border-amber-200 bg-white/95 px-3 py-2 shadow-inner sm:mt-3 sm:rounded-2xl sm:px-4 sm:py-2.5">
+                <div className={duelRollAnim || lastRolledDice !== undefined ? 'shrink-0' : 'shrink-0 opacity-80'}>
+                  <DiceFace
+                    value={
+                      duelRollAnim
+                        ? duelRollAnim.stage === 'rolling'
+                          ? duelRollingFace
+                          : duelRollAnim.finalDice
+                        : (lastRolledDice ?? 6)
+                    }
+                    rolling={duelRollAnim?.stage === 'rolling'}
+                    size="sm"
+                  />
+                </div>
+                <div className="min-w-0 flex-1 text-[11px] font-extrabold leading-snug text-slate-700 sm:text-xs">
+                  {duelRollAnim ? (
+                    duelRollAnim.stage === 'rolling' ? (
+                      <div className="text-slate-700">
+                        🎲 <b className="text-slate-900">{animActor?.playerName}</b> 正在投掷拼点骰子...
+                      </div>
+                    ) : (
+                      <div className="font-black text-rose-600">
+                        🎲 {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                      </div>
+                    )
+                  ) : duelOutro ? (
+                    <div className="font-black text-amber-900">
+                      ⚔️ 2v2 拼点已定！攻 {atkTotal} VS 守 {defTotal}
+                    </div>
+                  ) : (
+                    <div className="space-y-0.5">
+                      {lastRolledDice !== undefined && lastRolledActor && (
+                        <div className="truncate text-[10px] font-bold text-slate-500">
+                          上一手 {lastRolledActor.playerName} 投出 <b className="text-rose-600">{lastRolledDice}</b> 点
+                        </div>
+                      )}
+                      <div className="truncate">
+                        🎲 轮到 <b className="text-slate-900">{activeRoller.playerName}</b> 投掷拼点骰子
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              <div className="mt-2 sm:mt-3">
                 {duelOutro ? (
-                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 py-3 text-xs font-black text-amber-900">
-                    ⚔️ 2v2 拼点已定！即将揭晓 3D 决斗胜负...
+                  <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-300 bg-amber-50 py-2.5 text-[11px] font-black text-amber-900 sm:rounded-2xl sm:py-3 sm:text-xs">
+                    {duelRollAnim?.stage === 'result'
+                      ? '⚔️ 双方拼点已定！即将揭晓 3D 决斗胜负...'
+                      : `🎲 ${animActor?.playerName ?? activeRoller.playerName} 正在掷出决胜骰子...`}
+                  </div>
+                ) : duelRollAnim !== null ? (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 py-2.5 text-[11px] font-extrabold text-amber-900 sm:rounded-2xl sm:py-3 sm:text-xs">
+                    {duelRollAnim.stage === 'rolling'
+                      ? `🎲 ${animActor?.playerName ?? ''} 拼点骰子滚动中...`
+                      : `✨ ${animActor?.playerName ?? ''} 投出 ${duelRollAnim.finalDice} 点，即将轮到下一位...`}
                   </div>
                 ) : canControlCurrent ? (
                   <button
                     onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-2.5 text-xs font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:py-3.5 sm:text-sm"
                   >
-                    <Dices className="h-5 w-5" />
-                    <span>轮到 {activeRoller.playerName} · 点击投掷拼点骰子！</span>
+                    <Dices className="h-4 w-4 sm:h-5 sm:w-5" />
+                    <span className="truncate">轮到 {activeRoller.playerName} · 点击投掷拼点骰子！</span>
                     <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
                       空格
                     </kbd>
                   </button>
                 ) : (
-                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
-                    <Dices className="h-4 w-4 animate-spin text-amber-600" />
-                    <span>⏳ 正在等待 {activeRoller.playerName} 投掷拼点骰子...</span>
+                  <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 py-2.5 text-[11px] font-extrabold text-slate-600 sm:rounded-2xl sm:py-3 sm:text-xs">
+                    <Dices className="h-3.5 w-3.5 animate-spin text-amber-600 sm:h-4 sm:w-4" />
+                    <span className="truncate">⏳ 正在等待 {activeRoller.playerName} 投掷拼点骰子...</span>
                   </div>
                 )}
               </div>
@@ -2434,56 +2687,56 @@ export function ActionModals({
           if (pending.isFixedTeamMode && pending.teamCandidates) {
             const myTeam = pending.myTeamPreview;
             return (
-              <div className="p-4 sm:p-6">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-rose-600">
-                    <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
-                    <h3 className="text-lg font-black sm:text-xl">
+              <div className="p-3 sm:p-5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex items-center gap-1.5 text-rose-600">
+                    <Swords className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
+                    <h3 className="text-sm font-black sm:text-lg">
                       红星 · 固定组队整队擂台
                     </h3>
                   </div>
-                  <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-800">
+                  <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-black text-indigo-800 sm:text-[11px]">
                     🤝 选择迎战敌队
                   </span>
                 </div>
 
                 {myTeam && (
                   <div
-                    className="mt-3 rounded-2xl border-2 p-3"
+                    className="mt-2 rounded-xl border-2 p-2 sm:mt-3 sm:rounded-2xl sm:p-3"
                     style={{
                       borderColor: TEAM_META[myTeam.teamId].borderTint,
                       backgroundColor: TEAM_META[myTeam.teamId].bgTint,
                     }}
                   >
-                    <div className="flex items-center justify-between text-xs font-black">
+                    <div className="flex items-center justify-between text-[11px] font-black sm:text-xs">
                       <span style={{ color: TEAM_META[myTeam.teamId].textColor }}>
                         {myTeam.teamEmoji} 我方阵营：{myTeam.teamName}
                       </span>
-                      <span className="rounded-full bg-slate-900 px-2.5 py-0.5 text-[11px] text-amber-300">
+                      <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] text-amber-300 sm:text-[11px]">
                         总基础战力 {myTeam.totalBasePower}
                       </span>
                     </div>
-                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-700">
+                    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-700 sm:text-[11px]">
                       {myTeam.fighters.map((f, fIdx) => {
                         const fDef = getAnimalDef(f.ridingAnimal.animalId);
                         return (
                           <span
                             key={f.playerId}
-                            className="inline-flex items-center gap-1 rounded-lg bg-white/90 px-2 py-0.5"
+                            className="inline-flex items-center gap-1 rounded-md bg-white/90 px-1.5 py-0.5 sm:rounded-lg sm:px-2"
                           >
                             {fIdx === 0 ? '👑' : '🤝'} {f.playerName}({fDef.name} 攻{f.basePower})
                           </span>
                         );
                       })}
                       {myTeam.fighters.length === 1 && (
-                        <span className="text-[10.5px] font-semibold text-amber-700">
+                        <span className="text-[10px] font-semibold text-amber-700">
                           （队友暂缺阵 · 单骑出战）
                         </span>
                       )}
                       {myTeam.synergyLabels.map((lb) => (
                         <span
                           key={lb}
-                          className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800"
+                          className="rounded-full bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-black text-amber-800 sm:px-2 sm:text-[10px]"
                         >
                           ✨ {lb}
                         </span>
@@ -2492,12 +2745,12 @@ export function ActionModals({
                   </div>
                 )}
 
-                <p className="mt-2.5 text-xs leading-relaxed text-slate-600">
-                  请选择要挑战的<b>敌方队伍</b>！双方均满 2 人可战则开启 2v2 协同决斗；若任一方仅 1 人有坐骑，将直接按{' '}
+                <p className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
+                  请选择要挑战的<b>敌方队伍</b>！双方满 2 人开启 2v2；任一方仅 1 人有坐骑则按{' '}
                   <b>⚔️ 1v1 主将单挑</b> 开战。
                 </p>
 
-                <div className="mt-3 max-h-72 space-y-2.5 overflow-y-auto pr-0.5">
+                <div className="mt-2 max-h-[50dvh] space-y-2 overflow-y-auto pr-0.5 sm:mt-3">
                   {pending.teamCandidates.map((tc) => {
                     const is1v1Fallback =
                       (myTeam?.fighters.length ?? 1) < 2 || tc.fighters.length < 2;
@@ -2524,13 +2777,13 @@ export function ActionModals({
                             targetTeamId: tc.teamId,
                           })
                         }
-                        className="flex w-full flex-col gap-2 rounded-2xl border-2 bg-white p-3 text-left transition hover:border-rose-500 hover:bg-rose-50/40"
+                        className="flex w-full flex-col gap-1.5 rounded-xl border-2 bg-white p-2.5 text-left transition hover:border-rose-500 hover:bg-rose-50/40 sm:gap-2 sm:rounded-2xl sm:p-3"
                         style={{ borderColor: TEAM_META[tc.teamId].borderTint }}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex flex-wrap items-center gap-2">
+                        <div className="flex items-center justify-between gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                             <span
-                              className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-xs font-black"
+                              className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11px] font-black sm:rounded-lg sm:px-2 sm:text-xs"
                               style={{
                                 backgroundColor: TEAM_META[tc.teamId].badgeBg,
                                 borderColor: TEAM_META[tc.teamId].borderTint,
@@ -2540,31 +2793,31 @@ export function ActionModals({
                               {tc.teamEmoji} {tc.teamName}
                             </span>
                             {is1v1Fallback && (
-                              <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-800">
+                              <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-black text-amber-800 sm:text-[10px]">
                                 ⚔️ 1v1单挑
                               </span>
                             )}
-                            <span className="text-xs font-extrabold text-slate-700">
+                            <span className="text-[11px] font-extrabold text-slate-700 sm:text-xs">
                               {is1v1Fallback ? '主将战力' : '总战力'}{' '}
                               <b className="text-rose-600">{enemyPow}</b>
                             </span>
                           </div>
-                          <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${badge.cls}`}>
+                          <span className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black sm:px-2.5 sm:text-[11px] ${badge.cls}`}>
                             {badge.text}
                           </span>
                         </div>
-                        <div className="flex flex-wrap items-center gap-2 text-[11px] font-bold text-slate-600">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold text-slate-600 sm:text-[11px]">
                           {tc.fighters.map((f, fIdx) => {
                             const fDef = getAnimalDef(f.ridingAnimal.animalId);
                             return (
                               <span
                                 key={f.playerId}
-                                className="inline-flex items-center gap-1 rounded-lg bg-slate-100 px-2 py-0.5"
+                                className="inline-flex items-center gap-1 rounded-md bg-slate-100 px-1.5 py-0.5 sm:rounded-lg sm:px-2"
                               >
                                 <AnimalAvatar
                                   animalId={fDef.id}
-                                  className="h-4 w-4 shrink-0"
-                                  emojiClassName="text-xs"
+                                  className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4"
+                                  emojiClassName="text-[11px] sm:text-xs"
                                 />
                                 {fIdx === 0 ? '主将' : '副将'} {f.playerName} · {fDef.name}(攻{f.basePower})
                               </span>
@@ -2573,7 +2826,7 @@ export function ActionModals({
                           {tc.synergyLabels.map((lb) => (
                             <span
                               key={lb}
-                              className="rounded-full bg-indigo-50 px-2 py-0.5 text-[10px] font-bold text-indigo-700"
+                              className="rounded-full bg-indigo-50 px-1.5 py-0.5 text-[9.5px] font-bold text-indigo-700 sm:px-2 sm:text-[10px]"
                             >
                               {lb}
                             </span>
@@ -2800,51 +3053,51 @@ export function ActionModals({
           const myMainAnimalDef = getAnimalDef(pickingFighter.ridingAnimal.animalId);
 
           return (
-            <div className="p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-2 text-rose-600">
-                  <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
-                  <h3 className="text-lg font-black sm:text-xl">🤝 2v2 双打 · 蛇形点将</h3>
+            <div className="p-3 sm:p-5">
+              <div className="flex flex-wrap items-center justify-between gap-1.5">
+                <div className="flex items-center gap-1.5 text-rose-600">
+                  <Swords className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />
+                  <h3 className="text-sm font-black sm:text-lg">🤝 2v2 双打 · 蛇形点将</h3>
                 </div>
-                <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black text-rose-700">
+                <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-700 sm:text-[11px]">
                   {isDefPick ? '第1步：防守方挑队友' : '第2步：进攻方挑队友'}
                 </span>
               </div>
 
               {/* 当前双打阵型预览 */}
-              <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl border border-amber-200 bg-white/90 p-2.5 text-xs">
-                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2">
-                  <div className="text-[10.5px] font-black text-rose-700">🔥 进攻方</div>
-                  <div className="mt-1 font-extrabold text-slate-900">
-                    主将：{pending.attacker.playerName}（{getAnimalDef(pending.attacker.ridingAnimal.animalId).name} · {pending.attacker.basePower}）
+              <div className="mt-2 grid grid-cols-2 gap-1.5 rounded-xl border border-amber-200 bg-white/90 p-2 text-[10.5px] sm:mt-3 sm:gap-2 sm:rounded-2xl sm:p-2.5 sm:text-xs">
+                <div className="rounded-lg border border-rose-200 bg-rose-50/70 p-1.5 sm:rounded-xl sm:p-2">
+                  <div className="text-[10px] font-black text-rose-700">🔥 进攻方</div>
+                  <div className="mt-0.5 truncate font-extrabold text-slate-900">
+                    主：{pending.attacker.playerName}（{getAnimalDef(pending.attacker.ridingAnimal.animalId).name}·{pending.attacker.basePower}）
                   </div>
-                  <div className="mt-0.5 text-[11px] font-bold text-rose-600">
-                    副将：{isDefPick ? '等待第二步挑选...' : '👈 请你选择搭档'}
+                  <div className="mt-0.5 truncate text-[10px] font-bold text-rose-600 sm:text-[11px]">
+                    副：{isDefPick ? '等待第2步挑选' : '👈 请你选搭档'}
                   </div>
                 </div>
-                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-2">
-                  <div className="text-[10.5px] font-black text-sky-700">🛡️ 防守方</div>
-                  <div className="mt-1 font-extrabold text-slate-900">
-                    主将：{pending.defender.playerName}（{getAnimalDef(pending.defender.ridingAnimal.animalId).name} · {pending.defender.basePower}）
+                <div className="rounded-lg border border-sky-200 bg-sky-50/70 p-1.5 sm:rounded-xl sm:p-2">
+                  <div className="text-[10px] font-black text-sky-700">🛡️ 防守方</div>
+                  <div className="mt-0.5 truncate font-extrabold text-slate-900">
+                    主：{pending.defender.playerName}（{getAnimalDef(pending.defender.ridingAnimal.animalId).name}·{pending.defender.basePower}）
                   </div>
-                  <div className="mt-0.5 text-[11px] font-bold text-sky-700">
-                    副将：
+                  <div className="mt-0.5 truncate text-[10px] font-bold text-sky-700 sm:text-[11px]">
+                    副：
                     {pending.defenderAlly
-                      ? `${pending.defenderAlly.playerName}（${getAnimalDef(pending.defenderAlly.ridingAnimal.animalId).name} · ${pending.defenderAlly.basePower}）`
-                      : '👈 请先挑选助战'}
+                      ? `${pending.defenderAlly.playerName}（${getAnimalDef(pending.defenderAlly.ridingAnimal.animalId).name}·${pending.defenderAlly.basePower}）`
+                      : '👈 请先挑助战'}
                   </div>
                 </div>
               </div>
 
-              <p className="mt-2.5 text-xs font-semibold text-slate-600">
+              <p className="mt-2 text-[11px] font-semibold leading-snug text-slate-600 sm:mt-2.5 sm:text-xs">
                 当前由{' '}
                 <b className="text-slate-900">
                   {pickingFighter.avatarEmoji} {pickingFighter.playerName}
                 </b>{' '}
-                为「<b>{myMainAnimalDef.name}</b>（攻 {pickingFighter.basePower}）」挑选助战搭档（同生态 +150 · 共享标签 +100~150 · 鼠克象减半）：
+                为「<b>{myMainAnimalDef.name}</b>（攻 {pickingFighter.basePower}）」挑助战（同生态 +150 · 共享标签 +100~150）：
               </p>
 
-              <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-0.5">
+              <div className="mt-2 max-h-[45dvh] space-y-1.5 overflow-y-auto pr-0.5 sm:mt-3 sm:space-y-2">
                 {pending.candidates.map((c) => {
                   const allyDef = getAnimalDef(c.ridingAnimal.animalId);
                   const syn = evaluateTeamDuelSide(
@@ -2965,8 +3218,12 @@ export function ActionModals({
                       const o = game.players.find((p) => p.id === pending.ownerId);
                       return o
                         ? {
-                            name: getDisplayPlayerName(o.id, o.name, mySlotId),
-                            color: o.color,
+                            name: getTerritoryOwnerLabel(
+                              o,
+                              game.config.teamMode,
+                              getDisplayPlayerName(o.id, o.name, mySlotId)
+                            ),
+                            color: getTerritoryColor(o, game.config.teamMode) ?? o.color,
                           }
                         : undefined;
                     })()
@@ -3038,8 +3295,12 @@ export function ActionModals({
                       const o = game.players.find((p) => p.id === pending.ownerId);
                       return o
                         ? {
-                            name: getDisplayPlayerName(o.id, o.name, mySlotId),
-                            color: o.color,
+                            name: getTerritoryOwnerLabel(
+                              o,
+                              game.config.teamMode,
+                              getDisplayPlayerName(o.id, o.name, mySlotId)
+                            ),
+                            color: getTerritoryColor(o, game.config.teamMode) ?? o.color,
                           }
                         : undefined;
                     })()
@@ -3073,13 +3334,28 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 6. 黑星换乘（先查看场上各对手骑行坐骑与实战战力，再比对选择并确认换骑） */}
+        {/* 6. 黑星换乘（先查看场上队友与对手骑行坐骑与实战战力，支持一键折叠收起，再比对选择并确认换骑） */}
         {pending.type === 'STAR_BLACK_SELECT' && (() => {
           const activeWeatherId = game.config.ecoWeather ? (game.ecoWeather?.currentId ?? null) : null;
           const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
-          const opponents = game.players.filter((p) => p.id !== currentPlayer.id);
-          // 统计红星决斗中真正可作为挑战目标的在场有坐骑对手（未破产、未入狱且有骑行动物）
-          const activeMountedOpponents = opponents
+          const isFixedTeam = game.config.teamMode === 'fixed_2v2';
+          const otherPlayers = game.players.filter((p) => p.id !== currentPlayer.id);
+          const teammate =
+            isFixedTeam && currentPlayer.teamId
+              ? (otherPlayers.find((p) => p.teamId === currentPlayer.teamId) ?? null)
+              : null;
+          const enemies = teammate
+            ? otherPlayers.filter((p) => p.id !== teammate.id)
+            : otherPlayers;
+          const orderedIntelPlayers = teammate ? [teammate, ...enemies] : enemies;
+
+          const teammateRiding =
+            teammate && !teammate.bankrupt && teammate.jailTurnsLeft === 0 && teammate.ridingAnimalId
+              ? teammate.animals.find((a) => a.instanceId === teammate.ridingAnimalId)
+              : undefined;
+
+          // 统计红星决斗中真正可作为挑战目标的在场敌方有坐骑对手（排除同队队友）
+          const activeMountedOpponents = enemies
             .filter((p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
             .map((p) => {
               const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
@@ -3111,123 +3387,208 @@ export function ActionModals({
                 )}
               </div>
               <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                可先对照下方场上各玩家的当前骑行动物，点选你的动物预览战力压制效果后再确认换骑（将用于红星战斗与绿星 +200 强化）：
+                {teammate
+                  ? '可先对照下方队友与各敌方玩家的当前骑行动物，点选你的动物预览队友协同与对敌战力压制后再确认换骑：'
+                  : '可先对照下方场上各玩家的当前骑行动物，点选你的动物预览战力压制效果后再确认换骑（将用于红星战斗与绿星 +200 强化）：'}
               </p>
 
-              {/* 场上各对手当前骑行动物情报区 */}
+              {/* 场上队友与各对手当前骑行动物情报区（支持点击右上角图标收起/展开） */}
               <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-100/80 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-black text-slate-700">
-                  <span>🔭 场上对手当前骑行坐骑（{opponents.length} 位）</span>
-                  {selectedCombat && (
-                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
+                <div className="flex items-center justify-between gap-2 text-[11px] font-black text-slate-700">
+                  <span className="min-w-0 truncate">
+                    🔭{' '}
+                    {teammate
+                      ? `场上队友与对手坐骑（队友1 + 对手${enemies.length}）`
+                      : `场上对手当前骑行坐骑（${enemies.length} 位）`}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBlackIntelCollapsed((v) => !v)}
+                    aria-expanded={!blackIntelCollapsed}
+                    title={blackIntelCollapsed ? '展开场上坐骑情报' : '收起场上坐骑情报'}
+                    className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-300/80 bg-white px-2 py-0.5 text-[10.5px] font-extrabold text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
+                  >
+                    {blackIntelCollapsed ? (
+                      <>
+                        <span>展开</span>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </>
+                    ) : (
+                      <>
+                        <span>收起</span>
+                        <ChevronUp className="h-3.5 w-3.5" />
+                      </>
+                    )}
+                  </button>
+                </div>
+                {selectedCombat && (
+                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-900">
                       预览我方：{selectedCombat.def.name}（攻 {selectedCombat.totalPower}）
                     </span>
-                  )}
-                </div>
-                <div className="mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                  {opponents.map((opp) => {
-                    const oppRiding = opp.ridingAnimalId
-                      ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
-                      : undefined;
-                    const oppCombat = oppRiding
-                      ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId)
-                      : null;
-                    const matchup =
-                      selectedCombat && oppCombat && !opp.bankrupt && opp.jailTurnsLeft === 0
-                        ? getDuelMatchupBadge(
-                            selectedCombat.totalPower,
-                            oppCombat.totalPower,
-                            game.config.redStarDuelDice
-                          )
-                        : null;
+                  </div>
+                )}
 
-                    return (
-                      <div
-                        key={opp.id}
-                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
-                          opp.bankrupt
-                            ? 'border-slate-200 bg-slate-50/70 opacity-60'
-                            : opp.jailTurnsLeft > 0
-                              ? 'border-amber-200/80 bg-amber-50/50'
-                              : 'border-white bg-white shadow-2xs'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span
-                            className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white"
-                            style={{ borderColor: opp.color }}
-                          >
-                            <PlayerAvatar
-                              avatarEmoji={opp.avatarEmoji}
-                              avatarImage={opp.avatarImage}
-                              alt={opp.name}
-                              className="h-full w-full"
-                              emojiClassName="text-xs"
-                            />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1 text-[11px] font-extrabold text-slate-900">
-                              <PlayerNameTag
-                                playerId={opp.id}
-                                playerName={opp.name}
-                                mySlotId={mySlotId}
-                                className="max-w-[78px] truncate"
+                {!blackIntelCollapsed && (
+                  <div className="mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                    {orderedIntelPlayers.map((opp) => {
+                      const isMate = Boolean(teammate && opp.id === teammate.id);
+                      const oppTeamMeta =
+                        isFixedTeam && opp.teamId ? TEAM_META[opp.teamId] : null;
+                      const oppRiding = opp.ridingAnimalId
+                        ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
+                        : undefined;
+                      const oppCombat = oppRiding
+                        ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId)
+                        : null;
+                      const mateSynergy =
+                        isMate &&
+                        selectedCombat &&
+                        oppCombat &&
+                        !opp.bankrupt &&
+                        opp.jailTurnsLeft === 0
+                          ? evaluateTeamDuelSide(selectedCombat.def.id, oppCombat.def.id, [])
+                          : null;
+                      const matchup =
+                        !isMate &&
+                        selectedCombat &&
+                        oppCombat &&
+                        !opp.bankrupt &&
+                        opp.jailTurnsLeft === 0
+                          ? getDuelMatchupBadge(
+                              selectedCombat.totalPower,
+                              oppCombat.totalPower,
+                              game.config.redStarDuelDice
+                            )
+                          : null;
+
+                      return (
+                        <div
+                          key={opp.id}
+                          className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                            opp.bankrupt
+                              ? 'border-slate-200 bg-slate-50/70 opacity-60'
+                              : isMate
+                                ? 'border-indigo-300 bg-indigo-50/70 shadow-2xs'
+                                : opp.jailTurnsLeft > 0
+                                  ? 'border-amber-200/80 bg-amber-50/50'
+                                  : 'border-white bg-white shadow-2xs'
+                          }`}
+                        >
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white"
+                              style={{ borderColor: opp.color }}
+                            >
+                              <PlayerAvatar
+                                avatarEmoji={opp.avatarEmoji}
+                                avatarImage={opp.avatarImage}
+                                alt={opp.name}
+                                className="h-full w-full"
+                                emojiClassName="text-xs"
                               />
-                              {opp.bankrupt ? (
-                                <span className="shrink-0 rounded bg-slate-200 px-1 text-[9px] font-bold text-slate-600">
-                                  破产
-                                </span>
-                              ) : opp.jailTurnsLeft > 0 ? (
-                                <span className="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
-                                  ⛓️狱中{opp.jailTurnsLeft}
-                                </span>
-                              ) : null}
-                            </div>
-                            {oppCombat ? (
-                              <div className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-slate-600">
-                                <AnimalAvatar
-                                  animalId={oppCombat.def.id}
-                                  className="h-4 w-4 shrink-0"
-                                  emojiClassName="text-xs"
+                            </span>
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1 text-[11px] font-extrabold text-slate-900">
+                                <PlayerNameTag
+                                  playerId={opp.id}
+                                  playerName={opp.name}
+                                  mySlotId={mySlotId}
+                                  className="max-w-[78px] truncate"
                                 />
-                                <span className="truncate text-slate-800">{oppCombat.def.name}</span>
-                                <span className="shrink-0 text-rose-600">攻 {oppCombat.totalPower}</span>
-                                {oppCombat.weather.climbDefendBonus > 0 && (
-                                  <span
-                                    title="暗夜狩猎季【会爬树】迎战+100已计入"
-                                    className="shrink-0 text-[9px] text-violet-700"
-                                  >
-                                    🌙+{oppCombat.weather.climbDefendBonus}
+                                {isMate && (
+                                  <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-0.2 text-[9px] font-black text-white">
+                                    🤝 队友
                                   </span>
                                 )}
+                                {oppTeamMeta && (
+                                  <span
+                                    className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-black"
+                                    style={{
+                                      backgroundColor: oppTeamMeta.badgeBg,
+                                      borderColor: oppTeamMeta.borderTint,
+                                      color: oppTeamMeta.textColor,
+                                    }}
+                                  >
+                                    {oppTeamMeta.emoji}
+                                    {oppTeamMeta.shortName}
+                                  </span>
+                                )}
+                                {opp.bankrupt ? (
+                                  <span className="shrink-0 rounded bg-slate-200 px-1 text-[9px] font-bold text-slate-600">
+                                    破产
+                                  </span>
+                                ) : opp.jailTurnsLeft > 0 ? (
+                                  <span className="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+                                    ⛓️狱中{opp.jailTurnsLeft}
+                                  </span>
+                                ) : null}
                               </div>
-                            ) : (
-                              <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
-                                {opp.bankrupt ? '已退场' : '未骑行动物'}
-                              </div>
-                            )}
+                              {oppCombat ? (
+                                <div className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                                  <AnimalAvatar
+                                    animalId={oppCombat.def.id}
+                                    className="h-4 w-4 shrink-0"
+                                    emojiClassName="text-xs"
+                                  />
+                                  <span className="truncate text-slate-800">{oppCombat.def.name}</span>
+                                  <span className="shrink-0 text-rose-600">攻 {oppCombat.totalPower}</span>
+                                  {oppCombat.weather.climbDefendBonus > 0 && (
+                                    <span
+                                      title="暗夜狩猎季【会爬树】迎战+100已计入"
+                                      className="shrink-0 text-[9px] text-violet-700"
+                                    >
+                                      🌙+{oppCombat.weather.climbDefendBonus}
+                                    </span>
+                                  )}
+                                </div>
+                              ) : (
+                                <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                                  {opp.bankrupt ? '已退场' : '未骑行动物'}
+                                </div>
+                              )}
+                            </div>
                           </div>
-                        </div>
 
-                        {matchup && (
-                          <span
-                            className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-black ${matchup.cls}`}
-                          >
-                            {matchup.label}
-                          </span>
-                        )}
-                      </div>
-                    );
-                  })}
-                </div>
+                          {isMate ? (
+                            !opp.bankrupt && opp.jailTurnsLeft === 0 ? (
+                              mateSynergy && mateSynergy.synergyBonus > 0 ? (
+                                <span
+                                  title={mateSynergy.synergyLabels.join(' / ')}
+                                  className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-2 py-0.5 text-[9.5px] font-black text-white"
+                                >
+                                  ✨ 协同+{mateSynergy.synergyBonus}
+                                </span>
+                              ) : (
+                                <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-100 px-2 py-0.5 text-[9.5px] font-black text-indigo-700">
+                                  {oppCombat ? '🤝 同队搭档' : '待配坐骑'}
+                                </span>
+                              )
+                            ) : null
+                          ) : (
+                            matchup && (
+                              <span
+                                className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-black ${matchup.cls}`}
+                              >
+                                {matchup.label}
+                              </span>
+                            )
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
 
               {/* 我的动物选择列表（点选预览，底部确认） */}
-              <div className="mt-3 flex items-center justify-between text-[11px] font-black text-slate-700">
-                <span>🐎 选择我的出战坐骑（{pending.animals.length} 只可选）</span>
+              <div className="mt-3 flex flex-col gap-0.5 text-[11px] font-black text-slate-700 sm:flex-row sm:items-center sm:justify-between">
+                <span className="whitespace-nowrap">
+                  🐎 选择我的出战坐骑（{pending.animals.length} 只可选）
+                </span>
                 {activeMountedOpponents.length > 0 && (
                   <span className="text-[10px] font-bold text-slate-500">
-                    下方显示攻方实战战力与可胜在场对手数
+                    显示攻方实战战力与可胜在场对手数
                   </span>
                 )}
               </div>
@@ -3244,6 +3605,9 @@ export function ActionModals({
                   const beatCount = activeMountedOpponents.filter(
                     (oppPow) => selfCombat.totalPower > oppPow
                   ).length;
+                  const mateSynergyEval = teammateRiding
+                    ? evaluateTeamDuelSide(selfCombat.def.id, teammateRiding.animalId, [])
+                    : null;
                   const specialAtkDelta = selfCombat.tempBoost + selfCombat.weather.totalBonus;
                   const hasSpecialAtkDelta = specialAtkDelta !== 0;
 
@@ -3287,6 +3651,14 @@ export function ActionModals({
                               可压制 {beatCount}/{activeMountedOpponents.length}
                             </span>
                           )}
+                          {mateSynergyEval && mateSynergyEval.synergyBonus > 0 && (
+                            <span
+                              title={mateSynergyEval.synergyLabels.join(' / ')}
+                              className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-black text-indigo-700"
+                            >
+                              ✨ 协同+{mateSynergyEval.synergyBonus}
+                            </span>
+                          )}
                         </div>
                         {isSelected && (
                           <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[9px] font-black text-white">
@@ -3297,6 +3669,22 @@ export function ActionModals({
                       <AnimalCard
                         animalId={a.animalId}
                         bonusAttack={a.bonusAttack}
+                        tempAttackBoost={selfCombat.tempBoost}
+                        weatherAttackExtra={selfCombat.weather.totalBonus}
+                        weatherAttackDefendExtra={
+                          activeWeatherId
+                            ? getWeatherDuelBonusBreakdown(
+                                selfCombat.def.tags,
+                                'defender',
+                                activeWeatherId
+                              ).climbDefendBonus
+                            : 0
+                        }
+                        weatherLabel={
+                          activeWeatherId
+                            ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
+                            : undefined
+                        }
                         isRiding={isRiding}
                         compact
                         onClick={() => setSelectedBlackRidingId(a.instanceId)}

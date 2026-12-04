@@ -170,7 +170,29 @@ server {
 }
 ```
 
-### 方式三：防火墙与联机注意事项
+### 方式三：容器部署的排行榜持久化（可选）
+
+容器类平台（Reverhost / Render / Fly 等）每次重新部署都会拉起新容器，可写层里的 `apps/server/data/animals-chess.db` 随之消失，表现就是"一发版排行榜清空"。服务端已内置 SQLite → S3 快照兜底，配置以下环境变量即可启用；**未配置时自动降级为纯本地模式，行为与之前完全一致**。
+
+| 变量 | 说明 |
+| :--- | :--- |
+| `S3_ENDPOINT` | S3 兼容端点，如 `https://storage.reverhost.com` |
+| `S3_BUCKET` | 桶名 |
+| `S3_ACCESS_KEY_ID` / `S3_SECRET_ACCESS_KEY` | 访问凭据 |
+| `S3_REGION` | 默认 `us-east-1` |
+| `S3_SNAPSHOT_KEY` | 快照对象键，默认 `snapshots/animals-chess.db` |
+| `SNAPSHOT_FORCE_RESTORE` | 设为 `1` 时即使本地已有 db 也强制用云端快照覆盖（仅调试用） |
+
+行为说明：
+
+- **启动**：本地 db 不存在时先从 S3 回灌，再打开 SQLite；云端无快照则按空库启动。
+- **运行**：每次写库（改名 / 存偏好配置 / 终局结算）后去抖 3 秒，用 `VACUUM INTO` 生成一致性副本再上传。
+- **退出**：收到 `SIGTERM` / `SIGINT` 时先把待上传队列 flush 一次，最多等 8 秒。
+- **自检**：`GET /api/health` 多返回一个 `snapshot` 字段，`s3` 表示已启用、`off` 表示未配置。
+
+> 官方 Dockerfile 已按此方案写好；在 Reverhost 上只需 `rever env set` 上述变量后 `rever redeploy`。
+
+### 方式四：防火墙与联机注意事项
 - 云服务器部署需在安全组/防火墙放行你监听的端口（默认 `3011`，或 Nginx 所需的 `80` / `443`）。
 - 若前后端分离托管在不同的域名下，请确保前端客户端请求的后端地址与 CORS 允许匹配（同域/反向代理下无需任何额外配置）。
 

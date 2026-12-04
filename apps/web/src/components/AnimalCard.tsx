@@ -38,6 +38,9 @@ const BIOME_GRADIENT: Record<BiomeType, string> = {
 interface AnimalCardProps {
   animalId: string;
   bonusAttack?: number;
+  tempAttackBoost?: number;
+  weatherAttackExtra?: number;
+  weatherAttackDefendExtra?: number;
   effectiveDefense?: number;
   synergyExtra?: number;
   tollBoostExtra?: number;
@@ -52,11 +55,69 @@ interface AnimalCardProps {
   selected?: boolean;
 }
 
-interface TollReasonBadge {
+interface StatReasonBadge {
   key: string;
   label: string;
   delta: number;
   badgeClass: string;
+  /** true 表示仅触发条件（如仅防守迎战时额外加攻），不计入常规主动总攻 */
+  conditional?: boolean;
+}
+
+/** 汇总攻击力从基础攻到当前实战战力的各项增减因素，用于卡片清晰展示 */
+function buildAttackReasons(params: {
+  bonusAttack: number;
+  tempAttackBoost: number;
+  weatherAttackExtra: number;
+  weatherAttackDefendExtra: number;
+  weatherLabel?: string;
+}): StatReasonBadge[] {
+  const {
+    bonusAttack,
+    tempAttackBoost,
+    weatherAttackExtra,
+    weatherAttackDefendExtra,
+    weatherLabel,
+  } = params;
+  const reasons: StatReasonBadge[] = [];
+  if (bonusAttack !== 0) {
+    reasons.push({
+      key: 'bonus',
+      label: '🌟永久强化',
+      delta: bonusAttack,
+      badgeClass:
+        bonusAttack > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800',
+    });
+  }
+  if (tempAttackBoost > 0) {
+    reasons.push({
+      key: 'potion',
+      label: '🧪狂暴药水',
+      delta: tempAttackBoost,
+      badgeClass: 'bg-rose-100 text-rose-800',
+    });
+  }
+  if (weatherAttackExtra !== 0) {
+    reasons.push({
+      key: 'weatherAtk',
+      label: weatherLabel || '生态天气',
+      delta: weatherAttackExtra,
+      badgeClass:
+        weatherAttackExtra > 0
+          ? 'bg-violet-100 text-violet-800'
+          : 'bg-amber-100 text-amber-800',
+    });
+  }
+  if (weatherAttackDefendExtra > 0) {
+    reasons.push({
+      key: 'weatherDef',
+      label: `${weatherLabel || '生态天气'}迎战`,
+      delta: weatherAttackDefendExtra,
+      badgeClass: 'bg-indigo-100 text-indigo-800',
+      conditional: true,
+    });
+  }
+  return reasons;
 }
 
 /** 汇总过路费从基础防值到当前实收的各项增减原因，用于卡片清晰展示 */
@@ -68,7 +129,7 @@ function buildTollReasons(params: {
   weatherExtra: number;
   weatherLabel?: string;
   tollMultiplier?: number;
-}): TollReasonBadge[] {
+}): StatReasonBadge[] {
   const {
     baseDefense,
     shownDefense,
@@ -87,7 +148,7 @@ function buildTollReasons(params: {
     return [];
   }
 
-  const reasons: TollReasonBadge[] = [];
+  const reasons: StatReasonBadge[] = [];
   const knownAfterMult = shownDefense - synergyExtra - tollBoostExtra - weatherExtra;
   const multDelta = knownAfterMult - baseDefense;
   if (multDelta !== 0) {
@@ -133,6 +194,9 @@ function formatSignedDelta(delta: number): string {
 export function AnimalCard({
   animalId,
   bonusAttack = 0,
+  tempAttackBoost = 0,
+  weatherAttackExtra = 0,
+  weatherAttackDefendExtra = 0,
   effectiveDefense,
   synergyExtra = 0,
   tollBoostExtra = 0,
@@ -147,7 +211,18 @@ export function AnimalCard({
   selected = false,
 }: AnimalCardProps) {
   const animal = getAnimalDef(animalId);
-  const totalAttack = animal.attack + bonusAttack;
+  const totalAttack = Math.max(
+    0,
+    animal.attack + bonusAttack + tempAttackBoost + weatherAttackExtra
+  );
+  const netAttackDelta = totalAttack - animal.attack;
+  const attackReasons = buildAttackReasons({
+    bonusAttack,
+    tempAttackBoost,
+    weatherAttackExtra,
+    weatherAttackDefendExtra,
+    weatherLabel,
+  });
   const shownDefense = effectiveDefense ?? animal.defense;
   const tollReasons = buildTollReasons({
     baseDefense: animal.defense,
@@ -190,19 +265,20 @@ export function AnimalCard({
               </span>
             )}
           </div>
-          <div className="mt-1 flex items-center gap-3 text-xs font-semibold">
-            <span className="inline-flex items-center gap-1 text-rose-600">
-              <Swords className="h-3.5 w-3.5" />
-              {totalAttack}
-              {bonusAttack !== 0 && (
-                <span className={bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-500'}>
-                  ({bonusAttack > 0 ? `+${bonusAttack}` : bonusAttack})
+          <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold">
+            <span className="inline-flex flex-wrap items-center gap-1 text-rose-600">
+              <Swords className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-extrabold">{totalAttack}</span>
+              {attackReasons.length > 0 && (
+                <span className="text-[10px] font-bold text-slate-500">
+                  (原{animal.attack}
+                  {netAttackDelta !== 0 ? ` 净${formatSignedDelta(netAttackDelta)}` : ''})
                 </span>
               )}
             </span>
             <span className="inline-flex flex-wrap items-center gap-1 text-sky-700">
-              <Shield className="h-3.5 w-3.5" />
-              {shownDefense}
+              <Shield className="h-3.5 w-3.5 shrink-0" />
+              <span className="font-extrabold">{shownDefense}</span>
               {tollReasons.length > 0 && (
                 <span className="text-[10px] font-bold text-slate-500">
                   (原{animal.defense}{' '}
@@ -211,6 +287,18 @@ export function AnimalCard({
               )}
             </span>
           </div>
+          {attackReasons.length > 0 && (
+            <div className="mt-1 flex flex-wrap items-center gap-1">
+              {attackReasons.map((r) => (
+                <span
+                  key={r.key}
+                  className={`inline-flex items-center rounded px-1.5 py-0.5 text-[10px] font-extrabold ${r.badgeClass}`}
+                >
+                  {r.label} {formatSignedDelta(r.delta)}
+                </span>
+              ))}
+            </div>
+          )}
           <div className="mt-1 flex flex-wrap gap-1">
             {animal.tags.map((t) => (
               <span
@@ -307,13 +395,13 @@ export function AnimalCard({
           </span>
           <span className="text-sm font-extrabold text-rose-700">
             {totalAttack}
-            {bonusAttack !== 0 && (
+            {netAttackDelta !== 0 && (
               <span
                 className={`ml-0.5 text-[10px] ${
-                  bonusAttack > 0 ? 'text-emerald-600' : 'text-rose-500'
+                  netAttackDelta > 0 ? 'text-emerald-600' : 'text-rose-500'
                 }`}
               >
-                {bonusAttack > 0 ? `+${bonusAttack}` : bonusAttack}
+                {formatSignedDelta(netAttackDelta)}
               </span>
             )}
           </span>
@@ -326,6 +414,21 @@ export function AnimalCard({
           <span className="text-sm font-extrabold text-sky-700">{shownDefense}</span>
         </div>
       </div>
+
+      {attackReasons.length > 0 && (
+        <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-rose-200/80 bg-rose-50/75 px-2.5 py-1.5 text-[11px] text-slate-700">
+          <span className="font-bold text-slate-500">原攻/买价 {animal.attack}</span>
+          {attackReasons.map((r) => (
+            <span
+              key={r.key}
+              className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-extrabold ${r.badgeClass}`}
+            >
+              {r.label} {formatSignedDelta(r.delta)}
+            </span>
+          ))}
+          <span className="font-extrabold text-rose-700">→ 实战 {totalAttack}</span>
+        </div>
+      )}
 
       {tollReasons.length > 0 && (
         <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-sky-200/80 bg-sky-50/75 px-2.5 py-1.5 text-[11px] text-slate-700">

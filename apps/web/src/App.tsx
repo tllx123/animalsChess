@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react';
 import type { GameActionPayload, GameConfig, RoomState, TeamId } from '@animal-monopoly/shared';
 import { socketService } from './services/socket';
+import { startRoomKeepAlive } from './services/keepAlive';
 import { soundService } from './services/sound';
 import { LobbyView } from './components/LobbyView';
 
@@ -77,6 +78,7 @@ export function App() {
             activeRoomIdRef.current = null;
             setRoom(null);
             setMySlotId(null);
+            showErrorMsg('房间已失效（服务重启过），已返回大厅');
           });
       }
     });
@@ -110,6 +112,13 @@ export function App() {
       }
     };
   }, []);
+
+  // 在房间内保持容器活跃：平台按「1 小时无 HTTP 流量」休眠，休眠会清空内存里的牌局
+  useEffect(() => {
+    const roomId = room?.roomId;
+    if (!roomId) return;
+    return startRoomKeepAlive();
+  }, [room?.roomId]);
 
   const toggleMute = () => {
     soundService.muted = !muted;

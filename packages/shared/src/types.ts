@@ -1874,3 +1874,34 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
   }
   return game.players[game.currentPlayerIndex]?.id ?? null;
 }
+
+/**
+ * 获取动物领地展示颜色：
+ * 固定组队（fixed_2v2）模式下优先使用所属队伍颜色；个人混战模式下沿用玩家棋子颜色。
+ */
+export function getTerritoryColor(
+  owner: Pick<PlayerState, 'color' | 'teamId'> | null | undefined,
+  teamMode?: GameConfig['teamMode']
+): string | undefined {
+  if (!owner) return undefined;
+  if (teamMode === 'fixed_2v2' && owner.teamId) {
+    return TEAM_META[owner.teamId]?.color ?? owner.color;
+  }
+  return owner.color;
+}
+
+/**
+ * 拼接动物领地归属展示文案：
+ * 固定组队模式下在名字前附带队伍徽章与简称；个人混战模式下直接返回玩家展示名。
+ */
+export function getTerritoryOwnerLabel(
+  owner: Pick<PlayerState, 'teamId'> | null | undefined,
+  teamMode: GameConfig['teamMode'] | undefined,
+  displayName: string
+): string {
+  if (teamMode === 'fixed_2v2' && owner?.teamId) {
+    const meta = TEAM_META[owner.teamId];
+    if (meta) return `${meta.emoji}${meta.shortName} · ${displayName}`;
+  }
+  return displayName;
+}

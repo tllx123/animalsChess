@@ -137,7 +137,7 @@ interface LegacyJsonData {
   leaderboard?: Record<string, PlayerHistoryRecord>;
 }
 
-const DEFAULT_DB_PATH = path.resolve(import.meta.dirname, '../../data/animals-chess.db');
+export const DEFAULT_DB_PATH = path.resolve(import.meta.dirname, '../../data/animals-chess.db');
 
 /** 规范化客户端 IP，确保本地 IPv4 / IPv6 loopback 及反代地址一致映射 */
 export function normalizeClientIp(raw?: string | string[] | null): string {
@@ -257,6 +257,7 @@ function sortLeaderboardRecords(
 export class ProfileStore {
   private db: DatabaseSync;
   private dbPath: string;
+  private mutationListeners: Array<() => void> = [];
 
   constructor(dbPath: string = DEFAULT_DB_PATH, legacyJsonPath?: string) {
     this.dbPath = dbPath;
@@ -272,6 +273,24 @@ export class ProfileStore {
       (dbPath === ':memory:' ? undefined : path.join(path.dirname(dbPath), 'player-profiles.json'));
     if (jsonFallback) {
       this.migrateLegacyJsonIfNeeded(jsonFallback);
+    }
+  }
+
+  /**
+   * 注册数据变更回调（用于容器化部署时把 db 快照推送到对象存储）。
+   * 回调在写事务提交之后同步触发，因此实现方必须自行去抖，且不能抛出异常。
+   */
+  public onMutation(listener: () => void): void {
+    this.mutationListeners.push(listener);
+  }
+
+  private notifyMutation(): void {
+    for (const listener of this.mutationListeners) {
+      try {
+        listener();
+      } catch {
+        // 快照/备份失败绝不能影响对局主流程
+      }
     }
   }
 
@@ -543,6 +562,7 @@ export class ProfileStore {
            updated_at = excluded.updated_at`
       )
       .run(nickname, json, now);
+    this.notifyMutation();
   }
 
   /** 根据客户端 IP 获取记住的最新昵称与对应的历史积分战绩（若同名昵称有更新的跨设备头像则自动合并） */
@@ -646,6 +666,8 @@ export class ProfileStore {
         )
         .run(nickname, nextAvatar, nextAvatarImage, now);
     }
+
+    this.notifyMutation();
 
     return {
       ip,
@@ -900,6 +922,8 @@ export class ProfileStore {
         );
       }
     });
+
+    this.notifyMutation();
   }
 
   /** 查询按玩家名字累计的成长积分排行榜（支持筛选含AI/仅真人、时间段、对局模式与多种排序维度） */

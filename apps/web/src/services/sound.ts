@@ -106,24 +106,26 @@ class SoundService {
     source.stop(startAt + duration);
   }
 
-  /** 3D 对决己方战败音效：起手对撞 -> 卡片咔嚓碎裂 -> 低沉失利下行旋律 */
+  /** 3D 对决己方战败音效：起手对撞 -> 裂纹预兆 -> 0.72s 卡片炸裂 -> 低沉失利下行旋律 */
   public playBattleDefeat() {
-    this.playTone(210, 0.09, 'sawtooth', 0.06, 0);
-    this.playShatterBurst(0.58, 0.16);
+    this.playTone(210, 0.1, 'sawtooth', 0.08, 0);
+    this.playShatterBurst(0.56, 0.09);
+    this.playShatterBurst(0.72, 0.2);
     const notes = [415, 349, 277, 196];
     notes.forEach((n, idx) => {
-      this.playTone(n, idx === notes.length - 1 ? 0.34 : 0.14, 'sawtooth', 0.065, 0.62 + idx * 0.1);
-      this.playTone(n * 0.5, idx === notes.length - 1 ? 0.36 : 0.14, 'triangle', 0.06, 0.62 + idx * 0.1);
+      this.playTone(n, idx === notes.length - 1 ? 0.36 : 0.15, 'sawtooth', 0.075, 0.76 + idx * 0.1);
+      this.playTone(n * 0.5, idx === notes.length - 1 ? 0.38 : 0.15, 'triangle', 0.07, 0.76 + idx * 0.1);
     });
   }
 
-  /** 3D 对决胜利/旁观凯旋音效：起手交锋 -> 碎敌瞬间 -> 昂扬上行胜利旋律 */
+  /** 3D 对决胜利/旁观凯旋音效：起手交锋 -> 0.72s 碎敌瞬间 -> 昂扬上行胜利旋律 */
   public playBattleVictory() {
-    this.playTone(520, 0.08, 'triangle', 0.07, 0);
-    this.playShatterBurst(0.58, 0.12);
+    this.playTone(520, 0.08, 'triangle', 0.075, 0);
+    this.playShatterBurst(0.56, 0.07);
+    this.playShatterBurst(0.72, 0.15);
     const notes = [523, 659, 784, 1046, 1318];
     notes.forEach((n, idx) =>
-      this.playTone(n, idx === notes.length - 1 ? 0.3 : 0.16, 'triangle', 0.095, 0.62 + idx * 0.08)
+      this.playTone(n, idx === notes.length - 1 ? 0.32 : 0.16, 'triangle', 0.095, 0.76 + idx * 0.08)
     );
   }
 }

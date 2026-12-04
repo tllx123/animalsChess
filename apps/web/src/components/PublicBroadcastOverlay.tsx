@@ -493,7 +493,204 @@ function BattleFighterCard({
   );
 }
 
-/** 3D 2v2 双打兽王擂台对决舞台 */
+interface TeamSideSurfaceProps {
+  isLeft: boolean;
+  isWinner: boolean;
+  isLoser: boolean;
+  members: Array<{
+    roleLabel: string;
+    player?: GameState['players'][number];
+    id: string;
+    name: string;
+    emoji: string;
+    avatarImage?: string;
+    def: ReturnType<typeof getAnimalDef>;
+    basePower: number;
+    dice?: number;
+    isMainLoser: boolean;
+  }>;
+  totalPower: number;
+  synergyLabels: string[];
+  mousePenalty?: number;
+  pairBonus?: number;
+  allyRewardCash: number;
+  allyBonusAttack: number;
+  isBalanceExhibition: boolean;
+  mySlotId: string | null;
+}
+
+/** 2v2 双打阵营卡内部内容与 SVG 裂痕层（供完整卡片与 8 块碎裂切片复用） */
+function TeamSideSurface({
+  isLeft,
+  isWinner,
+  isLoser,
+  members,
+  totalPower,
+  synergyLabels,
+  mousePenalty,
+  pairBonus,
+  allyRewardCash,
+  allyBonusAttack,
+  isBalanceExhibition,
+  mySlotId,
+}: TeamSideSurfaceProps) {
+  return (
+    <>
+      {/* 胜方斜角金色流光横扫 */}
+      {isWinner && (
+        <div
+          className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
+          style={{
+            background:
+              'linear-gradient(90deg, transparent 0%, rgba(254,249,195,0.42) 50%, transparent 100%)',
+          }}
+        />
+      )}
+
+      {/* 败方高清 SVG 蜘蛛网碎裂纹层 + 撞击焦痕 */}
+      {isLoser && (
+        <>
+          <div
+            className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20"
+            style={{
+              background:
+                'radial-gradient(circle at 52% 48%, rgba(251,113,133,0.4) 0%, rgba(15,23,42,0.42) 55%, rgba(0,0,0,0.68) 100%)',
+            }}
+          />
+          <svg
+            viewBox="0 0 240 180"
+            className="animate-battle-crack-flash pointer-events-none absolute inset-0 z-20 h-full w-full"
+            preserveAspectRatio="none"
+          >
+            <g fill="none" strokeLinecap="round" strokeLinejoin="round">
+              <path
+                d="M122 88 L64 46 L0 0 M122 88 L126 38 L116 0 M122 88 L182 44 L240 0 M122 88 L188 94 L240 90 M122 88 L176 138 L240 180 M122 88 L110 142 L118 180 M122 88 L56 136 L0 180 M122 88 L58 80 L0 90"
+                stroke="rgba(255,255,255,0.92)"
+                strokeWidth="2.4"
+              />
+              <path
+                d="M64 46 L126 38 L182 44 L188 94 L176 138 L110 142 L56 136 L58 80 Z"
+                stroke="rgba(251,113,133,0.88)"
+                strokeWidth="1.5"
+              />
+            </g>
+          </svg>
+        </>
+      )}
+
+      {/* 阵营顶部：标题 + 总战力同排显示，避免手机端拉长 */}
+      <div className="relative z-10 flex w-full items-center justify-between gap-2">
+        <span className="text-[11px] font-black tracking-wide text-amber-200 sm:text-xs">
+          {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
+        </span>
+        <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/90 px-2.5 py-0.5 text-[11px] font-black text-amber-300 ring-1 ring-amber-400/45 sm:text-xs">
+          ⚔️ 总战力 {totalPower}
+        </span>
+      </div>
+
+      {/* 主将 & 副将并排卡：手机端宽幅双栏横向舒展，平板/桌面端保持双栏对峙 */}
+      <div className={`relative z-10 mt-2 grid w-full gap-1.5 sm:gap-2 ${members.length > 1 ? 'grid-cols-2' : 'grid-cols-1'}`}>
+        {members.map((member) => (
+          <div
+            key={member.id}
+            className={`flex flex-col justify-between rounded-xl border px-2 py-1.5 sm:px-2.5 sm:py-2 ${
+              member.isMainLoser
+                ? 'border-rose-400/55 bg-rose-950/45'
+                : 'border-white/15 bg-white/10'
+            }`}
+          >
+            {/* 成员名字与角色徽章同行 */}
+            <div className="flex items-center justify-between gap-1">
+              <div className="flex min-w-0 items-center gap-1">
+                <PlayerAvatar
+                  avatarEmoji={member.player?.avatarEmoji ?? member.emoji}
+                  avatarImage={member.player?.avatarImage ?? member.avatarImage}
+                  alt={member.player?.name ?? member.name}
+                  className="h-4 w-4 shrink-0 border border-white/30 bg-slate-900 sm:h-4.5 sm:w-4.5"
+                  emojiClassName="text-[10px]"
+                />
+                <PlayerNameTag
+                  playerId={member.id}
+                  playerName={member.player?.name ?? member.name}
+                  mySlotId={mySlotId}
+                  variant="dark"
+                  className="truncate text-[10.5px] font-black sm:text-[11px]"
+                />
+              </div>
+              <span className="shrink-0 rounded bg-white/15 px-1 py-0.2 text-[9px] font-bold text-slate-200">
+                {member.roleLabel}
+              </span>
+            </div>
+
+            {/* 手机端左图右文横排防挤；平板/桌面端大图标居中竖排 */}
+            <div className="mt-1.5 flex items-center gap-2 text-left md:flex-col md:gap-1 md:text-center">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-white/25 bg-white/95 shadow md:h-11 md:w-11">
+                <AnimalAvatar
+                  animalId={member.def.id}
+                  className="h-8 w-8 md:h-9 md:w-9"
+                  emojiClassName="text-xl md:text-2xl"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="truncate text-[11px] font-black text-white sm:text-xs">
+                  {member.def.name}
+                </div>
+                <div className="mt-0.5 text-[10px] font-bold whitespace-nowrap text-slate-300 sm:text-[10.5px]">
+                  攻 {member.basePower}
+                  {member.dice !== undefined && (
+                    <span className="ml-1 text-amber-300">+{member.dice * 50}</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {member.isMainLoser && (
+              <div className="mt-1 rounded-md bg-rose-700/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white">
+                💥 被夺走
+              </div>
+            )}
+            {isWinner && (isBalanceExhibition || member.roleLabel === '副将') && (
+              <div className="mt-1 rounded-md bg-emerald-600/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white whitespace-nowrap">
+                {allyRewardCash > 0 ? `💰+${allyRewardCash} ` : ''}⚔️+{allyBonusAttack}
+              </div>
+            )}
+            {isLoser && !isBalanceExhibition && member.roleLabel === '副将' && allyRewardCash > 0 && (
+              <div className="mt-1 rounded-md bg-amber-700/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white">
+                💸 赔{allyRewardCash}
+              </div>
+            )}
+          </div>
+        ))}
+      </div>
+
+      {/* 协同/克制/暴击标签 */}
+      {(synergyLabels.length > 0 || Boolean(mousePenalty) || Boolean(pairBonus)) && (
+        <div className="relative z-10 mt-1.5 flex flex-wrap items-center justify-center gap-1">
+          {synergyLabels.map((lbl) => (
+            <span
+              key={lbl}
+              className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[9.5px] font-black text-emerald-200 ring-1 ring-emerald-400/40"
+            >
+              {lbl}
+            </span>
+          ))}
+          {pairBonus && (
+            <span className="rounded-full bg-amber-400/25 px-2 py-0.5 text-[9.5px] font-black text-amber-200 ring-1 ring-amber-300/50">
+              ✨ 对子暴击 +{pairBonus}
+            </span>
+          )}
+          {mousePenalty && (
+            <span className="rounded-full bg-rose-500/25 px-2 py-0.5 text-[9.5px] font-black text-rose-200 ring-1 ring-rose-400/50">
+              🐭 遭鼠象破防 -{mousePenalty}
+            </span>
+          )}
+        </div>
+      )}
+    </>
+  );
+}
+
+/** 3D 2v2 双打兽王擂台单侧阵营立体卡（含胜方金光荣耀 + 败方整卡碎裂散开 8 碎片特效） */
 function TeamBattleSideCard({
   side,
   mainPlayer,
@@ -555,146 +752,175 @@ function TeamBattleSideCard({
   const mainDef = getAnimalDef(mainAnimalId);
   const allyDef = allyAnimalId ? getAnimalDef(allyAnimalId) : null;
 
+  const members = [
+    {
+      roleLabel: isBalanceExhibition ? '领跑/次席' : '主将',
+      player: mainPlayer,
+      id: mainFallbackId,
+      name: mainFallbackName,
+      emoji: mainFallbackEmoji,
+      avatarImage: mainFallbackAvatarImage,
+      def: mainDef,
+      basePower: mainBasePower,
+      dice: mainDice,
+      isMainLoser: isLoser && !isBalanceExhibition,
+    },
+    ...(allyDef && allyFallbackId
+      ? [
+          {
+            roleLabel: isBalanceExhibition ? '逆袭搭档' : '副将',
+            player: allyPlayer,
+            id: allyFallbackId,
+            name: allyFallbackName ?? '队友',
+            emoji: allyFallbackEmoji ?? '🐾',
+            avatarImage: allyFallbackAvatarImage,
+            def: allyDef,
+            basePower: allyBasePower ?? 0,
+            dice: allyDice,
+            isMainLoser: false,
+          },
+        ]
+      : []),
+  ];
+
   const shellCls = isWinner
-    ? 'border-amber-300 bg-gradient-to-b from-amber-500/25 via-slate-900/90 to-amber-950/85 shadow-[0_14px_30px_rgba(251,191,36,0.36)] ring-2 ring-amber-300/60'
+    ? 'border-amber-300 bg-gradient-to-b from-amber-500/30 via-slate-900/92 to-amber-950/90 shadow-[0_14px_32px_rgba(251,191,36,0.44)] ring-2 ring-amber-300/65'
     : isLoser
-      ? 'border-rose-500/60 bg-gradient-to-b from-rose-950/75 via-slate-950/90 to-zinc-950/95 opacity-85'
+      ? 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/82 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
       : isLeft
         ? 'border-rose-400/70 bg-gradient-to-b from-rose-950/75 via-slate-900/90 to-slate-950/90'
         : 'border-sky-400/70 bg-gradient-to-b from-sky-950/75 via-slate-900/90 to-slate-950/90';
 
+  const surfaceProps: TeamSideSurfaceProps = {
+    isLeft,
+    isWinner,
+    isLoser,
+    members,
+    totalPower,
+    synergyLabels,
+    mousePenalty,
+    pairBonus,
+    allyRewardCash,
+    allyBonusAttack,
+    isBalanceExhibition,
+    mySlotId: mySlotId ?? null,
+  };
+
   return (
-    <div className="relative flex-1 min-w-0">
-      <div
-        className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} relative flex flex-col rounded-2xl border-2 p-2.5 text-center ${shellCls}`}
-      >
-        <div className="text-[10px] font-black tracking-wide text-amber-200">
-          {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
-        </div>
+    <div
+      className={`preserve-3d relative min-w-0 flex-1 ${
+        isWinner ? 'animate-battle-winner-3d z-20' : isLoser ? 'animate-battle-loser-3d z-10' : ''
+      }`}
+    >
+      {/* 胜方背后旋转神圣金光光轮 */}
+      {isWinner && (
+        <div
+          className="animate-battle-winner-rays pointer-events-none absolute -inset-3 -z-10 rounded-full opacity-55 blur-md"
+          style={{
+            background:
+              'conic-gradient(from 0deg, rgba(251,191,36,0.55) 0deg, transparent 45deg, rgba(253,224,71,0.5) 90deg, transparent 135deg, rgba(245,158,11,0.55) 180deg, transparent 225deg, rgba(254,240,138,0.5) 270deg, transparent 315deg, rgba(251,191,36,0.55) 360deg)',
+          }}
+        />
+      )}
 
-        {/* 主将 & 副将并排卡（残阵时单骑居中展示） */}
-        <div className={`mt-1.5 grid gap-1.5 ${allyDef ? 'grid-cols-2' : 'grid-cols-1'}`}>
-          {[
-            {
-              roleLabel: isBalanceExhibition ? '领跑/次席' : '主将',
-              player: mainPlayer,
-              id: mainFallbackId,
-              name: mainFallbackName,
-              emoji: mainFallbackEmoji,
-              avatarImage: mainFallbackAvatarImage,
-              def: mainDef,
-              basePower: mainBasePower,
-              dice: mainDice,
-              isMainLoser: isLoser && !isBalanceExhibition,
-            },
-            ...(allyDef && allyFallbackId
-              ? [
-                  {
-                    roleLabel: isBalanceExhibition ? '逆袭搭档' : '副将',
-                    player: allyPlayer,
-                    id: allyFallbackId,
-                    name: allyFallbackName ?? '队友',
-                    emoji: allyFallbackEmoji ?? '🐾',
-                    avatarImage: allyFallbackAvatarImage,
-                    def: allyDef,
-                    basePower: allyBasePower ?? 0,
-                    dice: allyDice,
-                    isMainLoser: false,
-                  },
-                ]
-              : []),
-          ].map((member) => (
-            <div
-              key={member.id}
-              className={`rounded-xl border px-1.5 py-1.5 ${
-                member.isMainLoser
-                  ? 'border-rose-400/50 bg-rose-950/40'
-                  : 'border-white/15 bg-white/8'
-              }`}
-            >
-              <div className="flex items-center justify-center gap-1">
-                <PlayerAvatar
-                  avatarEmoji={member.player?.avatarEmoji ?? member.emoji}
-                  avatarImage={member.player?.avatarImage ?? member.avatarImage}
-                  alt={member.player?.name ?? member.name}
-                  className="h-4 w-4 shrink-0 border border-white/30 bg-slate-900"
-                  emojiClassName="text-[10px]"
-                />
-                <PlayerNameTag
-                  playerId={member.id}
-                  playerName={member.player?.name ?? member.name}
-                  mySlotId={mySlotId}
-                  variant="dark"
-                  className="max-w-[54px] truncate text-[10px] font-black"
-                />
-              </div>
-              <div className="mt-0.5 text-[9px] font-bold text-slate-300">{member.roleLabel}</div>
-              <div className="mx-auto mt-1 flex h-10 w-10 items-center justify-center rounded-xl border border-white/20 bg-white/95 shadow">
-                <AnimalAvatar
-                  animalId={member.def.id}
-                  className="h-8 w-8"
-                  emojiClassName="text-xl"
-                />
-              </div>
-              <div className="mt-1 truncate text-[10px] font-black text-white">
-                {member.def.name}
-              </div>
-              <div className="text-[9.5px] font-bold text-slate-300">
-                攻 {member.basePower}
-                {member.dice !== undefined && (
-                  <span className="ml-0.5 text-amber-300">+{member.dice * 50}</span>
-                )}
-              </div>
-              {member.isMainLoser && (
-                <div className="mt-0.5 rounded bg-rose-700/90 px-1 py-0.2 text-[9px] font-black text-white">
-                  💥 被夺走
-                </div>
-              )}
-              {isWinner && (isBalanceExhibition || member.roleLabel === '副将') && (
-                <div className="mt-0.5 rounded bg-emerald-600/90 px-1 py-0.2 text-[9px] font-black text-white">
-                  {allyRewardCash > 0 ? `💰+${allyRewardCash} ` : ''}⚔️+{allyBonusAttack}
-                </div>
-              )}
-              {isLoser && !isBalanceExhibition && member.roleLabel === '副将' && allyRewardCash > 0 && (
-                <div className="mt-0.5 rounded bg-amber-700/90 px-1 py-0.2 text-[9px] font-black text-white">
-                  💸 赔{allyRewardCash}
-                </div>
-              )}
+      {/* 胜方上升金星粒子 */}
+      {isWinner &&
+        WINNER_SPARKLES.map((sp, i) => (
+          <span
+            key={i}
+            className="animate-battle-winner-star pointer-events-none absolute z-30 text-amber-300 drop-shadow-[0_0_6px_rgba(251,191,36,0.95)]"
+            style={{
+              left: sp.left,
+              top: sp.top,
+              animationDelay: sp.delay,
+              fontSize: `${sp.size}px`,
+              ['--sx' as string]: sp.sx,
+            }}
+          >
+            ✦
+          </span>
+        ))}
+
+      {/* 败方四散炸飞的高光碎屑粒子 */}
+      {isLoser &&
+        SHATTER_SHARDS.map((shard, i) => (
+          <span
+            key={i}
+            aria-hidden="true"
+            className="animate-battle-shard-fly pointer-events-none absolute z-30 border border-white/75 bg-gradient-to-br from-white/95 via-rose-300/90 to-rose-700/90 shadow-[0_0_12px_rgba(244,63,94,0.9)]"
+            style={{
+              top: shard.top,
+              left: shard.left,
+              width: `${shard.size}px`,
+              height: `${shard.size}px`,
+              clipPath: shard.clip,
+              animationDelay: shard.delay,
+              ['--tx' as string]: shard.tx,
+              ['--ty' as string]: shard.ty,
+              ['--rot' as string]: shard.rot,
+            }}
+          />
+        ))}
+
+      {/* 冲撞定位壳：完整卡片与 8 块碎裂切片共用同一定位与冲锋动画 */}
+      <div className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} preserve-3d relative`}>
+        {/* 败方整卡崩解后原地显现的破损残痕底座，确保战报可读 */}
+        {isLoser && (
+          <div className="animate-battle-ruin-appear pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-rose-500/45 bg-slate-950/70 px-3 py-3 text-center">
+            <div className="text-xs font-extrabold text-slate-400 line-through">
+              {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'} · 总战力 {totalPower}
             </div>
-          ))}
-        </div>
-
-        {/* 协同/克制/暴击标签 */}
-        {(synergyLabels.length > 0 || Boolean(mousePenalty) || Boolean(pairBonus)) && (
-          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1">
-            {synergyLabels.map((lbl) => (
-              <span
-                key={lbl}
-                className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-black text-emerald-200 ring-1 ring-emerald-400/40"
-              >
-                {lbl}
-              </span>
-            ))}
-            {pairBonus && (
-              <span className="rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[9.5px] font-black text-amber-200 ring-1 ring-amber-300/50">
-                ✨ 对子暴击 +{pairBonus}
-              </span>
-            )}
-            {mousePenalty && (
-              <span className="rounded-full bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-black text-rose-200 ring-1 ring-rose-400/50">
-                🐭 遭鼠象破防 -{mousePenalty}
-              </span>
-            )}
+            <div className="mt-1 text-[10.5px] font-semibold text-rose-300/75">
+              阵营防线已被击碎夺走坐骑
+            </div>
           </div>
         )}
 
-        <div className="mt-1.5 inline-flex items-center justify-center gap-1 self-center rounded-full bg-slate-950/90 px-2.5 py-0.5 text-xs font-black text-amber-300 ring-1 ring-amber-400/40">
-          ⚔️ 总战力 {totalPower}
+        {/* 完整卡片体：败方在 0.74s 受击闪白后隐去，交由下方 8 块真实切片炸飞 */}
+        <div
+          className={`preserve-3d relative flex flex-col overflow-hidden rounded-2xl border-2 p-2.5 text-center transition-all sm:p-3 ${shellCls} ${
+            isLoser ? 'animate-battle-card-shatter-hide' : ''
+          }`}
+        >
+          <TeamSideSurface {...surfaceProps} />
         </div>
+
+        {/* 败方整卡 8 块多边形切片层：严丝合缝接管完整卡面并向四周 3D 崩裂散开 */}
+        {isLoser && (
+          <div aria-hidden="true" className="preserve-3d pointer-events-none absolute inset-0 z-20">
+            {CARD_SHATTER_PIECES.map((piece, idx) => (
+              <div
+                key={idx}
+                className={`animate-battle-card-piece-shatter preserve-3d absolute inset-0 flex flex-col overflow-hidden rounded-2xl border-2 p-2.5 text-center shadow-[0_8px_20px_rgba(244,63,94,0.45)] sm:p-3 ${shellCls}`}
+                style={{
+                  clipPath: piece.clip,
+                  animationDelay: `calc(0.74s + ${piece.delay})`,
+                  ['--px' as string]: piece.px,
+                  ['--py' as string]: piece.py,
+                  ['--pz' as string]: piece.pz,
+                  ['--rx' as string]: piece.rx,
+                  ['--ry' as string]: piece.ry,
+                  ['--rz' as string]: piece.rz,
+                }}
+              >
+                <TeamSideSurface {...surfaceProps} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 败方斜向震撼盖章：💥 击败碎裂 */}
+        {isLoser && (
+          <div className="animate-battle-defeat-stamp pointer-events-none absolute inset-x-2 top-[42%] z-30 flex items-center justify-center">
+            <div className="rounded-lg border-2 border-rose-300/90 bg-gradient-to-r from-rose-700/95 via-red-700/95 to-zinc-900/95 px-3 py-1 text-xs font-black tracking-wider text-white shadow-[0_6px_20px_rgba(225,29,72,0.85)]">
+              💥 击败碎裂
+            </div>
+          </div>
+        )}
       </div>
 
       {isWinner && (
-        <div className="animate-battle-crown-slam pointer-events-none absolute -top-3 right-1 z-30 flex items-center gap-1 rounded-full border border-yellow-100 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 px-2.5 py-0.5 text-[10.5px] font-black text-slate-950 shadow-[0_6px_18px_rgba(251,191,36,0.85)]">
+        <div className="animate-battle-crown-slam pointer-events-none absolute -top-3 right-1.5 z-30 flex items-center gap-1 rounded-full border border-yellow-100 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 px-2.5 py-0.5 text-[10.5px] font-black text-slate-950 shadow-[0_6px_18px_rgba(251,191,36,0.85)]">
           <Crown className="h-3 w-3 fill-amber-900/20" /> 双打制霸
         </div>
       )}
@@ -728,23 +954,38 @@ function BattleStage3D({
     const atkAlly = tb.attackerAllyId ? players.find((p) => p.id === tb.attackerAllyId) : undefined;
     const defAlly = tb.defenderAllyId ? players.find((p) => p.id === tb.defenderAllyId) : undefined;
     return (
-      <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-2.5 sm:top-16 sm:px-3">
+      <div className="pointer-events-none fixed inset-x-0 top-10 z-50 flex justify-center px-2 sm:top-14 sm:px-3">
         <div
-          className="animate-arena-enter-3d preserve-3d relative w-full max-w-[660px] overflow-hidden rounded-[28px] border-2 border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-rose-950/92 to-slate-950/97 px-3.5 pt-3.5 pb-4 text-white shadow-[0_28px_75px_rgba(190,18,60,0.52)] backdrop-blur-xl sm:px-5 sm:pt-4 sm:pb-5"
+          className="animate-arena-enter-3d preserve-3d relative w-full max-w-[460px] overflow-hidden rounded-[26px] border-2 border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-rose-950/92 to-slate-950/97 px-3 pt-3 pb-3.5 text-white shadow-[0_28px_75px_rgba(190,18,60,0.52)] backdrop-blur-xl sm:rounded-[28px] sm:px-5 sm:pt-4 sm:pb-5 md:max-w-[740px]"
           style={{ perspective: '1200px' }}
         >
           <div className="animate-battle-impact-shake preserve-3d relative">
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-600 to-amber-600 px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md">
-                <Swords className="h-3.5 w-3.5" />{' '}
+            {/* 顶层聚光氛围灯 & 3D 舞台透视旋转光环底座 */}
+            <div
+              className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
+              style={{
+                background:
+                  'radial-gradient(circle, rgba(251,191,36,0.55) 0%, rgba(244,63,94,0.38) 55%, transparent 75%)',
+              }}
+            />
+            <div className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center opacity-45">
+              <div className="animate-arena-spin-3d h-44 w-44 rounded-full border-2 border-dashed border-amber-400/60 shadow-[0_0_32px_rgba(245,158,11,0.42)]" />
+            </div>
+            <div className="pointer-events-none absolute inset-x-0 bottom-12 flex justify-center">
+              <div className="animate-battle-shockwave-3d h-36 w-36 rounded-full border-4 border-rose-400/90 shadow-[0_0_40px_rgba(251,113,133,0.95)]" />
+            </div>
+
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-1.5">
+              <span className="inline-flex items-center gap-1 rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-600 to-amber-600 px-2.5 py-0.5 text-[10.5px] font-black tracking-wide text-white shadow-md sm:px-3 sm:text-[11px]">
+                <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5" />{' '}
                 {tb.isBalanceExhibition
-                  ? '🎭 3D 强弱平衡混双大乱斗'
+                  ? '🎭 3D 混双大乱斗'
                   : tb.isFixedTeamDuel
                     ? '🤝 3D 固定组队兽王擂台'
                     : '3D 2v2 双打兽王擂台'}
               </span>
               <span
-                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
+                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black sm:px-2.5 sm:text-[11px] ${
                   isTie
                     ? 'border-slate-500/60 bg-slate-800/80 text-slate-200'
                     : 'border-amber-300/75 bg-amber-500/25 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.3)]'
@@ -753,12 +994,16 @@ function BattleStage3D({
                 {isTie
                   ? '🤝 旗鼓相当 · 各自归位'
                   : tb.isBalanceExhibition
-                    ? '🏆 胜队每人 +300 金币 · 坐骑 +100 攻'
+                    ? '🏆 胜队 +300 金币 · +100 攻'
                     : '🏆 主将夺兽 · 副将获赏加攻！'}
               </span>
             </div>
 
-            <div className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-1.5 sm:gap-2.5">
+            {/* 手机端上下分布（充分利用下方空间，文字头像不再窄挤）；平板及以上恢复左右横排对峙 */}
+            <div
+              className="preserve-3d relative z-10 mt-3 flex flex-col items-stretch justify-between gap-2 md:mt-4 md:flex-row md:items-center md:gap-2.5"
+              style={{ perspective: '1100px' }}
+            >
               <TeamBattleSideCard
                 side="left"
                 mainPlayer={attacker}
@@ -788,12 +1033,24 @@ function BattleStage3D({
                 mySlotId={mySlotId}
               />
 
-              <div className="relative z-30 flex shrink-0 flex-col items-center px-0.5">
-                <div className="animate-battle-clash-3d relative flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-100 bg-gradient-to-br from-rose-500 via-orange-500 to-amber-400 text-xs font-black text-white shadow-[0_0_24px_rgba(251,146,60,0.95)] sm:h-12 sm:w-12 sm:text-sm">
+              {/* 中心 3D 爆发 VS 碰撞核 + 交叉斩击星芒 */}
+              <div className="preserve-3d relative z-30 flex shrink-0 flex-row items-center justify-center gap-2 py-0.5 md:flex-col md:gap-0 md:px-0.5">
+                <div className="animate-battle-slash-burst pointer-events-none absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2">
+                  <div className="h-20 w-20 rounded-full bg-gradient-to-r from-amber-300/70 via-rose-400/70 to-amber-300/70 blur-md" />
+                  <div className="absolute top-1/2 left-1/2 h-1.5 w-28 -translate-x-1/2 -translate-y-1/2 rotate-45 rounded-full bg-gradient-to-r from-transparent via-amber-100 to-transparent shadow-[0_0_16px_rgba(253,224,71,0.95)]" />
+                  <div className="absolute top-1/2 left-1/2 h-1.5 w-28 -translate-x-1/2 -translate-y-1/2 -rotate-45 rounded-full bg-gradient-to-r from-transparent via-rose-200 to-transparent shadow-[0_0_16px_rgba(251,113,133,0.95)]" />
+                </div>
+
+                <div className="animate-battle-clash-3d relative flex h-9 w-9 items-center justify-center rounded-full border-2 border-amber-100 bg-gradient-to-br from-rose-500 via-orange-500 to-amber-400 text-xs font-black text-white shadow-[0_0_24px_rgba(251,146,60,0.95)] md:h-12 md:w-12 md:text-sm">
                   VS
                 </div>
-                <div className="mt-1 rounded-full bg-slate-900/95 px-2 py-0.5 text-[9.5px] font-black text-amber-300 ring-1 ring-amber-400/50">
-                  {isTie ? '平局' : attackerWon ? '胜出 ▶' : '◀ 胜出'}
+                <div className="relative rounded-full bg-slate-900/95 px-2 py-0.5 text-[9.5px] font-black text-amber-300 ring-1 ring-amber-400/50 md:mt-1.5">
+                  <span className="md:hidden">
+                    {isTie ? '平局' : attackerWon ? '▲ 进攻方胜出' : '▼ 防守方胜出'}
+                  </span>
+                  <span className="hidden md:inline">
+                    {isTie ? '平局' : attackerWon ? '胜出 ▶' : '◀ 胜出'}
+                  </span>
                 </div>
               </div>
 
@@ -826,7 +1083,7 @@ function BattleStage3D({
               />
             </div>
 
-            <div className="relative z-10 mt-3 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-[11px] font-extrabold text-amber-100 backdrop-blur-xs sm:text-xs">
+            <div className="relative z-10 mt-2.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-[11px] font-extrabold text-amber-100 backdrop-blur-xs sm:mt-3 sm:text-xs">
               <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
             </div>
           </div>

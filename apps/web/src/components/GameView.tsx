@@ -29,6 +29,8 @@ import {
   getPendingActorId,
   getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
+  getTerritoryColor,
+  getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
   hasWeatherWindImmunity,
   type BiomeType,
@@ -363,7 +365,6 @@ export function GameView({
   };
 
   const flushDeferredFeedback = () => {
-    setVisualCashMap({});
     if (deferredLogsRef.current.length > 0) {
       const pendingLogs = deferredLogsRef.current;
       deferredLogsRef.current = [];
@@ -375,15 +376,21 @@ export function GameView({
       frozenLogsRef.current = null;
       setFrozenLogs(null);
     }
-    if (deferredCashRef.current.length > 0) {
-      const pendingItems = deferredCashRef.current;
-      deferredCashRef.current = [];
-      showCashFeedback(pendingItems);
-    }
-    if (deferredBroadcastRef.current) {
-      const pendingBroadcast = deferredBroadcastRef.current;
-      deferredBroadcastRef.current = null;
+    const pendingBroadcast = deferredBroadcastRef.current;
+    deferredBroadcastRef.current = null;
+    if (pendingBroadcast) {
       showPublicBroadcast(pendingBroadcast);
+    }
+    const holdingBigStage =
+      isBigStagePlayingRef.current ||
+      Boolean(pendingBroadcast && isBigStageBroadcast(pendingBroadcast));
+    if (!holdingBigStage) {
+      setVisualCashMap({});
+      if (deferredCashRef.current.length > 0) {
+        const pendingItems = deferredCashRef.current;
+        deferredCashRef.current = [];
+        showCashFeedback(pendingItems);
+      }
     }
   };
   const currentPlayingRef = useRef<{
@@ -517,12 +524,16 @@ export function GameView({
       clearTimeout(duelOutroTimerRef.current);
       duelOutroTimerRef.current = null;
     }
+    isBigStagePlayingRef.current = false;
     setDuelOutro(null);
     setActiveBroadcast(null);
   };
 
   const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
+    if (isBigStageBroadcast(b)) {
+      isBigStagePlayingRef.current = true;
+    }
     setActiveBroadcast(b);
     if (b.battleSummary) {
       const bs = b.battleSummary;
@@ -530,17 +541,36 @@ export function GameView({
         soundService.playStar();
       } else {
         const tb = bs.teamBattle;
+        const myPlayerObj = mySlotId
+          ? gameRef.current.players.find((p) => p.id === mySlotId)
+          : undefined;
+        const winTeamId =
+          tb?.isFixedTeamDuel && tb.winningSide
+            ? tb.winningSide === 'attacker'
+              ? tb.attackerTeamId
+              : tb.defenderTeamId
+            : undefined;
         const onWinningSide = tb
           ? tb.winningSide === 'attacker'
-            ? mySlotId === bs.attackerId || mySlotId === tb.attackerAllyId
-            : mySlotId === bs.defenderId || mySlotId === tb.defenderAllyId
+            ? mySlotId === bs.attackerId ||
+              mySlotId === tb.attackerAllyId ||
+              Boolean(winTeamId && myPlayerObj?.teamId === winTeamId)
+            : mySlotId === bs.defenderId ||
+              mySlotId === tb.defenderAllyId ||
+              Boolean(winTeamId && myPlayerObj?.teamId === winTeamId)
           : bs.winnerId === mySlotId;
         const participated = Boolean(
           mySlotId &&
             (bs.attackerId === mySlotId ||
               bs.defenderId === mySlotId ||
               tb?.attackerAllyId === mySlotId ||
-              tb?.defenderAllyId === mySlotId)
+              tb?.defenderAllyId === mySlotId ||
+              Boolean(
+                tb?.isFixedTeamDuel &&
+                  myPlayerObj?.teamId &&
+                  (myPlayerObj.teamId === tb.attackerTeamId ||
+                    myPlayerObj.teamId === tb.defenderTeamId)
+              ))
         );
         const isMyDefeat = participated && !onWinningSide;
         if (isMyDefeat) {
@@ -568,6 +598,7 @@ export function GameView({
       bs.defenderBasePower !== undefined
     ) {
       if (duelOutroTimerRef.current) clearTimeout(duelOutroTimerRef.current);
+      isBigStagePlayingRef.current = true;
       const latestPlayers = gameRef.current.players;
       const atk = latestPlayers.find((p) => p.id === bs.attackerId);
       const def = latestPlayers.find((p) => p.id === bs.defenderId);
@@ -705,27 +736,35 @@ export function GameView({
         showTollEffect(finishedToll);
       }
 
-      // 棋子走完落地，释放本步相关玩家的资金锁定并展示清晰明细
-      if (finishedCash && finishedCash.length > 0) {
-        setVisualCashMap((prev) => {
-          const copy = { ...prev };
-          for (const c of finishedCash) {
-            const stillQueued = animQueueRef.current.some((q) =>
-              q.cashItems?.some((qi) => qi.playerId === c.playerId)
-            );
-            if (stillQueued) {
-              copy[c.playerId] = c.balanceAfter;
-            } else {
-              delete copy[c.playerId];
-            }
-          }
-          return copy;
-        });
-        showCashFeedback(finishedCash, Boolean(finishedToll));
-      }
-
       if (finishedBroadcast) {
         showPublicBroadcast(finishedBroadcast);
+      }
+
+      const willPlayBigStageAfterStep =
+        Boolean(finishedBroadcast && isBigStageBroadcast(finishedBroadcast)) ||
+        isBigStagePlayingRef.current;
+
+      // 棋子走完落地，若本步同时触发了 3D 大舞台播报（如擂台/掠夺），先保留资金锁待 3D 舞台关闭后再弹扣款/进账提示
+      if (finishedCash && finishedCash.length > 0) {
+        if (willPlayBigStageAfterStep && !finishedToll) {
+          deferredCashRef.current.push(...finishedCash);
+        } else {
+          setVisualCashMap((prev) => {
+            const copy = { ...prev };
+            for (const c of finishedCash) {
+              const stillQueued = animQueueRef.current.some((q) =>
+                q.cashItems?.some((qi) => qi.playerId === c.playerId)
+              );
+              if (stillQueued) {
+                copy[c.playerId] = c.balanceAfter;
+              } else {
+                delete copy[c.playerId];
+              }
+            }
+            return copy;
+          });
+          showCashFeedback(finishedCash, Boolean(finishedToll));
+        }
       }
 
       const involvedIds = new Set<string>([item.actorId]);
@@ -1201,38 +1240,8 @@ export function GameView({
       });
     };
 
-    const cashChanges = game.recentCashChanges;
-    if (cashChanges && currentCashSeq && currentCashSeq !== lastCashSeqRef.current) {
-      lastCashSeqRef.current = currentCashSeq;
-      const items = cashChanges.items;
-      if (items.length > 0) {
-        const linkedSeq = cashChanges.linkedActionSeq;
-        const targetAnim =
-          (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
-          (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
-          (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
-
-        if (targetAnim) {
-          // 绑定到走步动画上：走步过程中暂锁旧余额，落脚停稳后再同步余额与弹出明细
-          targetAnim.cashItems = items;
-          lockVisualCash(items);
-        } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
-          // 若走步未完或下方抽奖卡片/转盘尚处于展示阶段，先暂存扣款/进账并锁旧余额，待抽卡确认收起后展示
-          deferredCashRef.current.push(...items);
-          if (inChanceModal) lockVisualCash(items);
-        } else {
-          const isDeferredTollDecision = Boolean(
-            step?.tollEvent && linkedSeq && step.actionSeq === linkedSeq
-          );
-          if (isDeferredTollDecision && step?.tollEvent) {
-            showTollEffect(step.tollEvent);
-          }
-          showCashFeedback(items, isDeferredTollDecision);
-        }
-      }
-    }
-
     const broadcast = game.publicBroadcast;
+    let willShowBigStageNow = false;
     if (broadcast && currentBroadcastSeq && currentBroadcastSeq !== lastBroadcastSeqRef.current) {
       lastBroadcastSeqRef.current = currentBroadcastSeq;
       // 新播报到达时彻底清理尚未消失的旧舞台/拼点及未展示的旧暂存播报，
@@ -1258,7 +1267,45 @@ export function GameView({
         } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
           deferredBroadcastRef.current = broadcast;
         } else {
+          willShowBigStageNow = isBigStageBroadcast(broadcast);
           showPublicBroadcast(broadcast);
+        }
+      }
+    }
+
+    const cashChanges = game.recentCashChanges;
+    if (cashChanges && currentCashSeq && currentCashSeq !== lastCashSeqRef.current) {
+      lastCashSeqRef.current = currentCashSeq;
+      const items = cashChanges.items;
+      if (items.length > 0) {
+        const linkedSeq = cashChanges.linkedActionSeq;
+        const targetAnim =
+          (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
+          (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
+          (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
+
+        const isBigStageActive = isBigStagePlayingRef.current || willShowBigStageNow;
+        if (targetAnim) {
+          // 绑定到走步动画上：走步过程中暂锁旧余额，落脚停稳后再同步余额与弹出明细
+          targetAnim.cashItems = items;
+          lockVisualCash(items);
+        } else if (
+          isPlayingRef.current ||
+          animQueueRef.current.length > 0 ||
+          inChanceModal ||
+          isBigStageActive
+        ) {
+          // 若走步未完、抽卡中或正在/即将播 3D 大舞台，先暂存扣款/进账并锁旧余额，待舞台关闭后弹出
+          deferredCashRef.current.push(...items);
+          if (inChanceModal || isBigStageActive) lockVisualCash(items);
+        } else {
+          const isDeferredTollDecision = Boolean(
+            step?.tollEvent && linkedSeq && step.actionSeq === linkedSeq
+          );
+          if (isDeferredTollDecision && step?.tollEvent) {
+            showTollEffect(step.tollEvent);
+          }
+          showCashFeedback(items, isDeferredTollDecision);
         }
       }
     }
@@ -1321,7 +1368,14 @@ export function GameView({
 
     if (newlyEnqueued && !isPlayingRef.current) {
       playNextInQueue();
-    } else if (!inChanceModal && !newlyEnqueued && !isPlayingRef.current && animQueueRef.current.length === 0) {
+    } else if (
+      !inChanceModal &&
+      !newlyEnqueued &&
+      !isPlayingRef.current &&
+      animQueueRef.current.length === 0 &&
+      !isBigStagePlayingRef.current &&
+      !willShowBigStageNow
+    ) {
       if (
         deferredCashRef.current.length > 0 ||
         deferredBroadcastRef.current ||
@@ -1466,12 +1520,29 @@ export function GameView({
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     const has3DStage = isBigStageBroadcast(activeBroadcast);
     broadcastTimerRef.current = setTimeout(() => {
+      if (has3DStage) {
+        isBigStagePlayingRef.current = false;
+      }
       setActiveBroadcast(null);
     }, has3DStage ? 3800 : 2600);
     return () => {
       if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     };
   }, [activeBroadcast?.seq]);
+
+  // 当 3D 擂台等大舞台演出关闭且走步动画全部结束时，再统一释放暂存的扣款/进账提示
+  useEffect(() => {
+    const inChance = game.phase === 'CHANCE_DRAW' || game.phase === 'CHANCE_DISPLAY';
+    if (
+      !isBigStagePlaying &&
+      !isStepAnimating &&
+      !inChance &&
+      deferredCashRef.current.length > 0
+    ) {
+      flushDeferredFeedback();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isBigStagePlaying, isStepAnimating, game.phase]);
 
   useEffect(() => {
     if (activeTollEvent || lossOverlayItems.length > 0) return;
@@ -2273,11 +2344,23 @@ export function GameView({
                     inspectTileInfo.owner && game.config.ecosystemSynergy
                       ? getPlayerBiomeCounts(inspectTileInfo.owner.animals)[inspectDef.biome]
                       : 0;
-                  const weatherAdj = game.config.ecoWeather
+                  const activeWeatherId = game.config.ecoWeather
+                    ? (game.ecoWeather?.currentId ?? null)
+                    : null;
+                  const inspectOwned = inspectTileInfo.owner?.animals.find(
+                    (a) => a.tileId === inspectTileInfo.node.id
+                  );
+                  const inspectWeatherAtk = activeWeatherId
+                    ? getWeatherDuelBonusBreakdown(inspectDef.tags, 'attacker', activeWeatherId)
+                    : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+                  const inspectWeatherDef = activeWeatherId
+                    ? getWeatherDuelBonusBreakdown(inspectDef.tags, 'defender', activeWeatherId)
+                    : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+                  const weatherAdj = activeWeatherId
                     ? calcWeatherTollAdjust(
                         inspectDef.defense,
                         inspectDef.tags,
-                        game.ecoWeather?.currentId
+                        activeWeatherId
                       )
                     : 0;
                   const inspectToll = calcEffectiveAnimalToll(
@@ -2288,8 +2371,8 @@ export function GameView({
                     weatherAdj
                   );
                   const weatherLabel =
-                    game.config.ecoWeather && game.ecoWeather?.currentId
-                      ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
+                    activeWeatherId
+                      ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
                       : undefined;
                   return (
                     <>
@@ -2306,6 +2389,10 @@ export function GameView({
                       )}
                       <AnimalCard
                         animalId={inspectTileInfo.tile.animalId}
+                        bonusAttack={inspectOwned?.bonusAttack ?? 0}
+                        tempAttackBoost={Math.max(0, inspectTileInfo.owner?.tempAttackBoost ?? 0)}
+                        weatherAttackExtra={inspectWeatherAtk.totalBonus}
+                        weatherAttackDefendExtra={inspectWeatherDef.climbDefendBonus}
                         effectiveDefense={inspectToll.totalToll}
                         synergyExtra={inspectToll.synergyExtra}
                         tollBoostExtra={inspectToll.tollBoostExtra}
@@ -2316,12 +2403,18 @@ export function GameView({
                         ownerBadge={
                           inspectTileInfo.owner
                             ? {
-                                name: getDisplayPlayerName(
-                                  inspectTileInfo.owner.id,
-                                  inspectTileInfo.owner.name,
-                                  mySlotId
+                                name: getTerritoryOwnerLabel(
+                                  inspectTileInfo.owner,
+                                  game.config.teamMode,
+                                  getDisplayPlayerName(
+                                    inspectTileInfo.owner.id,
+                                    inspectTileInfo.owner.name,
+                                    mySlotId
+                                  )
                                 ),
-                                color: inspectTileInfo.owner.color,
+                                color:
+                                  getTerritoryColor(inspectTileInfo.owner, game.config.teamMode) ??
+                                  inspectTileInfo.owner.color,
                               }
                             : undefined
                         }
@@ -3576,64 +3669,168 @@ export function GameView({
                   </div>
                 </div>
 
-                <div className="text-xs font-extrabold text-slate-600">
-                  已拥有动物 ({deckTargetPlayer.animals.length}/{game.config.winAnimalCount})
-                </div>
+                {(() => {
+                  const activeWeatherId = game.config.ecoWeather
+                    ? (game.ecoWeather?.currentId ?? null)
+                    : null;
+                  const weatherLabel = activeWeatherId
+                    ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
+                    : undefined;
+                  const tempAttackBoost = Math.max(0, deckTargetPlayer.tempAttackBoost ?? 0);
+                  const deckAttackBreakdowns = deckTargetPlayer.animals.map((a) => {
+                    const def = getAnimalDef(a.animalId);
+                    const weatherAtk = activeWeatherId
+                      ? getWeatherDuelBonusBreakdown(def.tags, 'attacker', activeWeatherId)
+                      : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+                    const weatherDef = activeWeatherId
+                      ? getWeatherDuelBonusBreakdown(def.tags, 'defender', activeWeatherId)
+                      : { totalBonus: 0, baseTagBonus: 0, climbDefendBonus: 0 };
+                    return { a, def, weatherAtk, weatherDef };
+                  });
 
-                {deckTargetPlayer.animals.length === 0 ? (
-                  <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
-                    尚未收服动物，快投骰子去占领栖息地吧！
-                  </div>
-                ) : (
-                  <div className="space-y-2">
-                    {deckTargetPlayer.animals.map((a) => {
-                      const def = getAnimalDef(a.animalId);
-                      const ownerBiomeCnt = game.config.ecosystemSynergy
-                        ? getPlayerBiomeCounts(deckTargetPlayer.animals)[def.biome]
-                        : 0;
-                      const weatherAdj = game.config.ecoWeather
-                        ? calcWeatherTollAdjust(
-                            def.defense,
-                            def.tags,
-                            game.ecoWeather?.currentId
-                          )
-                        : 0;
-                      const tollInfo = calcEffectiveAnimalToll(
-                        def.defense,
-                        ownerBiomeCnt,
-                        game.config,
-                        deckTargetPlayer.tempTollBoostRate ?? 0,
-                        weatherAdj
-                      );
-                      const weatherLabel =
-                        game.config.ecoWeather && game.ecoWeather?.currentId
-                          ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji}${ECO_WEATHER_META[game.ecoWeather.currentId].shortTag}`
-                          : undefined;
-                      return (
-                        <div
-                          key={a.instanceId}
-                          onClick={() => handleLocateTile(a.tileId)}
-                          title="点击在棋盘高亮定位该动物位置"
-                          className="cursor-pointer rounded-2xl transition hover:ring-2 hover:ring-fuchsia-400"
-                        >
-                          <AnimalCard
-                            compact
-                            animalId={a.animalId}
-                            bonusAttack={a.bonusAttack}
-                            effectiveDefense={tollInfo.totalToll}
-                            synergyExtra={tollInfo.synergyExtra}
-                            tollBoostExtra={tollInfo.tollBoostExtra}
-                            weatherExtra={tollInfo.weatherExtra}
-                            weatherLabel={weatherLabel}
-                            tollMultiplier={game.config.tollMultiplier}
-                            isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
-                            showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
-                          />
+                  const weatherPosCount = deckAttackBreakdowns.filter(
+                    (item) => item.weatherAtk.totalBonus > 0
+                  ).length;
+                  const weatherNegCount = deckAttackBreakdowns.filter(
+                    (item) => item.weatherAtk.totalBonus < 0
+                  ).length;
+                  const weatherClimbCount = deckAttackBreakdowns.filter(
+                    (item) => item.weatherDef.climbDefendBonus > 0
+                  ).length;
+                  const permBoostCount = deckTargetPlayer.animals.filter(
+                    (a) => a.bonusAttack !== 0
+                  ).length;
+
+                  const weatherAtkRuleText =
+                    activeWeatherId === 'blizzard'
+                      ? `❄️ 暴雪季：极地/巨型 攻+120${
+                          deckTargetPlayer.animals.length > 0 ? `（${weatherPosCount}只生效）` : ''
+                        }`
+                      : activeWeatherId === 'drought'
+                        ? `☀️ 烈日季：沙漠/有毒 攻+150 · 游水 攻-80${
+                            deckTargetPlayer.animals.length > 0
+                              ? `（${weatherPosCount}增/${weatherNegCount}减）`
+                              : ''
+                          }`
+                        : activeWeatherId === 'night_hunt'
+                          ? `🌙 狩猎季：肉食/夜行/斗兽棋 攻+130 · 爬树迎战 +100${
+                              deckTargetPlayer.animals.length > 0
+                                ? `（${weatherPosCount}只出战+${weatherClimbCount}只迎战）`
+                                : ''
+                            }`
+                          : null;
+
+                  const hasDeckAttackFactors =
+                    Boolean(weatherAtkRuleText) || tempAttackBoost > 0 || permBoostCount > 0;
+
+                  return (
+                    <>
+                      <div className="space-y-1.5">
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-slate-600">
+                          <span>
+                            已拥有动物 ({deckTargetPlayer.animals.length}/{game.config.winAnimalCount})
+                          </span>
+                          {hasDeckAttackFactors && (
+                            <span className="text-[10px] font-bold text-slate-400">
+                              下方攻击力已计入实时加成
+                            </span>
+                          )}
                         </div>
-                      );
-                    })}
-                  </div>
-                )}
+
+                        {hasDeckAttackFactors && (
+                          <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-200/80 bg-slate-50/90 px-2.5 py-2">
+                            <span className="text-[10px] font-black text-slate-500">
+                              ⚔️ 战力修正因素：
+                            </span>
+                            {weatherAtkRuleText && (
+                              <span
+                                title={
+                                  activeWeatherId
+                                    ? ECO_WEATHER_META[activeWeatherId].summary
+                                    : undefined
+                                }
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                                  activeWeatherId === 'blizzard'
+                                    ? 'bg-sky-100 text-sky-800 ring-1 ring-sky-200'
+                                    : activeWeatherId === 'drought'
+                                      ? 'bg-amber-100 text-amber-900 ring-1 ring-amber-200'
+                                      : 'bg-violet-100 text-violet-800 ring-1 ring-violet-200'
+                                }`}
+                              >
+                                {weatherAtkRuleText}
+                              </span>
+                            )}
+                            {tempAttackBoost > 0 && (
+                              <span
+                                title="使用狂暴药水带来的临时决斗攻击力加成，持续至下次回合开始前"
+                                className="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-800 ring-1 ring-rose-200"
+                              >
+                                🧪 狂暴药水：全动物攻 +{tempAttackBoost}（下回合前有效）
+                              </span>
+                            )}
+                            {permBoostCount > 0 && (
+                              <span
+                                title="通过绿星、奇遇或决斗等获得的单只动物永久攻击力变化"
+                                className="inline-flex items-center rounded-md bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800 ring-1 ring-emerald-200"
+                              >
+                                🌟 永久强化：{permBoostCount} 只已改攻
+                              </span>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {deckTargetPlayer.animals.length === 0 ? (
+                        <div className="rounded-2xl border border-dashed border-slate-200 py-8 text-center text-xs text-slate-400">
+                          尚未收服动物，快投骰子去占领栖息地吧！
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {deckAttackBreakdowns.map(({ a, def, weatherAtk, weatherDef }) => {
+                            const ownerBiomeCnt = game.config.ecosystemSynergy
+                              ? getPlayerBiomeCounts(deckTargetPlayer.animals)[def.biome]
+                              : 0;
+                            const weatherAdj = activeWeatherId
+                              ? calcWeatherTollAdjust(def.defense, def.tags, activeWeatherId)
+                              : 0;
+                            const tollInfo = calcEffectiveAnimalToll(
+                              def.defense,
+                              ownerBiomeCnt,
+                              game.config,
+                              deckTargetPlayer.tempTollBoostRate ?? 0,
+                              weatherAdj
+                            );
+                            return (
+                              <div
+                                key={a.instanceId}
+                                onClick={() => handleLocateTile(a.tileId)}
+                                title="点击在棋盘高亮定位该动物位置"
+                                className="cursor-pointer rounded-2xl transition hover:ring-2 hover:ring-fuchsia-400"
+                              >
+                                <AnimalCard
+                                  compact
+                                  animalId={a.animalId}
+                                  bonusAttack={a.bonusAttack}
+                                  tempAttackBoost={tempAttackBoost}
+                                  weatherAttackExtra={weatherAtk.totalBonus}
+                                  weatherAttackDefendExtra={weatherDef.climbDefendBonus}
+                                  effectiveDefense={tollInfo.totalToll}
+                                  synergyExtra={tollInfo.synergyExtra}
+                                  tollBoostExtra={tollInfo.tollBoostExtra}
+                                  weatherExtra={tollInfo.weatherExtra}
+                                  weatherLabel={weatherLabel}
+                                  tollMultiplier={game.config.tollMultiplier}
+                                  isRiding={a.instanceId === deckTargetPlayer.ridingAnimalId}
+                                  showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+                                />
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </>
+                  );
+                })()}
               </div>
             )}
 
