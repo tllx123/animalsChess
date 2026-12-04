@@ -1,5 +1,7 @@
 import {
   ANIMALS,
+  BALANCE_DUEL_ATK_BONUS,
+  BALANCE_DUEL_CASH_REWARD,
   BANKRUPT_BUYBACK_MAX_PER_TURN,
   BANKRUPT_BUYBACK_MAX_ROUNDS,
   BIOME_SHORT_LABELS,
@@ -16,6 +18,10 @@ import {
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
+  TEAM_DUEL_ALLY_ATK_BONUS,
+  TEAM_DUEL_ALLY_CASH_REWARD,
+  TEAM_DUEL_MIN_ACTIVE_RIDING,
+  TEAM_DUEL_PAIR_BONUS,
   WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
@@ -29,6 +35,7 @@ import {
   calcWeatherPayerTollDiscount,
   calcWeatherTollAdjust,
   calcWeatherTollOwnerSubsidy,
+  evaluateTeamDuelSide,
   evaluateWordCoopPlan,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
@@ -41,6 +48,8 @@ import {
   hasWeatherWindImmunity,
   pickChanceCardByMode,
   pickNextEcoWeatherId,
+  splitFateBondGain,
+  splitFateBondPay,
   type AnimalDef,
   type AnimalTag,
   type BankruptBuybackOffer,
@@ -60,9 +69,11 @@ import {
   type MapNode,
   type OwnedAnimal,
   type PendingChance,
+  type PendingDebt,
   type PlayerState,
   type PublicBroadcast,
   type RankingEntry,
+  type TeamDuelFighter,
   type SpecialMoveVisual,
   type StrategyCardKind,
   type WeatherTileMutation,
@@ -417,7 +428,9 @@ export class GameEngine {
       case 'TOLL_DECISION':
         return this.handleTollDecision(state, currentPlayer, action.useFreeToll);
       case 'STAR_RED_CHOOSE':
-        return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId);
+        return this.handleStarRedChoose(state, currentPlayer, action.targetPlayerId, action.duelFormat);
+      case 'STAR_RED_TEAM_PICK_ALLY':
+        return this.handleStarRedTeamPickAlly(state, currentPlayer, action.allyPlayerId);
       case 'STAR_RED_DUEL_ROLL':
         return this.handleStarRedDuelRoll(state, currentPlayer);
       case 'STAR_BLUE_CONFIRM':
@@ -718,6 +731,7 @@ export class GameEngine {
       action.cardKind === 'freeze_turn' ||
       action.cardKind === 'swap_position' ||
       action.cardKind === 'duel_challenge' ||
+      action.cardKind === 'team_duel_challenge' ||
       action.cardKind === 'cash_raid' ||
       action.cardKind === 'cull_animal' ||
       action.cardKind === 'banish_loop' ||
@@ -743,7 +757,21 @@ export class GameEngine {
       if (action.cardKind === 'cull_animal' && target.animals.length === 0) {
         throw new Error('该对手名下没有任何动物，无法发动断魂暗箭');
       }
-      if (action.cardKind === 'duel_challenge' || action.cardKind === 'swap_mount') {
+      if (action.cardKind === 'team_duel_challenge') {
+        if (!state.config.redStarTeamDuel) {
+          throw new Error('当前对局未开启【红星双打组队】模式，无法使用双打战帖卡');
+        }
+        if (this.getTeamDuelAvailablePlayers(state).length < TEAM_DUEL_MIN_ACTIVE_RIDING) {
+          throw new Error(
+            `当前场上活跃且拥有骑行动物的玩家不足 ${TEAM_DUEL_MIN_ACTIVE_RIDING} 人，暂无法发动双打战帖`
+          );
+        }
+      }
+      if (
+        action.cardKind === 'duel_challenge' ||
+        action.cardKind === 'team_duel_challenge' ||
+        action.cardKind === 'swap_mount'
+      ) {
         const myAnimal = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
           : undefined;
@@ -934,6 +962,20 @@ export class GameEngine {
       return duelState;
     }
 
+    if (cardKind === 'team_duel_challenge') {
+      const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+      const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
+      if (!myAnimal || !targetAnimal) {
+        return state;
+      }
+      this.addLog(
+        state,
+        'battle',
+        `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起 2v2 双打擂台挑战！`
+      );
+      return this.initiateTeamRedDuelPick(state, player, target, true);
+    }
+
     if (cardKind === 'cash_raid') {
       const rawSteal = Math.min(600, Math.max(200, Math.round(target.cash * 0.2)));
       const actualSteal = Math.min(target.cash, rawSteal);
@@ -985,6 +1027,7 @@ export class GameEngine {
         },
         true
       );
+      this.pullFateBondPartnerToDevilLoop(state, target, '被放逐进南境魔鬼转盘');
       this.addLog(
         state,
         'chance',
@@ -1362,6 +1405,7 @@ export class GameEngine {
   ): GameState {
     let remaining = steps;
     const pathTaken = [...initialPath];
+    let enteredDevilLoopThisMove = false;
 
     while (remaining > 0) {
       const currNode = this.getStateNode(state, player.position);
@@ -1384,6 +1428,9 @@ export class GameEngine {
           forkDiceValue,
           pathTaken,
         };
+        if (enteredDevilLoopThisMove) {
+          this.pullFateBondPartnerToDevilLoop(state, player, '走入南境魔鬼转盘');
+        }
         return state;
       }
 
@@ -1392,11 +1439,15 @@ export class GameEngine {
         throw new Error(`Node ${currNode.id} has no next node`);
       }
 
+      const wasInLoop = player.position.startsWith('branch_c2_');
       player.position = nextNodeId;
       pathTaken.push(nextNodeId);
       remaining -= 1;
       if (nextNodeId.startsWith('branch_c2_')) {
         this.markEnteredDevilLoop(player);
+        if (!wasInLoop && nextNodeId === 'branch_c2_1') {
+          enteredDevilLoopThisMove = true;
+        }
       }
 
       if (nextNodeId === player.homeCornerId) {
@@ -1446,6 +1497,9 @@ export class GameEngine {
       forkDiceValue,
       pathTaken,
     };
+    if (enteredDevilLoopThisMove) {
+      this.pullFateBondPartnerToDevilLoop(state, player, '走入南境魔鬼转盘');
+    }
 
     return this.resolveLandingTile(state, player, trapDepth);
   }
@@ -1648,6 +1702,73 @@ export class GameEngine {
 
     if (node.type === 'tax') {
       const cashDelta = node.cashDelta ?? 0;
+      const bond = this.getFateBondPartner(state, player);
+      if (bond && cashDelta !== 0) {
+        if (cashDelta > 0) {
+          const myGain = splitFateBondGain(cashDelta, bond.role);
+          const partnerGain = cashDelta - myGain;
+          if (myGain > 0) {
+            this.changeCash(player, myGain, `拾获【${node.name}】（福祸相依平分）`);
+          }
+          if (partnerGain > 0) {
+            this.changeCash(
+              bond.partner,
+              partnerGain,
+              `🤝 福祸相依分享 ${player.name} 拾获的【${node.name}】`
+            );
+          }
+          this.addLog(
+            state,
+            'chance',
+            `🤝 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获 +${cashDelta} 金币，与契约搭档 ${bond.partner.name} 平分（各得 ${myGain} / ${partnerGain}）！`
+          );
+          return this.endTurn(state);
+        }
+
+        const owe = -cashDelta;
+        const myOwe = splitFateBondPay(owe, bond.role);
+        const partnerOwe = owe - myOwe;
+        const debts: PendingDebt[] = [];
+        if (myOwe > 0) {
+          if (player.cash >= myOwe) {
+            this.changeCash(player, -myOwe, `踩中【${node.name}】（福祸相依分摊）`);
+          } else {
+            debts.push({
+              type: 'DEBT_SETTLE',
+              playerId: player.id,
+              amountOwed: myOwe,
+              creditorId: null,
+              reason: `踩中【${node.name}】福祸相依需分摊 ${myOwe} 金币`,
+            });
+          }
+        }
+        if (partnerOwe > 0) {
+          if (bond.partner.cash >= partnerOwe) {
+            this.changeCash(
+              bond.partner,
+              -partnerOwe,
+              `🤝 福祸相依替 ${player.name} 分摊【${node.name}】`
+            );
+          } else {
+            debts.push({
+              type: 'DEBT_SETTLE',
+              playerId: bond.partner.id,
+              amountOwed: partnerOwe,
+              creditorId: null,
+              reason: `🤝 福祸相依替 ${player.name} 分摊【${node.name}】需扣除 ${partnerOwe} 金币`,
+            });
+          }
+        }
+        this.addLog(
+          state,
+          debts.length > 0 ? 'debt' : 'toll',
+          `🤝 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】损失 ${owe} 金币，与契约搭档 ${bond.partner.name} 一人一半（${myOwe} / ${partnerOwe}）${
+            debts.length > 0 ? '，现金不足者需变卖抵债！' : '。'
+          }`
+        );
+        return this.enqueueDebtsAndSettle(state, debts);
+      }
+
       if (cashDelta >= 0) {
         this.changeCash(player, cashDelta, `拾获【${node.name}】`);
         this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
@@ -1758,7 +1879,10 @@ export class GameEngine {
       const polarDiscount = activeWeatherId
         ? calcWeatherPayerTollDiscount(rawToll, payerRidingInfo.tags, activeWeatherId)
         : 0;
-      const toll = Math.max(0, rawToll - polarDiscount);
+      const baseToll = Math.max(0, rawToll - polarDiscount);
+      const bond = this.getFateBondPartner(state, player);
+      const fateBondHalf = Boolean(bond && bond.partner.id === owner.id && baseToll > 0);
+      const toll = fateBondHalf && bond ? splitFateBondPay(baseToll, bond.role) : baseToll;
       const freeTollCount = player.freeTollCharges ?? 0;
       if (toll > 0 && freeTollCount > 0) {
         state.phase = 'TOLL_CHOICE';
@@ -1776,6 +1900,7 @@ export class GameEngine {
           tollBoostExtra: tollBoostExtra > 0 ? tollBoostExtra : undefined,
           weatherExtra: weatherExtra !== 0 ? weatherExtra : undefined,
           polarDiscount: polarDiscount > 0 ? polarDiscount : undefined,
+          fateBondHalf: fateBondHalf || undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
         };
@@ -1791,7 +1916,8 @@ export class GameEngine {
         synergyExtra,
         tollBoostExtra,
         weatherExtra,
-        polarDiscount
+        polarDiscount,
+        fateBondHalf
       );
     }
 
@@ -1825,7 +1951,8 @@ export class GameEngine {
     synergyExtra = 0,
     tollBoostExtra = 0,
     weatherExtra = 0,
-    polarDiscount = 0
+    polarDiscount = 0,
+    fateBondSelfHalf = false
   ): GameState {
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
@@ -1833,10 +1960,108 @@ export class GameEngine {
     if (weatherExtra > 0) extraParts.push(`天气+${weatherExtra}`);
     else if (weatherExtra < 0) extraParts.push(`天气${weatherExtra}`);
     if (polarDiscount > 0) extraParts.push(`极地破冰-${polarDiscount}`);
+    if (fateBondSelfHalf) extraParts.push('🤝福祸相依减半');
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
     const ownerHarvestSubsidy =
       toll > 0 && activeWeatherId ? calcWeatherTollOwnerSubsidy(animal.tags, activeWeatherId) : 0;
+
+    // 若踩坑玩家处于【福祸相依契约】中且动物主人不是搭档本人，过路费由双方一人一半承担
+    const bond = this.getFateBondPartner(state, player);
+    if (!fateBondSelfHalf && bond && bond.partner.id !== owner.id && toll > 0) {
+      const myShare = splitFateBondPay(toll, bond.role);
+      const partnerShare = toll - myShare;
+      const debts: PendingDebt[] = [];
+      let paidImmediate = 0;
+
+      if (myShare > 0) {
+        if (player.cash >= myShare) {
+          this.changeCash(
+            player,
+            -myShare,
+            `踩中 ${owner.name} 的【${animal.name}】过路费（福祸相依分摊）${synergyTag}`
+          );
+          paidImmediate += myShare;
+        } else {
+          debts.push({
+            type: 'DEBT_SETTLE',
+            playerId: player.id,
+            amountOwed: myShare,
+            creditorId: owner.id,
+            reason: `踩到 ${owner.name} 的【${animal.name}】福祸相依需分摊 ${myShare} 金币${synergyTag}`,
+          });
+        }
+      }
+
+      if (partnerShare > 0) {
+        if (bond.partner.cash >= partnerShare) {
+          this.changeCash(
+            bond.partner,
+            -partnerShare,
+            `🤝 福祸相依替 ${player.name} 分摊【${animal.name}】过路费`
+          );
+          paidImmediate += partnerShare;
+        } else {
+          debts.push({
+            type: 'DEBT_SETTLE',
+            playerId: bond.partner.id,
+            amountOwed: partnerShare,
+            creditorId: owner.id,
+            reason: `🤝 福祸相依替 ${player.name} 分摊 ${owner.name} 的【${animal.name}】过路费 ${partnerShare} 金币`,
+          });
+        }
+      }
+
+      if (paidImmediate > 0) {
+        this.changeCash(
+          owner,
+          paidImmediate,
+          `收取 ${player.name} & ${bond.partner.name} 分摊过路费（${animal.name}）`
+        );
+      }
+
+      if (ownerHarvestSubsidy > 0) {
+        if (debts.length === 0) {
+          this.changeCash(owner, ownerHarvestSubsidy, `🌾 丰收祭收租银行补贴（${animal.name}）`);
+        } else {
+          debts[0].ownerHarvestSubsidy = ownerHarvestSubsidy;
+          debts[0].subsidyAnimalName = animal.name;
+        }
+      }
+
+      if (debts.length === 0) {
+        state.lastStep = {
+          ...state.lastStep,
+          tollEvent: {
+            payerId: player.id,
+            payerName: player.name,
+            payerEmoji: player.avatarEmoji,
+            payerAvatarImage: player.avatarImage,
+            payerColor: player.color,
+            ownerId: owner.id,
+            ownerName: owner.name,
+            ownerEmoji: owner.avatarEmoji,
+            ownerAvatarImage: owner.avatarImage,
+            ownerColor: owner.color,
+            animalId: animal.id,
+            animalName: animal.name,
+            tileName: node.name,
+            amount: toll,
+          },
+        };
+      }
+
+      const subsidyNote = ownerHarvestSubsidy > 0 && debts.length === 0 ? `（银行另补主人🌾+${ownerHarvestSubsidy}）` : '';
+      this.addLog(
+        state,
+        debts.length > 0 ? 'debt' : 'toll',
+        `🤝 ${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】（过路费 ${toll}），与契约搭档 ${bond.partner.name} 一人一半（${myShare} / ${partnerShare}）${synergyTag}${subsidyNote}${
+          debts.length > 0 ? '，现金不足者进入抵债！' : '。'
+        }`
+      );
+      return this.enqueueDebtsAndSettle(state, debts);
+    }
+
     if (player.cash >= toll) {
       this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
       this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`);
@@ -1941,7 +2166,8 @@ export class GameEngine {
       pending.synergyExtra ?? 0,
       pending.tollBoostExtra ?? 0,
       pending.weatherExtra ?? 0,
-      pending.polarDiscount ?? 0
+      pending.polarDiscount ?? 0,
+      Boolean(pending.fateBondHalf)
     );
   }
 
@@ -2107,12 +2333,39 @@ export class GameEngine {
           return this.endTurn(state);
         }
 
+        const teamDuelEnabled = Boolean(state.config.redStarTeamDuel);
+        const activeMountCount = this.getTeamDuelAvailablePlayers(state).length;
+        const canTeamDuel = teamDuelEnabled && activeMountCount >= TEAM_DUEL_MIN_ACTIVE_RIDING;
+        const teamDuelFallbackReason =
+          teamDuelEnabled && !canTeamDuel
+            ? `当前活跃且拥有骑行动物的玩家不足 ${TEAM_DUEL_MIN_ACTIVE_RIDING} 人（仅 ${activeMountCount} 人），本场自动转为 1v1 单挑`
+            : undefined;
+        const teamDuelMode = state.config.redStarTeamMode === 'random' ? 'random' : 'player_choice';
+        let resolvedDuelFormat: '1v1' | '2v2' | undefined;
+
+        if (canTeamDuel && teamDuelMode === 'random') {
+          resolvedDuelFormat = this.rng() < 0.5 ? '2v2' : '1v1';
+          this.addLog(
+            state,
+            'battle',
+            `🎲 红星命运抽签：${player.avatarEmoji} ${player.name} 抽中【${
+              resolvedDuelFormat === '2v2' ? '🤝 2v2 双打组队擂台' : '⚔️ 1v1 单挑决斗'
+            }】！`
+          );
+        } else if (teamDuelFallbackReason) {
+          this.addLog(state, 'star', `🔴 ${teamDuelFallbackReason}。`);
+        }
+
         state.phase = 'STAR_RED_SELECT';
         state.pendingAction = {
           type: 'STAR_RED_SELECT',
           playerId: player.id,
           myRidingAnimal: myRiding,
           myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker'),
+          canTeamDuel: canTeamDuel || undefined,
+          teamDuelFallbackReason,
+          teamDuelMode: canTeamDuel ? teamDuelMode : undefined,
+          resolvedDuelFormat,
           candidates,
         };
         return state;
@@ -2214,7 +2467,37 @@ export class GameEngine {
     }
   }
 
-  private handleStarRedChoose(state: GameState, player: PlayerState, targetPlayerId: string): GameState {
+  private getTeamDuelAvailablePlayers(state: GameState): PlayerState[] {
+    return state.players.filter((p) => this.isActiveOnBoard(p) && p.ridingAnimalId !== null);
+  }
+
+  private buildTeamDuelFighter(
+    state: GameState,
+    player: PlayerState,
+    role: 'attacker' | 'defender'
+  ): TeamDuelFighter {
+    const ridingAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+    if (!ridingAnimal) {
+      throw new Error(`玩家 ${player.name} 当前没有骑行动物`);
+    }
+    const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+    return {
+      playerId: player.id,
+      playerName: player.name,
+      avatarEmoji: player.avatarEmoji,
+      avatarImage: player.avatarImage,
+      color: player.color,
+      ridingAnimal,
+      basePower: this.getEffectiveAnimalPower(ridingAnimal, player, weatherId, role),
+    };
+  }
+
+  private handleStarRedChoose(
+    state: GameState,
+    player: PlayerState,
+    targetPlayerId: string,
+    duelFormat?: '1v1' | '2v2'
+  ): GameState {
     if (state.phase !== 'STAR_RED_SELECT' || state.pendingAction?.type !== 'STAR_RED_SELECT') {
       throw new Error('当前不在红星选择对手阶段');
     }
@@ -2226,6 +2509,19 @@ export class GameEngine {
     }
 
     const targetPlayer = this.getPlayer(state, targetPlayerId);
+    let finalFormat: '1v1' | '2v2' = '1v1';
+    if (pending.canTeamDuel) {
+      if (pending.teamDuelMode === 'random') {
+        finalFormat = pending.resolvedDuelFormat === '2v2' ? '2v2' : '1v1';
+      } else {
+        finalFormat = duelFormat === '2v2' ? '2v2' : '1v1';
+      }
+    }
+
+    if (finalFormat === '2v2') {
+      return this.initiateTeamRedDuelPick(state, player, targetPlayer, false);
+    }
+
     return this.initiateRedDuelBetween(
       state,
       player,
@@ -2235,6 +2531,197 @@ export class GameEngine {
       false,
       pending.myAttack,
       candidate.attack
+    );
+  }
+
+  /** 发起 2v2 红星双打蛇形点将：主对手先选搭档，再由发起方选搭档 */
+  private initiateTeamRedDuelPick(
+    state: GameState,
+    attacker: PlayerState,
+    defender: PlayerState,
+    resumeWaitRollAfterDuel: boolean
+  ): GameState {
+    const allyPool = this.getTeamDuelAvailablePlayers(state).filter(
+      (p) => p.id !== attacker.id && p.id !== defender.id
+    );
+    if (allyPool.length < 2) {
+      const myAnimal = attacker.animals.find((a) => a.instanceId === attacker.ridingAnimalId);
+      const targetAnimal = defender.animals.find((a) => a.instanceId === defender.ridingAnimalId);
+      if (!myAnimal || !targetAnimal) {
+        return resumeWaitRollAfterDuel ? ((state.phase = 'WAIT_ROLL'), (state.pendingAction = null), state) : this.endTurn(state);
+      }
+      return this.initiateRedDuelBetween(state, attacker, myAnimal, defender, targetAnimal, resumeWaitRollAfterDuel);
+    }
+
+    const attackerFighter = this.buildTeamDuelFighter(state, attacker, 'attacker');
+    const defenderFighter = this.buildTeamDuelFighter(state, defender, 'defender');
+    const candidates = allyPool.map((p) => this.buildTeamDuelFighter(state, p, 'defender'));
+
+    state.phase = 'STAR_RED_TEAM_PICK';
+    state.pendingAction = {
+      type: 'STAR_RED_TEAM_PICK',
+      pickRole: 'defender_ally',
+      attacker: attackerFighter,
+      defender: defenderFighter,
+      defenderAlly: null,
+      candidates,
+      resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
+    };
+    this.addLog(
+      state,
+      'battle',
+      `🤝 ${attacker.avatarEmoji} ${attacker.name} 向 ${defender.avatarEmoji} ${defender.name} 发起【2v2 双打擂台】，先由防守方 ${defender.name} 挑选助战搭档！`
+    );
+    return state;
+  }
+
+  private handleStarRedTeamPickAlly(state: GameState, actor: PlayerState, allyPlayerId: string): GameState {
+    if (state.phase !== 'STAR_RED_TEAM_PICK' || state.pendingAction?.type !== 'STAR_RED_TEAM_PICK') {
+      throw new Error('当前不在红星双打选择队友阶段');
+    }
+
+    const pending = state.pendingAction;
+    if (pending.pickRole === 'defender_ally') {
+      if (actor.id !== pending.defender.playerId) {
+        throw new Error('当前轮到防守方主将挑选助战搭档');
+      }
+      const picked = pending.candidates.find((c) => c.playerId === allyPlayerId);
+      if (!picked) {
+        throw new Error('无效的搭档目标');
+      }
+      const remaining = pending.candidates.filter((c) => c.playerId !== allyPlayerId);
+      if (remaining.length === 1) {
+        const lastPlayer = this.getPlayer(state, remaining[0].playerId);
+        const attackerAlly = this.buildTeamDuelFighter(state, lastPlayer, 'attacker');
+        this.addLog(
+          state,
+          'battle',
+          `🤝 防守方 ${pending.defender.playerName} 选定 ${picked.playerName} 助战，${attackerAlly.playerName} 自动加入进攻方，2v2 阵容集结完毕！`
+        );
+        return this.startTeamRedDuel(
+          state,
+          pending.attacker,
+          attackerAlly,
+          pending.defender,
+          picked,
+          Boolean(pending.resumeWaitRollAfterDuel)
+        );
+      }
+
+      const nextCandidates = remaining.map((c) =>
+        this.buildTeamDuelFighter(state, this.getPlayer(state, c.playerId), 'attacker')
+      );
+      pending.pickRole = 'attacker_ally';
+      pending.defenderAlly = picked;
+      pending.candidates = nextCandidates;
+      this.addLog(
+        state,
+        'battle',
+        `🤝 ${pending.defender.playerName} 选定 ${picked.playerName} 助战！现在轮到进攻方 ${pending.attacker.playerName} 挑选搭档！`
+      );
+      return state;
+    }
+
+    if (actor.id !== pending.attacker.playerId) {
+      throw new Error('当前轮到进攻方主将挑选助战搭档');
+    }
+    const picked = pending.candidates.find((c) => c.playerId === allyPlayerId);
+    if (!picked || !pending.defenderAlly) {
+      throw new Error('无效的搭档目标');
+    }
+    this.addLog(
+      state,
+      'battle',
+      `🤝 ${pending.attacker.playerName} 选定 ${picked.playerName} 携手出战，2v2 双打擂台正式开战！`
+    );
+    return this.startTeamRedDuel(
+      state,
+      pending.attacker,
+      picked,
+      pending.defender,
+      pending.defenderAlly,
+      Boolean(pending.resumeWaitRollAfterDuel)
+    );
+  }
+
+  private startTeamRedDuel(
+    state: GameState,
+    attacker: TeamDuelFighter,
+    attackerAlly: TeamDuelFighter,
+    defender: TeamDuelFighter,
+    defenderAlly: TeamDuelFighter,
+    resumeWaitRollAfterDuel: boolean,
+    isBalanceExhibition = false
+  ): GameState {
+    const atkEval = evaluateTeamDuelSide(
+      attacker.ridingAnimal.animalId,
+      attackerAlly.ridingAnimal.animalId,
+      [
+        { animalId: defender.ridingAnimal.animalId, basePower: defender.basePower },
+        { animalId: defenderAlly.ridingAnimal.animalId, basePower: defenderAlly.basePower },
+      ]
+    );
+    const defEval = evaluateTeamDuelSide(
+      defender.ridingAnimal.animalId,
+      defenderAlly.ridingAnimal.animalId,
+      [
+        { animalId: attacker.ridingAnimal.animalId, basePower: attacker.basePower },
+        { animalId: attackerAlly.ridingAnimal.animalId, basePower: attackerAlly.basePower },
+      ]
+    );
+
+    const attackerSynergyBonus = atkEval.synergyBonus;
+    const attackerSynergyLabels = atkEval.synergyLabels;
+    const defenderSynergyBonus = defEval.synergyBonus;
+    const defenderSynergyLabels = defEval.synergyLabels;
+    const attackerMousePenalty = defEval.enemyMousePenalty;
+    const defenderMousePenalty = atkEval.enemyMousePenalty;
+
+    if (state.config.redStarDuelDice) {
+      state.phase = 'STAR_RED_TEAM_DUEL_ROLL';
+      state.pendingAction = {
+        type: 'STAR_RED_TEAM_DUEL_ROLL',
+        attacker,
+        attackerAlly,
+        defender,
+        defenderAlly,
+        attackerSynergyBonus,
+        attackerSynergyLabels,
+        defenderSynergyBonus,
+        defenderSynergyLabels,
+        attackerMousePenalty,
+        defenderMousePenalty,
+        turnRole: 'attacker',
+        resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
+        isBalanceExhibition: isBalanceExhibition || undefined,
+      };
+      this.addLog(
+        state,
+        'battle',
+        `🎲 ${isBalanceExhibition ? '混双大乱斗拼点开启' : '2v2 双打拼点开启'}：【${attacker.playerName} & ${attackerAlly.playerName}】VS【${defender.playerName} & ${defenderAlly.playerName}】，请四位选手依次投掷拼点骰！`
+      );
+      return state;
+    }
+
+    state.pendingAction = null;
+    return this.resolveTeamRedBattleOutcome(
+      state,
+      attacker,
+      attackerAlly,
+      defender,
+      defenderAlly,
+      attackerSynergyBonus,
+      attackerSynergyLabels,
+      defenderSynergyBonus,
+      defenderSynergyLabels,
+      attackerMousePenalty,
+      defenderMousePenalty,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      resumeWaitRollAfterDuel,
+      isBalanceExhibition
     );
   }
 
@@ -2302,6 +2789,13 @@ export class GameEngine {
   }
 
   private handleStarRedDuelRoll(state: GameState, actor: PlayerState): GameState {
+    if (
+      state.phase === 'STAR_RED_TEAM_DUEL_ROLL' &&
+      state.pendingAction?.type === 'STAR_RED_TEAM_DUEL_ROLL'
+    ) {
+      return this.handleStarRedTeamDuelRoll(state, actor);
+    }
+
     if (state.phase !== 'STAR_RED_DUEL_ROLL' || state.pendingAction?.type !== 'STAR_RED_DUEL_ROLL') {
       throw new Error('当前不在红星决斗拼点阶段');
     }
@@ -2418,24 +2912,7 @@ export class GameEngine {
     const loserAnimal = myPower > targetPower ? targetAnimal : myAnimal;
     const loserDef = getAnimalDef(loserAnimal.animalId);
 
-    if (state.board[loserAnimal.tileId]?.animalId) {
-      this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
-    } else {
-      const idx = loser.animals.findIndex((a) => a.instanceId === loserAnimal.instanceId);
-      if (idx !== -1) {
-        const [removed] = loser.animals.splice(idx, 1);
-        if (loser.ridingAnimalId === removed.instanceId) {
-          loser.ridingAnimalId = null;
-        }
-        winner.animals.push(removed);
-        if (winner.ridingAnimalId === null) {
-          winner.ridingAnimalId = removed.instanceId;
-        }
-        this.recordAcquiredAnimal(winner, removed.animalId);
-      }
-    }
-    winner.stats = winner.stats ?? {};
-    winner.stats.redDuelWins = (winner.stats.redDuelWins ?? 0) + 1;
+    this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
 
     const summary = {
       attackerId: player.id,
@@ -2467,6 +2944,360 @@ export class GameEngine {
       'battle',
       `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
     );
+
+    if (this.checkWinAndFinish(state)) {
+      return state;
+    }
+    if (resumeWaitRollAfterDuel) {
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      return state;
+    }
+    return this.endTurn(state);
+  }
+
+  private transferDuelAnimalToWinner(
+    state: GameState,
+    winner: PlayerState,
+    loser: PlayerState,
+    loserAnimal: OwnedAnimal
+  ): void {
+    if (state.board[loserAnimal.tileId]?.animalId) {
+      this.grantAnimalToPlayer(state, loserAnimal.tileId, winner.id);
+    } else {
+      const idx = loser.animals.findIndex((a) => a.instanceId === loserAnimal.instanceId);
+      if (idx !== -1) {
+        const [removed] = loser.animals.splice(idx, 1);
+        if (loser.ridingAnimalId === removed.instanceId) {
+          loser.ridingAnimalId = null;
+        }
+        winner.animals.push(removed);
+        if (winner.ridingAnimalId === null) {
+          winner.ridingAnimalId = removed.instanceId;
+        }
+        this.recordAcquiredAnimal(winner, removed.animalId);
+      }
+    }
+    winner.stats = winner.stats ?? {};
+    winner.stats.redDuelWins = (winner.stats.redDuelWins ?? 0) + 1;
+  }
+
+  private handleStarRedTeamDuelRoll(state: GameState, actor: PlayerState): GameState {
+    if (
+      state.phase !== 'STAR_RED_TEAM_DUEL_ROLL' ||
+      state.pendingAction?.type !== 'STAR_RED_TEAM_DUEL_ROLL'
+    ) {
+      throw new Error('当前不在红星双打拼点阶段');
+    }
+
+    const pending = state.pendingAction;
+    if (pending.turnRole === 'attacker') {
+      if (actor.id !== pending.attacker.playerId) {
+        throw new Error('当前轮到进攻主将投掷拼点骰');
+      }
+      const dice = this.rollD6();
+      pending.attackerDice = dice;
+      pending.turnRole = 'attackerAlly';
+      this.addLog(
+        state,
+        'battle',
+        `🎲 双打拼点：进攻主将 ${pending.attacker.avatarEmoji} ${pending.attacker.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.attackerAlly.playerName} 投骰！`
+      );
+      return state;
+    }
+
+    if (pending.turnRole === 'attackerAlly') {
+      if (actor.id !== pending.attackerAlly.playerId) {
+        throw new Error('当前轮到进攻副将投掷拼点骰');
+      }
+      const dice = this.rollD6();
+      pending.attackerAllyDice = dice;
+      pending.turnRole = 'defender';
+      const pairHit = pending.attackerDice === dice;
+      this.addLog(
+        state,
+        'battle',
+        `🎲 双打拼点：进攻副将 ${pending.attackerAlly.avatarEmoji} ${pending.attackerAlly.playerName} 投出 ${dice} 点（+${dice * 50}）${
+          pairHit ? ` ✨ 触发【心有灵犀对子暴击】额外 +${TEAM_DUEL_PAIR_BONUS}！` : ''
+        }，轮到防守主将 ${pending.defender.playerName} 应战！`
+      );
+      return state;
+    }
+
+    if (pending.turnRole === 'defender') {
+      if (actor.id !== pending.defender.playerId) {
+        throw new Error('当前轮到防守主将投掷拼点骰');
+      }
+      const dice = this.rollD6();
+      pending.defenderDice = dice;
+      pending.turnRole = 'defenderAlly';
+      this.addLog(
+        state,
+        'battle',
+        `🎲 双打拼点：防守主将 ${pending.defender.avatarEmoji} ${pending.defender.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.defenderAlly.playerName} 投出决胜骰！`
+      );
+      return state;
+    }
+
+    if (actor.id !== pending.defenderAlly.playerId) {
+      throw new Error('当前轮到防守副将投掷拼点骰');
+    }
+    const defenderAllyDice = this.rollD6();
+    const attackerDice = pending.attackerDice ?? this.rollD6();
+    const attackerAllyDice = pending.attackerAllyDice ?? this.rollD6();
+    const defenderDice = pending.defenderDice ?? this.rollD6();
+    const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
+    const isBalanceExhibition = Boolean(pending.isBalanceExhibition);
+    state.pendingAction = null;
+
+    return this.resolveTeamRedBattleOutcome(
+      state,
+      pending.attacker,
+      pending.attackerAlly,
+      pending.defender,
+      pending.defenderAlly,
+      pending.attackerSynergyBonus,
+      pending.attackerSynergyLabels,
+      pending.defenderSynergyBonus,
+      pending.defenderSynergyLabels,
+      pending.attackerMousePenalty,
+      pending.defenderMousePenalty,
+      attackerDice,
+      attackerAllyDice,
+      defenderDice,
+      defenderAllyDice,
+      resumeWaitRoll,
+      isBalanceExhibition
+    );
+  }
+
+  private resolveTeamRedBattleOutcome(
+    state: GameState,
+    attackerFighter: TeamDuelFighter,
+    attackerAllyFighter: TeamDuelFighter,
+    defenderFighter: TeamDuelFighter,
+    defenderAllyFighter: TeamDuelFighter,
+    attackerSynergyBonus: number,
+    attackerSynergyLabels: string[],
+    defenderSynergyBonus: number,
+    defenderSynergyLabels: string[],
+    attackerMousePenalty: number,
+    defenderMousePenalty: number,
+    attackerDice?: number,
+    attackerAllyDice?: number,
+    defenderDice?: number,
+    defenderAllyDice?: number,
+    resumeWaitRollAfterDuel = false,
+    isBalanceExhibition = false
+  ): GameState {
+    const atkPlayer = this.getPlayer(state, attackerFighter.playerId);
+    const atkAllyPlayer = this.getPlayer(state, attackerAllyFighter.playerId);
+    const defPlayer = this.getPlayer(state, defenderFighter.playerId);
+    const defAllyPlayer = this.getPlayer(state, defenderAllyFighter.playerId);
+
+    const useDuelDice =
+      attackerDice !== undefined &&
+      attackerAllyDice !== undefined &&
+      defenderDice !== undefined &&
+      defenderAllyDice !== undefined;
+
+    const attackerPairBonus =
+      useDuelDice && attackerDice === attackerAllyDice ? TEAM_DUEL_PAIR_BONUS : 0;
+    const defenderPairBonus =
+      useDuelDice && defenderDice === defenderAllyDice ? TEAM_DUEL_PAIR_BONUS : 0;
+
+    const atkPower =
+      attackerFighter.basePower +
+      attackerAllyFighter.basePower +
+      attackerSynergyBonus -
+      attackerMousePenalty +
+      (useDuelDice ? (attackerDice + attackerAllyDice) * 50 + attackerPairBonus : 0);
+
+    const defPower =
+      defenderFighter.basePower +
+      defenderAllyFighter.basePower +
+      defenderSynergyBonus -
+      defenderMousePenalty +
+      (useDuelDice ? (defenderDice + defenderAllyDice) * 50 + defenderPairBonus : 0);
+
+    const atkMainDef = getAnimalDef(attackerFighter.ridingAnimal.animalId);
+    const atkAllyDef = getAnimalDef(attackerAllyFighter.ridingAnimal.animalId);
+    const defMainDef = getAnimalDef(defenderFighter.ridingAnimal.animalId);
+    const defAllyDef = getAnimalDef(defenderAllyFighter.ridingAnimal.animalId);
+
+    const winningSide: 'attacker' | 'defender' | null =
+      atkPower === defPower ? null : atkPower > defPower ? 'attacker' : 'defender';
+
+    const teamBattlePayload = {
+      attackerAllyId: attackerAllyFighter.playerId,
+      attackerAllyName: attackerAllyFighter.playerName,
+      attackerAllyEmoji: attackerAllyFighter.avatarEmoji,
+      attackerAllyAvatarImage: attackerAllyFighter.avatarImage,
+      attackerAllyColor: attackerAllyFighter.color,
+      attackerAllyAnimalId: attackerAllyFighter.ridingAnimal.animalId,
+      attackerAllyBasePower: attackerAllyFighter.basePower,
+      attackerAllyDice,
+      defenderAllyId: defenderAllyFighter.playerId,
+      defenderAllyName: defenderAllyFighter.playerName,
+      defenderAllyEmoji: defenderAllyFighter.avatarEmoji,
+      defenderAllyAvatarImage: defenderAllyFighter.avatarImage,
+      defenderAllyColor: defenderAllyFighter.color,
+      defenderAllyAnimalId: defenderAllyFighter.ridingAnimal.animalId,
+      defenderAllyBasePower: defenderAllyFighter.basePower,
+      defenderAllyDice,
+      attackerSynergyBonus,
+      attackerSynergyLabels,
+      defenderSynergyBonus,
+      defenderSynergyLabels,
+      attackerMousePenalty: attackerMousePenalty || undefined,
+      defenderMousePenalty: defenderMousePenalty || undefined,
+      attackerPairBonus: attackerPairBonus || undefined,
+      defenderPairBonus: defenderPairBonus || undefined,
+      winningSide,
+      allyRewardCash: winningSide
+        ? isBalanceExhibition
+          ? BALANCE_DUEL_CASH_REWARD
+          : TEAM_DUEL_ALLY_CASH_REWARD
+        : undefined,
+      allyBonusAttack: winningSide
+        ? isBalanceExhibition
+          ? BALANCE_DUEL_ATK_BONUS
+          : TEAM_DUEL_ALLY_ATK_BONUS
+        : undefined,
+      isBalanceExhibition: isBalanceExhibition || undefined,
+    };
+
+    if (winningSide === null) {
+      const summary = {
+        attackerId: atkPlayer.id,
+        defenderId: defPlayer.id,
+        attackerAnimalId: attackerFighter.ridingAnimal.animalId,
+        defenderAnimalId: defenderFighter.ridingAnimal.animalId,
+        attackerPower: atkPower,
+        defenderPower: defPower,
+        winnerId: null,
+        attackerBasePower: attackerFighter.basePower,
+        defenderBasePower: defenderFighter.basePower,
+        attackerDice,
+        defenderDice,
+        teamBattle: teamBattlePayload,
+      };
+      state.lastStep = {
+        ...state.lastStep,
+        battleSummary: summary,
+      };
+      const title = isBalanceExhibition ? '🎭 强弱平衡混双大乱斗' : '🤝 2v2 双打红星擂台';
+      const detail = `【${atkPlayer.name}(${atkMainDef.name}) & ${atkAllyPlayer.name}(${atkAllyDef.name})】(${atkPower}) VS 【${defPlayer.name}(${defMainDef.name}) & ${defAllyPlayer.name}(${defAllyDef.name})】(${defPower}) 势均力敌打成平局！`;
+      this.setBroadcast(atkPlayer, title, detail, 'battle', {
+        battleSummary: summary,
+      });
+      this.addLog(state, 'battle', `${isBalanceExhibition ? '🎭 混双大乱斗' : '🤝 2v2 红星双打'}：${detail}`);
+      if (resumeWaitRollAfterDuel) {
+        state.phase = 'WAIT_ROLL';
+        state.pendingAction = null;
+        return state;
+      }
+      return this.endTurn(state);
+    }
+
+    const winMain = winningSide === 'attacker' ? atkPlayer : defPlayer;
+    const winAlly = winningSide === 'attacker' ? atkAllyPlayer : defAllyPlayer;
+    const winMainFighter = winningSide === 'attacker' ? attackerFighter : defenderFighter;
+    const winAllyFighter = winningSide === 'attacker' ? attackerAllyFighter : defenderAllyFighter;
+    const loseMain = winningSide === 'attacker' ? defPlayer : atkPlayer;
+    const loseAlly = winningSide === 'attacker' ? defAllyPlayer : atkAllyPlayer;
+    const loseMainAnimal =
+      winningSide === 'attacker' ? defenderFighter.ridingAnimal : attackerFighter.ridingAnimal;
+    const loseMainAnimalDef = getAnimalDef(loseMainAnimal.animalId);
+
+    if (isBalanceExhibition) {
+      // 强弱平衡大乱斗：表演嘉奖制，胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱
+      this.changeCash(winMain, BALANCE_DUEL_CASH_REWARD, '🎭 强弱平衡大乱斗获胜嘉奖');
+      this.changeCash(winAlly, BALANCE_DUEL_CASH_REWARD, '🎭 强弱平衡大乱斗获胜嘉奖');
+      const winMainMount = winMain.animals.find(
+        (a) => a.instanceId === winMainFighter.ridingAnimal.instanceId
+      );
+      if (winMainMount) winMainMount.bonusAttack += BALANCE_DUEL_ATK_BONUS;
+      const winAllyMount = winAlly.animals.find(
+        (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
+      );
+      if (winAllyMount) winAllyMount.bonusAttack += BALANCE_DUEL_ATK_BONUS;
+
+      const summary = {
+        attackerId: atkPlayer.id,
+        defenderId: defPlayer.id,
+        attackerAnimalId: attackerFighter.ridingAnimal.animalId,
+        defenderAnimalId: defenderFighter.ridingAnimal.animalId,
+        attackerPower: atkPower,
+        defenderPower: defPower,
+        winnerId: winMain.id,
+        attackerBasePower: attackerFighter.basePower,
+        defenderBasePower: defenderFighter.basePower,
+        attackerDice,
+        defenderDice,
+        teamBattle: teamBattlePayload,
+      };
+      state.lastStep = {
+        ...state.lastStep,
+        battleSummary: summary,
+      };
+      const detail = `【${winMain.name} & ${winAlly.name}】胜出（${atkPower} vs ${defPower}）！两人均获得 +${BALANCE_DUEL_CASH_REWARD} 金币且当前坐骑永久 +${BALANCE_DUEL_ATK_BONUS} 攻！`;
+      this.setBroadcast(atkPlayer, '🎭 强弱平衡混双大乱斗', detail, 'battle', {
+        battleSummary: summary,
+      });
+      this.addLog(state, 'battle', `🎭 混双大乱斗：${detail}`);
+      return this.endTurn(state);
+    }
+
+    // 1. 胜方主将夺走败方主将坐骑（败方主将已失去坐骑，不额外赔付金币）
+    this.transferDuelAnimalToWinner(state, winMain, loseMain, loseMainAnimal);
+
+    // 2. 败方副将不掉兽，独自承担最多 200 金币赏金；若现金不足 200，有多少赔多少且胜方副将仅取该部分现金
+    const allyPay = Math.max(0, Math.min(loseAlly.cash, TEAM_DUEL_ALLY_CASH_REWARD));
+    if (allyPay > 0) {
+      this.changeCash(loseAlly, -allyPay, `2v2 双打战败向 ${winAlly.name} 赔付助战赏金`);
+      this.changeCash(winAlly, allyPay, `2v2 双打助战获胜赏金（来自 ${loseAlly.name}）`);
+    }
+
+    // 3. 胜方助战队友当前骑行坐骑永久 +100 攻
+    const winAllyMount = winAlly.animals.find(
+      (a) => a.instanceId === winAllyFighter.ridingAnimal.instanceId
+    );
+    if (winAllyMount) {
+      winAllyMount.bonusAttack += TEAM_DUEL_ALLY_ATK_BONUS;
+    }
+
+    const finalTeamBattlePayload = {
+      ...teamBattlePayload,
+      allyRewardCash: allyPay,
+    };
+
+    const summary = {
+      attackerId: atkPlayer.id,
+      defenderId: defPlayer.id,
+      attackerAnimalId: attackerFighter.ridingAnimal.animalId,
+      defenderAnimalId: defenderFighter.ridingAnimal.animalId,
+      attackerPower: atkPower,
+      defenderPower: defPower,
+      winnerId: winMain.id,
+      attackerBasePower: attackerFighter.basePower,
+      defenderBasePower: defenderFighter.basePower,
+      attackerDice,
+      defenderDice,
+      teamBattle: finalTeamBattlePayload,
+    };
+    state.lastStep = {
+      ...state.lastStep,
+      battleSummary: summary,
+    };
+
+    const winAllyAnimalName = getAnimalDef(winAllyFighter.ridingAnimal.animalId).name;
+    const cashNotice = allyPay > 0 ? `获得 ${loseAlly.name} 赔付的 +${allyPay} 金币且` : '';
+    const detail = `${winMain.name} & ${winAlly.name} 胜出（${atkPower} vs ${defPower}）！${winMain.name} 夺走 ${loseMain.name} 的【${loseMainAnimalDef.name}】，助战 ${winAlly.name} ${cashNotice}【${winAllyAnimalName}】攻+${TEAM_DUEL_ALLY_ATK_BONUS}！`;
+    this.setBroadcast(atkPlayer, '🤝 2v2 双打红星擂台', detail, 'battle', {
+      battleSummary: summary,
+    });
+    this.addLog(state, 'battle', `🤝 2v2 红星双打：${detail}`);
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -2730,7 +3561,8 @@ export class GameEngine {
       mode,
       this.rng,
       Boolean(state.config.strategyCards),
-      activeWeatherId
+      activeWeatherId,
+      Boolean(state.config.redStarTeamDuel && state.players.filter((p) => !p.bankrupt).length > 4)
     );
     let outcomeText = '';
     let cashDelta = 0;
@@ -2752,7 +3584,10 @@ export class GameEngine {
     let pendingTargetKind: ChanceTargetKind | undefined;
     let pendingTargetAmount: number | undefined;
     let pendingStrategyCard: StrategyCardKind | undefined;
+    let pendingBalanceTeamDuel: boolean | undefined;
+    let pendingExtraDebts: PendingDebt[] | undefined;
     let matchedAnimalsInfo: PendingChance['matchedAnimalsInfo'];
+    const fateBondNotes: string[] = [];
 
     const formatNamesPreview = (ids: string[]) => {
       const names = ids.slice(0, 4).map((id) => getAnimalDef(id).name);
@@ -2768,7 +3603,7 @@ export class GameEngine {
           .map((a) => a.animalId);
         const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
         if (matchedIds.length > 0) {
-          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = eff.amount;
           matchedAnimalsInfo = {
             label: `✅ 符合【${tagLabel}】条件的动物（共 ${matchedIds.length} 只）`,
@@ -2794,7 +3629,7 @@ export class GameEngine {
         const count = matchedIds.length;
         const tagLabel = TAG_LABELS[eff.tag] ?? eff.tag;
         if (count >= eff.minCount) {
-          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = eff.amount;
           matchedAnimalsInfo = {
             label: `✅ 已集齐【${tagLabel}】动物（${count}/${eff.minCount}）`,
@@ -2803,7 +3638,7 @@ export class GameEngine {
           };
           outcomeText = `已拥有 ${count} 只【${tagLabel}】动物（${formatNamesPreview(matchedIds)}），狂揽 +${eff.amount} 金币！`;
         } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
-          this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】安慰奖`);
+          this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】安慰奖`, fateBondNotes);
           cashDelta = eff.fallbackAmount;
           matchedAnimalsInfo = {
             label:
@@ -2833,7 +3668,7 @@ export class GameEngine {
         const matched = riding ? getAnimalDef(riding.animalId).tags.includes(eff.tag) : false;
         if (riding && matched) {
           const rDef = getAnimalDef(riding.animalId);
-          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = eff.amount;
           matchedAnimalsInfo = {
             label: `🐎 当前骑行符合【${tagLabel}】条件`,
@@ -2842,7 +3677,7 @@ export class GameEngine {
           };
           outcomeText = `正在骑行【${tagLabel}】成员「${rDef.name}」，荣获 +${eff.amount} 金币赏金！`;
         } else if (eff.fallbackAmount && eff.fallbackAmount > 0) {
-          this.changeCash(player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`);
+          this.grantChanceReward(state, player, eff.fallbackAmount, `奇遇卡【${card.title}】补贴`, fateBondNotes);
           cashDelta = eff.fallbackAmount;
           matchedAnimalsInfo = riding
             ? {
@@ -2901,7 +3736,7 @@ export class GameEngine {
           outcomeText = `【${rDef.name}】获得神力灌注！攻击力永久 +${eff.amount}（当前战力 ${newPower}）！`;
         } else {
           const fallback = 200;
-          this.changeCash(player, fallback, `奇遇卡【${card.title}】补助`);
+          this.grantChanceReward(state, player, fallback, `奇遇卡【${card.title}】补助`, fateBondNotes);
           cashDelta = fallback;
           const reqName = eff.requiredTag ? `【${TAG_LABELS[eff.requiredTag] ?? eff.requiredTag}】` : '';
           matchedAnimalsInfo = riding
@@ -2931,7 +3766,7 @@ export class GameEngine {
         const raw = count * eff.amountPerAnimal;
         const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
         if (total > 0) {
-          this.changeCash(player, total, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, total, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = total;
           matchedAnimalsInfo = {
             label: `💰 符合【${tagLabel}】的发奖动物（共 ${count} 只）`,
@@ -2955,7 +3790,7 @@ export class GameEngine {
         const raw = count * eff.amountPerAnimal;
         const total = eff.maxCap ? Math.min(raw, eff.maxCap) : raw;
         if (total > 0) {
-          this.changeCash(player, total, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, total, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = total;
           matchedAnimalsInfo = {
             label: `🎁 旗下参与分红的动物（共 ${count} 只）`,
@@ -2980,7 +3815,7 @@ export class GameEngine {
           .map((a) => a.animalId);
         const catLabel = CATEGORY_LABELS[eff.category] ?? eff.category;
         if (matchedIds.length > 0) {
-          this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+          this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
           cashDelta = eff.amount;
           matchedAnimalsInfo = {
             label: `✅ 符合【${catLabel}】分类的动物（共 ${matchedIds.length} 只）`,
@@ -3000,7 +3835,7 @@ export class GameEngine {
       }
 
       case 'bonus_flat': {
-        this.changeCash(player, eff.amount, `奇遇卡【${card.title}】`);
+        this.grantChanceReward(state, player, eff.amount, `奇遇卡【${card.title}】`, fateBondNotes);
         cashDelta = eff.amount;
         outcomeText = `获得意外之喜 +${eff.amount} 金币！`;
         break;
@@ -3132,7 +3967,7 @@ export class GameEngine {
 
         const isCompleted = setDef.chars.every((c) => owned.includes(c));
         if (isCompleted) {
-          this.changeCash(player, setDef.reward, `集齐【${setDef.name}】字牌大奖`);
+          this.grantChanceReward(state, player, setDef.reward, `集齐【${setDef.name}】字牌大奖`, fateBondNotes);
           cashDelta = setDef.reward;
           player.wordProgress[setDef.id] = [];
           player.completedWordSets += 1;
@@ -3171,7 +4006,13 @@ export class GameEngine {
             owned.push(char);
           }
           if (targetSetDef.chars.every((c) => owned.includes(c))) {
-            this.changeCash(player, targetSetDef.reward, `集齐【${targetSetDef.name}】字牌大奖`);
+            this.grantChanceReward(
+              state,
+              player,
+              targetSetDef.reward,
+              `集齐【${targetSetDef.name}】字牌大奖`,
+              fateBondNotes
+            );
             totalReward += targetSetDef.reward;
             owned = [];
             player.completedWordSets += 1;
@@ -3208,7 +4049,7 @@ export class GameEngine {
               owned.push(char);
             }
             if (ws.chars.every((c) => owned.includes(c))) {
-              this.changeCash(player, ws.reward, `集齐【${ws.name}】字牌大奖`);
+              this.grantChanceReward(state, player, ws.reward, `集齐【${ws.name}】字牌大奖`, fateBondNotes);
               totalReward += ws.reward;
               owned = [];
               player.completedWordSets += 1;
@@ -3464,7 +4305,7 @@ export class GameEngine {
         );
         if (!myMount || candidates.length === 0) {
           const bonus = 300;
-          this.changeCash(player, bonus, `坐骑互换补贴（${card.title}）`);
+          this.grantChanceReward(state, player, bonus, `坐骑互换补贴（${card.title}）`, fateBondNotes);
           cashDelta = bonus;
           outcomeText = !myMount
             ? `你当前名下还没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
@@ -3512,7 +4353,7 @@ export class GameEngine {
         );
         if (!myMount || candidates.length === 0) {
           const bonus = 300;
-          this.changeCash(player, bonus, `指定换乘补贴（${card.title}）`);
+          this.grantChanceReward(state, player, bonus, `指定换乘补贴（${card.title}）`, fateBondNotes);
           cashDelta = bonus;
           outcomeText = !myMount
             ? `你当前没有可交换的动物，改发 +${bonus} 金币驯兽补助！`
@@ -3638,9 +4479,27 @@ export class GameEngine {
         }
         const ridingInfo = this.getPlayerRidingInfo(player);
         if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
-          this.changeCash(player, MONSOON_DRAW_BONUS, '🌊 季风风行摸牌赏金');
+          this.grantChanceReward(state, player, MONSOON_DRAW_BONUS, '🌊 季风风行摸牌赏金', fateBondNotes);
           cashDelta += MONSOON_DRAW_BONUS;
           outcomeText += ` 🌊 季风风行赏金：骑行【${ridingInfo.def?.name ?? '坐骑'}】顺风额外 +${MONSOON_DRAW_BONUS} 金币！`;
+        }
+        break;
+      }
+
+      case 'balance_team_duel': {
+        pendingBalanceTeamDuel = true;
+        outcomeText = `🎭 混双大乱斗触发！确认后系统将按总资产配对【第1名 + 倒数第1名】VS【第2名 + 倒数第2名】决斗（不夺兽，胜队每人 +${BALANCE_DUEL_CASH_REWARD} 金币且坐骑 +${BALANCE_DUEL_ATK_BONUS} 攻）！`;
+        break;
+      }
+
+      case 'fate_bond_target': {
+        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        if (others.length === 0) {
+          outcomeText = '场上暂无其他活跃对手，契约未能签订。';
+        } else {
+          pendingTargetKind = 'fate_bond';
+          outcomeText =
+            '🤝 福祸相依契约已起草！确认后亲自指定一名对手绑定 1 轮契约，盈亏一人一半（不够一起破产），入魔鬼转盘一起转！';
         }
         break;
       }
@@ -3650,7 +4509,7 @@ export class GameEngine {
     if (!state.config.strategyCards && activeWeatherId === 'monsoon') {
       const ridingInfo = this.getPlayerRidingInfo(player);
       if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
-        this.changeCash(player, MONSOON_DRAW_BONUS, '🌊 季风风行奇遇赏金');
+        this.grantChanceReward(state, player, MONSOON_DRAW_BONUS, '🌊 季风风行奇遇赏金', fateBondNotes);
         if (cashDelta >= 0) {
           cashDelta += MONSOON_DRAW_BONUS;
         }
@@ -3658,10 +4517,56 @@ export class GameEngine {
       }
     }
 
-    // 针对惩罚类的负数 cashDelta，现金足够直接扣除；不够则标记需变卖抵债
+    if (fateBondNotes.length > 0) {
+      outcomeText += ` ${fateBondNotes.join(' ')}`;
+    }
+
+    // 针对惩罚类的负数 cashDelta，若处于【福祸相依契约】则一人一半扣款（各自不足各自抵债），否则按单人常规处理
     if (cashDelta < 0 && !cashLossAlreadyApplied) {
       const owe = -cashDelta;
-      if (player.cash >= owe) {
+      const bond = this.getFateBondPartner(state, player);
+      if (bond) {
+        const myOwe = splitFateBondPay(owe, bond.role);
+        const partnerOwe = owe - myOwe;
+        const debts: PendingDebt[] = [];
+        if (myOwe > 0) {
+          if (player.cash >= myOwe) {
+            this.changeCash(player, -myOwe, `奇遇卡【${card.title}】罚金（福祸相依分摊）`);
+          } else {
+            needsDebtSettle = true;
+            debts.push({
+              type: 'DEBT_SETTLE',
+              playerId: player.id,
+              amountOwed: myOwe,
+              creditorId: null,
+              reason: `奇遇卡【${card.title}】福祸相依分摊需支付 ${myOwe} 金币`,
+            });
+          }
+        }
+        if (partnerOwe > 0) {
+          if (bond.partner.cash >= partnerOwe) {
+            this.changeCash(
+              bond.partner,
+              -partnerOwe,
+              `🤝 福祸相依替 ${player.name} 分摊奇遇罚金（${card.title}）`
+            );
+          } else {
+            debts.push({
+              type: 'DEBT_SETTLE',
+              playerId: bond.partner.id,
+              amountOwed: partnerOwe,
+              creditorId: null,
+              reason: `🤝 福祸相依替 ${player.name} 分摊【${card.title}】需支付 ${partnerOwe} 金币`,
+            });
+          }
+        }
+        if (debts.length > 0) {
+          pendingExtraDebts = debts;
+        }
+        outcomeText += `（🤝 福祸相依与 ${bond.partner.name} 一人一半：你 ${myOwe} / ${bond.partner.name} ${partnerOwe}${
+          debts.length > 0 ? '，现金不足者需抵债' : ''
+        }）`;
+      } else if (player.cash >= owe) {
         this.changeCash(player, -owe, `奇遇卡【${card.title}】罚金`);
       } else {
         needsDebtSettle = true;
@@ -3692,6 +4597,8 @@ export class GameEngine {
       pendingSwapRandomTargetId,
       pendingSendLoopTargetId,
       pendingExtraTurn,
+      pendingBalanceTeamDuel,
+      pendingExtraDebts,
       pendingTargetKind,
       pendingTargetAmount,
       powerUpSummary: pendingPowerUp,
@@ -3780,6 +4687,10 @@ export class GameEngine {
 
     state.pendingAction = null;
 
+    if (pending.pendingExtraDebts && pending.pendingExtraDebts.length > 0) {
+      return this.enqueueDebtsAndSettle(state, pending.pendingExtraDebts);
+    }
+
     if (pending.needsDebtSettle && pending.cashDelta < 0) {
       const owe = -pending.cashDelta;
       state.phase = 'DEBT_SETTLE';
@@ -3792,6 +4703,10 @@ export class GameEngine {
         reason: `抽奖卡【${pending.card.title}】需支付 ${owe} 金币`,
       };
       return state;
+    }
+
+    if (pending.pendingBalanceTeamDuel) {
+      return this.initiateBalanceTeamDuel(state, player);
     }
 
     if (pending.pendingGotoJail) {
@@ -3847,6 +4762,9 @@ export class GameEngine {
           ],
         },
       };
+      if (isDevilLoop) {
+        this.pullFateBondPartnerToDevilLoop(state, player, '堕入南境魔鬼转盘');
+      }
       return this.resolveLandingTile(state, player);
     }
 
@@ -3917,6 +4835,7 @@ export class GameEngine {
           },
           true
         );
+        this.pullFateBondPartnerToDevilLoop(state, target, '被送进南境魔鬼转盘');
         this.setBroadcast(
           player,
           `😈 ${pending.card.title}`,
@@ -4098,6 +5017,7 @@ export class GameEngine {
         send_loop: { emoji: '😈', summary: '直接放逐你进入南境魔鬼转盘' },
         steal_cash: { emoji: '💸', summary: `向你强行征收 ${pending.amount ?? 350} 金币` },
         debuff_riding: { emoji: '💥', summary: `削弱你坐骑攻击力 -${pending.amount ?? 200}` },
+        fate_bond: { emoji: '🤝', summary: '与你签订 1 轮福祸相依契约（盈亏共担、转盘同进退）' },
       };
       const info = summaryMap[pending.targetKind];
       state.phase = 'COUNTER_OFFER';
@@ -4204,6 +5124,7 @@ export class GameEngine {
         },
         true
       );
+      this.pullFateBondPartnerToDevilLoop(state, target, '被放逐进南境魔鬼转盘');
       this.addLog(
         state,
         'chance',
@@ -4300,6 +5221,44 @@ export class GameEngine {
           }
         );
       }
+    } else if (targetKind === 'fate_bond') {
+      this.clearPlayerFateBond(state, player, false);
+      this.clearPlayerFateBond(state, target, false);
+      player.fateBond = {
+        partnerId: target.id,
+        partnerName: target.name,
+        role: 'initiator',
+        ownerPlayerId: player.id,
+      };
+      target.fateBond = {
+        partnerId: player.id,
+        partnerName: player.name,
+        role: 'partner',
+        ownerPlayerId: player.id,
+      };
+      this.addLog(
+        state,
+        'chance',
+        `🤝 ${player.avatarEmoji} ${player.name} 与 ${target.avatarEmoji} ${target.name} 签订【福祸相依契约】（持续至 ${player.name} 下回合开始）：奇遇/宝箱/过路费盈亏一人一半，入魔鬼转盘一起转！`
+      );
+      this.setBroadcast(
+        player,
+        `🤝 ${cardTitle} 缔结！`,
+        `${player.name} 与 ${target.name} 绑定 1 轮【福祸相依契约】：有福同享、踩雷破产共担、魔鬼转盘同进退！`,
+        'chance',
+        {
+          controlEffectSummary: {
+            kind: 'fate_bond',
+            targetId: target.id,
+            targetName: target.name,
+            targetEmoji: target.avatarEmoji,
+            targetAvatarImage: target.avatarImage,
+            targetColor: target.color,
+            sourceLabel: cardTitle,
+            effectBadge: '🤝 福祸相依 1 轮契约',
+          },
+        }
+      );
     }
   }
 
@@ -4412,7 +5371,7 @@ export class GameEngine {
         { animalId: lastAnimalId }
       );
       state.pendingAction = null;
-      return this.endTurn(state);
+      return this.continueAfterDebtResolved(state);
     }
 
     this.setBroadcast(
@@ -4458,6 +5417,7 @@ export class GameEngine {
       this.changeCash(player, -player.cash, '破产清算归零');
     }
     player.bankrupt = true;
+    this.clearPlayerFateBond(state, player, false);
     const alreadyBankruptCount = state.players.filter((p) => p.bankrupt).length;
     player.bankruptOrder = alreadyBankruptCount;
 
@@ -4465,10 +5425,193 @@ export class GameEngine {
     this.addLog(state, 'debt', `💀 ${player.avatarEmoji} ${player.name} 资不抵债，遗憾破产淘汰！`);
     this.setBroadcast(player, '💀 破产淘汰', '你资不抵债清空资产，遗憾退出角逐！', 'bad');
 
+    return this.continueAfterDebtResolved(state);
+  }
+
+  /** 清理玩家现有的福祸相依契约及其搭档侧引用 */
+  private clearPlayerFateBond(state: GameState, player: PlayerState, logExpiry = false): void {
+    const bond = player.fateBond;
+    if (!bond) return;
+    const partner = state.players.find((p) => p.id === bond.partnerId);
+    if (partner && partner.fateBond?.partnerId === player.id) {
+      partner.fateBond = undefined;
+    }
+    player.fateBond = undefined;
+    if (logExpiry && partner) {
+      this.addLog(
+        state,
+        'chance',
+        `🤝 【福祸相依契约】到期：${player.name} 与 ${partner.name} 的契约已自动解除！`
+      );
+    }
+  }
+
+  /** 获取处于活跃非坐牢状态的福祸相依契约搭档 */
+  private getFateBondPartner(
+    state: GameState,
+    player: PlayerState
+  ): { partner: PlayerState; role: 'initiator' | 'partner' } | null {
+    const bond = player.fateBond;
+    if (!bond) return null;
+    const partner = state.players.find((p) => p.id === bond.partnerId);
+    if (!partner || partner.bankrupt) {
+      this.clearPlayerFateBond(state, player, false);
+      return null;
+    }
+    if (partner.jailTurnsLeft > 0) {
+      return null;
+    }
+    return { partner, role: bond.role };
+  }
+
+  /** 契约期间一方进入南境魔鬼转盘时，将未入狱且未在转盘内的搭档一并拽入 */
+  private pullFateBondPartnerToDevilLoop(
+    state: GameState,
+    victim: PlayerState,
+    reasonLabel: string
+  ): void {
+    const bond = this.getFateBondPartner(state, victim);
+    if (!bond || bond.partner.position.startsWith('branch_c2_')) {
+      return;
+    }
+    const partner = bond.partner;
+    const prevPos = partner.position;
+    partner.position = 'branch_c2_1';
+    this.markEnteredDevilLoop(partner);
+    this.appendSpecialMove(
+      state,
+      {
+        kind: 'devil_loop',
+        playerId: partner.id,
+        fromNodeId: prevPos,
+        toNodeId: 'branch_c2_1',
+        label: `🤝 福祸相依！${partner.name} 被一起拽入魔鬼转盘！`,
+      },
+      true
+    );
+    this.addLog(
+      state,
+      'chance',
+      `🤝 【福祸相依契约】拉人入圈！${victim.avatarEmoji} ${victim.name} ${reasonLabel}，契约搭档 ${partner.avatarEmoji} ${partner.name} 被一并拽入【南境魔鬼转盘】！`
+    );
+  }
+
+  /** 奇遇奖励统一结算入口（支持福祸相依契约按 11->6/5 规则五五平分） */
+  private grantChanceReward(
+    state: GameState,
+    player: PlayerState,
+    amount: number,
+    reason: string,
+    fateBondNotes: string[]
+  ): void {
+    if (amount <= 0) return;
+    const bond = this.getFateBondPartner(state, player);
+    if (!bond) {
+      this.changeCash(player, amount, reason);
+      return;
+    }
+    const myShare = splitFateBondGain(amount, bond.role);
+    const partnerShare = amount - myShare;
+    if (myShare > 0) {
+      this.changeCash(player, myShare, `${reason}（福祸相依平分）`);
+    }
+    if (partnerShare > 0) {
+      this.changeCash(bond.partner, partnerShare, `🤝 福祸相依分享 ${player.name} 的${reason}`);
+    }
+    fateBondNotes.push(
+      `（🤝 福祸相依平分：${player.name} +${myShare}，${bond.partner.name} +${partnerShare}）`
+    );
+  }
+
+  /** 将零笔、一笔或多笔并发债务推入抵债状态机 */
+  private enqueueDebtsAndSettle(state: GameState, debts: PendingDebt[]): GameState {
+    if (debts.length === 0) {
+      return this.endTurn(state);
+    }
+    const [first, ...rest] = debts;
+    state.pendingDebtQueue = rest.length > 0 ? [...(state.pendingDebtQueue ?? []), ...rest] : state.pendingDebtQueue;
+    state.phase = 'DEBT_SETTLE';
+    state.pendingAction = first;
+    return state;
+  }
+
+  /** 抵债或破产完成后继续消化队列中的下一笔并发债务，队列空则终局检查或换手 */
+  private continueAfterDebtResolved(state: GameState): GameState {
     if (this.checkWinAndFinish(state)) {
+      state.pendingDebtQueue = undefined;
       return state;
     }
+    while (state.pendingDebtQueue && state.pendingDebtQueue.length > 0) {
+      const nextDebt = state.pendingDebtQueue.shift()!;
+      const debtor = state.players.find((p) => p.id === nextDebt.playerId);
+      if (!debtor || debtor.bankrupt) {
+        continue;
+      }
+      if (debtor.cash >= nextDebt.amountOwed) {
+        this.changeCash(debtor, -nextDebt.amountOwed, '还清债务');
+        if (nextDebt.creditorId) {
+          const creditor = this.getPlayer(state, nextDebt.creditorId);
+          this.changeCash(creditor, nextDebt.amountOwed, `收回 ${debtor.name} 欠款`);
+          if (nextDebt.ownerHarvestSubsidy && nextDebt.ownerHarvestSubsidy > 0) {
+            this.changeCash(
+              creditor,
+              nextDebt.ownerHarvestSubsidy,
+              `🌾 丰收祭收租银行补贴（${nextDebt.subsidyAnimalName ?? '丰收动物'}）`
+            );
+          }
+        }
+        continue;
+      }
+      state.phase = 'DEBT_SETTLE';
+      state.pendingAction = nextDebt;
+      return state;
+    }
+    state.pendingDebtQueue = undefined;
     return this.endTurn(state);
+  }
+
+  /** 发起「强弱平衡大乱斗」混双表演擂台：总资产第1+倒数第1 VS 第2+倒数第2 */
+  private initiateBalanceTeamDuel(state: GameState, triggerPlayer: PlayerState): GameState {
+    const calcAssets = (p: PlayerState) =>
+      p.cash + p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+
+    const eligible = this.getTeamDuelAvailablePlayers(state).sort(
+      (a, b) => calcAssets(b) - calcAssets(a) || b.cash - a.cash
+    );
+
+    if (eligible.length < TEAM_DUEL_MIN_ACTIVE_RIDING) {
+      const activeNonJail = state.players
+        .filter((p) => this.isActiveOnBoard(p))
+        .sort((a, b) => calcAssets(a) - calcAssets(b));
+      const recipients = activeNonJail.slice(0, Math.min(2, activeNonJail.length));
+      for (const r of recipients) {
+        this.changeCash(r, 200, '🎭 强弱平衡大乱斗（人数不足补贴）');
+      }
+      this.addLog(
+        state,
+        'chance',
+        `🎭 强弱平衡大乱斗：当前持坐骑玩家不足 4 人，改向资产靠后的 ${recipients.map((r) => r.name).join('、')} 各发放 +200 金币均衡补贴！`
+      );
+      return this.endTurn(state);
+    }
+
+    const pRank1 = eligible[0];
+    const pRankLast = eligible[eligible.length - 1];
+    const pRank2 = eligible[1];
+    const pRankSecondLast = eligible[eligible.length - 2];
+
+    const f1 = this.buildTeamDuelFighter(state, pRank1, 'attacker');
+    const fLast = this.buildTeamDuelFighter(state, pRankLast, 'attacker');
+    const f2 = this.buildTeamDuelFighter(state, pRank2, 'defender');
+    const fSecondLast = this.buildTeamDuelFighter(state, pRankSecondLast, 'defender');
+
+    this.addLog(
+      state,
+      'battle',
+      `🎭 ${triggerPlayer.name} 引发【强弱平衡混双大乱斗】！第1名 ${pRank1.name} & 倒数第1 ${pRankLast.name} VS 第2名 ${pRank2.name} & 倒数第2 ${pRankSecondLast.name}！`
+    );
+
+    return this.startTeamRedDuel(state, f1, fLast, f2, fSecondLast, false, true);
   }
 
   /**
@@ -4862,12 +6005,15 @@ export class GameEngine {
         continue;
       }
 
-      // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益
+      // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益与福祸相依契约
       candidate.usedStrategyCardThisTurn = false;
       candidate.pendingRollModifier = undefined;
       candidate.tempAttackBoost = 0;
       candidate.tempTollBoostRate = 0;
       candidate.declinedWordCoopTargets = undefined;
+      if (candidate.fateBond?.ownerPlayerId === candidate.id) {
+        this.clearPlayerFateBond(state, candidate, true);
+      }
 
       // 若中【禁足封锁令】，直接消耗 1 层封锁并跳过其本回合行动（防止其掷骰或冲线获胜）
       if ((candidate.skipTurnsLeft ?? 0) > 0 && step < total) {

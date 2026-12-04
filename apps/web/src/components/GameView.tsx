@@ -526,11 +526,20 @@ export function GameView({
       if (bs.winnerId === null) {
         soundService.playStar();
       } else {
-        const isMyDefeat = Boolean(
+        const tb = bs.teamBattle;
+        const onWinningSide = tb
+          ? tb.winningSide === 'attacker'
+            ? mySlotId === bs.attackerId || mySlotId === tb.attackerAllyId
+            : mySlotId === bs.defenderId || mySlotId === tb.defenderAllyId
+          : bs.winnerId === mySlotId;
+        const participated = Boolean(
           mySlotId &&
-            bs.winnerId !== mySlotId &&
-            (bs.attackerId === mySlotId || bs.defenderId === mySlotId)
+            (bs.attackerId === mySlotId ||
+              bs.defenderId === mySlotId ||
+              tb?.attackerAllyId === mySlotId ||
+              tb?.defenderAllyId === mySlotId)
         );
+        const isMyDefeat = participated && !onWinningSide;
         if (isMyDefeat) {
           soundService.playBattleDefeat();
         } else {
@@ -577,6 +586,9 @@ export function GameView({
         defenderAnimalId: bs.defenderAnimalId,
         defenderBasePower: bs.defenderBasePower,
         defenderDice: bs.defenderDice,
+        attackerPower: bs.attackerPower,
+        defenderPower: bs.defenderPower,
+        teamBattle: bs.teamBattle,
       });
       // 先在拼点台播完守方真骰子翻滚 + 定格对比，再拉起 3D 决斗结果大舞台
       duelOutroTimerRef.current = setTimeout(() => {
@@ -1491,7 +1503,7 @@ export function GameView({
       if (effectiveIsAnimating || isActionPending || Boolean(duelOutro) || strategyModalOpen) {
         return;
       }
-      if (game.phase === 'STAR_RED_DUEL_ROLL') {
+      if (game.phase === 'STAR_RED_DUEL_ROLL' || game.phase === 'STAR_RED_TEAM_DUEL_ROLL') {
         if (canOperatePendingActor && pendingActor && !pendingActor.autoManaged) {
           e.preventDefault();
           void dispatchAction(pendingActor.id, { type: 'STAR_RED_DUEL_ROLL' });
@@ -2700,6 +2712,12 @@ export function GameView({
                     if (game.phase === 'STAR_RED_DUEL_ROLL') {
                       return `🎲 拼点中：等 ${pendingActor?.name} 投骰`;
                     }
+                    if (game.phase === 'STAR_RED_TEAM_PICK') {
+                      return `🤝 双打点将：等 ${pendingActor?.name} 选队友`;
+                    }
+                    if (game.phase === 'STAR_RED_TEAM_DUEL_ROLL') {
+                      return `🎲 2v2 拼点中：等 ${pendingActor?.name} 投骰`;
+                    }
                     if (pending?.type === 'BUY_PROMPT') {
                       return `${actorLabel} 考虑收服【${getAnimalDef(pending.animalId).name}】`;
                     }
@@ -2977,6 +2995,14 @@ export function GameView({
                               {(p.skipTurnsLeft ?? 0) > 0 && (
                                 <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800" title="禁足封锁令生效中：下一次轮到其行动时将强制跳过 1 回合">
                                   🔒下轮禁足
+                                </span>
+                              )}
+                              {p.fateBond && (
+                                <span
+                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 ring-1 ring-amber-300"
+                                  title={`福祸相依契约生效中：与 ${p.fateBond.partnerName} 盈亏一人一半，入魔鬼转盘同进退`}
+                                >
+                                  🤝契约:{p.fateBond.partnerName}
                                 </span>
                               )}
                               {notableBiomes.map(([biome, cnt]) => {

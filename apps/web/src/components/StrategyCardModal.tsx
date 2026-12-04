@@ -3,6 +3,7 @@ import {
   MAP_NODE_MAP,
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
+  TEAM_DUEL_MIN_ACTIVE_RIDING,
   calcWeatherDuelPowerBonus,
   getAnimalDef,
   getWeatherDuelBonusBreakdown,
@@ -68,7 +69,7 @@ export function StrategyCardModal({
     const others = game.players.filter(
       (p) => p.id !== player.id && !p.bankrupt && p.jailTurnsLeft === 0
     );
-    if (kind === 'duel_challenge' || kind === 'swap_mount') {
+    if (kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') {
       return others.filter((p) => p.ridingAnimalId !== null);
     }
     if (kind === 'cull_animal') {
@@ -161,7 +162,7 @@ export function StrategyCardModal({
               <div className="text-3xl">🃏</div>
               <div className="mt-2 text-sm font-black text-slate-700">当前手牌空空如也</div>
               <p className="mt-1 text-xs text-slate-500">
-                踩到奇遇抽奖格有机会抽中 15 种战术策略卡！
+                踩到奇遇抽奖格有机会抽中 16 种战术策略卡！
               </p>
             </div>
           ) : (
@@ -169,7 +170,15 @@ export function StrategyCardModal({
               const meta = STRATEGY_CARD_META[kind];
               const isExpanded = selectedIdx === idx;
               const candidates = getCandidatesFor(kind);
-              const duelNoMount = (kind === 'duel_challenge' || kind === 'swap_mount') && !myRiding;
+              const duelNoMount =
+                (kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') &&
+                !myRiding;
+              const activeMountCount = game.players.filter(
+                (p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId !== null
+              ).length;
+              const teamDuelBlocked =
+                kind === 'team_duel_challenge' &&
+                (!game.config.redStarTeamDuel || activeMountCount < TEAM_DUEL_MIN_ACTIVE_RIDING);
               const isPassiveCounter = meta.targetType === 'passive_counter';
               const noTarget =
                 (meta.targetType === 'opponent_any' ||
@@ -179,7 +188,7 @@ export function StrategyCardModal({
                   meta.targetType === 'opponent_riding') &&
                 candidates.length === 0;
               const cardBlocked = Boolean(
-                disabled || usedThisTurn || duelNoMount || noTarget || isPassiveCounter
+                disabled || usedThisTurn || duelNoMount || teamDuelBlocked || noTarget || isPassiveCounter
               );
 
               return (
@@ -240,11 +249,13 @@ export function StrategyCardModal({
                       >
                         {duelNoMount
                           ? '需先骑行'
-                          : noTarget
-                            ? '暂无目标'
-                            : isExpanded
-                              ? '收起'
-                              : '选择发动'}
+                          : teamDuelBlocked
+                            ? '需4人持骑'
+                            : noTarget
+                              ? '暂无目标'
+                              : isExpanded
+                                ? '收起'
+                                : '选择发动'}
                       </button>
                     )}
                   </div>
@@ -285,7 +296,7 @@ export function StrategyCardModal({
                         <>
                           <div className="flex items-center justify-between text-[11px] font-bold text-rose-900">
                             <span>选择目标对手：</span>
-                            {(kind === 'duel_challenge' || kind === 'swap_mount') && myRidingDef && (
+                            {(kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') && myRidingDef && (
                               <span className="inline-flex items-center gap-1 text-amber-800">
                                 <Swords className="h-3.5 w-3.5" /> 我方：{myRidingDef.name} (
                                 {myEffectivePower})
@@ -349,7 +360,7 @@ export function StrategyCardModal({
                                         )}
                                       </div>
                                       <div className="truncate text-[10px] font-medium text-slate-500">
-                                        {(kind === 'duel_challenge' || kind === 'swap_mount') && cDef ? (
+                                        {(kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') && cDef ? (
                                           <span className="inline-flex flex-wrap items-center gap-1 font-bold text-rose-700">
                                             <AnimalAvatar
                                               animalId={cDef.id}
@@ -412,7 +423,9 @@ export function StrategyCardModal({
                                   ? '😈 确认放逐进南境魔鬼转盘'
                                   : kind === 'swap_mount'
                                     ? '🔀 确认强行掉包互换坐骑'
-                                    : '✨ 确认对该对手发动'}
+                                    : kind === 'team_duel_challenge'
+                                      ? '🤝 确认发起 2v2 双打蛇形点将'
+                                      : '✨ 确认对该对手发动'}
                       </button>
                     </div>
                   )}

@@ -966,4 +966,40 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       tmp.cleanup();
     }
   });
+
+  it('红星双打组队仅在房间人数大于4人时可开启，人数减至4人及以下时自动关闭', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const { room } = manager.createRoom('sock_host', '队长狮子');
+      manager.addBotOrLocalPlayer('sock_host', 'ai', 'AI_1');
+      manager.addBotOrLocalPlayer('sock_host', 'ai', 'AI_2');
+      const r4 = manager.addBotOrLocalPlayer('sock_host', 'ai', 'AI_3');
+      expect(r4.slots).toHaveLength(4);
+
+      // 4 人局试图开启红星双打，自动屏蔽为 false
+      const cfgAt4 = manager.updateConfig('sock_host', {
+        redStarTeamDuel: true,
+        redStarTeamMode: 'random',
+      });
+      expect(cfgAt4.config.redStarTeamDuel).toBe(false);
+      expect(cfgAt4.config.redStarTeamMode).toBe('random');
+
+      // 加至 5 人后可正常勾选开启
+      const ai4SlotId = manager.addBotOrLocalPlayer('sock_host', 'ai', 'AI_4').slots[4].id;
+      const cfgAt5 = manager.updateConfig('sock_host', {
+        redStarTeamDuel: true,
+        redStarTeamMode: 'player_choice',
+      });
+      expect(cfgAt5.config.redStarTeamDuel).toBe(true);
+      expect(cfgAt5.config.redStarTeamMode).toBe('player_choice');
+
+      // 移除 1 人回到 4 人时自动关闭红星双打
+      const afterRemove = manager.removeSlot('sock_host', ai4SlotId);
+      expect(afterRemove.slots).toHaveLength(4);
+      expect(afterRemove.config.redStarTeamDuel).toBe(false);
+    } finally {
+      tmp.cleanup();
+    }
+  });
 });

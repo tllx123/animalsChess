@@ -1163,6 +1163,28 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
   },
 ];
 
+/** 开启「红星双打组队」且场上人数 > 4 时额外并入奇遇卡池的 2 张混双与契约专属卡 */
+export const TEAM_DUEL_CHANCE_CARDS: ChanceCardDef[] = [
+  {
+    id: 'c_balance_team_duel',
+    title: '🎭 强弱平衡大乱斗',
+    category: 'interact',
+    description:
+      '混双擂台开启！立即由总资产【第1名 + 倒数第1名】VS【第2名 + 倒数第2名】展开 2v2 决斗（不夺兽），胜队每人获 +300 金币与坐骑 +100 攻！',
+    effect: { kind: 'balance_team_duel' },
+    teamDuelPoolOnly: true,
+  },
+  {
+    id: 'c_fate_bond',
+    title: '🤝 福祸相依契约',
+    category: 'interact',
+    description:
+      '指定一名对手绑定 1 轮契约！期间奇遇/宝箱/过路费盈亏一人一半（奇数收益你拿大头、奇数扣款你少出1块；不够扣可一起破产），入魔鬼转盘更会拽着他一起转！',
+    effect: { kind: 'fate_bond_target' },
+    teamDuelPoolOnly: true,
+  },
+];
+
 /** 高压惩罚危机卡集合（经典 / 混乱 / 困难卡池均包含，困难模式中权重显著提升） */
 export const HARDCORE_CHANCE_CARDS: ChanceCardDef[] = CHANCE_CARDS.filter((c) => c.hardcoreOnly);
 
@@ -1206,6 +1228,7 @@ const NIGHT_HUNT_BUCKET_SHARES: Record<NightHuntBucket, number> = {
 
 const NIGHT_HUNT_STRATEGY_COMBAT_KINDS = new Set<StrategyCardKind>([
   'duel_challenge',
+  'team_duel_challenge',
   'power_rage',
   'cull_animal',
   'swap_mount',
@@ -1277,16 +1300,23 @@ function pickWeightedItem<T>(items: T[], weights: number[], rng: () => number): 
   return items[items.length - 1];
 }
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌与暗夜狩猎季分层战斗强化 */
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌、红星双打与暗夜狩猎季分层战斗强化 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
   rng: () => number = Math.random,
   enableStrategyCards = false,
-  weatherId?: EcoWeatherId | null
+  weatherId?: EcoWeatherId | null,
+  enableTeamDuel = false
 ): ChanceCardDef {
-  const basePool =
+  const rawBasePool =
     mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
-  const pool = enableStrategyCards ? [...basePool, ...STRATEGY_CHANCE_CARDS] : basePool;
+  const basePool = enableTeamDuel ? [...rawBasePool, ...TEAM_DUEL_CHANCE_CARDS] : rawBasePool;
+  const activeStrategyChanceCards = enableTeamDuel
+    ? STRATEGY_CHANCE_CARDS
+    : STRATEGY_CHANCE_CARDS.filter(
+        (c) => !(c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'team_duel_challenge')
+      );
+  const pool = enableStrategyCards ? [...basePool, ...activeStrategyChanceCards] : basePool;
   const isNightHunt = weatherId === 'night_hunt';
 
   if (mode === 'classic' && !enableStrategyCards && !isNightHunt) {
@@ -1311,6 +1341,7 @@ export function pickChanceCardByMode(
         const isRestCombat =
           card.effect.kind === 'swap_riding_random' ||
           card.effect.kind === 'swap_riding_target' ||
+          card.effect.kind === 'balance_team_duel' ||
           (card.effect.kind === 'gain_strategy_card' &&
             NIGHT_HUNT_STRATEGY_COMBAT_KINDS.has(card.effect.cardKind));
         if (isRestCombat) {
@@ -1340,7 +1371,7 @@ export function pickChanceCardByMode(
   if (weatherId === 'monsoon' && enableStrategyCards) {
     // 狂风季风季启用策略手牌时：严格分层锁定 35% 策略卡出率，机动/控制类策略卡权重 ×1.5
     if (rng() < MONSOON_STRATEGY_CARD_SHARE) {
-      const stratWeights = STRATEGY_CHANCE_CARDS.map((card) => {
+      const stratWeights = activeStrategyChanceCards.map((card) => {
         let w = calcModeCardWeight(card, mode);
         if (
           card.effect.kind === 'gain_strategy_card' &&
@@ -1350,7 +1381,7 @@ export function pickChanceCardByMode(
         }
         return w;
       });
-      return pickWeightedItem(STRATEGY_CHANCE_CARDS, stratWeights, rng);
+      return pickWeightedItem(activeStrategyChanceCards, stratWeights, rng);
     }
     if (mode === 'classic') {
       return basePool[Math.floor(rng() * basePool.length)];
@@ -1402,6 +1433,7 @@ export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCate
     case 'steal_from_richest':
       return 'wealth_balance';
     case 'trigger_star':
+    case 'balance_team_duel':
       return 'star';
     case 'extra_turn':
       return 'extra_turn';
@@ -1421,6 +1453,7 @@ export function resolveChanceWheelCategory(card: ChanceCardDef): ChanceWheelCate
     case 'steal_cash_target':
     case 'send_opponent_loop_target':
     case 'debuff_opponent_riding_target':
+    case 'fate_bond_target':
       return 'target_snipe';
     case 'swap_riding_random':
     case 'swap_riding_target':

@@ -204,6 +204,18 @@ export const STRATEGY_CARD_LIST: StrategyCardMeta[] = [
     targetType: 'opponent_riding',
     badgeColor: 'fuchsia',
   },
+  {
+    kind: 'team_duel_challenge',
+    name: '双打战帖卡',
+    emoji: '🤝',
+    tierLabel: '强力对抗',
+    category: 'interact',
+    poolCount: 2,
+    shortHint: '拉队友打一场 2v2 双打擂台',
+    description: '仅开启「红星双打组队」且场上活跃持坐骑玩家 ≥ 4 人时可用！投骰前指定主对手，按蛇形点将组队展开 2v2 红星决斗（打完仍可继续掷骰）！',
+    targetType: 'opponent_riding',
+    badgeColor: 'rose',
+  },
 ];
 
 export const STRATEGY_CARD_META: Record<StrategyCardKind, StrategyCardMeta> = Object.fromEntries(

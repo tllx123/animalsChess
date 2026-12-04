@@ -493,6 +493,211 @@ function BattleFighterCard({
   );
 }
 
+/** 3D 2v2 双打兽王擂台对决舞台 */
+function TeamBattleSideCard({
+  side,
+  mainPlayer,
+  mainFallbackId,
+  mainFallbackName,
+  mainFallbackEmoji,
+  mainFallbackAvatarImage,
+  mainAnimalId,
+  mainBasePower,
+  mainDice,
+  allyPlayer,
+  allyFallbackId,
+  allyFallbackName,
+  allyFallbackEmoji,
+  allyFallbackAvatarImage,
+  allyAnimalId,
+  allyBasePower,
+  allyDice,
+  totalPower,
+  synergyLabels,
+  mousePenalty,
+  pairBonus,
+  allyRewardCash = 0,
+  allyBonusAttack = 100,
+  isBalanceExhibition = false,
+  outcome,
+  mySlotId,
+}: {
+  side: 'left' | 'right';
+  mainPlayer?: GameState['players'][number];
+  mainFallbackId: string;
+  mainFallbackName: string;
+  mainFallbackEmoji: string;
+  mainFallbackAvatarImage?: string;
+  mainAnimalId: string;
+  mainBasePower: number;
+  mainDice?: number;
+  allyPlayer?: GameState['players'][number];
+  allyFallbackId: string;
+  allyFallbackName: string;
+  allyFallbackEmoji: string;
+  allyFallbackAvatarImage?: string;
+  allyAnimalId: string;
+  allyBasePower: number;
+  allyDice?: number;
+  totalPower: number;
+  synergyLabels: string[];
+  mousePenalty?: number;
+  pairBonus?: number;
+  allyRewardCash?: number;
+  allyBonusAttack?: number;
+  isBalanceExhibition?: boolean;
+  outcome: 'win' | 'lose' | 'tie';
+  mySlotId?: string | null;
+}) {
+  const isLeft = side === 'left';
+  const isWinner = outcome === 'win';
+  const isLoser = outcome === 'lose';
+  const mainDef = getAnimalDef(mainAnimalId);
+  const allyDef = getAnimalDef(allyAnimalId);
+
+  const shellCls = isWinner
+    ? 'border-amber-300 bg-gradient-to-b from-amber-500/25 via-slate-900/90 to-amber-950/85 shadow-[0_14px_30px_rgba(251,191,36,0.36)] ring-2 ring-amber-300/60'
+    : isLoser
+      ? 'border-rose-500/60 bg-gradient-to-b from-rose-950/75 via-slate-950/90 to-zinc-950/95 opacity-85'
+      : isLeft
+        ? 'border-rose-400/70 bg-gradient-to-b from-rose-950/75 via-slate-900/90 to-slate-950/90'
+        : 'border-sky-400/70 bg-gradient-to-b from-sky-950/75 via-slate-900/90 to-slate-950/90';
+
+  return (
+    <div className="relative flex-1 min-w-0">
+      <div
+        className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} relative flex flex-col rounded-2xl border-2 p-2.5 text-center ${shellCls}`}
+      >
+        <div className="text-[10px] font-black tracking-wide text-amber-200">
+          {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
+        </div>
+
+        {/* 主将 & 副将并排卡 */}
+        <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+          {[
+            {
+              roleLabel: isBalanceExhibition ? '领跑/次席' : '主将',
+              player: mainPlayer,
+              id: mainFallbackId,
+              name: mainFallbackName,
+              emoji: mainFallbackEmoji,
+              avatarImage: mainFallbackAvatarImage,
+              def: mainDef,
+              basePower: mainBasePower,
+              dice: mainDice,
+              isMainLoser: isLoser && !isBalanceExhibition,
+            },
+            {
+              roleLabel: isBalanceExhibition ? '逆袭搭档' : '副将',
+              player: allyPlayer,
+              id: allyFallbackId,
+              name: allyFallbackName,
+              emoji: allyFallbackEmoji,
+              avatarImage: allyFallbackAvatarImage,
+              def: allyDef,
+              basePower: allyBasePower,
+              dice: allyDice,
+              isMainLoser: false,
+            },
+          ].map((member) => (
+            <div
+              key={member.id}
+              className={`rounded-xl border px-1.5 py-1.5 ${
+                member.isMainLoser
+                  ? 'border-rose-400/50 bg-rose-950/40'
+                  : 'border-white/15 bg-white/8'
+              }`}
+            >
+              <div className="flex items-center justify-center gap-1">
+                <PlayerAvatar
+                  avatarEmoji={member.player?.avatarEmoji ?? member.emoji}
+                  avatarImage={member.player?.avatarImage ?? member.avatarImage}
+                  alt={member.player?.name ?? member.name}
+                  className="h-4 w-4 shrink-0 border border-white/30 bg-slate-900"
+                  emojiClassName="text-[10px]"
+                />
+                <PlayerNameTag
+                  playerId={member.id}
+                  playerName={member.player?.name ?? member.name}
+                  mySlotId={mySlotId}
+                  variant="dark"
+                  className="max-w-[54px] truncate text-[10px] font-black"
+                />
+              </div>
+              <div className="mt-0.5 text-[9px] font-bold text-slate-300">{member.roleLabel}</div>
+              <div className="mx-auto mt-1 flex h-10 w-10 items-center justify-center rounded-xl border border-white/20 bg-white/95 shadow">
+                <AnimalAvatar
+                  animalId={member.def.id}
+                  className="h-8 w-8"
+                  emojiClassName="text-xl"
+                />
+              </div>
+              <div className="mt-1 truncate text-[10px] font-black text-white">
+                {member.def.name}
+              </div>
+              <div className="text-[9.5px] font-bold text-slate-300">
+                攻 {member.basePower}
+                {member.dice !== undefined && (
+                  <span className="ml-0.5 text-amber-300">+{member.dice * 50}</span>
+                )}
+              </div>
+              {member.isMainLoser && (
+                <div className="mt-0.5 rounded bg-rose-700/90 px-1 py-0.2 text-[9px] font-black text-white">
+                  💥 被夺走
+                </div>
+              )}
+              {isWinner && (isBalanceExhibition || member.roleLabel === '副将') && (
+                <div className="mt-0.5 rounded bg-emerald-600/90 px-1 py-0.2 text-[9px] font-black text-white">
+                  {allyRewardCash > 0 ? `💰+${allyRewardCash} ` : ''}⚔️+{allyBonusAttack}
+                </div>
+              )}
+              {isLoser && !isBalanceExhibition && member.roleLabel === '副将' && allyRewardCash > 0 && (
+                <div className="mt-0.5 rounded bg-amber-700/90 px-1 py-0.2 text-[9px] font-black text-white">
+                  💸 赔{allyRewardCash}
+                </div>
+              )}
+            </div>
+          ))}
+        </div>
+
+        {/* 协同/克制/暴击标签 */}
+        {(synergyLabels.length > 0 || Boolean(mousePenalty) || Boolean(pairBonus)) && (
+          <div className="mt-1.5 flex flex-wrap items-center justify-center gap-1">
+            {synergyLabels.map((lbl) => (
+              <span
+                key={lbl}
+                className="rounded-full bg-emerald-500/20 px-1.5 py-0.5 text-[9.5px] font-black text-emerald-200 ring-1 ring-emerald-400/40"
+              >
+                {lbl}
+              </span>
+            ))}
+            {pairBonus && (
+              <span className="rounded-full bg-amber-400/25 px-1.5 py-0.5 text-[9.5px] font-black text-amber-200 ring-1 ring-amber-300/50">
+                ✨ 对子暴击 +{pairBonus}
+              </span>
+            )}
+            {mousePenalty && (
+              <span className="rounded-full bg-rose-500/25 px-1.5 py-0.5 text-[9.5px] font-black text-rose-200 ring-1 ring-rose-400/50">
+                🐭 遭鼠象破防 -{mousePenalty}
+              </span>
+            )}
+          </div>
+        )}
+
+        <div className="mt-1.5 inline-flex items-center justify-center gap-1 self-center rounded-full bg-slate-950/90 px-2.5 py-0.5 text-xs font-black text-amber-300 ring-1 ring-amber-400/40">
+          ⚔️ 总战力 {totalPower}
+        </div>
+      </div>
+
+      {isWinner && (
+        <div className="animate-battle-crown-slam pointer-events-none absolute -top-3 right-1 z-30 flex items-center gap-1 rounded-full border border-yellow-100 bg-gradient-to-r from-amber-400 via-yellow-300 to-amber-500 px-2.5 py-0.5 text-[10.5px] font-black text-slate-950 shadow-[0_6px_18px_rgba(251,191,36,0.85)]">
+          <Crown className="h-3 w-3 fill-amber-900/20" /> 双打制霸
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** 3D 兽王擂台对决舞台 */
 function BattleStage3D({
   broadcast,
@@ -507,12 +712,120 @@ function BattleStage3D({
 }) {
   const attacker = players.find((p) => p.id === battle.attackerId);
   const defender = players.find((p) => p.id === battle.defenderId);
+  const tb = battle.teamBattle;
   const isTie = battle.winnerId === null;
-  const attackerWon = battle.winnerId === battle.attackerId;
-  const defenderWon = battle.winnerId === battle.defenderId;
+  const attackerWon = tb ? tb.winningSide === 'attacker' : battle.winnerId === battle.attackerId;
+  const defenderWon = tb ? tb.winningSide === 'defender' : battle.winnerId === battle.defenderId;
 
   const atkOutcome: 'win' | 'lose' | 'tie' = isTie ? 'tie' : attackerWon ? 'win' : 'lose';
   const defOutcome: 'win' | 'lose' | 'tie' = isTie ? 'tie' : defenderWon ? 'win' : 'lose';
+
+  if (tb) {
+    const atkAlly = players.find((p) => p.id === tb.attackerAllyId);
+    const defAlly = players.find((p) => p.id === tb.defenderAllyId);
+    return (
+      <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-2.5 sm:top-16 sm:px-3">
+        <div
+          className="animate-arena-enter-3d preserve-3d relative w-full max-w-[660px] overflow-hidden rounded-[28px] border-2 border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-rose-950/92 to-slate-950/97 px-3.5 pt-3.5 pb-4 text-white shadow-[0_28px_75px_rgba(190,18,60,0.52)] backdrop-blur-xl sm:px-5 sm:pt-4 sm:pb-5"
+          style={{ perspective: '1200px' }}
+        >
+          <div className="animate-battle-impact-shake preserve-3d relative">
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-rose-400/60 bg-gradient-to-r from-rose-600 to-amber-600 px-3 py-0.5 text-[11px] font-black tracking-wide text-white shadow-md">
+                <Swords className="h-3.5 w-3.5" />{' '}
+                {tb.isBalanceExhibition ? '🎭 3D 强弱平衡混双大乱斗' : '3D 2v2 双打兽王擂台'}
+              </span>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-black ${
+                  isTie
+                    ? 'border-slate-500/60 bg-slate-800/80 text-slate-200'
+                    : 'border-amber-300/75 bg-amber-500/25 text-amber-200 shadow-[0_0_12px_rgba(251,191,36,0.3)]'
+                }`}
+              >
+                {isTie
+                  ? '🤝 旗鼓相当 · 各自归位'
+                  : tb.isBalanceExhibition
+                    ? '🏆 胜队每人 +300 金币 · 坐骑 +100 攻'
+                    : '🏆 主将夺兽 · 副将获赏加攻！'}
+              </span>
+            </div>
+
+            <div className="preserve-3d relative z-10 mt-4 flex items-center justify-between gap-1.5 sm:gap-2.5">
+              <TeamBattleSideCard
+                side="left"
+                mainPlayer={attacker}
+                mainFallbackId={battle.attackerId}
+                mainFallbackName={broadcast.actorName}
+                mainFallbackEmoji={broadcast.actorEmoji}
+                mainFallbackAvatarImage={broadcast.actorAvatarImage}
+                mainAnimalId={battle.attackerAnimalId}
+                mainBasePower={battle.attackerBasePower ?? battle.attackerPower}
+                mainDice={battle.attackerDice}
+                allyPlayer={atkAlly}
+                allyFallbackId={tb.attackerAllyId}
+                allyFallbackName={tb.attackerAllyName}
+                allyFallbackEmoji={tb.attackerAllyEmoji}
+                allyFallbackAvatarImage={tb.attackerAllyAvatarImage}
+                allyAnimalId={tb.attackerAllyAnimalId}
+                allyBasePower={tb.attackerAllyBasePower}
+                allyDice={tb.attackerAllyDice}
+                totalPower={battle.attackerPower}
+                synergyLabels={tb.attackerSynergyLabels}
+                mousePenalty={tb.attackerMousePenalty}
+                pairBonus={tb.attackerPairBonus}
+                allyRewardCash={tb.allyRewardCash}
+                allyBonusAttack={tb.allyBonusAttack}
+                isBalanceExhibition={tb.isBalanceExhibition}
+                outcome={atkOutcome}
+                mySlotId={mySlotId}
+              />
+
+              <div className="relative z-30 flex shrink-0 flex-col items-center px-0.5">
+                <div className="animate-battle-clash-3d relative flex h-10 w-10 items-center justify-center rounded-full border-2 border-amber-100 bg-gradient-to-br from-rose-500 via-orange-500 to-amber-400 text-xs font-black text-white shadow-[0_0_24px_rgba(251,146,60,0.95)] sm:h-12 sm:w-12 sm:text-sm">
+                  VS
+                </div>
+                <div className="mt-1 rounded-full bg-slate-900/95 px-2 py-0.5 text-[9.5px] font-black text-amber-300 ring-1 ring-amber-400/50">
+                  {isTie ? '平局' : attackerWon ? '胜出 ▶' : '◀ 胜出'}
+                </div>
+              </div>
+
+              <TeamBattleSideCard
+                side="right"
+                mainPlayer={defender}
+                mainFallbackId={battle.defenderId}
+                mainFallbackName="防守主将"
+                mainFallbackEmoji="🐾"
+                mainAnimalId={battle.defenderAnimalId}
+                mainBasePower={battle.defenderBasePower ?? battle.defenderPower}
+                mainDice={battle.defenderDice}
+                allyPlayer={defAlly}
+                allyFallbackId={tb.defenderAllyId}
+                allyFallbackName={tb.defenderAllyName}
+                allyFallbackEmoji={tb.defenderAllyEmoji}
+                allyFallbackAvatarImage={tb.defenderAllyAvatarImage}
+                allyAnimalId={tb.defenderAllyAnimalId}
+                allyBasePower={tb.defenderAllyBasePower}
+                allyDice={tb.defenderAllyDice}
+                totalPower={battle.defenderPower}
+                synergyLabels={tb.defenderSynergyLabels}
+                mousePenalty={tb.defenderMousePenalty}
+                pairBonus={tb.defenderPairBonus}
+                allyRewardCash={tb.allyRewardCash}
+                allyBonusAttack={tb.allyBonusAttack}
+                isBalanceExhibition={tb.isBalanceExhibition}
+                outcome={defOutcome}
+                mySlotId={mySlotId}
+              />
+            </div>
+
+            <div className="relative z-10 mt-3 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-[11px] font-extrabold text-amber-100 backdrop-blur-xs sm:text-xs">
+              <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
@@ -1472,6 +1785,20 @@ const CONTROL_STAGE_THEMES: Record<
     targetStamp: '😈 坠入魔鬼转盘',
     targetBoxCls: 'animate-battle-loser-3d border-purple-400/70 bg-gradient-to-b from-purple-950/80 via-slate-900/90 to-zinc-950/95',
     detailCls: 'text-purple-100',
+  },
+  fate_bond: {
+    headerTitle: '3D 福祸相依契约缔结',
+    centerEmoji: '🤝',
+    centerBadge: '⚡ 命运绑定',
+    outerCls: 'border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-amber-950/90 to-rose-950/95 shadow-[0_26px_70px_rgba(245,158,11,0.45)]',
+    glowBg: 'radial-gradient(circle, rgba(251,191,36,0.55) 0%, rgba(244,63,94,0.32) 55%, transparent 75%)',
+    ringCls: 'border-amber-300/60 shadow-[0_0_32px_rgba(251,191,36,0.45)]',
+    shockwaveCls: 'border-amber-300/90 shadow-[0_0_40px_rgba(251,191,36,0.9)]',
+    pillCls: 'border-amber-300/60 bg-gradient-to-r from-amber-500 to-rose-500',
+    centerOrbCls: 'border-amber-100 bg-gradient-to-br from-amber-400 via-orange-500 to-rose-500 shadow-[0_0_32px_rgba(251,191,36,0.95)]',
+    targetStamp: '🤝 契约同进退',
+    targetBoxCls: 'animate-battle-right-3d border-amber-400/70 bg-gradient-to-b from-amber-950/75 via-slate-900/90 to-slate-950/95',
+    detailCls: 'text-amber-100',
   },
 };
 

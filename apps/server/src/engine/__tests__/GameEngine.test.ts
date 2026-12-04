@@ -11,6 +11,7 @@ import {
   STRATEGY_CHANCE_CARDS,
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
+  TEAM_DUEL_CHANCE_CARDS,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   calcBankruptBuybackAnimalCap,
@@ -35,6 +36,8 @@ import {
   getPendingActorId,
   pickChanceCardByMode,
   resolveChanceWheelCategory,
+  splitFateBondGain,
+  splitFateBondPay,
   type LobbyPlayerSlot,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
@@ -2039,12 +2042,13 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.players[1].ridingAnimalId).toBeNull();
   });
 
-  it('策略手牌槽：默认关闭；开启后 41 张按 4/4/4/4/3/3/3/3/2/2/2/2/2/2/1 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），15 种卡机制与每回合限 1 张完整生效', () => {
+  it('策略手牌槽：默认关闭；开启后 43 张按 4/4/4/4/3/3/3/3/2/2/2/2/2/2/2/1 分布，满 3 张抽卡支持自选替换或放弃（不再折算200），16 种卡机制与每回合限 1 张完整生效', () => {
     expect(DEFAULT_GAME_CONFIG.strategyCards).toBe(false);
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(41);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(43);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'odd_dice')).toHaveLength(2);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'even_dice')).toHaveLength(2);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'duel_challenge')).toHaveLength(4);
+    expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'team_duel_challenge')).toHaveLength(2);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'freeze_turn')).toHaveLength(3);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'nullify')).toHaveLength(3);
     expect(STRATEGY_CHANCE_CARDS.filter((c) => c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'cash_raid')).toHaveLength(3);
@@ -2683,7 +2687,7 @@ describe('GameEngine 核心规则引擎', () => {
   });
 
   it('全量奇遇卡与策略手牌应精确归入对应转盘大类，不误落入现金大奖', () => {
-    expect(STRATEGY_CHANCE_CARDS).toHaveLength(41);
+    expect(STRATEGY_CHANCE_CARDS).toHaveLength(43);
     for (const card of STRATEGY_CHANCE_CARDS) {
       expect(resolveChanceWheelCategory(card)).toBe('strategy');
     }
@@ -4326,5 +4330,486 @@ describe('GameEngine 核心规则引擎', () => {
     const p2CashBefore = hs.players[1].cash;
     hvEngine.applyAction(hs, 'p1', { type: 'ROLL_DICE' });
     expect(hs.players[1].cash).toBe(p2CashBefore + herbAnimal.defense + 50);
+  });
+
+  it('红星 2v2 双打组队（>4人）：玩家自选蛇形点将、鼠象破防与生态协同、主将夺兽/副将零风险获赏加攻完整生效', () => {
+    const tiger = getAnimalDef('m_tiger'); // forest, 1180, [douShouQi, zodiac, carnivore, swim, endangered]
+    const cat = getAnimalDef('m_cat'); // forest, 320, [douShouQi, carnivore, climb, nocturnal]
+    const mouse = getAnimalDef('m_mouse'); // forest, 150, [douShouQi, zodiac, omnivore, nocturnal, climb]
+    const elephant = getAnimalDef('m_elephant'); // savanna, 1400, [douShouQi, herbivore, giant, endangered]
+    const lion = getAnimalDef('m_lion'); // savanna, 1250, [douShouQi, carnivore, fast]
+
+    const engine = new GameEngine(fixedRng([0.01])); // roll 1
+    const state = engine.createInitialGameState('TEAM_DUEL_1', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+      redStarTeamMode: 'player_choice',
+    });
+
+    // p1(小老鼠 150) + p3(老虎 1180) vs p2(非洲象 1400，遭鼠象奇袭减半变700) + p4(狮子 1250)
+    const setups: Array<[number, string, string]> = [
+      [0, mouse.id, 'seg_forest_1'],
+      [1, elephant.id, 'seg_forest_2'],
+      [2, tiger.id, 'seg_forest_4'],
+      [3, lion.id, 'seg_forest_5'],
+      [4, cat.id, 'seg_forest_7'],
+    ];
+    for (const [idx, animalId, tileId] of setups) {
+      state.board[tileId].animalId = animalId;
+      state.board[tileId].ownerId = state.players[idx].id;
+      state.players[idx].animals = [
+        { instanceId: `mount_${idx}`, animalId, tileId, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      state.players[idx].ridingAnimalId = `mount_${idx}`;
+    }
+
+    const prevRedNodeId = MAP_NODE_MAP['n_red_star_east'].prev[0];
+    state.players[0].position = prevRedNodeId;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_SELECT');
+    expect(state.pendingAction?.type).toBe('STAR_RED_SELECT');
+    if (state.pendingAction?.type !== 'STAR_RED_SELECT') return;
+    expect(state.pendingAction.canTeamDuel).toBe(true);
+    expect(state.pendingAction.teamDuelMode).toBe('player_choice');
+
+    // p1 选择 2v2 挑战主对手 p2（非洲象）
+    engine.applyAction(state, 'p1', {
+      type: 'STAR_RED_CHOOSE',
+      targetPlayerId: 'p2',
+      duelFormat: '2v2',
+    });
+    expect(state.phase).toBe('STAR_RED_TEAM_PICK');
+    expect(getPendingActorId(state)).toBe('p2'); // 先由主对手 p2 挑队友
+
+    // 非 p2 操作应被权限拦截报错
+    expect(() =>
+      engine.applyAction(state, 'p1', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p3' })
+    ).toThrow(/当前不是你的回合/);
+
+    // p2 选择 p4(狮子) 为队友 -> 轮到 p1 选队友
+    engine.applyAction(state, 'p2', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p4' });
+    expect(state.phase).toBe('STAR_RED_TEAM_PICK');
+    expect(getPendingActorId(state)).toBe('p1');
+
+    const p1CashBefore = state.players[0].cash;
+    const p2CashBefore = state.players[1].cash;
+    const p3CashBefore = state.players[2].cash;
+    const p4CashBefore = state.players[3].cash;
+
+    // p1 选择 p3(老虎) 为队友（同 forest 生态 +150 + douShouQi 合击 +120 = 270；且小老鼠使 p2 非洲象减半 -700）
+    // 进攻方：150 + 1180 + 270 = 1600
+    // 防守方：1400 + 1250 + 270(savanna+150, douShouQi+120) - 700(鼠象奇袭) = 2220
+    // 2220 > 1600，p2&p4 胜出，p2 夺走 p1 的小老鼠(p1 不赔钱)，p3(败方副将) 保留老虎且赔付 200 金币给 p4(胜方副将)，p4 狮子攻+100！
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p3' });
+    expect(state.phase).toBe('WAIT_ROLL'); // 已交棒给 p2
+    expect(state.lastStep?.battleSummary?.teamBattle).toBeDefined();
+    expect(state.lastStep?.battleSummary?.attackerPower).toBe(1600);
+    expect(state.lastStep?.battleSummary?.defenderPower).toBe(2220);
+    expect(state.lastStep?.battleSummary?.teamBattle?.defenderMousePenalty).toBe(700);
+    expect(state.lastStep?.battleSummary?.teamBattle?.winningSide).toBe('defender');
+    expect(state.lastStep?.battleSummary?.teamBattle?.allyRewardCash).toBe(200);
+
+    // 胜方主将 p2 夺走 p1 的小老鼠、败方主将 p1 现金不变（不赔钱）；败方副将 p3 保留老虎且赔 200 金币；胜方副将 p4 得 200 金币且狮子永久+100攻
+    expect(state.players[0].animals).toHaveLength(0);
+    expect(state.players[0].ridingAnimalId).toBeNull();
+    expect(state.players[0].cash).toBe(p1CashBefore);
+    expect(state.players[1].animals.some((a) => a.animalId === 'm_mouse')).toBe(true);
+    expect(state.players[1].cash).toBe(p2CashBefore);
+    expect(state.players[2].animals).toHaveLength(1);
+    expect(state.players[2].ridingAnimalId).toBe('mount_2');
+    expect(state.players[2].cash).toBe(p3CashBefore - 200);
+    expect(state.players[3].cash).toBe(p4CashBefore + 200);
+    expect(state.players[3].animals[0].bonusAttack).toBe(100);
+  });
+
+  it('红星 2v2 败方副将现金不足 200 时仅赔付其全部现有现金且不破产，胜方副将仅拿到该实际金额', () => {
+    const prevRedNodeId = MAP_NODE_MAP['n_red_star_east'].prev[0];
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = engine.createInitialGameState('TEAM_POOR_ALLY', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+      redStarTeamMode: 'player_choice',
+    });
+    const setups: Array<[number, string, string]> = [
+      [0, 'm_cat', 'seg_forest_1'],
+      [1, 'm_lion', 'seg_forest_2'],
+      [2, 'm_cat', 'seg_forest_4'],
+      [3, 'm_lion', 'seg_forest_5'],
+      [4, 'm_cat', 'seg_forest_7'],
+    ];
+    for (const [idx, animalId, tileId] of setups) {
+      state.board[tileId].animalId = animalId;
+      state.board[tileId].ownerId = state.players[idx].id;
+      state.players[idx].animals = [
+        { instanceId: `pa_${idx}`, animalId, tileId, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      state.players[idx].ridingAnimalId = `pa_${idx}`;
+    }
+
+    // 败方副将 p3 仅剩 75 金币
+    state.players[2].cash = 75;
+    const p4CashBefore = state.players[3].cash;
+    const p1CashBefore = state.players[0].cash;
+    state.players[0].position = prevRedNodeId;
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_CHOOSE', targetPlayerId: 'p2', duelFormat: '2v2' });
+    engine.applyAction(state, 'p2', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p4' });
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p3' });
+
+    expect(state.phase).toBe('WAIT_ROLL'); // 未触发 DEBT_SETTLE 抵债
+    expect(state.players[0].cash).toBe(p1CashBefore);
+    expect(state.players[2].cash).toBe(0);
+    expect(state.players[3].cash).toBe(p4CashBefore + 75);
+    expect(state.players[3].animals[0].bonusAttack).toBe(100);
+    expect(state.lastStep?.battleSummary?.teamBattle?.allyRewardCash).toBe(75);
+  });
+
+  it('红星 2v2 系统随机抽取、4人拼点对子暴击、持骑人数不足降级与「双打战帖卡」全AI稳定完赛', () => {
+    // 1) 系统随机模式：rng=0.1 (<0.5) 抽取 2v2，且开启拼点波动，双方投出同点触发 +300 对子暴击
+    const prevRedNodeId = MAP_NODE_MAP['n_red_star_east'].prev[0];
+    const rs = new GameEngine().createInitialGameState('TEAM_RANDOM', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+      redStarTeamMode: 'random',
+      redStarDuelDice: true,
+    });
+    const randEngine = new GameEngine(fixedRng([0.01, 0.1, 0.4, 0.4, 0.1, 0.9]));
+    // 0.01->走1步踩红星；0.1->随机抽中2v2；0.4(投3)/0.4(投3)进攻方对子+300；0.1(投1)/0.9(投6)防守方无对子
+    const baseAnimalIds = ['m_cat', 'm_cat', 'm_cat', 'm_cat', 'm_cat'];
+    const baseTiles = ['seg_forest_1', 'seg_forest_2', 'seg_forest_4', 'seg_forest_5', 'seg_forest_7'];
+    baseAnimalIds.forEach((aid, idx) => {
+      rs.board[baseTiles[idx]].animalId = aid;
+      rs.board[baseTiles[idx]].ownerId = rs.players[idx].id;
+      rs.players[idx].animals = [
+        { instanceId: `r_m_${idx}`, animalId: aid, tileId: baseTiles[idx], bonusAttack: 0, acquiredRound: 1 },
+      ];
+      rs.players[idx].ridingAnimalId = `r_m_${idx}`;
+    });
+    rs.players[0].position = prevRedNodeId;
+    randEngine.applyAction(rs, 'p1', { type: 'ROLL_DICE' });
+    expect(rs.pendingAction?.type).toBe('STAR_RED_SELECT');
+    if (rs.pendingAction?.type !== 'STAR_RED_SELECT') return;
+    expect(rs.pendingAction.teamDuelMode).toBe('random');
+    expect(rs.pendingAction.resolvedDuelFormat).toBe('2v2');
+
+    // 即便传入 1v1 也会被随机锁定覆盖为 2v2
+    randEngine.applyAction(rs, 'p1', {
+      type: 'STAR_RED_CHOOSE',
+      targetPlayerId: 'p2',
+      duelFormat: '1v1',
+    });
+    expect(rs.phase).toBe('STAR_RED_TEAM_PICK');
+    randEngine.applyAction(rs, 'p2', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p4' });
+    randEngine.applyAction(rs, 'p1', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p3' });
+
+    expect(rs.phase).toBe('STAR_RED_TEAM_DUEL_ROLL');
+    expect(getPendingActorId(rs)).toBe('p1');
+    randEngine.applyAction(rs, 'p1', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(getPendingActorId(rs)).toBe('p3');
+    randEngine.applyAction(rs, 'p3', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(getPendingActorId(rs)).toBe('p2');
+    randEngine.applyAction(rs, 'p2', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(getPendingActorId(rs)).toBe('p4');
+    randEngine.applyAction(rs, 'p4', { type: 'STAR_RED_DUEL_ROLL' });
+
+    expect(rs.lastStep?.battleSummary?.teamBattle?.attackerPairBonus).toBe(300);
+    expect(rs.lastStep?.battleSummary?.teamBattle?.defenderPairBonus).toBeUndefined();
+    expect(rs.lastStep?.battleSummary?.teamBattle?.winningSide).toBe('attacker');
+
+    // 2) 仅 3 人持坐骑时自动降级为 1v1
+    const fbEngine = new GameEngine(fixedRng([0.01]));
+    const fbs = fbEngine.createInitialGameState('TEAM_FALLBACK', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+      redStarTeamMode: 'player_choice',
+    });
+    for (let i = 0; i < 3; i++) {
+      fbs.players[i].animals = [
+        { instanceId: `fb_${i}`, animalId: 'm_cat', tileId: baseTiles[i], bonusAttack: 0, acquiredRound: 1 },
+      ];
+      fbs.players[i].ridingAnimalId = `fb_${i}`;
+    }
+    fbs.players[0].position = prevRedNodeId;
+    fbEngine.applyAction(fbs, 'p1', { type: 'ROLL_DICE' });
+    expect(fbs.pendingAction?.type).toBe('STAR_RED_SELECT');
+    if (fbs.pendingAction?.type === 'STAR_RED_SELECT') {
+      expect(fbs.pendingAction.canTeamDuel).toBeUndefined();
+      expect(fbs.pendingAction.teamDuelFallbackReason).toContain('不足 4 人');
+    }
+
+    // 3) 策略卡「双打战帖卡」打完后回到 WAIT_ROLL 继续投骰（恰 4 人持骑时自动配对第4人）
+    const cardEngine = new GameEngine();
+    const cs = cardEngine.createInitialGameState('TEAM_CARD', makeSlots(5), {
+      ...FIXED_START_CFG,
+      strategyCards: true,
+      redStarTeamDuel: true,
+    });
+    for (let i = 0; i < 4; i++) {
+      cs.players[i].animals = [
+        { instanceId: `cm_${i}`, animalId: 'm_cat', tileId: baseTiles[i], bonusAttack: 0, acquiredRound: 1 },
+      ];
+      cs.players[i].ridingAnimalId = `cm_${i}`;
+    }
+    cs.players[0].strategyCards = ['team_duel_challenge'];
+    cardEngine.applyAction(cs, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'team_duel_challenge',
+      targetPlayerId: 'p2',
+    });
+    expect(cs.phase).toBe('STAR_RED_TEAM_PICK');
+    // 只剩 p3/p4 两位候选人，p2 选 p3 后 p4 自动加入进攻方并直接结算回到 p1 的 WAIT_ROLL
+    cardEngine.applyAction(cs, 'p2', { type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: 'p3' });
+    expect(cs.phase).toBe('WAIT_ROLL');
+    expect(cs.currentPlayerIndex).toBe(0);
+
+    // 4) 6 人全 AI 开启红星双打 + 拼点 + 策略手牌模拟至终局不卡死
+    const aiEngine = new GameEngine();
+    const aiController = new AIController();
+    const simState = aiEngine.createInitialGameState('AI_TEAM_6P', makeSlots(6), {
+      ...DEFAULT_GAME_CONFIG,
+      winAnimalCount: 6,
+      redStarTeamDuel: true,
+      redStarTeamMode: 'player_choice',
+      redStarDuelDice: true,
+      strategyCards: true,
+    });
+    let steps = 0;
+    while (simState.phase !== 'GAME_OVER' && steps < 4000) {
+      const action = aiController.decideAction(simState);
+      expect(action).not.toBeNull();
+      const actorId = getPendingActorId(simState)!;
+      aiEngine.applyAction(simState, actorId, action!);
+      steps += 1;
+    }
+    expect(simState.phase).toBe('GAME_OVER');
+  });
+
+  it('奇遇卡【🎭 强弱平衡大乱斗】：仅双打>4人局可抽中，自动配对第1+倒数第1 VS 第2+倒数第2，不夺兽且胜队每人+300金币+100攻', () => {
+    // 未开双打时屏蔽专属卡
+    for (let i = 0; i < 300; i++) {
+      const cOff = pickChanceCardByMode('classic', () => i / 300, true, null, false);
+      expect(cOff.teamDuelPoolOnly).toBeFalsy();
+      if (cOff.effect.kind === 'gain_strategy_card') {
+        expect(cOff.effect.cardKind).not.toBe('team_duel_challenge');
+      }
+    }
+
+    const fullTeamBasePool = [...CHANCE_CARDS, ...TEAM_DUEL_CHANCE_CARDS];
+    const balIdx = fullTeamBasePool.findIndex((c) => c.id === 'c_balance_team_duel');
+    expect(balIdx).toBeGreaterThanOrEqual(0);
+    const hitRng = (balIdx + 0.5) / fullTeamBasePool.length;
+
+    const engine = new GameEngine(fixedRng([0.01, hitRng]));
+    const state = new GameEngine().createInitialGameState('BAL_DUEL', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+    });
+    // 总资产排序：p1(5000+1400=6400) 第1 > p2(4000+1250=5250) 第2 > p3(3000+320=3320) > p4(2000+320=2320) 第4/倒数第2 > p5(500+150=650) 倒数第1
+    const setup: Array<[number, number, string, string]> = [
+      [0, 5000, 'm_elephant', 'seg_forest_1'],
+      [1, 4000, 'm_lion', 'seg_forest_2'],
+      [2, 3000, 'm_cat', 'seg_forest_4'],
+      [3, 2000, 'm_cat', 'seg_forest_5'],
+      [4, 500, 'm_mouse', 'seg_forest_7'],
+    ];
+    for (const [idx, cash, aid, tid] of setup) {
+      state.players[idx].cash = cash;
+      state.board[tid].animalId = aid;
+      state.board[tid].ownerId = state.players[idx].id;
+      state.players[idx].animals = [
+        { instanceId: `bm_${idx}`, animalId: aid, tileId: tid, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      state.players[idx].ridingAnimalId = `bm_${idx}`;
+    }
+
+    state.players[0].position = 'seg_forest_2'; // 下 1 步 seg_forest_3 (chance)
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    expect(state.pendingAction?.type).toBe('CHANCE_DISPLAY');
+    if (state.pendingAction?.type === 'CHANCE_DISPLAY') {
+      expect(state.pendingAction.card.id).toBe('c_balance_team_duel');
+    }
+
+    // 确认后直接触发【p1(1400)+p5(150) VS p2(1250)+p4(320)】：
+    // 进攻方：1400 + 150 + 120(douShouQi) = 1670；防守方：1250 + 320 + 120(douShouQi) - 700(p5小老鼠让p1大象减半? 等等：小老鼠在进攻方，防守方没有大象！所以防守方0减半，= 1690)
+    // 1690 > 1670 -> p2 & p4 胜出！每人+300金币且各自骑行动物+100攻，且 p1 的大象不被夺走！
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    const summary = state.lastStep?.battleSummary;
+    expect(summary?.teamBattle?.isBalanceExhibition).toBe(true);
+    expect(summary?.attackerId).toBe('p1');
+    expect(summary?.teamBattle?.attackerAllyId).toBe('p5');
+    expect(summary?.defenderId).toBe('p2');
+    expect(summary?.teamBattle?.defenderAllyId).toBe('p4');
+    expect(summary?.teamBattle?.winningSide).toBe('defender');
+
+    // 不夺兽：p1 依然拥有非洲象，p2/p4 各得 +300 金币与 +100 攻
+    expect(state.players[0].animals[0].animalId).toBe('m_elephant');
+    expect(state.players[0].cash).toBe(5000);
+    expect(state.players[1].cash).toBe(4300);
+    expect(state.players[1].animals[0].bonusAttack).toBe(100);
+    expect(state.players[3].cash).toBe(2300);
+    expect(state.players[3].animals[0].bonusAttack).toBe(100);
+  });
+
+  it('奇遇卡【🤝 福祸相依契约】：奇数11分6/5、过路费平摊且双方一起进抵债破产、魔鬼转盘双双拽入并满1轮解绑', () => {
+    // 1) 精确验证 11 块奇数拆分
+    expect(splitFateBondGain(11, 'initiator')).toBe(6);
+    expect(splitFateBondGain(11, 'partner')).toBe(5);
+    expect(splitFateBondPay(11, 'initiator')).toBe(5);
+    expect(splitFateBondPay(11, 'partner')).toBe(6);
+
+    const fullTeamBasePool = [...CHANCE_CARDS, ...TEAM_DUEL_CHANCE_CARDS];
+    const bondIdx = fullTeamBasePool.findIndex((c) => c.id === 'c_fate_bond');
+    expect(bondIdx).toBeGreaterThanOrEqual(0);
+    const hitBondRng = (bondIdx + 0.5) / fullTeamBasePool.length;
+
+    const engine = new GameEngine(fixedRng([0.01, hitBondRng]));
+    const state = new GameEngine().createInitialGameState('FATE_BOND', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+    });
+    state.players[0].position = 'seg_forest_2'; // 下 1 步 seg_forest_3 (chance)
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('CHANCE_TARGET_SELECT');
+
+    // p1 指定 p2 绑定福祸相依契约
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: 'p2' });
+    expect(state.players[0].fateBond?.partnerId).toBe('p2');
+    expect(state.players[0].fateBond?.role).toBe('initiator');
+    expect(state.players[1].fateBond?.partnerId).toBe('p1');
+    expect(state.players[1].fateBond?.role).toBe('partner');
+
+    // 2) 契约期间奇遇盈利平分 & 魔鬼转盘双双拽入
+    const selfLoopIdx = fullTeamBasePool.findIndex((c) => c.effect.kind === 'self_to_loop');
+    const bonusIdx = fullTeamBasePool.findIndex(
+      (c) => c.effect.kind === 'bonus_flat' && c.effect.amount === 400
+    );
+    expect(selfLoopIdx).toBeGreaterThanOrEqual(0);
+    expect(bonusIdx).toBeGreaterThanOrEqual(0);
+
+    // 模拟轮到 p1：抽中 +400 奇遇，与 p2 各分 200
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    const p1CashBefore = state.players[0].cash;
+    const p2CashBefore = state.players[1].cash;
+    const bonusEngine = new GameEngine(fixedRng([0.01, (bonusIdx + 0.5) / fullTeamBasePool.length]));
+    state.players[0].position = 'seg_forest_2';
+    bonusEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    bonusEngine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    bonusEngine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.players[0].cash).toBe(p1CashBefore + 200);
+    expect(state.players[1].cash).toBe(p2CashBefore + 200);
+
+    // 模拟 p1 抽中堕入南境魔鬼转盘：p2（未在转盘、未坐牢）被一并拽进 branch_c2_1！
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_2';
+    state.players[1].position = 'seg_forest_1';
+    const loopEngine = new GameEngine(fixedRng([0.01, (selfLoopIdx + 0.5) / fullTeamBasePool.length]));
+    loopEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    loopEngine.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
+    loopEngine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.players[0].position).toBe('branch_c2_1');
+    expect(state.players[1].position).toBe('branch_c2_1');
+    expect(
+      state.lastStep?.specialMoves?.some((m) => m.kind === 'devil_loop' && m.playerId === 'p2')
+    ).toBe(true);
+
+    // 3) 踩中第三人 p3 高价动物坑过路费 1000，一人一半各担 500，两人现金均不足 -> 先后进入 DEBT_SETTLE 一起破产！
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_1';
+    state.players[0].cash = 100;
+    state.players[0].animals = [];
+    state.players[1].cash = 100;
+    state.players[1].animals = [];
+    state.board['seg_forest_2'].animalId = 'm_tiger'; // defense = 1180 - 200 = 980 -> 各付 490
+    state.board['seg_forest_2'].ownerId = 'p3';
+    state.players[2].animals = [
+      { instanceId: 'p3_t', animalId: 'm_tiger', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    const tollEngine = new GameEngine(fixedRng([0.01]));
+    tollEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('DEBT_SETTLE');
+    expect(getPendingActorId(state)).toBe('p1');
+    expect(state.pendingAction?.type === 'DEBT_SETTLE' && state.pendingAction.amountOwed).toBe(490);
+
+    // p1 宣布破产后，立即弹出搭档 p2 的 DEBT_SETTLE 让 p2 也处理 490 债务并破产
+    tollEngine.applyAction(state, 'p1', { type: 'DEBT_DECLARE_BANKRUPT' });
+    expect(state.players[0].bankrupt).toBe(true);
+    expect(state.phase).toBe('DEBT_SETTLE');
+    expect(getPendingActorId(state)).toBe('p2');
+    expect(state.pendingAction?.type === 'DEBT_SETTLE' && state.pendingAction.amountOwed).toBe(490);
+    tollEngine.applyAction(state, 'p2', { type: 'DEBT_DECLARE_BANKRUPT' });
+    expect(state.players[1].bankrupt).toBe(true);
+    expect(state.phase).toBe('WAIT_ROLL');
+  });
+
+  it('福祸相依契约：双方互相踩中对方动物格时只需支付一半过路费（含护身符弹窗减半提示）', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const state = new GameEngine().createInitialGameState('FATE_SELF_HALF', makeSlots(5), {
+      ...FIXED_START_CFG,
+      redStarTeamDuel: true,
+    });
+    // 建立 p1(initiator) 与 p2(partner) 的契约
+    state.players[0].fateBond = {
+      partnerId: 'p2',
+      partnerName: state.players[1].name,
+      role: 'initiator',
+      ownerPlayerId: 'p1',
+    };
+    state.players[1].fateBond = {
+      partnerId: 'p1',
+      partnerName: state.players[0].name,
+      role: 'partner',
+      ownerPlayerId: 'p1',
+    };
+
+    // p2 在 seg_forest_2 持有 老虎 (defense = 980)，p1 在 seg_forest_5 持有 狮子 (defense = 1050)
+    // 注意：老虎过路费 980（偶数减半 490）；狮子过路费 1050（偶数减半 525）
+    state.board['seg_forest_2'].animalId = 'm_tiger';
+    state.board['seg_forest_2'].ownerId = 'p2';
+    state.players[1].animals = [
+      { instanceId: 'p2_t', animalId: 'm_tiger', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.board['seg_forest_5'].animalId = 'm_lion';
+    state.board['seg_forest_5'].ownerId = 'p1';
+    state.players[0].animals = [
+      { instanceId: 'p1_l', animalId: 'm_lion', tileId: 'seg_forest_5', bonusAttack: 0, acquiredRound: 1 },
+    ];
+
+    // 1) p1 踩中 p2 的老虎（且携带有免路费护身符），TOLL_CHOICE 直接显示减半后 490 且带 fateBondHalf=true
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'seg_forest_1';
+    state.players[0].freeTollCharges = 1;
+    const p1Before = state.players[0].cash;
+    const p2Before = state.players[1].cash;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('TOLL_CHOICE');
+    expect(state.pendingAction?.type).toBe('TOLL_CHOICE');
+    if (state.pendingAction?.type === 'TOLL_CHOICE') {
+      expect(state.pendingAction.toll).toBe(490);
+      expect(state.pendingAction.fateBondHalf).toBe(true);
+    }
+
+    // 选择保留护身符自付，仅向 p2 支付 490
+    engine.applyAction(state, 'p1', { type: 'TOLL_DECISION', useFreeToll: false });
+    expect(state.players[0].cash).toBe(p1Before - 490);
+    expect(state.players[1].cash).toBe(p2Before + 490);
+
+    // 2) p2 踩中 p1 的狮子，直接向 p1 支付一半 525
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.players[1].position = 'seg_forest_4';
+    const p1Before2 = state.players[0].cash;
+    const p2Before2 = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(p2Before2 - 525);
+    expect(state.players[0].cash).toBe(p1Before2 + 525);
   });
 });

@@ -35,7 +35,11 @@ function getAIPersonalityLine(
   actionType: GameActionPayload['type']
 ): { emote: string; text: string } | null {
   if (personality === 'hunter') {
-    if (actionType === 'STAR_RED_CHOOSE' || actionType === 'USE_STRATEGY_CARD') {
+    if (
+      actionType === 'STAR_RED_CHOOSE' ||
+      actionType === 'STAR_RED_TEAM_PICK_ALLY' ||
+      actionType === 'USE_STRATEGY_CARD'
+    ) {
       return { emote: '⚔️', text: '别躲，来战一局！' };
     }
     if (actionType === 'BUY_DECISION') return { emote: '🔥', text: '猛兽归我了！' };
@@ -408,6 +412,9 @@ export class RoomManager {
       this.socketToRoom.delete(target.socketId);
     }
     room.slots = room.slots.filter((s) => s.id !== targetSlotId);
+    if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
+      room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    }
     this.onRoomUpdated(room);
     return room;
   }
@@ -420,7 +427,14 @@ export class RoomManager {
     if (room.status !== 'lobby') {
       throw new Error('游戏开始后无法修改设置');
     }
-    room.config = sanitizeGameConfig(patch, room.config);
+    const nextConfig = sanitizeGameConfig(patch, room.config);
+    if (room.slots.length <= 4 && nextConfig.redStarTeamDuel) {
+      nextConfig.redStarTeamDuel = false;
+    }
+    room.config = nextConfig;
+    if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
+      room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    }
     const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
     if (hostName) {
       this.profileStore.savePreferredConfigByName(hostName, room.config);
@@ -438,6 +452,9 @@ export class RoomManager {
       throw new Error('至少需要 2 名玩家（可添加 AI 对手）才能开始游戏');
     }
 
+    if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
+      room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    }
     const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
     if (hostName) {
       this.profileStore.savePreferredConfigByName(hostName, room.config);
@@ -737,7 +754,10 @@ export class RoomManager {
       room.game.phase === 'JAIL_PASS_OFFER' ||
       room.game.phase === 'WORD_COOP_OFFER' ||
       room.game.phase === 'COUNTER_OFFER' ||
-      room.game.phase === 'STAR_RED_DUEL_ROLL';
+      room.game.phase === 'STAR_RED_DUEL_ROLL' ||
+      room.game.phase === 'STAR_RED_TEAM_PICK' ||
+      room.game.phase === 'STAR_RED_TEAM_DUEL_ROLL' ||
+      (room.game.phase === 'DEBT_SETTLE' && pendingActorId !== turnOwnerId);
     const isActorChanged =
       !isInteractiveCrossActor &&
       prevActorId !== undefined &&
@@ -910,7 +930,8 @@ export class RoomManager {
               room.game.phase === 'WORD_COOP_OFFER' ||
               room.game.phase === 'COUNTER_OFFER'
               ? 380
-              : room.game.phase === 'STAR_RED_DUEL_ROLL'
+              : room.game.phase === 'STAR_RED_DUEL_ROLL' ||
+                  room.game.phase === 'STAR_RED_TEAM_DUEL_ROLL'
                 ? 1500
                 : 1150) +
         (hasBattle ? (hasDuelOutro ? 4800 : 3400) : hasCashLoss ? 900 : 0) +
@@ -932,7 +953,9 @@ export class RoomManager {
     // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换+落地3D大舞台、暗夜全景变身必须保证完整播完
     const duelFloor =
       Math.max(
-        room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
+        room.game.phase === 'STAR_RED_DUEL_ROLL' || room.game.phase === 'STAR_RED_TEAM_DUEL_ROLL'
+          ? 950
+          : 0,
         room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
         room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
         stageSeqFloorMs,

@@ -10,11 +10,16 @@ import {
   START_CORNERS,
   STRATEGY_CARD_META,
   STRATEGY_CHANCE_CARDS,
+  TEAM_DUEL_ALLY_ATK_BONUS,
+  TEAM_DUEL_ALLY_CASH_REWARD,
+  TEAM_DUEL_CHANCE_CARDS,
+  TEAM_DUEL_PAIR_BONUS,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcEffectiveAnimalToll,
   calcWeatherTollAdjust,
   evaluateDebtSellOptions,
+  evaluateTeamDuelSide,
   getAnimalDef,
   getPendingActorId,
   getPlayerBiomeCounts,
@@ -26,6 +31,7 @@ import {
   type ChanceWheelCategory,
   type GameActionPayload,
   type GameState,
+  type LastStepResult,
 } from '@animal-monopoly/shared';
 import {
   Coins,
@@ -210,6 +216,9 @@ export interface DuelOutroState {
   defenderAnimalId: string;
   defenderBasePower: number;
   defenderDice: number;
+  attackerPower?: number;
+  defenderPower?: number;
+  teamBattle?: NonNullable<LastStepResult['battleSummary']>['teamBattle'];
 }
 
 interface ActionModalsProps {
@@ -245,6 +254,7 @@ export function ActionModals({
   const [selectedDebtAnimalIds, setSelectedDebtAnimalIds] = useState<string[]>([]);
   const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
   const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
+  const [redDuelFormat, setRedDuelFormat] = useState<'1v1' | '2v2'>('1v1');
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
@@ -319,7 +329,26 @@ export function ActionModals({
     pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.defenderId : undefined;
 
   useEffect(() => {
+    if (pending?.type === 'STAR_RED_SELECT') {
+      if (pending.canTeamDuel) {
+        setRedDuelFormat(pending.resolvedDuelFormat ?? '2v2');
+      } else {
+        setRedDuelFormat('1v1');
+      }
+    }
+  }, [
+    pending?.type,
+    pending?.type === 'STAR_RED_SELECT' ? pending.canTeamDuel : false,
+    pending?.type === 'STAR_RED_SELECT' ? pending.resolvedDuelFormat : undefined,
+  ]);
+
+  useEffect(() => {
     if (duelOutro) {
+      if (duelOutro.teamBattle) {
+        clearDuelTimers();
+        setDuelRollAnim(null);
+        return;
+      }
       if (lastPlayedDefDuelSeqRef.current !== duelOutro.seq) {
         lastPlayedDefDuelSeqRef.current = duelOutro.seq;
         clearDuelTimers();
@@ -381,11 +410,22 @@ export function ActionModals({
   }, [duelOutro?.seq, pending?.type, duelPendingAtkDice, duelPendingAtkId, duelPendingDefId, game.round]);
 
   const enableStrategyCards = Boolean(game.config.strategyCards);
+  const enableTeamDuel = Boolean(
+    game.config.redStarTeamDuel && game.players.filter((p) => !p.bankrupt).length > 4
+  );
   const wheelSlots = getLotteryWheelSlots(enableStrategyCards);
+  const filteredBaseCards = enableTeamDuel
+    ? [...CHANCE_CARDS, ...TEAM_DUEL_CHANCE_CARDS]
+    : CHANCE_CARDS;
+  const filteredStrategyCards = enableTeamDuel
+    ? STRATEGY_CHANCE_CARDS
+    : STRATEGY_CHANCE_CARDS.filter(
+        (c) => !(c.effect.kind === 'gain_strategy_card' && c.effect.cardKind === 'team_duel_challenge')
+      );
   const activePoolCount =
     (game.config.chanceCardMode === 'welfare'
-      ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly).length
-      : CHANCE_CARDS.length) + (enableStrategyCards ? STRATEGY_CHANCE_CARDS.length : 0);
+      ? filteredBaseCards.filter((c) => !c.hardcoreOnly).length
+      : filteredBaseCards.length) + (enableStrategyCards ? filteredStrategyCards.length : 0);
 
   const chanceDisplayCardId = pending?.type === 'CHANCE_DISPLAY' ? pending.card.id : '';
   const latestChanceLogId = game.logs[0]?.id ?? '';
@@ -743,7 +783,12 @@ export function ActionModals({
   }
 
   const hasActiveDuelModal =
-    Boolean(duelOutro) || (!suppressModal && pending?.type === 'STAR_RED_DUEL_ROLL');
+    Boolean(duelOutro) ||
+    (!suppressModal &&
+      (pending?.type === 'STAR_RED_DUEL_ROLL' || pending?.type === 'STAR_RED_TEAM_DUEL_ROLL'));
+  const hasActiveTeamDuelModal =
+    Boolean(duelOutro?.teamBattle) ||
+    (!duelOutro && !suppressModal && pending?.type === 'STAR_RED_TEAM_DUEL_ROLL');
   // 幸运抽奖转盘与结果揭晓对全房间玩家及观战者同步公开展示，仅当事人本人可点击操纵
   const hasActiveChanceModal =
     !suppressModal && (pending?.type === 'CHANCE_DRAW' || pending?.type === 'CHANCE_DISPLAY');
@@ -766,11 +811,316 @@ export function ActionModals({
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
       <div
         className={`max-h-[90dvh] w-full ${
-          pending?.type === 'STAR_BLACK_SELECT' ? 'max-w-xl' : 'max-w-lg'
+          pending?.type === 'STAR_BLACK_SELECT' ||
+          pending?.type === 'STAR_RED_TEAM_PICK' ||
+          hasActiveTeamDuelModal
+            ? 'max-w-xl'
+            : 'max-w-lg'
         } overflow-y-auto rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl`}
       >
-        {/* 红星拼点波动（先攻方后守方轮流真掷骰动画界面） */}
-        {hasActiveDuelModal && (duelOutro || pending?.type === 'STAR_RED_DUEL_ROLL') && (() => {
+        {/* 红星 2v2 双打拼点波动（四人依次投掷拼点骰界面） */}
+        {hasActiveTeamDuelModal && (() => {
+          const tbData = duelOutro?.teamBattle
+            ? {
+                attacker: {
+                  playerId: duelOutro.attackerId,
+                  playerName: duelOutro.attackerName,
+                  avatarEmoji: duelOutro.attackerEmoji,
+                  avatarImage: duelOutro.attackerAvatarImage,
+                  color: duelOutro.attackerColor,
+                  animalId: duelOutro.attackerAnimalId,
+                  basePower: duelOutro.attackerBasePower,
+                  dice: duelOutro.attackerDice as number | undefined,
+                },
+                attackerAlly: {
+                  playerId: duelOutro.teamBattle.attackerAllyId,
+                  playerName: duelOutro.teamBattle.attackerAllyName,
+                  avatarEmoji: duelOutro.teamBattle.attackerAllyEmoji,
+                  avatarImage: duelOutro.teamBattle.attackerAllyAvatarImage,
+                  color: duelOutro.teamBattle.attackerAllyColor,
+                  animalId: duelOutro.teamBattle.attackerAllyAnimalId,
+                  basePower: duelOutro.teamBattle.attackerAllyBasePower,
+                  dice: duelOutro.teamBattle.attackerAllyDice,
+                },
+                defender: {
+                  playerId: duelOutro.defenderId,
+                  playerName: duelOutro.defenderName,
+                  avatarEmoji: duelOutro.defenderEmoji,
+                  avatarImage: duelOutro.defenderAvatarImage,
+                  color: duelOutro.defenderColor,
+                  animalId: duelOutro.defenderAnimalId,
+                  basePower: duelOutro.defenderBasePower,
+                  dice: duelOutro.defenderDice as number | undefined,
+                },
+                defenderAlly: {
+                  playerId: duelOutro.teamBattle.defenderAllyId,
+                  playerName: duelOutro.teamBattle.defenderAllyName,
+                  avatarEmoji: duelOutro.teamBattle.defenderAllyEmoji,
+                  avatarImage: duelOutro.teamBattle.defenderAllyAvatarImage,
+                  color: duelOutro.teamBattle.defenderAllyColor,
+                  animalId: duelOutro.teamBattle.defenderAllyAnimalId,
+                  basePower: duelOutro.teamBattle.defenderAllyBasePower,
+                  dice: duelOutro.teamBattle.defenderAllyDice,
+                },
+                attackerSynergyBonus: duelOutro.teamBattle.attackerSynergyBonus,
+                attackerSynergyLabels: duelOutro.teamBattle.attackerSynergyLabels,
+                defenderSynergyBonus: duelOutro.teamBattle.defenderSynergyBonus,
+                defenderSynergyLabels: duelOutro.teamBattle.defenderSynergyLabels,
+                attackerMousePenalty: duelOutro.teamBattle.attackerMousePenalty ?? 0,
+                defenderMousePenalty: duelOutro.teamBattle.defenderMousePenalty ?? 0,
+                turnRole: 'defenderAlly' as const,
+              }
+            : pending?.type === 'STAR_RED_TEAM_DUEL_ROLL'
+              ? {
+                  attacker: {
+                    ...pending.attacker,
+                    animalId: pending.attacker.ridingAnimal.animalId,
+                    dice: pending.attackerDice,
+                  },
+                  attackerAlly: {
+                    ...pending.attackerAlly,
+                    animalId: pending.attackerAlly.ridingAnimal.animalId,
+                    dice: pending.attackerAllyDice,
+                  },
+                  defender: {
+                    ...pending.defender,
+                    animalId: pending.defender.ridingAnimal.animalId,
+                    dice: pending.defenderDice,
+                  },
+                  defenderAlly: {
+                    ...pending.defenderAlly,
+                    animalId: pending.defenderAlly.ridingAnimal.animalId,
+                    dice: undefined as number | undefined,
+                  },
+                  attackerSynergyBonus: pending.attackerSynergyBonus,
+                  attackerSynergyLabels: pending.attackerSynergyLabels,
+                  defenderSynergyBonus: pending.defenderSynergyBonus,
+                  defenderSynergyLabels: pending.defenderSynergyLabels,
+                  attackerMousePenalty: pending.attackerMousePenalty,
+                  defenderMousePenalty: pending.defenderMousePenalty,
+                  turnRole: pending.turnRole,
+                }
+              : null;
+          if (!tbData) return null;
+
+          const atkPairBonus =
+            tbData.attacker.dice !== undefined &&
+            tbData.attackerAlly.dice !== undefined &&
+            tbData.attacker.dice === tbData.attackerAlly.dice
+              ? TEAM_DUEL_PAIR_BONUS
+              : 0;
+          const defPairBonus =
+            tbData.defender.dice !== undefined &&
+            tbData.defenderAlly.dice !== undefined &&
+            tbData.defender.dice === tbData.defenderAlly.dice
+              ? TEAM_DUEL_PAIR_BONUS
+              : 0;
+
+          const atkTotal =
+            tbData.attacker.basePower +
+            tbData.attackerAlly.basePower +
+            tbData.attackerSynergyBonus -
+            tbData.attackerMousePenalty +
+            (tbData.attacker.dice ? tbData.attacker.dice * 50 : 0) +
+            (tbData.attackerAlly.dice ? tbData.attackerAlly.dice * 50 : 0) +
+            atkPairBonus;
+
+          const defTotal =
+            tbData.defender.basePower +
+            tbData.defenderAlly.basePower +
+            tbData.defenderSynergyBonus -
+            tbData.defenderMousePenalty +
+            (tbData.defender.dice ? tbData.defender.dice * 50 : 0) +
+            (tbData.defenderAlly.dice ? tbData.defenderAlly.dice * 50 : 0) +
+            defPairBonus;
+
+          const activeRoller =
+            tbData.turnRole === 'attacker'
+              ? tbData.attacker
+              : tbData.turnRole === 'attackerAlly'
+                ? tbData.attackerAlly
+                : tbData.turnRole === 'defender'
+                  ? tbData.defender
+                  : tbData.defenderAlly;
+
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-rose-600 px-3 py-1 text-xs font-black text-white shadow-sm">
+                  <Swords className="h-3.5 w-3.5" /> 2v2 双打决斗 · 依次拼点
+                </span>
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
+                  🎲 每人点数×50 · 同队对子+{TEAM_DUEL_PAIR_BONUS}
+                </span>
+              </div>
+
+              <div className="mt-3.5 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {[
+                  {
+                    title: '🔥 进攻双打队',
+                    tone: 'rose' as const,
+                    members: [
+                      { ...tbData.attacker, roleTag: '主将', roleKey: 'attacker' as const },
+                      { ...tbData.attackerAlly, roleTag: '副将', roleKey: 'attackerAlly' as const },
+                    ],
+                    synergyLabels: tbData.attackerSynergyLabels,
+                    mousePenalty: tbData.attackerMousePenalty,
+                    pairBonus: atkPairBonus,
+                    total: atkTotal,
+                  },
+                  {
+                    title: '🛡️ 防守双打队',
+                    tone: 'sky' as const,
+                    members: [
+                      { ...tbData.defender, roleTag: '主将', roleKey: 'defender' as const },
+                      { ...tbData.defenderAlly, roleTag: '副将', roleKey: 'defenderAlly' as const },
+                    ],
+                    synergyLabels: tbData.defenderSynergyLabels,
+                    mousePenalty: tbData.defenderMousePenalty,
+                    pairBonus: defPairBonus,
+                    total: defTotal,
+                  },
+                ].map((side) => (
+                  <div
+                    key={side.title}
+                    className={`rounded-2xl border-2 p-3 ${
+                      side.tone === 'rose'
+                        ? 'border-rose-200 bg-rose-50/60'
+                        : 'border-sky-200 bg-sky-50/60'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between">
+                      <span
+                        className={`text-xs font-black ${
+                          side.tone === 'rose' ? 'text-rose-700' : 'text-sky-700'
+                        }`}
+                      >
+                        {side.title}
+                      </span>
+                      <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[11px] font-black text-amber-300">
+                        总战力 {side.total}
+                      </span>
+                    </div>
+
+                    <div className="mt-2 grid grid-cols-2 gap-1.5">
+                      {side.members.map((m) => {
+                        const aDef = getAnimalDef(m.animalId);
+                        const isRollingNow = !duelOutro && tbData.turnRole === m.roleKey;
+                        return (
+                          <div
+                            key={m.playerId}
+                            className={`flex flex-col items-center rounded-xl border p-2 text-center ${
+                              isRollingNow
+                                ? 'border-amber-500 bg-amber-50 ring-2 ring-amber-300'
+                                : 'border-white bg-white'
+                            }`}
+                          >
+                            <div className="flex items-center gap-1 text-[11px] font-black text-slate-900">
+                              <PlayerAvatar
+                                avatarEmoji={m.avatarEmoji}
+                                avatarImage={m.avatarImage}
+                                alt={m.playerName}
+                                className="h-4 w-4 border bg-white"
+                                emojiClassName="text-[10px]"
+                              />
+                              <PlayerNameTag
+                                playerId={m.playerId}
+                                playerName={m.playerName}
+                                mySlotId={mySlotId}
+                                className="max-w-[66px] truncate"
+                              />
+                            </div>
+                            <span className="mt-0.5 text-[9.5px] font-bold text-slate-500">
+                              {m.roleTag}
+                            </span>
+                            <AnimalAvatar
+                              animalId={aDef.id}
+                              className="mt-1 h-9 w-9"
+                              emojiClassName="text-2xl"
+                            />
+                            <div className="mt-0.5 truncate text-[10.5px] font-extrabold text-slate-800">
+                              {aDef.name}
+                            </div>
+                            <div className="text-[10px] font-semibold text-slate-500">
+                              攻 {m.basePower}
+                            </div>
+                            {m.dice !== undefined ? (
+                              <div
+                                className={`mt-1 rounded-lg px-2 py-0.5 text-[10.5px] font-black text-white ${
+                                  side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
+                                }`}
+                              >
+                                🎲 {m.dice} (+{m.dice * 50})
+                              </div>
+                            ) : isRollingNow ? (
+                              <div className="mt-1 animate-pulse rounded-lg bg-amber-200 px-2 py-0.5 text-[10px] font-black text-amber-900">
+                                轮到投骰
+                              </div>
+                            ) : (
+                              <div className="mt-1 rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-400">
+                                待投骰
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {(side.synergyLabels.length > 0 || side.mousePenalty > 0 || side.pairBonus > 0) && (
+                      <div className="mt-2 flex flex-wrap gap-1">
+                        {side.synergyLabels.map((lbl) => (
+                          <span
+                            key={lbl}
+                            className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-extrabold text-emerald-800"
+                          >
+                            {lbl}
+                          </span>
+                        ))}
+                        {side.pairBonus > 0 && (
+                          <span className="rounded-full bg-amber-200 px-2 py-0.5 text-[10px] font-black text-amber-900">
+                            ✨ 对子暴击 +{side.pairBonus}
+                          </span>
+                        )}
+                        {side.mousePenalty > 0 && (
+                          <span className="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-black text-rose-700">
+                            🐭 遭鼠象破防 -{side.mousePenalty}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+
+              <div className="mt-4">
+                {duelOutro ? (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-300 bg-amber-50 py-3 text-xs font-black text-amber-900">
+                    ⚔️ 2v2 拼点已定！即将揭晓 3D 决斗胜负...
+                  </div>
+                ) : canControlCurrent ? (
+                  <button
+                    onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
+                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                  >
+                    <Dices className="h-5 w-5" />
+                    <span>轮到 {activeRoller.playerName} · 点击投掷拼点骰子！</span>
+                    <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                      空格
+                    </kbd>
+                  </button>
+                ) : (
+                  <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
+                    <Dices className="h-4 w-4 animate-spin text-amber-600" />
+                    <span>⏳ 正在等待 {activeRoller.playerName} 投掷拼点骰子...</span>
+                  </div>
+                )}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 红星拼点波动（1v1 先攻方后守方轮流真掷骰动画界面） */}
+        {hasActiveDuelModal && !hasActiveTeamDuelModal && (duelOutro || pending?.type === 'STAR_RED_DUEL_ROLL') && (() => {
           const d = duelOutro
             ? {
                 attackerId: duelOutro.attackerId,
@@ -1894,6 +2244,11 @@ export function ActionModals({
                     （含❄️极地破冰 -{pending.polarDiscount}）
                   </span>
                 ) : null}
+                {pending.fateBondHalf ? (
+                  <span className="ml-1 font-bold text-amber-700">
+                    （🤝福祸相依互踩已减半）
+                  </span>
+                ) : null}
                 。
               </div>
               <div className="mt-1 font-bold text-cyan-800">
@@ -1970,13 +2325,69 @@ export function ActionModals({
             'attacker',
             activeWeatherId
           );
+          const activeFormat: '1v1' | '2v2' = !pending.canTeamDuel
+            ? '1v1'
+            : pending.teamDuelMode === 'random'
+              ? (pending.resolvedDuelFormat ?? '1v1')
+              : redDuelFormat;
+          const is2v2 = activeFormat === '2v2';
+
           return (
           <div className="p-4 sm:p-6">
-            <div className="flex items-center gap-2 text-rose-600">
-              <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
-              <h3 className="text-lg font-black sm:text-xl">红星 · 动物擂台决斗</h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 text-rose-600">
+                <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+                <h3 className="text-lg font-black sm:text-xl">
+                  {is2v2 ? '红星 · 2v2 双打组队擂台' : '红星 · 动物擂台决斗'}
+                </h3>
+              </div>
+              {pending.canTeamDuel && pending.teamDuelMode === 'random' && (
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
+                  🎲 系统随机锁定：{is2v2 ? '2v2 双打' : '1v1 单挑'}
+                </span>
+              )}
             </div>
-            <p className="mt-1 text-xs leading-relaxed text-slate-600">
+
+            {pending.canTeamDuel && pending.teamDuelMode === 'player_choice' && (
+              <div className="mt-2.5 grid grid-cols-2 gap-2 rounded-2xl border border-rose-200 bg-rose-50/70 p-1.5">
+                <button
+                  type="button"
+                  onClick={() => setRedDuelFormat('1v1')}
+                  className={`rounded-xl py-2 text-xs font-black transition ${
+                    !is2v2
+                      ? 'bg-rose-600 text-white shadow'
+                      : 'bg-white text-slate-700 hover:bg-rose-100/70'
+                  }`}
+                >
+                  ⚔️ 1v1 单挑决斗
+                  <div className={`text-[10px] font-medium ${!is2v2 ? 'text-rose-100' : 'text-slate-500'}`}>
+                    直接单骑决胜负
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRedDuelFormat('2v2')}
+                  className={`rounded-xl py-2 text-xs font-black transition ${
+                    is2v2
+                      ? 'bg-gradient-to-r from-rose-600 to-amber-500 text-white shadow'
+                      : 'bg-white text-slate-700 hover:bg-rose-100/70'
+                  }`}
+                >
+                  🤝 2v2 双打组队
+                  <div className={`text-[10px] font-medium ${is2v2 ? 'text-amber-50' : 'text-slate-500'}`}>
+                    蛇形选队友 · 协同羁绊
+                  </div>
+                </button>
+              </div>
+            )}
+
+            {pending.teamDuelFallbackReason && (
+              <div className="mt-2 rounded-xl border border-amber-200 bg-amber-50 px-3 py-1.5 text-[11px] font-bold text-amber-800">
+                ⚠️ {pending.teamDuelFallbackReason}
+              </div>
+            )}
+
+            <p className="mt-2 text-xs leading-relaxed text-slate-600">
               我方出战骑行：<b>{myDef.name}</b>（总攻{' '}
               <b className="text-rose-600">{pending.myAttack}</b>
               {myWeatherAtk.baseTagBonus !== 0 && activeWeatherMeta && (
@@ -1992,9 +2403,17 @@ export function ActionModals({
                 </span>
               )}
               ）。
-              {game.config.redStarDuelDice
-                ? ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 < 250 皆可爆冷！'
-                : ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'}
+              {is2v2 ? (
+                <>
+                  {' '}
+                  请先点选<b>对方主将</b>！随后按「对方主将先挑队友 → 你再挑队友」蛇形组队；胜方主将夺兽（败方主将不赔钱），败方副将不掉兽但需赔付最多{' '}
+                  <b>{TEAM_DUEL_ALLY_CASH_REWARD} 金币</b>（不足则全拿）且胜方副将坐骑永久 <b>+{TEAM_DUEL_ALLY_ATK_BONUS} 攻</b>。
+                </>
+              ) : game.config.redStarDuelDice ? (
+                ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 < 250 皆可爆冷！'
+              ) : (
+                ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'
+              )}
             </p>
 
             <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-0.5 sm:mt-4 sm:space-y-2.5 sm:pr-1">
@@ -2016,7 +2435,13 @@ export function ActionModals({
                 return (
                   <button
                     key={c.playerId}
-                    onClick={() => send({ type: 'STAR_RED_CHOOSE', targetPlayerId: c.playerId })}
+                    onClick={() =>
+                      send({
+                        type: 'STAR_RED_CHOOSE',
+                        targetPlayerId: c.playerId,
+                        duelFormat: activeFormat,
+                      })
+                    }
                     className="flex w-full items-center gap-2.5 rounded-2xl border-2 border-rose-200 bg-white p-2.5 text-left transition hover:border-rose-500 hover:bg-rose-50/40 sm:gap-3 sm:p-3"
                   >
                     <AnimalAvatar
@@ -2042,9 +2467,11 @@ export function ActionModals({
                           />
                         </div>
                         <span
-                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold sm:px-2.5 sm:py-1 sm:text-xs ${status.cls}`}
+                          className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-bold sm:px-2.5 sm:py-1 sm:text-xs ${
+                            is2v2 ? 'bg-amber-100 text-amber-800' : status.cls
+                          }`}
                         >
-                          {status.label}
+                          {is2v2 ? '选为主将对手' : status.label}
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-semibold sm:text-xs">
@@ -2072,6 +2499,150 @@ export function ActionModals({
               })}
             </div>
           </div>
+          );
+        })()}
+
+        {/* 3.5 红星 2v2 蛇形点将选队友 */}
+        {pending.type === 'STAR_RED_TEAM_PICK' && (() => {
+          const isDefPick = pending.pickRole === 'defender_ally';
+          const pickingFighter = isDefPick ? pending.defender : pending.attacker;
+          const enemyList = isDefPick
+            ? [
+                {
+                  animalId: pending.attacker.ridingAnimal.animalId,
+                  basePower: pending.attacker.basePower,
+                },
+              ]
+            : [
+                {
+                  animalId: pending.defender.ridingAnimal.animalId,
+                  basePower: pending.defender.basePower,
+                },
+                ...(pending.defenderAlly
+                  ? [
+                      {
+                        animalId: pending.defenderAlly.ridingAnimal.animalId,
+                        basePower: pending.defenderAlly.basePower,
+                      },
+                    ]
+                  : []),
+              ];
+          const myMainAnimalDef = getAnimalDef(pickingFighter.ridingAnimal.animalId);
+
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-rose-600">
+                  <Swords className="h-5 w-5 shrink-0 sm:h-6 sm:w-6" />
+                  <h3 className="text-lg font-black sm:text-xl">🤝 2v2 双打 · 蛇形点将</h3>
+                </div>
+                <span className="rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black text-rose-700">
+                  {isDefPick ? '第1步：防守方挑队友' : '第2步：进攻方挑队友'}
+                </span>
+              </div>
+
+              {/* 当前双打阵型预览 */}
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl border border-amber-200 bg-white/90 p-2.5 text-xs">
+                <div className="rounded-xl border border-rose-200 bg-rose-50/70 p-2">
+                  <div className="text-[10.5px] font-black text-rose-700">🔥 进攻方</div>
+                  <div className="mt-1 font-extrabold text-slate-900">
+                    主将：{pending.attacker.playerName}（{getAnimalDef(pending.attacker.ridingAnimal.animalId).name} · {pending.attacker.basePower}）
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-bold text-rose-600">
+                    副将：{isDefPick ? '等待第二步挑选...' : '👈 请你选择搭档'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-sky-200 bg-sky-50/70 p-2">
+                  <div className="text-[10.5px] font-black text-sky-700">🛡️ 防守方</div>
+                  <div className="mt-1 font-extrabold text-slate-900">
+                    主将：{pending.defender.playerName}（{getAnimalDef(pending.defender.ridingAnimal.animalId).name} · {pending.defender.basePower}）
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-bold text-sky-700">
+                    副将：
+                    {pending.defenderAlly
+                      ? `${pending.defenderAlly.playerName}（${getAnimalDef(pending.defenderAlly.ridingAnimal.animalId).name} · ${pending.defenderAlly.basePower}）`
+                      : '👈 请先挑选助战'}
+                  </div>
+                </div>
+              </div>
+
+              <p className="mt-2.5 text-xs font-semibold text-slate-600">
+                当前由{' '}
+                <b className="text-slate-900">
+                  {pickingFighter.avatarEmoji} {pickingFighter.playerName}
+                </b>{' '}
+                为「<b>{myMainAnimalDef.name}</b>（攻 {pickingFighter.basePower}）」挑选助战搭档（同生态 +150 · 共享标签 +100~150 · 鼠克象减半）：
+              </p>
+
+              <div className="mt-3 max-h-72 space-y-2 overflow-y-auto pr-0.5">
+                {pending.candidates.map((c) => {
+                  const allyDef = getAnimalDef(c.ridingAnimal.animalId);
+                  const syn = evaluateTeamDuelSide(
+                    pickingFighter.ridingAnimal.animalId,
+                    c.ridingAnimal.animalId,
+                    enemyList
+                  );
+                  const comboPower =
+                    pickingFighter.basePower + c.basePower + syn.synergyBonus;
+
+                  return (
+                    <button
+                      key={c.playerId}
+                      onClick={() =>
+                        send({ type: 'STAR_RED_TEAM_PICK_ALLY', allyPlayerId: c.playerId })
+                      }
+                      className="flex w-full items-center gap-2.5 rounded-2xl border-2 border-amber-200 bg-white p-2.5 text-left transition hover:border-rose-500 hover:bg-rose-50/40 sm:gap-3 sm:p-3"
+                    >
+                      <AnimalAvatar
+                        animalId={allyDef.id}
+                        className="h-10 w-10 shrink-0 sm:h-11 sm:w-11"
+                        emojiClassName="text-2xl sm:text-3xl"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex min-w-0 items-center gap-1.5 text-xs font-extrabold text-slate-900 sm:text-sm">
+                            <PlayerAvatar
+                              avatarEmoji={c.avatarEmoji}
+                              avatarImage={c.avatarImage}
+                              alt={c.playerName}
+                              className="h-4 w-4 shrink-0 border bg-white sm:h-5 sm:w-5"
+                              emojiClassName="text-[11px] sm:text-xs"
+                            />
+                            <PlayerNameTag
+                              playerId={c.playerId}
+                              playerName={c.playerName}
+                              mySlotId={mySlotId}
+                              className="truncate"
+                            />
+                          </div>
+                          <span className="shrink-0 rounded-full bg-emerald-100 px-2 py-0.5 text-[10.5px] font-black text-emerald-800">
+                            合力战力 {comboPower}
+                          </span>
+                        </div>
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px] font-semibold">
+                          <span className="text-slate-700">
+                            坐骑：{allyDef.name}（攻 {c.basePower}）
+                          </span>
+                          {syn.synergyLabels.map((lbl) => (
+                            <span
+                              key={lbl}
+                              className="rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-extrabold text-emerald-700 ring-1 ring-emerald-200"
+                            >
+                              {lbl}
+                            </span>
+                          ))}
+                          {syn.enemyMousePenalty > 0 && (
+                            <span className="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-black text-rose-700">
+                              🐭 鼠象破防敌象 -{syn.enemyMousePenalty}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           );
         })()}
 
@@ -2932,7 +3503,9 @@ export function ActionModals({
                   ? '挑选一名场上对手，立即将他流放进【南境魔鬼转盘】内兜圈！'
                   : pending.targetKind === 'debuff_riding'
                     ? `挑选一名拥有坐骑的对手，使其当前骑行动物攻击力永久降低 ${pending.amount ?? 200}（保底 100）！`
-                    : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
+                    : pending.targetKind === 'fate_bond'
+                      ? '挑选一名对手签订 1 轮【福祸相依契约】：期间奇遇/宝箱/过路费盈亏一人一半（不够扣可一起破产），入魔鬼转盘更会拽着对方一起转！'
+                      : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
             </p>
             {myMount && myMountDef && (
               <div className="mt-2.5 flex items-center gap-2.5 rounded-2xl border border-fuchsia-200 bg-fuchsia-50/80 px-3 py-2 text-xs font-bold text-fuchsia-950">
@@ -3007,7 +3580,9 @@ export function ActionModals({
                         ? '送入转盘'
                         : pending.targetKind === 'debuff_riding'
                           ? '削弱坐骑'
-                          : '点名收税'}
+                          : pending.targetKind === 'fate_bond'
+                            ? '绑定契约'
+                            : '点名收税'}
                   </span>
                 </button>
               ))}

@@ -112,13 +112,19 @@ export type StrategyCardKind =
   | 'nullify'        // 无懈可击（抵消对手对你打出的策略攻击卡或奇遇狙击）
   | 'cash_raid'      // 劫富掠夺令（抢夺指定对手 20% 现金，保底 200 / 封顶 600）
   | 'banish_loop'    // 放逐魔鬼卡（将指定对手直接传送进南境魔鬼转盘）
-  | 'swap_mount';    // 坐骑掉包卡（双方互换当前骑行动物）
+  | 'swap_mount'     // 坐骑掉包卡（双方互换当前骑行动物）
+  | 'team_duel_challenge'; // 双打战帖卡（2v2 蛇形组队红星决斗）
 
 export const STRATEGY_HAND_LIMIT = 3;
 /** @deprecated 当前手牌满槽已改为支持玩家自选替换或放弃，保留常量仅作旧引用兼容 */
 export const STRATEGY_OVERFLOW_CASH = 200;
 
-export type ChanceTargetKind = 'swap_riding' | 'send_loop' | 'steal_cash' | 'debuff_riding';
+export type ChanceTargetKind =
+  | 'swap_riding'
+  | 'send_loop'
+  | 'steal_cash'
+  | 'debuff_riding'
+  | 'fate_bond';
 
 export type ChanceEffect =
   | { kind: 'bonus_if_has_tag'; tag: AnimalTag; amount: number }
@@ -159,7 +165,9 @@ export type ChanceEffect =
   | { kind: 'gain_buff_charge'; buff: 'free_toll' | 'half_price_buy'; count: number }
   | { kind: 'kill_riding_animal' }
   | { kind: 'trigger_star'; starColor: StarColor }
-  | { kind: 'gain_strategy_card'; cardKind: StrategyCardKind };
+  | { kind: 'gain_strategy_card'; cardKind: StrategyCardKind }
+  | { kind: 'balance_team_duel' }
+  | { kind: 'fate_bond_target' };
 
 export interface WordSetDef {
   id: string;
@@ -178,6 +186,8 @@ export interface ChanceCardDef {
   hardcoreOnly?: boolean;
   /** 是否仅在开启「策略手牌槽」模式后进入奇遇卡池 */
   strategyPoolOnly?: boolean;
+  /** 是否仅在开启「红星双打组队」且场上活跃玩家 > 4 人时进入奇遇卡池 */
+  teamDuelPoolOnly?: boolean;
 }
 
 export type AIPersonality = 'hunter' | 'hoarder' | 'steady';
@@ -275,6 +285,13 @@ export interface PlayerState {
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
   skipTurnsLeft?: number;       // >0 表示被【禁足封锁令】限制，下一次轮到该玩家时跳过并扣减 1 回合
   declinedWordCoopTargets?: string[]; // 本回合已拒绝过拼字合作的 `${setId}:${partnerId}` 冷却列表
+  /** 福祸相依契约绑定（持续至发起者下一次行动开始前） */
+  fateBond?: {
+    partnerId: string;
+    partnerName: string;
+    role: 'initiator' | 'partner';
+    ownerPlayerId: string;
+  };
   aiPersonality?: AIPersonality; // AI 人格性格（猎杀/囤地/稳健）
   stats?: {
     acquiredAnimalIds?: string[]; // 本局曾经拥有过的动物 ID（供图鉴收集度结算）
@@ -371,6 +388,8 @@ export type TurnPhase =
   | 'TOLL_CHOICE'        // 踩到他人动物且持有免路费券，自选免交或原价付钱留券
   | 'STAR_RED_SELECT'    // 红星：选择战斗对手
   | 'STAR_RED_DUEL_ROLL' // 红星拼点波动：攻守双方轮流投掷拼点骰子
+  | 'STAR_RED_TEAM_PICK' // 红星双打：2v2 蛇形点将选择队友
+  | 'STAR_RED_TEAM_DUEL_ROLL' // 红星双打拼点：2v2 四位选手轮流投掷拼点骰子
   | 'STAR_BLUE_CONFIRM'  // 蓝星：确认免费夺取前方最近动物
   | 'STAR_YELLOW_CONFIRM'// 黄星：确认半价购买/夺取后方最近动物
   | 'STAR_BLACK_SELECT'  // 黑星：选择更换骑行动物
@@ -412,6 +431,8 @@ export interface PendingTollChoice {
   weatherExtra?: number;
   /** 极地暴雪季骑行【极地】动物破冰减免的过路费金额 */
   polarDiscount?: number;
+  /** 福祸相依契约：互踩搭档动物格直接减半 */
+  fateBondHalf?: boolean;
   freeTollCount: number;
   canAffordPay: boolean;
 }
@@ -429,12 +450,63 @@ export interface PendingStarRed {
   playerId: string;
   myRidingAnimal: OwnedAnimal;
   myAttack: number;
+  /** 是否满足开启 2v2 双打的条件（已开启配置且场上活跃持坐骑玩家 >= 4） */
+  canTeamDuel?: boolean;
+  /** 开启双打但当前持坐骑玩家不足 4 人时的降级提示 */
+  teamDuelFallbackReason?: string;
+  /** 大厅配置的红星双打触发方式 */
+  teamDuelMode?: 'player_choice' | 'random';
+  /** 随机抽取模式锁定的本场对决类型 */
+  resolvedDuelFormat?: '1v1' | '2v2';
   candidates: Array<{
     playerId: string;
     playerName: string;
     ridingAnimal: OwnedAnimal;
     attack: number;
   }>;
+}
+
+export interface TeamDuelFighter {
+  playerId: string;
+  playerName: string;
+  avatarEmoji: string;
+  avatarImage?: string;
+  color: string;
+  ridingAnimal: OwnedAnimal;
+  basePower: number;
+}
+
+export interface PendingStarRedTeamPick {
+  type: 'STAR_RED_TEAM_PICK';
+  pickRole: 'defender_ally' | 'attacker_ally';
+  attacker: TeamDuelFighter;
+  defender: TeamDuelFighter;
+  defenderAlly: TeamDuelFighter | null;
+  candidates: TeamDuelFighter[];
+  resumeWaitRollAfterDuel?: boolean;
+}
+
+export interface PendingStarRedTeamDuelRoll {
+  type: 'STAR_RED_TEAM_DUEL_ROLL';
+  attacker: TeamDuelFighter;
+  attackerAlly: TeamDuelFighter;
+  defender: TeamDuelFighter;
+  defenderAlly: TeamDuelFighter;
+  attackerSynergyBonus: number;
+  attackerSynergyLabels: string[];
+  defenderSynergyBonus: number;
+  defenderSynergyLabels: string[];
+  /** 敌方小老鼠对我方非洲象造成的减半扣除战力 */
+  attackerMousePenalty: number;
+  /** 我方小老鼠对敌方非洲象造成的减半扣除战力 */
+  defenderMousePenalty: number;
+  turnRole: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly';
+  attackerDice?: number;
+  attackerAllyDice?: number;
+  defenderDice?: number;
+  resumeWaitRollAfterDuel?: boolean;
+  /** 强弱平衡混双表演赛标记：胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱 */
+  isBalanceExhibition?: boolean;
 }
 
 export interface PendingStarRedDuelRoll {
@@ -529,6 +601,10 @@ export interface PendingChance {
   pendingSwapRandomTargetId?: string;
   pendingSendLoopTargetId?: string;
   pendingExtraTurn?: boolean;
+  /** 确认后立即触发「强弱平衡大乱斗（混双擂台）」 */
+  pendingBalanceTeamDuel?: boolean;
+  /** 抽中惩罚时，因【福祸相依契约】产生的并发欠债队列 */
+  pendingExtraDebts?: PendingDebt[];
   /** 确认后进入指定对手狙击选择阶段 */
   pendingTargetKind?: ChanceTargetKind;
   pendingTargetAmount?: number;
@@ -689,6 +765,8 @@ export type PendingAction =
   | PendingFork
   | PendingStarRed
   | PendingStarRedDuelRoll
+  | PendingStarRedTeamPick
+  | PendingStarRedTeamDuelRoll
   | PendingStarBlue
   | PendingStarYellow
   | PendingStarBlack
@@ -934,6 +1012,8 @@ export interface GameConfig {
   chanceCardMode?: ChanceCardMode; // 抽奖卡模式：经典 / 困难炼狱 / 混乱互动 / 福利淘金
   ecosystemSynergy?: boolean;  // 默认 false：启用生态套装羁绊（同生态凑3只，过路费+20%上限+200）
   redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
+  redStarTeamDuel?: boolean;   // 默认 false：启用红星双打组队擂台（2v2，仅 >4 人局生效）
+  redStarTeamMode?: 'player_choice' | 'random'; // 默认 'player_choice'：玩家自选或系统随机决定单挑/双打
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
   ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
   ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
@@ -1000,6 +1080,8 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   chanceCardMode: 'classic',
   ecosystemSynergy: false,
   redStarDuelDice: false,
+  redStarTeamDuel: false,
+  redStarTeamMode: 'player_choice',
   strategyCards: false,
   ecoWeather: false,
   ecoWeatherRandom: true,
@@ -1052,6 +1134,9 @@ export function sanitizeGameConfig(
     homeTileBonus: Boolean(src.homeTileBonus ?? base.homeTileBonus ?? false),
     ecosystemSynergy: Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false),
     redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
+    redStarTeamDuel: Boolean(src.redStarTeamDuel ?? base.redStarTeamDuel ?? false),
+    redStarTeamMode:
+      (src.redStarTeamMode ?? base.redStarTeamMode) === 'random' ? 'random' : 'player_choice',
     strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
     ecoWeather: Boolean(src.ecoWeather ?? base.ecoWeather ?? false),
     ecoWeatherRandom: (src.ecoWeatherRandom ?? base.ecoWeatherRandom ?? true) !== false,
@@ -1252,6 +1337,36 @@ export interface LastStepResult {
     defenderBasePower?: number;
     attackerDice?: number;
     defenderDice?: number;
+    teamBattle?: {
+      attackerAllyId: string;
+      attackerAllyName: string;
+      attackerAllyEmoji: string;
+      attackerAllyAvatarImage?: string;
+      attackerAllyColor: string;
+      attackerAllyAnimalId: string;
+      attackerAllyBasePower: number;
+      attackerAllyDice?: number;
+      defenderAllyId: string;
+      defenderAllyName: string;
+      defenderAllyEmoji: string;
+      defenderAllyAvatarImage?: string;
+      defenderAllyColor: string;
+      defenderAllyAnimalId: string;
+      defenderAllyBasePower: number;
+      defenderAllyDice?: number;
+      attackerSynergyBonus: number;
+      attackerSynergyLabels: string[];
+      defenderSynergyBonus: number;
+      defenderSynergyLabels: string[];
+      attackerMousePenalty?: number;
+      defenderMousePenalty?: number;
+      attackerPairBonus?: number;
+      defenderPairBonus?: number;
+      winningSide: 'attacker' | 'defender' | null;
+      allyRewardCash?: number;
+      allyBonusAttack?: number;
+      isBalanceExhibition?: boolean;
+    };
   };
   floatingNotice?: {
     id: string;
@@ -1349,7 +1464,12 @@ export interface CashRaidSummary {
   sourceLabel: string;
 }
 
-export type ControlEffectKind = 'slow_curse' | 'freeze_turn' | 'swap_position' | 'banish_loop';
+export type ControlEffectKind =
+  | 'slow_curse'
+  | 'freeze_turn'
+  | 'swap_position'
+  | 'banish_loop'
+  | 'fate_bond';
 
 export interface ControlEffectSummary {
   kind: ControlEffectKind;
@@ -1411,6 +1531,8 @@ export interface GameState {
   mapNodes?: MapNode[]; // 每局动态生成的棋盘节点拓扑（为空时兜底使用全局 MAP_NODES）
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;
+  /** 并发抵债队列（如福祸相依契约导致两人同时现金不足时排队清算） */
+  pendingDebtQueue?: PendingDebt[];
   lastStep: LastStepResult | null;
   recentCashChanges?: RecentCashChanges | null;
   publicBroadcast?: PublicBroadcast | null;
@@ -1472,7 +1594,8 @@ export type GameActionPayload =
   | { type: 'ROLL_FORK_DICE' }
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
   | { type: 'TOLL_DECISION'; useFreeToll: boolean }
-  | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string }
+  | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string; duelFormat?: '1v1' | '2v2' }
+  | { type: 'STAR_RED_TEAM_PICK_ALLY'; allyPlayerId: string }
   | { type: 'STAR_RED_DUEL_ROLL' }
   | { type: 'STAR_BLUE_CONFIRM' }
   | { type: 'STAR_YELLOW_CONFIRM'; accept: boolean }
@@ -1591,6 +1714,29 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
     return game.pendingAction.turnRole === 'attacker'
       ? game.pendingAction.attackerId
       : game.pendingAction.defenderId;
+  }
+  if (game.phase === 'STAR_RED_TEAM_PICK' && game.pendingAction?.type === 'STAR_RED_TEAM_PICK') {
+    return game.pendingAction.pickRole === 'defender_ally'
+      ? game.pendingAction.defender.playerId
+      : game.pendingAction.attacker.playerId;
+  }
+  if (
+    game.phase === 'STAR_RED_TEAM_DUEL_ROLL' &&
+    game.pendingAction?.type === 'STAR_RED_TEAM_DUEL_ROLL'
+  ) {
+    switch (game.pendingAction.turnRole) {
+      case 'attacker':
+        return game.pendingAction.attacker.playerId;
+      case 'attackerAlly':
+        return game.pendingAction.attackerAlly.playerId;
+      case 'defender':
+        return game.pendingAction.defender.playerId;
+      case 'defenderAlly':
+        return game.pendingAction.defenderAlly.playerId;
+    }
+  }
+  if (game.phase === 'DEBT_SETTLE' && game.pendingAction?.type === 'DEBT_SETTLE') {
+    return game.pendingAction.playerId;
   }
   return game.players[game.currentPlayerIndex]?.id ?? null;
 }

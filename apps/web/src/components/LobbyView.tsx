@@ -1461,6 +1461,79 @@ export function LobbyView({
                       />
                     </label>
 
+                    <label
+                      className={`flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-rose-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
+                        room.slots.length > 4 && isHost ? 'cursor-pointer' : 'cursor-not-allowed opacity-70'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        🤝 红星双打组队擂台（2v2，需 &gt;4 人开启）
+                        {room.slots.length <= 4 && (
+                          <span className="ml-1 text-[10px] font-extrabold text-rose-600">
+                            · 当前 {room.slots.length} 人（满5人解锁）
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost || room.slots.length <= 4}
+                        checked={room.slots.length > 4 && Boolean(room.config.redStarTeamDuel)}
+                        onChange={(e) => onUpdateConfig({ redStarTeamDuel: e.target.checked })}
+                        className="h-4 w-4 shrink-0 accent-rose-600"
+                      />
+                    </label>
+                    {room.slots.length > 4 && room.config.redStarTeamDuel && (
+                      <div className="ml-3 rounded-xl border border-rose-200/80 bg-rose-50/60 px-3 py-2 text-[10.5px] font-bold text-rose-900">
+                        <div className="mb-1.5 text-[10.5px] font-extrabold text-rose-900">
+                          ↳ 红星触发时对战模式决定方式：
+                        </div>
+                        <div className="grid grid-cols-2 gap-1.5">
+                          <button
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ redStarTeamMode: 'player_choice' })}
+                            className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
+                              (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
+                                ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
+                                : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            🎯 玩家自选
+                            <div
+                              className={`text-[9.5px] font-medium ${
+                                (room.config.redStarTeamMode ?? 'player_choice') === 'player_choice'
+                                  ? 'text-rose-100'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              踩红星时自选1v1或2v2
+                            </div>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={!isHost}
+                            onClick={() => onUpdateConfig({ redStarTeamMode: 'random' })}
+                            className={`rounded-lg border px-2 py-1.5 text-left text-[10.5px] font-extrabold transition ${
+                              room.config.redStarTeamMode === 'random'
+                                ? 'border-rose-500 bg-rose-600 text-white shadow-xs'
+                                : 'border-rose-200 bg-white text-slate-700 hover:bg-rose-100/60'
+                            } disabled:cursor-not-allowed`}
+                          >
+                            🎲 系统随机
+                            <div
+                              className={`text-[9.5px] font-medium ${
+                                room.config.redStarTeamMode === 'random'
+                                  ? 'text-rose-100'
+                                  : 'text-slate-500'
+                              }`}
+                            >
+                              50%概率随机抽1v1/2v2
+                            </div>
+                          </button>
+                        </div>
+                      </div>
+                    )}
+
                     <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
                       <span>🃏 策略手牌槽（奇遇可获主动卡，上限3张/回合限用1张）</span>
                       <input

@@ -3,10 +3,12 @@ import {
   ECOSYSTEM_SYNERGY_THRESHOLD,
   MAP_NODE_MAP,
   START_CORNERS,
+  TEAM_DUEL_MIN_ACTIVE_RIDING,
   calcBankruptBuybackAnimalCap,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
   evaluateDebtSellOptions,
+  evaluateTeamDuelSide,
   getAnimalDef,
   getAvailableWordCoopOptions,
   getPendingActorId,
@@ -145,6 +147,7 @@ export class AIController {
           ck === 'send_loop' ||
           ck === 'swap_riding' ||
           ck === 'debuff_riding' ||
+          (ck === 'fate_bond' && (nearWin || currentPlayer.cash >= 1600 || currentPlayer.animals.length >= 3)) ||
           (card === 'swap_position' && (nearWin || currentPlayer.animals.length >= 3));
 
         if (highThreat) {
@@ -160,14 +163,17 @@ export class AIController {
                 );
           return { type: 'COUNTER_RESPONSE', nullify: estLoss >= 300 || currentPlayer.cash < 800 };
         }
-        if (card === 'duel_challenge') {
+        if (card === 'duel_challenge' || card === 'team_duel_challenge') {
           const attacker = state.players.find((p) => p.id === pending.attackerId);
           const getPow = (pl: PlayerState | undefined) => {
             if (!pl?.ridingAnimalId) return 0;
             const m = pl.animals.find((a) => a.instanceId === pl.ridingAnimalId);
             return m ? getAnimalDef(m.animalId).attack + m.bonusAttack + (pl.tempAttackBoost ?? 0) : 0;
           };
-          return { type: 'COUNTER_RESPONSE', nullify: getPow(attacker) > getPow(currentPlayer) };
+          return {
+            type: 'COUNTER_RESPONSE',
+            nullify: card === 'team_duel_challenge' || getPow(attacker) > getPow(currentPlayer),
+          };
         }
         return { type: 'COUNTER_RESPONSE', nullify: nearWin };
       }
@@ -261,8 +267,38 @@ export class AIController {
           .filter((c) => pending.myAttack > c.attack)
           .sort((a, b) => b.attack - a.attack);
 
+        let duelFormat: '1v1' | '2v2' = '1v1';
+        if (pending.canTeamDuel) {
+          if (pending.teamDuelMode === 'random') {
+            duelFormat = pending.resolvedDuelFormat ?? '1v1';
+          } else {
+            // 玩家自选模式下：如果没有稳赢对手，或者自己是小老鼠而场上有大象，或猎杀型想抢高价值动物时选择 2v2 双打
+            const hasNoCertainWin = winnable.length === 0;
+            const myHasMouse = pending.myRidingAnimal.animalId === 'm_mouse';
+            const enemyHasElephant = pending.candidates.some(
+              (c) => c.ridingAnimal.animalId === 'm_elephant'
+            );
+            duelFormat =
+              hasNoCertainWin || (myHasMouse && enemyHasElephant) ? '2v2' : '1v1';
+          }
+        }
+
+        if (duelFormat === '2v2') {
+          // 双打模式挑战力较高或能被小老鼠破防的对手做主目标，方便靠队友反杀抢大兽
+          const sorted2v2 = [...pending.candidates].sort((a, b) => b.attack - a.attack);
+          return {
+            type: 'STAR_RED_CHOOSE',
+            targetPlayerId: sorted2v2[0].playerId,
+            duelFormat: '2v2',
+          };
+        }
+
         if (winnable.length > 0) {
-          return { type: 'STAR_RED_CHOOSE', targetPlayerId: winnable[0].playerId };
+          return {
+            type: 'STAR_RED_CHOOSE',
+            targetPlayerId: winnable[0].playerId,
+            duelFormat: '1v1',
+          };
         }
 
         // 若启用拼点波动：猎杀型敢搏差距 <=250 的大怪；囤地型 <=150；稳健型 <=50
@@ -272,20 +308,75 @@ export class AIController {
             .filter((c) => c.attack - pending.myAttack <= gambleGap)
             .sort((a, b) => b.attack - a.attack);
           if (gambleTargets.length > 0) {
-            return { type: 'STAR_RED_CHOOSE', targetPlayerId: gambleTargets[0].playerId };
+            return {
+              type: 'STAR_RED_CHOOSE',
+              targetPlayerId: gambleTargets[0].playerId,
+              duelFormat: '1v1',
+            };
           }
         }
 
         const tie = pending.candidates.find((c) => pending.myAttack === c.attack);
         if (tie) {
-          return { type: 'STAR_RED_CHOOSE', targetPlayerId: tie.playerId };
+          return {
+            type: 'STAR_RED_CHOOSE',
+            targetPlayerId: tie.playerId,
+            duelFormat: '1v1',
+          };
         }
 
         const weakest = [...pending.candidates].sort((a, b) => a.attack - b.attack)[0];
-        return { type: 'STAR_RED_CHOOSE', targetPlayerId: weakest.playerId };
+        return {
+          type: 'STAR_RED_CHOOSE',
+          targetPlayerId: weakest.playerId,
+          duelFormat: '1v1',
+        };
+      }
+
+      case 'STAR_RED_TEAM_PICK': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'STAR_RED_TEAM_PICK') return null;
+        const myFighter =
+          pending.pickRole === 'defender_ally' ? pending.defender : pending.attacker;
+        const enemyFighters =
+          pending.pickRole === 'defender_ally'
+            ? [{ animalId: pending.attacker.ridingAnimal.animalId, basePower: pending.attacker.basePower }]
+            : [
+                { animalId: pending.defender.ridingAnimal.animalId, basePower: pending.defender.basePower },
+                ...(pending.defenderAlly
+                  ? [
+                      {
+                        animalId: pending.defenderAlly.ridingAnimal.animalId,
+                        basePower: pending.defenderAlly.basePower,
+                      },
+                    ]
+                  : []),
+              ];
+
+        const bestAlly = [...pending.candidates].sort((a, b) => {
+          const synA = evaluateTeamDuelSide(
+            myFighter.ridingAnimal.animalId,
+            a.ridingAnimal.animalId,
+            enemyFighters
+          );
+          const synB = evaluateTeamDuelSide(
+            myFighter.ridingAnimal.animalId,
+            b.ridingAnimal.animalId,
+            enemyFighters
+          );
+          const scoreA = a.basePower + synA.synergyBonus + synA.enemyMousePenalty;
+          const scoreB = b.basePower + synB.synergyBonus + synB.enemyMousePenalty;
+          return scoreB - scoreA;
+        })[0];
+
+        return {
+          type: 'STAR_RED_TEAM_PICK_ALLY',
+          allyPlayerId: bestAlly.playerId,
+        };
       }
 
       case 'STAR_RED_DUEL_ROLL':
+      case 'STAR_RED_TEAM_DUEL_ROLL':
         return { type: 'STAR_RED_DUEL_ROLL' };
 
       case 'STAR_BLUE_CONFIRM':
@@ -348,6 +439,8 @@ export class AIController {
                 return 91;
               case 'duel_challenge':
                 return 90;
+              case 'team_duel_challenge':
+                return 89;
               case 'nullify':
                 return 88;
               case 'swap_mount':
@@ -403,6 +496,13 @@ export class AIController {
         if (pending.targetKind === 'steal_cash') {
           const richest = [...pending.candidates].sort((a, b) => b.cash - a.cash)[0];
           return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: richest.playerId };
+        }
+        if (pending.targetKind === 'fate_bond') {
+          const bestTarget = [...pending.candidates].sort((a, b) => {
+            if (b.cash !== a.cash) return b.cash - a.cash;
+            return b.animalCount - a.animalCount;
+          })[0];
+          return { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: bestTarget.playerId };
         }
         // send_loop：优先流放持有动物最多（最接近胜利）的对手
         const threat = [...pending.candidates].sort((a, b) => {
@@ -627,6 +727,34 @@ export class AIController {
           cardKind: 'duel_challenge',
           targetPlayerId: target.p.id,
         };
+      }
+    }
+
+    // 3.5 双打战帖卡：开启红星双打且活跃持坐骑玩家 >= 4 时主动拉人开团
+    if (
+      hand.includes('team_duel_challenge') &&
+      state.config.redStarTeamDuel &&
+      player.ridingAnimalId
+    ) {
+      const mountPlayers = state.players.filter(
+        (p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+      );
+      if (mountPlayers.length >= TEAM_DUEL_MIN_ACTIVE_RIDING) {
+        const myPow = getEffPower(player);
+        const candidates = mountPlayers
+          .filter((p) => p.id !== player.id)
+          .map((p) => ({ p, pow: getEffPower(p) }))
+          .sort((a, b) => b.pow - a.pow);
+        // 优先挑战能吃下的较强对手，或自己战力偏低时挑战最强对手借队友翻盘
+        const target =
+          candidates.find((x) => myPow >= x.pow) ?? candidates[0];
+        if (target) {
+          return {
+            type: 'USE_STRATEGY_CARD',
+            cardKind: 'team_duel_challenge',
+            targetPlayerId: target.p.id,
+          };
+        }
       }
     }
 
