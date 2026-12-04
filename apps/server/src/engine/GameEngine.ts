@@ -111,6 +111,7 @@ export class GameEngine {
       nullifySummary?: PublicBroadcast['nullifySummary'];
       cashRaidSummary?: PublicBroadcast['cashRaidSummary'];
       controlEffectSummary?: PublicBroadcast['controlEffectSummary'];
+      mountSwitchSummary?: PublicBroadcast['mountSwitchSummary'];
     }
   ): void {
     // 全场看到“他”，当事人本人视角保留“你”
@@ -134,6 +135,7 @@ export class GameEngine {
       nullifySummary: extra?.nullifySummary,
       cashRaidSummary: extra?.cashRaidSummary,
       controlEffectSummary: extra?.controlEffectSummary,
+      mountSwitchSummary: extra?.mountSwitchSummary,
     };
   }
 
@@ -2573,29 +2575,62 @@ export class GameEngine {
     }
 
     state.pendingAction = null;
-    if (!animalInstanceId) {
+    let chosen: OwnedAnimal | undefined;
+    if (animalInstanceId) {
+      chosen = player.animals.find((a) => a.instanceId === animalInstanceId);
+      if (!chosen) {
+        throw new Error('你并不拥有该动物');
+      }
+    }
+    if (!chosen || chosen.instanceId === player.ridingAnimalId) {
       this.addLog(state, 'star', `⚫ ${player.avatarEmoji} ${player.name} 保持当前骑行状态。`);
       this.setActorFloatingNotice(state, player, '黑星：保持当前坐骑', 'neutral', `${player.name} 黑星保持原坐骑`);
       return this.endTurn(state);
     }
+    const prevRiding = player.ridingAnimalId
+      ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+      : undefined;
+    const weatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+    const newPower = this.getEffectiveAnimalPower(chosen, player, weatherId, 'attacker');
+    const prevDef = prevRiding ? getAnimalDef(prevRiding.animalId) : null;
+    const prevPower = prevRiding
+      ? this.getEffectiveAnimalPower(prevRiding, player, weatherId, 'attacker')
+      : undefined;
 
-    const chosen = player.animals.find((a) => a.instanceId === animalInstanceId);
-    if (!chosen) {
-      throw new Error('你并不拥有该动物');
-    }
     player.ridingAnimalId = chosen.instanceId;
     const def = getAnimalDef(chosen.animalId);
+    const tierBadge =
+      newPower >= 1000
+        ? '👑 传说神兽降临'
+        : newPower >= 700
+          ? '🔥 巨兽威压觉醒'
+          : newPower >= 450
+            ? '⚔️ 精锐战兽出阵'
+            : '⚫ 黑星更换坐骑';
     this.addLog(
       state,
       'star',
-      `⚫ ${player.avatarEmoji} ${player.name} 触发黑星换乘，改骑【${def.name}】（攻 ${this.getAnimalPower(chosen)}）！`
+      `⚫ ${player.avatarEmoji} ${player.name} 触发黑星换乘，改骑【${def.name}】（攻 ${newPower}）！`
     );
     this.setBroadcast(
       player,
-      '⚫ 黑星更换坐骑',
-      `你改骑【${def.name}】（攻击力 ${this.getAnimalPower(chosen)}）`,
-      'neutral',
-      { animalId: chosen.animalId }
+      tierBadge,
+      prevDef
+        ? `你从【${prevDef.name}】改骑【${def.name}】（实战攻 ${newPower}）`
+        : `你跨上了新坐骑【${def.name}】（实战攻 ${newPower}）`,
+      newPower >= 700 ? 'good' : 'neutral',
+      {
+        animalId: chosen.animalId,
+        mountSwitchSummary: {
+          newAnimalId: chosen.animalId,
+          newAnimalName: def.name,
+          newPower,
+          prevAnimalId: prevRiding?.animalId,
+          prevAnimalName: prevDef?.name,
+          prevPower,
+          sourceLabel: '黑星换乘',
+        },
+      }
     );
     return this.endTurn(state);
   }
@@ -3861,7 +3896,7 @@ export class GameEngine {
       return state;
     }
 
-    // 若抽中直接强化/削弱坐骑攻击力的奇遇卡，确认关闭弹窗时补发高能 3D 播报，确保操作玩家本视角也能完整欣赏 3D 舞台
+    // 若抽中直接强化/削弱坐骑攻击力的奇遇卡，确认关闭弹窗时面向全桌补发高能 3D 播报（同时适配 AI 与本地热座视角）
     if (pending.powerUpSummary) {
       const pu = pending.powerUpSummary;
       const isDebuff = pu.delta < 0;
@@ -3874,7 +3909,6 @@ export class GameEngine {
         isDebuff ? 'bad' : 'good',
         {
           animalId: pu.animalId,
-          audiencePlayerIds: [player.id],
           powerUpSummary: pu,
         }
       );
@@ -3889,7 +3923,6 @@ export class GameEngine {
         'bad',
         {
           animalId: km.animalId,
-          audiencePlayerIds: [player.id],
           killMountSummary: km,
         }
       );
@@ -4668,12 +4701,15 @@ export class GameEngine {
           'chance',
           `🔒 【禁足封锁令】生效！${candidate.avatarEmoji} ${candidate.name} 本回合被限制行动，强制跳过！`
         );
-        this.setBroadcast(
-          candidate,
-          '🔒 禁足封锁生效！',
-          '你因【禁足封锁令】被限制行动，本回合强制跳过！',
-          'bad'
-        );
+        // 若本手已有 3D 大舞台或核心播报，勿覆写，仅追加日志留痕
+        if (!this.turnBroadcast) {
+          this.setBroadcast(
+            candidate,
+            '🔒 禁足封锁生效！',
+            '你因【禁足封锁令】被限制行动，本回合强制跳过！',
+            'bad'
+          );
+        }
         continue;
       }
 

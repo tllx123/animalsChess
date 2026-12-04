@@ -1040,6 +1040,105 @@
   animation: seasonSunCorona 2.2s ease-out forwards;
 }
 
+/* 黑星换骑四档强度分级 3D 舞台动效 */
+@keyframes mountOldExit3D {
+  0% {
+    opacity: 1;
+    transform: translate3d(0, 0, 12px) scale(1);
+  }
+  100% {
+    opacity: 0.72;
+    transform: translate3d(-10px, 6px, -18px) rotateY(14deg) scale(0.9);
+    filter: grayscale(0.45) brightness(0.88);
+  }
+}
+
+@keyframes mountSwitchLight3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(18px, 10px, -16px) rotateY(-22deg) scale(0.88);
+  }
+  65% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 14px) rotateY(4deg) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 10px) rotateY(0deg) scale(1);
+  }
+}
+
+@keyframes mountSwitchElite3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(34px, 14px, -28px) rotateY(-38deg) rotateZ(4deg) scale(0.8);
+  }
+  52% {
+    opacity: 1;
+    transform: translate3d(-4px, -6px, 32px) rotateY(10deg) rotateZ(-2deg) scale(1.1);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 22px) rotateY(0deg) rotateZ(0deg) scale(1.03);
+  }
+}
+
+@keyframes mountSwitchTitan3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -36px, 48px) rotateX(28deg) scale(1.22);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(0, 5px, 28px) rotateX(-8deg) scale(0.96);
+  }
+  72% {
+    transform: translate3d(0, -4px, 34px) rotateX(3deg) scale(1.07);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -2px, 30px) rotateX(0deg) scale(1.04);
+  }
+}
+
+@keyframes mountSwitchMythic3D {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 32px, -60px) rotateX(34deg) rotateY(-28deg) scale(0.65);
+  }
+  42% {
+    opacity: 1;
+    transform: translate3d(0, -14px, 58px) rotateX(-8deg) rotateY(10deg) scale(1.18);
+  }
+  68% {
+    transform: translate3d(0, 4px, 36px) rotateX(3deg) rotateY(-4deg) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, -4px, 44px) rotateX(0deg) rotateY(0deg) scale(1.08);
+  }
+}
+
+.animate-mount-old-exit-3d {
+  animation: mountOldExit3D 0.85s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-mount-light-3d {
+  animation: mountSwitchLight3D 0.8s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-mount-elite-3d {
+  animation: mountSwitchElite3D 0.95s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-mount-titan-3d {
+  animation: mountSwitchTitan3D 1.05s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-mount-mythic-3d {
+  animation: mountSwitchMythic3D 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 /* 自定义细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

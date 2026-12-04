@@ -7,6 +7,7 @@ import {
   type GameState,
   type KillMountSummary,
   type LastStepResult,
+  type MountSwitchSummary,
   type NullifySummary,
   type PowerUpSummary,
   type PublicBroadcast,
@@ -1426,6 +1427,383 @@ function ControlEffectStage3D({
   );
 }
 
+interface BlackMountTierTheme {
+  tier: 1 | 2 | 3 | 4;
+  badgeText: string;
+  tierName: string;
+  tierSubText: string;
+  shellCls: string;
+  glowBg: string;
+  ringCls: string;
+  badgeCls: string;
+  powerPillCls: string;
+  cardCls: string;
+  cardAnimCls: string;
+  avatarFrameCls: string;
+  powerGradientCls: string;
+  detailCls: string;
+  showShockwave: boolean;
+  doubleShockwave: boolean;
+  showShineSweep: boolean;
+  showDivineRays: boolean;
+  showCrown: boolean;
+  sparkCount: number;
+  sparkColorCls: string;
+}
+
+function resolveBlackMountTier(power: number): BlackMountTierTheme {
+  if (power >= 1000) {
+    return {
+      tier: 4,
+      badgeText: '👑 传说神兽降临',
+      tierName: 'T4 · 巅峰传说',
+      tierSubText: '天地变色 · 震慑全场',
+      shellCls:
+        'border-amber-300/90 bg-gradient-to-b from-slate-950/96 via-amber-950/92 to-slate-950/97 shadow-[0_28px_80px_rgba(251,191,36,0.58)]',
+      glowBg:
+        'radial-gradient(circle, rgba(251,191,36,0.72) 0%, rgba(245,158,11,0.36) 55%, transparent 78%)',
+      ringCls: 'border-amber-300/75 shadow-[0_0_40px_rgba(251,191,36,0.55)]',
+      badgeCls: 'border-amber-200/70 bg-gradient-to-r from-amber-500 via-yellow-500 to-orange-500 text-slate-950',
+      powerPillCls: 'border-amber-300/75 bg-amber-500/25 text-amber-200',
+      cardCls:
+        'border-amber-300 bg-gradient-to-b from-amber-500/35 via-slate-900/95 to-amber-950/95 shadow-[0_20px_42px_rgba(251,191,36,0.52)] ring-2 ring-amber-300/70',
+      cardAnimCls: 'animate-mount-mythic-3d',
+      avatarFrameCls: 'border-amber-300 bg-gradient-to-b from-amber-50 via-white to-amber-100 ring-2 ring-amber-300/80',
+      powerGradientCls: 'from-amber-100 via-yellow-300 to-orange-200 drop-shadow-[0_4px_14px_rgba(251,191,36,0.7)]',
+      detailCls: 'text-amber-100',
+      showShockwave: true,
+      doubleShockwave: true,
+      showShineSweep: true,
+      showDivineRays: true,
+      showCrown: true,
+      sparkCount: 6,
+      sparkColorCls: 'text-amber-300 drop-shadow-[0_0_8px_rgba(251,191,36,0.95)]',
+    };
+  }
+  if (power >= 700) {
+    return {
+      tier: 3,
+      badgeText: '🔥 巨兽威压觉醒',
+      tierName: 'T3 · 狂怒巨兽',
+      tierSubText: '重装轰鸣 · 强力压制',
+      shellCls:
+        'border-fuchsia-400/85 bg-gradient-to-b from-slate-950/96 via-purple-950/92 to-slate-950/96 shadow-[0_26px_72px_rgba(192,38,211,0.5)]',
+      glowBg:
+        'radial-gradient(circle, rgba(217,70,239,0.62) 0%, rgba(147,51,234,0.34) 55%, transparent 76%)',
+      ringCls: 'border-fuchsia-300/70 shadow-[0_0_34px_rgba(217,70,239,0.45)]',
+      badgeCls: 'border-fuchsia-300/65 bg-gradient-to-r from-fuchsia-600 to-purple-600 text-white',
+      powerPillCls: 'border-fuchsia-300/60 bg-fuchsia-500/25 text-fuchsia-100',
+      cardCls:
+        'border-fuchsia-300/90 bg-gradient-to-b from-fuchsia-500/30 via-slate-900/95 to-purple-950/95 shadow-[0_18px_36px_rgba(217,70,239,0.45)]',
+      cardAnimCls: 'animate-mount-titan-3d',
+      avatarFrameCls: 'border-fuchsia-300 bg-gradient-to-b from-white to-fuchsia-50',
+      powerGradientCls: 'from-fuchsia-200 via-pink-200 to-amber-200 drop-shadow-[0_4px_12px_rgba(217,70,239,0.55)]',
+      detailCls: 'text-fuchsia-100',
+      showShockwave: true,
+      doubleShockwave: false,
+      showShineSweep: true,
+      showDivineRays: false,
+      showCrown: false,
+      sparkCount: 4,
+      sparkColorCls: 'text-fuchsia-300 drop-shadow-[0_0_6px_rgba(217,70,239,0.9)]',
+    };
+  }
+  if (power >= 450) {
+    return {
+      tier: 2,
+      badgeText: '⚔️ 精锐战兽出阵',
+      tierName: 'T2 · 精锐战将',
+      tierSubText: '战意凝锋 · 蓄势待发',
+      shellCls:
+        'border-sky-400/80 bg-gradient-to-b from-slate-950/95 via-sky-950/92 to-slate-950/96 shadow-[0_24px_64px_rgba(14,165,233,0.42)]',
+      glowBg:
+        'radial-gradient(circle, rgba(56,189,248,0.55) 0%, rgba(37,99,235,0.28) 55%, transparent 75%)',
+      ringCls: 'border-sky-300/60 shadow-[0_0_26px_rgba(56,189,248,0.38)]',
+      badgeCls: 'border-sky-300/60 bg-gradient-to-r from-sky-600 to-indigo-600 text-white',
+      powerPillCls: 'border-sky-300/60 bg-sky-500/20 text-sky-100',
+      cardCls:
+        'border-sky-300/85 bg-gradient-to-b from-sky-500/25 via-slate-900/95 to-sky-950/95 shadow-[0_14px_28px_rgba(56,189,248,0.38)]',
+      cardAnimCls: 'animate-mount-elite-3d',
+      avatarFrameCls: 'border-sky-300 bg-gradient-to-b from-white to-sky-50',
+      powerGradientCls: 'from-sky-200 via-cyan-200 to-white drop-shadow-[0_3px_10px_rgba(56,189,248,0.5)]',
+      detailCls: 'text-sky-100',
+      showShockwave: false,
+      doubleShockwave: false,
+      showShineSweep: false,
+      showDivineRays: false,
+      showCrown: false,
+      sparkCount: 2,
+      sparkColorCls: 'text-sky-300',
+    };
+  }
+  return {
+    tier: 1,
+    badgeText: '🌿 轻骑换乘',
+    tierName: 'T1 · 轻量巡游',
+    tierSubText: '轻盈换装 · 稳步前行',
+    shellCls:
+      'border-teal-400/70 bg-gradient-to-b from-slate-950/95 via-slate-900/94 to-teal-950/92 shadow-[0_20px_50px_rgba(20,184,166,0.3)]',
+    glowBg:
+      'radial-gradient(circle, rgba(45,212,191,0.4) 0%, rgba(15,118,110,0.2) 55%, transparent 75%)',
+    ringCls: 'border-teal-300/45',
+    badgeCls: 'border-teal-300/50 bg-gradient-to-r from-teal-600 to-emerald-600 text-white',
+    powerPillCls: 'border-teal-300/50 bg-teal-500/20 text-teal-100',
+    cardCls:
+      'border-teal-300/75 bg-gradient-to-b from-teal-500/18 via-slate-900/95 to-slate-950/95 shadow-[0_10px_22px_rgba(20,184,166,0.28)]',
+    cardAnimCls: 'animate-mount-light-3d',
+    avatarFrameCls: 'border-teal-300/80 bg-gradient-to-b from-white to-teal-50',
+    powerGradientCls: 'from-teal-100 via-emerald-200 to-white',
+    detailCls: 'text-teal-100',
+    showShockwave: false,
+    doubleShockwave: false,
+    showShineSweep: false,
+    showDivineRays: false,
+    showCrown: false,
+    sparkCount: 0,
+    sparkColorCls: 'text-teal-200',
+  };
+}
+
+/** 黑星换乘 3D 舞台：根据新坐骑实战攻击力呈献 T1~T4 逐级升级的 3D 特效与新旧坐骑对照 */
+function BlackMountStage3D({
+  broadcast,
+  mount,
+  players,
+  mySlotId = null,
+}: {
+  broadcast: PublicBroadcast;
+  mount: MountSwitchSummary;
+  players: GameState['players'];
+  mySlotId?: string | null;
+}) {
+  const actor = players.find((p) => p.id === broadcast.actorId);
+  const theme = resolveBlackMountTier(mount.newPower);
+  const newDef = getAnimalDef(mount.newAnimalId);
+  const hasPrev = Boolean(mount.prevAnimalId && mount.prevAnimalName);
+  const animatedNewPower = useAnimatedCounter(mount.prevPower ?? 0, mount.newPower, 900);
+
+  return (
+    <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
+      <div
+        className={`animate-arena-enter-3d preserve-3d relative w-full max-w-[540px] overflow-hidden rounded-[28px] border-2 px-4 pt-3.5 pb-4 text-white backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5 ${theme.shellCls}`}
+        style={{ perspective: '1200px' }}
+      >
+        {/* 顶层聚光背景 */}
+        <div
+          className="pointer-events-none absolute inset-x-8 -top-12 h-32 rounded-full opacity-60 blur-2xl"
+          style={{ background: theme.glowBg }}
+        />
+
+        {/* 旋转法阵星环 */}
+        <div className="pointer-events-none absolute inset-x-0 bottom-7 flex justify-center opacity-50">
+          <div
+            className={`h-44 w-44 rounded-full border-2 border-dashed ${theme.ringCls} ${
+              theme.tier >= 3 ? 'animate-power-altar-3d' : 'animate-arena-spin-3d'
+            }`}
+          />
+        </div>
+
+        {/* T3/T4 扩散冲击波 */}
+        {theme.showShockwave && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-10 flex justify-center">
+            <div
+              className={`animate-battle-shockwave-3d h-36 w-36 rounded-full border-4 ${
+                theme.tier === 4
+                  ? 'border-amber-300/95 shadow-[0_0_46px_rgba(251,191,36,0.95)]'
+                  : 'border-fuchsia-300/90 shadow-[0_0_36px_rgba(217,70,239,0.85)]'
+              }`}
+            />
+          </div>
+        )}
+        {theme.doubleShockwave && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-10 flex justify-center">
+            <div
+              className="animate-battle-shockwave-3d h-44 w-44 rounded-full border-2 border-yellow-200/80"
+              style={{ animationDelay: '0.18s' }}
+            />
+          </div>
+        )}
+
+        {/* 顶栏玩家与强度徽章 */}
+        <div className="relative z-10 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <span
+              className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
+              style={{ borderColor: actor?.color ?? broadcast.actorColor }}
+            >
+              <PlayerAvatar
+                avatarEmoji={actor?.avatarEmoji ?? broadcast.actorEmoji}
+                avatarImage={actor?.avatarImage ?? broadcast.actorAvatarImage}
+                alt={actor?.name ?? broadcast.actorName}
+                className="h-full w-full"
+                emojiClassName="text-sm"
+              />
+            </span>
+            <PlayerNameTag
+              playerId={broadcast.actorId}
+              playerName={actor?.name ?? broadcast.actorName}
+              mySlotId={mySlotId}
+              variant="dark"
+              className="text-xs font-black text-white"
+            />
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-black shadow-md ${theme.badgeCls}`}
+            >
+              {theme.badgeText}
+            </span>
+            <span
+              className={`hidden rounded-full border px-2 py-0.5 text-[10px] font-black sm:inline-flex ${theme.powerPillCls}`}
+            >
+              {theme.tierName}
+            </span>
+          </div>
+        </div>
+
+        {/* 中央 3D 换乘舞台 */}
+        <div
+          className="preserve-3d relative z-10 mt-4 flex items-center justify-center gap-3 sm:gap-5"
+          style={{ perspective: '1100px' }}
+        >
+          {/* 若存在旧坐骑：左侧旧坐骑退场对照 */}
+          {hasPrev && mount.prevAnimalId && (
+            <>
+              <div className="animate-mount-old-exit-3d preserve-3d flex flex-col items-center rounded-2xl border border-slate-500/40 bg-slate-900/75 px-3 py-2 text-center">
+                <span className="mb-1 rounded bg-slate-700/80 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+                  换下旧骑
+                </span>
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl border border-slate-500/50 bg-slate-200/90 sm:h-12 sm:w-12">
+                  <AnimalAvatar
+                    animalId={mount.prevAnimalId}
+                    className="h-9 w-9 sm:h-10 sm:w-10"
+                    emojiClassName="text-2xl"
+                  />
+                </div>
+                <div className="mt-1 max-w-[74px] truncate text-[11px] font-bold text-slate-300">
+                  {mount.prevAnimalName}
+                </div>
+                {mount.prevPower !== undefined && (
+                  <div className="text-[10px] font-semibold text-slate-400 line-through">
+                    攻 {mount.prevPower}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-col items-center">
+                <div className="animate-steal-beam flex items-center gap-0.5 text-amber-300">
+                  <ArrowRight className="h-4 w-4" />
+                  {theme.tier >= 3 && <ArrowRight className="-ml-2 h-4 w-4" />}
+                </div>
+                <span className="mt-0.5 text-[9px] font-black text-slate-300">换乘</span>
+              </div>
+            </>
+          )}
+
+          {/* 新坐骑 3D 主卡（按强度应用不同入场动效、射线、流光、皇冠与粒子） */}
+          <div className="preserve-3d relative">
+            {theme.showDivineRays && (
+              <div
+                className="animate-battle-winner-rays pointer-events-none absolute -inset-6 -z-10 rounded-full opacity-75 blur-md"
+                style={{
+                  background:
+                    'conic-gradient(from 0deg, rgba(251,191,36,0.6) 0deg, transparent 45deg, rgba(253,224,71,0.5) 90deg, transparent 135deg, rgba(245,158,11,0.6) 180deg, transparent 225deg, rgba(254,240,138,0.5) 270deg, transparent 315deg, rgba(251,191,36,0.6) 360deg)',
+                }}
+              />
+            )}
+
+            {theme.sparkCount > 0 &&
+              WINNER_SPARKLES.slice(0, theme.sparkCount).map((sp, i) => (
+                <span
+                  key={i}
+                  className={`animate-battle-winner-star pointer-events-none absolute z-30 ${theme.sparkColorCls}`}
+                  style={{
+                    left: sp.left,
+                    top: sp.top,
+                    animationDelay: sp.delay,
+                    fontSize: `${sp.size}px`,
+                    ['--sx' as string]: sp.sx,
+                  }}
+                >
+                  ✦
+                </span>
+              ))}
+
+            <div
+              className={`${theme.cardAnimCls} preserve-3d relative flex flex-col items-center overflow-hidden rounded-2xl border-2 px-4 py-3 ${theme.cardCls}`}
+            >
+              {theme.showShineSweep && (
+                <div
+                  className="animate-battle-winner-shine pointer-events-none absolute inset-y-0 left-0 z-10 w-1/2"
+                  style={{
+                    background:
+                      'linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.4) 50%, transparent 100%)',
+                  }}
+                />
+              )}
+
+              {theme.showCrown && (
+                <div className="animate-battle-crown-slam relative z-20 mb-0.5 flex items-center gap-1 rounded-full bg-gradient-to-r from-amber-300 to-yellow-200 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
+                  <Crown className="h-3 w-3" /> 神兽御驾
+                </div>
+              )}
+
+              <div
+                className={`relative z-10 flex h-15 w-15 items-center justify-center rounded-2xl border-2 shadow-[0_12px_24px_rgba(0,0,0,0.48)] sm:h-17 sm:w-17 ${theme.avatarFrameCls}`}
+              >
+                <AnimalAvatar
+                  animalId={mount.newAnimalId}
+                  className="h-13 w-13 sm:h-15 sm:w-15"
+                  emojiClassName="text-4xl"
+                />
+              </div>
+              <div className="relative z-10 mt-1.5 text-sm font-black text-white">
+                {mount.newAnimalName}
+              </div>
+              <div className="relative z-10 text-[10px] font-bold text-slate-300">
+                防 {newDef.defense} · {theme.tierSubText}
+              </div>
+            </div>
+          </div>
+
+          {/* 右侧 3D 战力数值跃升显示 */}
+          <div className="flex flex-col items-start">
+            <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-black ${theme.powerPillCls}`}>
+              出战总攻
+            </span>
+            <div className="mt-1.5 flex items-baseline gap-1.5">
+              <Swords className="h-4 w-4 text-rose-400" />
+              <span
+                className={`bg-gradient-to-r bg-clip-text text-3xl font-black tracking-tight text-transparent ${theme.powerGradientCls}`}
+              >
+                {animatedNewPower}
+              </span>
+            </div>
+            {mount.prevPower !== undefined && mount.newPower !== mount.prevPower && (
+              <div
+                className={`mt-1 text-[11px] font-black ${
+                  mount.newPower > mount.prevPower ? 'text-emerald-300' : 'text-amber-200'
+                }`}
+              >
+                {mount.newPower > mount.prevPower
+                  ? `▲ 较原坐骑 +${mount.newPower - mount.prevPower}`
+                  : `▼ 较原坐骑 ${mount.newPower - mount.prevPower}`}
+              </div>
+            )}
+          </div>
+        </div>
+
+        <div
+          className={`relative z-10 mt-3 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold backdrop-blur-xs ${theme.detailCls}`}
+        >
+          <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
+        </div>
+      </div>
+    </div>
+  );
+}
+
 export function PublicBroadcastOverlay({
   broadcast,
   players,
@@ -1517,7 +1895,19 @@ export function PublicBroadcastOverlay({
     );
   }
 
-  // 5. 其他全局大事播报（黑星换乘、他人抽卡、进出监狱、走出转盘、破产等）
+  // 8. 黑星换乘 3D 强度分级展示舞台（T1 轻骑 ~ T4 传说神兽逐级特效）
+  if (broadcast.mountSwitchSummary) {
+    return (
+      <BlackMountStage3D
+        broadcast={broadcast}
+        mount={broadcast.mountSwitchSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
+  }
+
+  // 9. 其他全局大事播报（他人抽卡、进出监狱、走出转盘、破产等）
   const toneBorder =
     broadcast.tone === 'bad'
       ? 'border-rose-400 from-rose-50/95 via-white/95 to-amber-50/95'

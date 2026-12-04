@@ -92,7 +92,8 @@ function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
         b.killMountSummary ||
         b.nullifySummary ||
         b.cashRaidSummary ||
-        b.controlEffectSummary)
+        b.controlEffectSummary ||
+        b.mountSwitchSummary)
   );
 }
 
@@ -275,9 +276,9 @@ export function GameView({
   const [isAnimating, setIsAnimating] = useState(false);
   const [weatherCinematicLabel, setWeatherCinematicLabel] = useState<string | null>(null);
   const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
-  const lastSeqRef = useRef<number>(0);
-  const lastCashSeqRef = useRef<number>(0);
-  const lastBroadcastSeqRef = useRef<number>(0);
+  const lastSeqRef = useRef<number>(game.lastStep?.actionSeq ?? 0);
+  const lastCashSeqRef = useRef<number>(game.recentCashChanges?.seq ?? 0);
+  const lastBroadcastSeqRef = useRef<number>(game.publicBroadcast?.seq ?? 0);
   const lastReceivedLogIdRef = useRef<string | null>(game.logs[0]?.id ?? null);
   const lastVisibleLogsRef = useRef<GameLogEntry[]>(game.logs);
   const frozenLogsRef = useRef<GameLogEntry[] | null>(null);
@@ -289,6 +290,7 @@ export function GameView({
   const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const isPlayingRef = useRef<boolean>(false);
+  const isBigStagePlayingRef = useRef<boolean>(false);
   const phaseRef = useRef(game.phase);
   phaseRef.current = game.phase;
   const gameRef = useRef(game);
@@ -315,7 +317,7 @@ export function GameView({
         return;
       }
       if (
-        isPlayingRef.current &&
+        (isPlayingRef.current || isBigStagePlayingRef.current) &&
         (action.type === 'ROLL_DICE' ||
           action.type === 'ROLL_START_CORNER' ||
           action.type === 'ROLL_FORK_DICE')
@@ -502,6 +504,19 @@ export function GameView({
     }
   };
 
+  const clearActiveBroadcastAndDuel = () => {
+    if (broadcastTimerRef.current) {
+      clearTimeout(broadcastTimerRef.current);
+      broadcastTimerRef.current = null;
+    }
+    if (duelOutroTimerRef.current) {
+      clearTimeout(duelOutroTimerRef.current);
+      duelOutroTimerRef.current = null;
+    }
+    setDuelOutro(null);
+    setActiveBroadcast(null);
+  };
+
   const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     setActiveBroadcast(b);
@@ -574,9 +589,6 @@ export function GameView({
       frozenLogsRef.current = null;
       currentPlayingRef.current = null;
       isPlayingRef.current = false;
-      lastSeqRef.current = 0;
-      lastCashSeqRef.current = 0;
-      lastBroadcastSeqRef.current = 0;
       submittedStateLockRef.current = null;
       actionLockRef.current = false;
     };
@@ -1133,6 +1145,13 @@ export function GameView({
     }
 
     const inChanceModal = game.phase === 'CHANCE_DRAW' || game.phase === 'CHANCE_DISPLAY';
+    if (inChanceModal) {
+      // 进入抽卡阶段立即彻底注销上一手残留的 3D 播报/拼点定时器，防止出抽卡窗后旧战斗动画死灰复燃
+      clearActiveBroadcastAndDuel();
+    } else if (newlyEnqueued && (newlyEnqueued.specialMoves?.length || newlyEnqueued.starScan)) {
+      // 触发棋盘大飞跃/换位/雷达扫描时同步收起过时播报，避免旧 3D 舞台压在新飞跃动画上方
+      clearActiveBroadcastAndDuel();
+    }
     const lockVisualCash = (items: CashChangeItem[]) => {
       const netByPlayer: Record<string, number> = {};
       for (const it of items) {
@@ -1184,12 +1203,17 @@ export function GameView({
     const broadcast = game.publicBroadcast;
     if (broadcast && currentBroadcastSeq && currentBroadcastSeq !== lastBroadcastSeqRef.current) {
       lastBroadcastSeqRef.current = currentBroadcastSeq;
-      // 新播报到达时作废尚未展示的旧暂存播报（如抽卡阶段暂存的「🃏 抽中奇遇卡」），
-      // 否则确认绿星卡后旧播报会在随后的 flush 中覆盖掉刚弹出的 3D 加攻舞台
+      // 新播报到达时彻底清理尚未消失的旧舞台/拼点及未展示的旧暂存播报，
+      // 避免新动作需要先播放飞行动画（如送首富飞进魔鬼转盘）时屏幕上还留着或重放之前的打斗 3D 动画
       deferredBroadcastRef.current = null;
+      clearActiveBroadcastAndDuel();
       const isAllowedAudience =
         !broadcast.audiencePlayerIds ||
-        (mySlotId !== null && broadcast.audiencePlayerIds.includes(mySlotId));
+        (mySlotId !== null && broadcast.audiencePlayerIds.includes(mySlotId)) ||
+        (isHost &&
+          broadcast.audiencePlayerIds.some((aid) =>
+            game.players.some((p) => p.id === aid && p.isLocalHuman)
+          ));
       if (isAllowedAudience) {
         const linkedSeq = broadcast.linkedActionSeq;
         const targetAnim =
@@ -1335,7 +1359,17 @@ export function GameView({
   const effectiveAnimActorId =
     animActorId ?? (hasPendingStep ? pendingStep?.dicePlayerId ?? null : null);
   const isStepAnimating = isAnimating || hasPendingStep;
-  const effectiveIsAnimating = isStepAnimating || weatherCinematicLabel !== null;
+  const isBigStagePlaying =
+    Boolean(duelOutro) ||
+    Boolean(
+      activeBroadcast &&
+        game.phase !== 'CHANCE_DRAW' &&
+        game.phase !== 'CHANCE_DISPLAY' &&
+        isBigStageBroadcast(activeBroadcast)
+    );
+  isBigStagePlayingRef.current = isBigStagePlaying;
+  const effectiveIsAnimating =
+    isStepAnimating || weatherCinematicLabel !== null || isBigStagePlaying;
 
   const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
 
@@ -1388,7 +1422,6 @@ export function GameView({
       : activeBroadcast;
   }, [
     activeBroadcast,
-    canOperateCurrent,
     game.phase,
     activeTollEvent,
     lossOverlayItems.length,
@@ -1397,16 +1430,16 @@ export function GameView({
   ]);
 
   useEffect(() => {
-    if (!visibleBroadcast) return;
+    if (!activeBroadcast) return;
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
-    const has3DStage = isBigStageBroadcast(visibleBroadcast);
+    const has3DStage = isBigStageBroadcast(activeBroadcast);
     broadcastTimerRef.current = setTimeout(() => {
       setActiveBroadcast(null);
     }, has3DStage ? 3800 : 2600);
     return () => {
       if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     };
-  }, [visibleBroadcast?.seq]);
+  }, [activeBroadcast?.seq]);
 
   useEffect(() => {
     if (activeTollEvent || lossOverlayItems.length > 0) return;
@@ -2114,6 +2147,7 @@ export function GameView({
               }}
             />
             <PublicBroadcastOverlay
+              key={visibleBroadcast?.seq ?? 0}
               broadcast={visibleBroadcast}
               players={game.players}
               mySlotId={mySlotId}
@@ -2526,7 +2560,13 @@ export function GameView({
                       ? activeFlightMoves[0].label
                       : stepProgress
                         ? `走步 ${stepProgress.current}/${stepProgress.total}`
-                        : '动画演出中...'}
+                        : isBigStagePlaying
+                          ? duelOutro
+                            ? '拼点对决演出中...'
+                            : activeBroadcast?.title
+                              ? `${activeBroadcast.title} 展示中...`
+                              : '3D 特效展示中...'
+                          : '动画演出中...'}
                 </div>
               ) : currentPlayer?.autoManaged && canOperateCurrent && onToggleAuto ? (
                 <button

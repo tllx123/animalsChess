@@ -1346,6 +1346,16 @@ export interface ControlEffectSummary {
   toTileName?: string;
 }
 
+export interface MountSwitchSummary {
+  newAnimalId: string;
+  newAnimalName: string;
+  newPower: number;
+  prevAnimalId?: string;
+  prevAnimalName?: string;
+  prevPower?: number;
+  sourceLabel: string;
+}
+
 export interface PublicBroadcast {
   seq: number;
   linkedActionSeq?: number;
@@ -1370,6 +1380,7 @@ export interface PublicBroadcast {
   nullifySummary?: NullifySummary;
   cashRaidSummary?: CashRaidSummary;
   controlEffectSummary?: ControlEffectSummary;
+  mountSwitchSummary?: MountSwitchSummary;
 }
 
 export interface GameState {

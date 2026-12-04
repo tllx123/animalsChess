@@ -776,8 +776,37 @@ export class RoomManager {
       }
     }
 
+    // 所有 3D 播报大舞台（战斗决斗/加攻觉醒/坐骑掉包/断魂阵亡/无懈盾反/金库掠夺/控场封印/黑星换骑）均需预留足够展示时长
+    const pb = room.game.publicBroadcast;
+    const broadcastSeq = pb?.seq ?? 0;
+    const lastStageSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
+    const inChanceStage = room.game.phase === 'CHANCE_DISPLAY' || room.game.phase === 'CHANCE_DRAW';
+    const hasNonBattle3DStage = Boolean(
+      pb &&
+        (pb.powerUpSummary ||
+          pb.stealAnimalSummary ||
+          pb.killMountSummary ||
+          pb.nullifySummary ||
+          pb.cashRaidSummary ||
+          pb.controlEffectSummary ||
+          pb.mountSwitchSummary)
+    );
+    const hasBattleBroadcast = Boolean(pb?.battleSummary);
+    const isFreshStageSeq = broadcastSeq > lastStageSeq && !inChanceStage;
+    const hasFreshNonBattle3D = hasNonBattle3DStage && isFreshStageSeq;
+    const hasFreshBattle3D = hasBattleBroadcast && isFreshStageSeq;
+    if ((hasFreshNonBattle3D || hasFreshBattle3D) && broadcastSeq > 0) {
+      this.lastPowerUpSeqByRoom.set(room.roomId, broadcastSeq);
+    }
+
+    const stepBattle = room.game.lastStep?.battleSummary;
+    const effectiveBattle = stepBattle ?? (hasFreshBattle3D ? pb?.battleSummary : undefined);
+    const hasBattle = Boolean(effectiveBattle);
+    const hasDuelOutro = Boolean(effectiveBattle?.defenderDice !== undefined);
+    const stageTimeoutPadMs = hasDuelOutro ? 5100 : hasFreshNonBattle3D || hasFreshBattle3D ? 3800 : 0;
+
     if (!current.isAI && !current.autoManaged) {
-      this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs);
+      this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs + stageTimeoutPadMs);
       return;
     }
 
@@ -806,8 +835,6 @@ export class RoomManager {
     );
 
     const hasTollEvent = Boolean(room.game.lastStep?.tollEvent);
-    const hasBattle = Boolean(room.game.lastStep?.battleSummary);
-    const hasDuelOutro = Boolean(room.game.lastStep?.battleSummary?.defenderDice !== undefined);
     const hasCashLoss = Boolean(
       room.game.recentCashChanges?.items.some((i) => i.delta < 0)
     );
@@ -826,30 +853,10 @@ export class RoomManager {
     const specialMoveFloorMs = isNewStep
       ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
       : 0;
-    // 所有 3D 播报大舞台（加攻觉醒/坐骑掉包/断魂阵亡/无懈盾反/金库掠夺/控场封印）均需预留足够展示时长，避免后续 AI 秒掷骰抢镜覆盖
-    const pb = room.game.publicBroadcast;
-    const broadcastSeq = pb?.seq ?? 0;
-    const lastStageSeq = this.lastPowerUpSeqByRoom.get(room.roomId) ?? 0;
-    const has3DStageSummary = Boolean(
-      pb &&
-        (pb.powerUpSummary ||
-          pb.stealAnimalSummary ||
-          pb.killMountSummary ||
-          pb.nullifySummary ||
-          pb.cashRaidSummary ||
-          pb.controlEffectSummary)
-    );
-    const hasFreshPowerUp =
-      has3DStageSummary &&
-      broadcastSeq > lastStageSeq &&
-      room.game.phase !== 'CHANCE_DISPLAY' &&
-      room.game.phase !== 'CHANCE_DRAW';
-    if (hasFreshPowerUp) {
-      this.lastPowerUpSeqByRoom.set(room.roomId, broadcastSeq);
-    }
-    const powerUpExtraMs = hasFreshPowerUp ? 2600 : 0;
+    const powerUpExtraMs = hasFreshNonBattle3D ? 3600 : 0;
+    const stageFloorMs = hasDuelOutro ? 5280 : hasFreshNonBattle3D || hasBattle ? 2900 : 0;
     const effectExtraMs =
-      (hasBattle ? (hasDuelOutro ? 3500 : 2600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
+      (hasBattle ? (hasDuelOutro ? 5000 : 3600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +
       specialMoveMs +
       powerUpExtraMs +
@@ -880,7 +887,7 @@ export class RoomManager {
               : room.game.phase === 'STAR_RED_DUEL_ROLL'
                 ? 1500
                 : 1150) +
-        (hasBattle ? (hasDuelOutro ? 3400 : 2200) : hasCashLoss ? 900 : 0) +
+        (hasBattle ? (hasDuelOutro ? 4800 : 3400) : hasCashLoss ? 900 : 0) +
         powerUpExtraMs +
         huntCinematicMs;
     }
@@ -893,16 +900,16 @@ export class RoomManager {
     const speed = room.game.config.aiSpeed ?? 1;
     const stepWalkFloorMs =
       isNewStep && stepCount > 0
-        ? (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + powerUpExtraMs
+        ? (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + stageFloorMs
         : 0;
-    // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换动画、加攻 3D 舞台与暗夜全景变身必须保证完整播完
+    const stageSeqFloorMs = specialMoveFloorMs + stageFloorMs;
+    // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换+落地3D大舞台、暗夜全景变身必须保证完整播完
     const duelFloor =
       Math.max(
         room.game.phase === 'STAR_RED_DUEL_ROLL' ? 950 : 0,
         room.game.phase === 'CHANCE_DISPLAY' ? 2250 : 0,
         room.game.phase === 'CHANCE_DRAW' ? 260 : 0,
-        hasFreshPowerUp ? 1800 : 0,
-        specialMoveFloorMs,
+        stageSeqFloorMs,
         stepWalkFloorMs
       ) + huntCinematicMs;
     const scaledDelayMs =

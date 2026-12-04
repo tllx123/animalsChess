@@ -1205,7 +1205,7 @@ describe('GameEngine 核心规则引擎', () => {
         returnedToWild: true,
       })
     );
-    expect(state.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+    expect(state.publicBroadcast?.audiencePlayerIds).toBeUndefined();
 
     // 3) 棋盘踩 n_trap_arrow -> 沿着箭头飞到 n_kill_mount 并处死当前骑行动物
     const trapNode = MAP_NODE_MAP['n_trap_arrow'];
@@ -3023,7 +3023,7 @@ describe('GameEngine 核心规则引擎', () => {
     expect(st.publicBroadcast?.title).toContain('还清全部债务');
     expect(st.publicBroadcast?.detail).toContain('已还清 900 金币欠款');
 
-    // 3) 奇遇加攻卡确认收起弹窗时补发 3D 舞台：audiencePlayerIds 仅限抽卡人本人，不重复打扰第三方
+    // 3) 奇遇加攻卡确认收起弹窗时补发全桌可见的 3D 舞台（不再限定 audiencePlayerIds，确保 AI/热座也能看到）
     const buffCard = CHANCE_CARDS.find((c) => c.effect.kind === 'buff_riding_attack')!;
     st.currentPlayerIndex = 0;
     st.phase = 'CHANCE_DISPLAY';
@@ -3045,7 +3045,7 @@ describe('GameEngine 核心规则引擎', () => {
     };
     engine.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
     expect(st.publicBroadcast?.powerUpSummary?.animalId).toBe('m_lion');
-    expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+    expect(st.publicBroadcast?.audiencePlayerIds).toBeUndefined();
 
     // 4) 大型奇遇（向首富征税、随机换坐骑、随机换位、恶作剧送魔鬼转盘）在 CHANCE_CONFIRM 后均能输出全桌 3D 大舞台摘要
     const stealRichCard = CHANCE_CARDS.find((c) => c.effect.kind === 'steal_from_richest')!;
@@ -3646,10 +3646,13 @@ describe('GameEngine 核心规则引擎', () => {
       sourceLabel: debuffCard.title,
     });
 
+    // 就算下一家正中禁足跳过回合，也不得覆盖掉抽卡减攻击力的 3D 舞台播报
+    st.players[1].skipTurnsLeft = 1;
     eSelf.applyAction(st, 'p1', { type: 'CHANCE_CONFIRM' });
-    expect(st.publicBroadcast?.audiencePlayerIds).toEqual(['p1']);
+    expect(st.publicBroadcast?.audiencePlayerIds).toBeUndefined();
     expect(st.publicBroadcast?.powerUpSummary?.delta).toBe(-dropAmt);
     expect(st.publicBroadcast?.powerUpSummary?.newPower).toBe(lionDef.attack - dropAmt);
+    expect(st.players[1].skipTurnsLeft).toBe(0);
 
     // 2) 指定对手降攻卡（debuff_opponent_riding_target）：选中 p2 后输出带 targetPlayer 的负向 powerUpSummary
     const targetDebuffIdx = CHANCE_CARDS.findIndex(
@@ -3966,5 +3969,66 @@ describe('GameEngine 核心规则引擎', () => {
     });
     const aiResp = ai.decideAction(stCoop);
     expect(aiResp).toEqual({ type: 'WORD_COOP_RESPONSE', accept: true });
+  });
+
+  it('黑星换骑选择动物时应下发含新旧坐骑战力对比的 mountSwitchSummary 3D 播报，跳过时不触发', () => {
+    const engine = new GameEngine(() => 0.1);
+    const st = engine.createInitialGameState('BLACK_3D', makeSlots(2), FIXED_START_CFG);
+    const p1 = st.players[0];
+    const catDef = getAnimalDef('m_cat');
+    const whaleDef = getAnimalDef('m_blue_whale');
+    p1.animals = [
+      { instanceId: 'a_cat', animalId: 'm_cat', tileId: 't_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a_whale', animalId: 'm_blue_whale', tileId: 't_2', bonusAttack: 100, acquiredRound: 1 },
+    ];
+    p1.ridingAnimalId = 'a_cat';
+
+    // 1) 从弱坐骑改骑强力传说神兽（实战攻 >= 1000）：触发传说降临级 3D 换乘播报
+    st.phase = 'STAR_BLACK_SELECT';
+    st.pendingAction = {
+      type: 'STAR_BLACK_SELECT',
+      playerId: p1.id,
+      animals: [...p1.animals],
+      currentRidingId: p1.ridingAnimalId,
+    };
+    engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a_whale' });
+    expect(p1.ridingAnimalId).toBe('a_whale');
+    expect(st.publicBroadcast?.mountSwitchSummary).toEqual({
+      newAnimalId: 'm_blue_whale',
+      newAnimalName: whaleDef.name,
+      newPower: whaleDef.attack + 100,
+      prevAnimalId: 'm_cat',
+      prevAnimalName: catDef.name,
+      prevPower: catDef.attack,
+      sourceLabel: '黑星换乘',
+    });
+    expect(st.publicBroadcast?.title).toContain('传说神兽');
+
+    // 2) 选择跳过不换骑（null）：不改变骑行动物且不触发新的 3D 换乘舞台
+    const seqBeforeSkip = st.publicBroadcast?.seq;
+    st.currentPlayerIndex = 0;
+    st.phase = 'STAR_BLACK_SELECT';
+    st.pendingAction = {
+      type: 'STAR_BLACK_SELECT',
+      playerId: p1.id,
+      animals: [...p1.animals],
+      currentRidingId: p1.ridingAnimalId,
+    };
+    engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: null });
+    expect(p1.ridingAnimalId).toBe('a_whale');
+    expect(st.publicBroadcast?.seq).toBe(seqBeforeSkip);
+
+    // 3) 传入当前已骑行动物 ID：同样视为保持原坐骑，不触发自换乘 3D 播报
+    st.currentPlayerIndex = 0;
+    st.phase = 'STAR_BLACK_SELECT';
+    st.pendingAction = {
+      type: 'STAR_BLACK_SELECT',
+      playerId: p1.id,
+      animals: [...p1.animals],
+      currentRidingId: p1.ridingAnimalId,
+    };
+    engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a_whale' });
+    expect(p1.ridingAnimalId).toBe('a_whale');
+    expect(st.publicBroadcast?.seq).toBe(seqBeforeSkip);
   });
 });

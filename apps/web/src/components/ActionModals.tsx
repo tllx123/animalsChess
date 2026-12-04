@@ -119,6 +119,79 @@ function resolveWheelSlotByCard(card: ChanceCardDef, slots: LotteryWheelSlot[]):
   return idx >= 0 ? idx : 0;
 }
 
+/** 计算指定动物在当前玩家狂暴状态与生态天气下的决斗实战总攻击力 */
+function calcMountCombatPower(
+  owned: GameState['players'][number]['animals'][number],
+  owner: GameState['players'][number] | undefined,
+  role: 'attacker' | 'defender',
+  activeWeatherId: NonNullable<GameState['ecoWeather']>['currentId'] | null
+) {
+  const def = getAnimalDef(owned.animalId);
+  const tempBoost = Math.max(0, owner?.tempAttackBoost ?? 0);
+  const weather = getWeatherDuelBonusBreakdown(def.tags, role, activeWeatherId);
+  const totalPower = def.attack + owned.bonusAttack + tempBoost + weather.totalBonus;
+  return { def, tempBoost, weather, totalPower };
+}
+
+/** 根据双方决斗总攻及是否开启拼点骰，返回胜负倾向徽章 */
+function getDuelMatchupBadge(
+  myAttack: number,
+  targetAttack: number,
+  duelDiceEnabled?: boolean,
+  variant: 'compact' | 'detailed' = 'compact'
+): { label: string; cls: string; canBeat: boolean } {
+  const diff = myAttack - targetAttack;
+  const isDetailed = variant === 'detailed';
+  if (duelDiceEnabled) {
+    // 双方各投 1 颗 D6（+50~+300），最大骰差为 250 且同分判平局，故需严格大于 250 才稳胜
+    if (diff > 250) {
+      return { label: '稳操胜券', cls: 'bg-emerald-100 text-emerald-700', canBeat: true };
+    }
+    if (diff > 0) {
+      return {
+        label: isDetailed ? '优势可拼(防爆冷)' : `优势 +${diff}`,
+        cls: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200',
+        canBeat: true,
+      };
+    }
+    if (diff > -250) {
+      return {
+        label: isDetailed
+          ? '🎲 可搏翻盘'
+          : diff === 0
+            ? '🎲 均势拼点'
+            : `🎲 差${Math.abs(diff)}可翻盘`,
+        cls: 'bg-amber-100 text-amber-800',
+        canBeat: false,
+      };
+    }
+    return {
+      label: isDetailed ? '劣势较大' : `劣势 ${diff}`,
+      cls: 'bg-rose-100 text-rose-700',
+      canBeat: false,
+    };
+  }
+  if (diff > 0) {
+    return {
+      label: isDetailed ? '可碾压获胜' : `碾压 +${diff}`,
+      cls: 'bg-emerald-100 text-emerald-700',
+      canBeat: true,
+    };
+  }
+  if (diff === 0) {
+    return {
+      label: isDetailed ? '平局无事发生' : '平局',
+      cls: 'bg-slate-100 text-slate-600',
+      canBeat: false,
+    };
+  }
+  return {
+    label: isDetailed ? '战力劣势慎选' : `劣势 ${diff}`,
+    cls: 'bg-rose-100 text-rose-700',
+    canBeat: false,
+  };
+}
+
 export interface DuelOutroState {
   seq: number;
   attackerId: string;
@@ -171,6 +244,7 @@ export function ActionModals({
   const [replaceStrategyIdx, setReplaceStrategyIdx] = useState<number | null>(null);
   const [selectedDebtAnimalIds, setSelectedDebtAnimalIds] = useState<string[]>([]);
   const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
+  const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
@@ -211,6 +285,16 @@ export function ActionModals({
     setSelectedDebtAnimalIds([]);
     setSelectedBuybackTileIds([]);
   }, [pending?.type, currentPlayer?.id, currentPlayer?.animals.length, game.round]);
+
+  useEffect(() => {
+    setSelectedBlackRidingId(
+      pending?.type === 'STAR_BLACK_SELECT' ? pending.currentRidingId : null
+    );
+  }, [
+    pending?.type,
+    pending?.type === 'STAR_BLACK_SELECT' ? pending.currentRidingId : null,
+    currentPlayer?.id,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -680,7 +764,11 @@ export function ActionModals({
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-3 backdrop-blur-[2px] sm:p-4">
-      <div className="max-h-[90dvh] w-full max-w-lg overflow-y-auto rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl">
+      <div
+        className={`max-h-[90dvh] w-full ${
+          pending?.type === 'STAR_BLACK_SELECT' ? 'max-w-xl' : 'max-w-lg'
+        } overflow-y-auto rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl`}
+      >
         {/* 红星拼点波动（先攻方后守方轮流真掷骰动画界面） */}
         {hasActiveDuelModal && (duelOutro || pending?.type === 'STAR_RED_DUEL_ROLL') && (() => {
           const d = duelOutro
@@ -1893,7 +1981,7 @@ export function ActionModals({
               )}
               ）。
               {game.config.redStarDuelDice
-                ? ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 ≤ 250 皆可爆冷！'
+                ? ' 🎲 已启用拼点波动：双方各额外投 1 颗 D6（×50 战力），差 < 250 皆可爆冷！'
                 : ' 胜者免费夺取败者骑行动物，攻击相同直接平局无事发生！'}
             </p>
 
@@ -1906,20 +1994,12 @@ export function ActionModals({
                   'defender',
                   activeWeatherId
                 );
-                const diff = pending.myAttack - c.attack;
-                const status = game.config.redStarDuelDice
-                  ? diff >= 250
-                    ? { label: '稳操胜券', cls: 'bg-emerald-100 text-emerald-700' }
-                    : diff > 0
-                      ? { label: '优势可拼(防爆冷)', cls: 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200' }
-                      : diff >= -250
-                        ? { label: '🎲 可搏翻盘', cls: 'bg-amber-100 text-amber-800' }
-                        : { label: '劣势较大', cls: 'bg-rose-100 text-rose-700' }
-                  : pending.myAttack > c.attack
-                    ? { label: '可碾压获胜', cls: 'bg-emerald-100 text-emerald-700' }
-                    : pending.myAttack === c.attack
-                      ? { label: '平局无事发生', cls: 'bg-slate-100 text-slate-600' }
-                      : { label: '战力劣势慎选', cls: 'bg-rose-100 text-rose-700' };
+                const status = getDuelMatchupBadge(
+                  pending.myAttack,
+                  c.attack,
+                  game.config.redStarDuelDice,
+                  'detailed'
+                );
 
                 return (
                   <button
@@ -2138,35 +2218,262 @@ export function ActionModals({
           </div>
         )}
 
-        {/* 6. 黑星换乘 */}
-        {pending.type === 'STAR_BLACK_SELECT' && (
-          <div className="p-6">
-            <h3 className="text-xl font-black text-slate-900">⚫ 黑星 · 更换骑行坐骑</h3>
-            <p className="mt-1 text-xs text-slate-600">
-              选择一只你拥有的动物作为当前骑行坐骑（将用于红星战斗与绿星 +200 强化）：
-            </p>
-            <div className="mt-4 grid max-h-72 grid-cols-1 gap-2 overflow-y-auto sm:grid-cols-2">
-              {pending.animals.map((a) => (
-                <AnimalCard
-                  key={a.instanceId}
-                  animalId={a.animalId}
-                  bonusAttack={a.bonusAttack}
-                  isRiding={a.instanceId === pending.currentRidingId}
-                  compact
-                  onClick={() =>
-                    send({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: a.instanceId })
-                  }
-                />
-              ))}
+        {/* 6. 黑星换乘（先查看场上各对手骑行坐骑与实战战力，再比对选择并确认换骑） */}
+        {pending.type === 'STAR_BLACK_SELECT' && (() => {
+          const activeWeatherId = game.config.ecoWeather ? (game.ecoWeather?.currentId ?? null) : null;
+          const activeWeatherMeta = activeWeatherId ? ECO_WEATHER_META[activeWeatherId] : null;
+          const opponents = game.players.filter((p) => p.id !== currentPlayer.id);
+          // 统计红星决斗中真正可作为挑战目标的在场有坐骑对手（未破产、未入狱且有骑行动物）
+          const activeMountedOpponents = opponents
+            .filter((p) => !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId)
+            .map((p) => {
+              const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
+              return riding
+                ? calcMountCombatPower(riding, p, 'defender', activeWeatherId).totalPower
+                : null;
+            })
+            .filter((pw): pw is number => pw !== null);
+
+          const selectedAnimal =
+            pending.animals.find((a) => a.instanceId === selectedBlackRidingId) ?? null;
+          const selectedCombat = selectedAnimal
+            ? calcMountCombatPower(selectedAnimal, currentPlayer, 'attacker', activeWeatherId)
+            : null;
+          const isKeepingCurrent = Boolean(
+            selectedAnimal && selectedAnimal.instanceId === pending.currentRidingId
+          );
+
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-lg font-black text-slate-900 sm:text-xl">
+                  ⚫ 黑星 · 更换骑行坐骑
+                </h3>
+                {activeWeatherMeta && (
+                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-800">
+                    {activeWeatherMeta.emoji} {activeWeatherMeta.name}战力已计入
+                  </span>
+                )}
+              </div>
+              <p className="mt-1 text-xs leading-relaxed text-slate-600">
+                可先对照下方场上各玩家的当前骑行动物，点选你的动物预览战力压制效果后再确认换骑（将用于红星战斗与绿星 +200 强化）：
+              </p>
+
+              {/* 场上各对手当前骑行动物情报区 */}
+              <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-100/80 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11px] font-black text-slate-700">
+                  <span>🔭 场上对手当前骑行坐骑（{opponents.length} 位）</span>
+                  {selectedCombat && (
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-amber-900">
+                      预览我方：{selectedCombat.def.name}（攻 {selectedCombat.totalPower}）
+                    </span>
+                  )}
+                </div>
+                <div className="mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
+                  {opponents.map((opp) => {
+                    const oppRiding = opp.ridingAnimalId
+                      ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
+                      : undefined;
+                    const oppCombat = oppRiding
+                      ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId)
+                      : null;
+                    const matchup =
+                      selectedCombat && oppCombat && !opp.bankrupt && opp.jailTurnsLeft === 0
+                        ? getDuelMatchupBadge(
+                            selectedCombat.totalPower,
+                            oppCombat.totalPower,
+                            game.config.redStarDuelDice
+                          )
+                        : null;
+
+                    return (
+                      <div
+                        key={opp.id}
+                        className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                          opp.bankrupt
+                            ? 'border-slate-200 bg-slate-50/70 opacity-60'
+                            : opp.jailTurnsLeft > 0
+                              ? 'border-amber-200/80 bg-amber-50/50'
+                              : 'border-white bg-white shadow-2xs'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span
+                            className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white"
+                            style={{ borderColor: opp.color }}
+                          >
+                            <PlayerAvatar
+                              avatarEmoji={opp.avatarEmoji}
+                              avatarImage={opp.avatarImage}
+                              alt={opp.name}
+                              className="h-full w-full"
+                              emojiClassName="text-xs"
+                            />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1 text-[11px] font-extrabold text-slate-900">
+                              <PlayerNameTag
+                                playerId={opp.id}
+                                playerName={opp.name}
+                                mySlotId={mySlotId}
+                                className="max-w-[78px] truncate"
+                              />
+                              {opp.bankrupt ? (
+                                <span className="shrink-0 rounded bg-slate-200 px-1 text-[9px] font-bold text-slate-600">
+                                  破产
+                                </span>
+                              ) : opp.jailTurnsLeft > 0 ? (
+                                <span className="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+                                  ⛓️狱中{opp.jailTurnsLeft}
+                                </span>
+                              ) : null}
+                            </div>
+                            {oppCombat ? (
+                              <div className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                                <AnimalAvatar
+                                  animalId={oppCombat.def.id}
+                                  className="h-4 w-4 shrink-0"
+                                  emojiClassName="text-xs"
+                                />
+                                <span className="truncate text-slate-800">{oppCombat.def.name}</span>
+                                <span className="shrink-0 text-rose-600">攻 {oppCombat.totalPower}</span>
+                                {oppCombat.weather.climbDefendBonus > 0 && (
+                                  <span
+                                    title="暗夜狩猎季【会爬树】迎战+100已计入"
+                                    className="shrink-0 text-[9px] text-violet-700"
+                                  >
+                                    🌙+{oppCombat.weather.climbDefendBonus}
+                                  </span>
+                                )}
+                              </div>
+                            ) : (
+                              <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                                {opp.bankrupt ? '已退场' : '未骑行动物'}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        {matchup && (
+                          <span
+                            className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-black ${matchup.cls}`}
+                          >
+                            {matchup.label}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 我的动物选择列表（点选预览，底部确认） */}
+              <div className="mt-3 flex items-center justify-between text-[11px] font-black text-slate-700">
+                <span>🐎 选择我的出战坐骑（{pending.animals.length} 只可选）</span>
+                {activeMountedOpponents.length > 0 && (
+                  <span className="text-[10px] font-bold text-slate-500">
+                    下方显示攻方实战战力与可胜在场对手数
+                  </span>
+                )}
+              </div>
+              <div className="mt-2 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto p-0.5 sm:grid-cols-2">
+                {pending.animals.map((a) => {
+                  const isRiding = a.instanceId === pending.currentRidingId;
+                  const isSelected = a.instanceId === selectedBlackRidingId;
+                  const selfCombat = calcMountCombatPower(
+                    a,
+                    currentPlayer,
+                    'attacker',
+                    activeWeatherId
+                  );
+                  const beatCount = activeMountedOpponents.filter(
+                    (oppPow) => selfCombat.totalPower > oppPow
+                  ).length;
+                  const hasSpecialAtkBoost =
+                    selfCombat.tempBoost > 0 || selfCombat.weather.totalBonus > 0;
+
+                  return (
+                    <div
+                      key={a.instanceId}
+                      className={`rounded-2xl border-2 p-1.5 transition ${
+                        isSelected
+                          ? 'border-slate-900 bg-amber-50/90 shadow-md'
+                          : 'border-transparent bg-white/60 hover:border-slate-300'
+                      }`}
+                    >
+                      <div className="mb-1 flex items-center justify-between gap-1 px-1 text-[10px] font-extrabold">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="text-rose-600">
+                            ⚔️ 攻 {selfCombat.totalPower}
+                          </span>
+                          {hasSpecialAtkBoost && (
+                            <span className="rounded bg-violet-100 px-1 text-[9px] text-violet-800">
+                              含加成+{selfCombat.tempBoost + selfCombat.weather.totalBonus}
+                            </span>
+                          )}
+                          {activeMountedOpponents.length > 0 && (
+                            <span
+                              className={`rounded-full px-1.5 py-0.5 ${
+                                beatCount === activeMountedOpponents.length
+                                  ? 'bg-emerald-100 text-emerald-700'
+                                  : beatCount > 0
+                                    ? 'bg-amber-100 text-amber-800'
+                                    : 'bg-slate-200 text-slate-600'
+                              }`}
+                            >
+                              可压制 {beatCount}/{activeMountedOpponents.length}
+                            </span>
+                          )}
+                        </div>
+                        {isSelected && (
+                          <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[9px] font-black text-white">
+                            ✓ 已选中
+                          </span>
+                        )}
+                      </div>
+                      <AnimalCard
+                        animalId={a.animalId}
+                        bonusAttack={a.bonusAttack}
+                        isRiding={isRiding}
+                        compact
+                        onClick={() => setSelectedBlackRidingId(a.instanceId)}
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
+                <button
+                  type="button"
+                  disabled={!selectedAnimal}
+                  onClick={() => {
+                    if (!selectedAnimal) return;
+                    soundService.playStar();
+                    send({
+                      type: 'STAR_BLACK_CHOOSE',
+                      animalInstanceId: isKeepingCurrent ? null : selectedAnimal.instanceId,
+                    });
+                  }}
+                  className="flex-[1.5] rounded-2xl bg-gradient-to-r from-slate-800 to-slate-950 py-3 text-sm font-black text-white shadow-lg transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:bg-none disabled:text-slate-500 disabled:shadow-none"
+                >
+                  {selectedAnimal && selectedCombat
+                    ? isKeepingCurrent
+                      ? `👌 维持骑行【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
+                      : `🐎 确认改骑【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
+                    : '请先点选上方 1 只动物'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => send({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: null })}
+                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-xs font-bold text-slate-600 hover:bg-slate-50"
+                >
+                  保持原样跳过
+                </button>
+              </div>
             </div>
-            <button
-              onClick={() => send({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: null })}
-              className="mt-4 w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-600 hover:bg-slate-50"
-            >
-              保持原样跳过
-            </button>
-          </div>
-        )}
+          );
+        })()}
 
         {/* 7. 抽奖卡展示（全员可见：自己可互动抽奖，其余真人或 AI 抽奖实时同步转盘并标注身份） */}
         {(pending.type === 'CHANCE_DRAW' || (pending.type === 'CHANCE_DISPLAY' && drawSpinning)) && (
@@ -2581,7 +2888,16 @@ export function ActionModals({
         })()}
 
         {/* 7.5 强互动奇遇卡：主动点名狙击对手 */}
-        {pending.type === 'CHANCE_TARGET_SELECT' && (
+        {pending.type === 'CHANCE_TARGET_SELECT' && (() => {
+          const myMount =
+            pending.targetKind === 'swap_riding'
+              ? currentPlayer.ridingAnimalId
+                ? currentPlayer.animals.find((a) => a.instanceId === currentPlayer.ridingAnimalId)
+                : currentPlayer.animals[0]
+              : undefined;
+          const myMountDef = myMount ? getAnimalDef(myMount.animalId) : null;
+
+          return (
           <div className="p-4 sm:p-6">
             <div className="flex items-center gap-2 text-rose-600">
               <Swords className="h-6 w-6" />
@@ -2596,6 +2912,23 @@ export function ActionModals({
                     ? `挑选一名拥有坐骑的对手，使其当前骑行动物攻击力永久降低 ${pending.amount ?? 200}（保底 100）！`
                     : `挑选一名场上对手，向其强行征收 ${pending.amount ?? 350} 金币赏金！`}
             </p>
+            {myMount && myMountDef && (
+              <div className="mt-2.5 flex items-center gap-2.5 rounded-2xl border border-fuchsia-200 bg-fuchsia-50/80 px-3 py-2 text-xs font-bold text-fuchsia-950">
+                <AnimalAvatar
+                  animalId={myMountDef.id}
+                  className="h-8 w-8 shrink-0"
+                  emojiClassName="text-xl"
+                />
+                <div className="min-w-0">
+                  <div>
+                    我方将被换出的坐骑：<span className="font-black">{myMountDef.name}</span>
+                  </div>
+                  <div className="text-[11px] font-semibold text-fuchsia-800">
+                    攻 {myMountDef.attack + myMount.bonusAttack} · 防 {myMountDef.defense}
+                  </div>
+                </div>
+              </div>
+            )}
             <div className="mt-4 max-h-72 space-y-2.5 overflow-y-auto">
               {pending.candidates.map((c) => (
                 <button
@@ -2626,11 +2959,20 @@ export function ActionModals({
                           mySlotId={mySlotId}
                         />
                       </div>
-                      <div className="text-[11px] font-medium text-slate-500">
-                        现金 {c.cash} · 持有 {c.animalCount} 只动物
+                      <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11px] font-medium text-slate-500">
+                        <span>现金 {c.cash} · 持有 {c.animalCount} 只动物</span>
                         {c.ridingAnimalName && (
-                          <span className="ml-1.5 font-bold text-rose-600">
-                            · 坐骑：{c.ridingAnimalName} ({c.ridingPower})
+                          <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 px-1.5 py-0.5 font-bold text-rose-700">
+                            {c.ridingAnimalId && (
+                              <AnimalAvatar
+                                animalId={c.ridingAnimalId}
+                                className="h-4 w-4 shrink-0"
+                                emojiClassName="text-xs"
+                              />
+                            )}
+                            <span>
+                              坐骑：{c.ridingAnimalName} ({c.ridingPower})
+                            </span>
                           </span>
                         )}
                       </div>
@@ -2649,7 +2991,8 @@ export function ActionModals({
               ))}
             </div>
           </div>
-        )}
+          );
+        })()}
 
         {/* 8. 抵债变卖资产（多选勾选 + 15步身后踩中概率评估 + 凑齐欠款才可点绿色确认） */}
         {pending.type === 'DEBT_SETTLE' && (() => {
