@@ -1,0 +1,37 @@
+# Render Blueprint —— 免费实例 + 新加坡区域
+# 用法：Render Dashboard → New → Blueprint → 选中本仓库，Render 自动读取此文件建服务
+# 与 Reverhost 并存，互不干扰（Reverhost 是 CLI 推送，不走 Git，push 不会触发它发版）
+
+services:
+  - type: web
+    name: animals-chess
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # 免费档：0.1 CPU / 512MB，实测本服务 node 进程约 81MB RSS，余量充足
+    plan: free
+    # free 实例同样可选区域，创建后不可更改
+    region: singapore
+    healthCheckPath: /api/health
+    autoDeployTrigger: commit
+    # 留足 SIGTERM 优雅退出窗口，让最后一次快照上传有机会完成
+    maxShutdownDelaySeconds: 60
+
+    envVars:
+      - key: NODE_ENV
+        value: production
+
+      # ── 第二步：接免费对象存储做「发版/休眠不丢排行榜」时再解开 ──
+      # 未配置时 SnapshotStore 会自动降级为 no-op，服务照常运行
+      # - key: S3_ENDPOINT
+      #   sync: false
+      # - key: S3_REGION
+      #   value: us-east-005
+      # - key: S3_BUCKET
+      #   sync: false
+      # - key: S3_ACCESS_KEY_ID
+      #   sync: false
+      # - key: S3_SECRET_ACCESS_KEY
+      #   sync: false
+      # - key: S3_SNAPSHOT_KEY
+      #   value: snapshots/animals-chess.db
