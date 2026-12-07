@@ -33,6 +33,7 @@ export interface AnimalDef {
   tags: AnimalTag[];
   emoji: string;
   image?: string;   // 专属 AI 绘本风透明头像路径
+  imageWebp?: string; // 同头像的 WebP 版本（体积约为 PNG 的 1/5，用于 <picture> 首选源）
   description: string;
 }
 
@@ -297,9 +298,9 @@ export interface PlayerDexProgress {
   updatedAt: number;
 }
 
-export type TeamId = 'red' | 'blue' | 'yellow' | 'green';
+export type TeamId = 'blue' | 'red' | 'yellow' | 'green';
 
-export const TEAM_IDS: TeamId[] = ['red', 'blue', 'yellow', 'green'];
+export const TEAM_IDS: TeamId[] = ['blue', 'red', 'yellow', 'green'];
 
 export interface TeamMeta {
   id: TeamId;
@@ -307,7 +308,7 @@ export interface TeamMeta {
   shortName: string;
   emoji: string;
   color: string;
-  /** 高对比度浅色徽章底色，保证红/蓝/黄/绿圆点图标与文字均清晰可见 */
+  /** 高对比度浅色徽章底色，保证蓝/红/黄/绿圆点图标与文字均清晰可见 */
   badgeBg: string;
   /** 高对比度文字色（用于白底或浅色徽章） */
   textColor: string;
@@ -316,17 +317,6 @@ export interface TeamMeta {
 }
 
 export const TEAM_META: Record<TeamId, TeamMeta> = {
-  red: {
-    id: 'red',
-    name: '红炎队',
-    shortName: '红队',
-    emoji: '🔴',
-    color: '#EF4444',
-    badgeBg: '#FEF2F2',
-    textColor: '#B91C1C',
-    bgTint: 'rgba(239,68,68,0.14)',
-    borderTint: 'rgba(239,68,68,0.45)',
-  },
   blue: {
     id: 'blue',
     name: '苍穹队',
@@ -337,6 +327,17 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
     textColor: '#1D4ED8',
     bgTint: 'rgba(59,130,246,0.14)',
     borderTint: 'rgba(59,130,246,0.45)',
+  },
+  red: {
+    id: 'red',
+    name: '红炎队',
+    shortName: '红队',
+    emoji: '🔴',
+    color: '#EF4444',
+    badgeBg: '#FEF2F2',
+    textColor: '#B91C1C',
+    bgTint: 'rgba(239,68,68,0.14)',
+    borderTint: 'rgba(239,68,68,0.45)',
   },
   yellow: {
     id: 'yellow',
@@ -2324,10 +2325,10 @@ export const STAR_LABELS: Record<StarColor, { name: string; desc: string }> = {
   black: { name: '黑星 · 更换坐骑', desc: '从已拥有的动物中更换一只作为当前骑行动物' },
 };
 
-// 统一按入场顺位分配高对比度 8 色（1红 2蓝 3黄 4绿 5橙 6粉红 7紫 8黑）
+// 统一按入场顺位分配高对比度 8 色（1蓝 2红 3黄 4绿 5橙 6粉红 7紫 8黑）
 export const PLAYER_COLORS = [
-  '#DC2626', // 1 红
-  '#2563EB', // 2 蓝
+  '#2563EB', // 1 蓝
+  '#DC2626', // 2 红
   '#EAB308', // 3 黄
   '#16A34A', // 4 绿
   '#F97316', // 5 橙

@@ -9,3 +9,4 @@ apps/server/data
 *.log
 .env
 .env.*
+**/dist-verify

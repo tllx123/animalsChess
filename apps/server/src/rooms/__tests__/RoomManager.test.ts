@@ -691,12 +691,12 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
         ['暗夜猛虎AI', '🐯'],
       ]);
 
-      // 4. 补满 8 人校验前 8 位玩家色系严格为：红、蓝、黄、绿、橙、粉红、紫、黑
+      // 4. 补满 8 人校验前 8 位玩家色系严格为：蓝、红、黄、绿、橙、粉红、紫、黑
       room = manager.addBotOrLocalPlayer('sock_host', 'local', '本地选手7');
       room = manager.addBotOrLocalPlayer('sock_host', 'ai');
       expect(room.slots.map((s) => s.color)).toEqual([
-        '#DC2626', // 红
         '#2563EB', // 蓝
+        '#DC2626', // 红
         '#EAB308', // 黄
         '#16A34A', // 绿
         '#F97316', // 橙
@@ -1115,12 +1115,14 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(cfg3.config.redStarTeamDuel).toBe(false);
       expect(cfg3.config.teamWinAnimalCount).toBe(18);
       expect(cfg3.slots.every((s) => s.teamId === 'red' || s.teamId === 'blue')).toBe(true);
+      expect(cfg3.slots.map((s) => s.teamId)).toEqual(['blue', 'red', 'blue']);
 
       // 3 人时不允许开局，应提示凑齐 4/6/8 人
       expect(() => manager.startGame('sock_h')).toThrow(/4 \/ 6 \/ 8/);
 
-      // 补第 4 人后自动补齐为红2、蓝2
+      // 补第 4 人后自动补齐为蓝2、红2（先蓝后红）
       const r4 = manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_C');
+      expect(r4.slots.map((s) => s.teamId)).toEqual(['blue', 'red', 'blue', 'red']);
       expect(r4.slots.filter((s) => s.teamId === 'red')).toHaveLength(2);
       expect(r4.slots.filter((s) => s.teamId === 'blue')).toHaveLength(2);
 

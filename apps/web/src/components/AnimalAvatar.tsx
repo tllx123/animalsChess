@@ -24,13 +24,17 @@ export function AnimalAvatar({
   }
 
   return (
-    <img
-      src={animal.image}
-      alt={animal.name}
-      loading="lazy"
-      draggable={false}
-      onError={() => setImgFailed(true)}
-      className={`object-contain drop-shadow-xs select-none ${className}`}
-    />
+    // <picture> 让现代浏览器优先取 1/5 体积的 WebP，老浏览器自动回退 PNG，加载失败回退 emoji
+    <picture className="contents">
+      {animal.imageWebp ? <source srcSet={animal.imageWebp} type="image/webp" /> : null}
+      <img
+        src={animal.image}
+        alt={animal.name}
+        loading="lazy"
+        draggable={false}
+        onError={() => setImgFailed(true)}
+        className={`object-contain drop-shadow-xs select-none ${className}`}
+      />
+    </picture>
   );
 }

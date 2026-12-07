@@ -385,7 +385,7 @@ export class GameEngine {
     myTeamPreview: TeamDuelTeamCandidate;
     teamCandidates: TeamDuelTeamCandidate[];
   } {
-    const myTeamId = attacker.teamId ?? 'red';
+    const myTeamId = attacker.teamId ?? TEAM_IDS[0];
     const buildTeamFighters = (teamId: TeamId, preferredFirstId?: string): TeamDuelFighter[] => {
       const members = state.players
         .filter((p) => p.teamId === teamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
@@ -4152,7 +4152,7 @@ export class GameEngine {
     preferredDefenderId?: string
   ): GameState {
     const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
-    const myTeamId = attacker.teamId ?? 'red';
+    const myTeamId = attacker.teamId ?? TEAM_IDS[0];
     const myMembers = state.players
       .filter((p) => p.teamId === myTeamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null)
       .sort((a, b) => (a.id === attacker.id ? -1 : b.id === attacker.id ? 1 : 0));
@@ -6480,7 +6480,7 @@ export class GameEngine {
             }
           >();
           for (const p of activePlayers) {
-            const tid = p.teamId ?? 'red';
+            const tid = p.teamId ?? TEAM_IDS[0];
             const existing = teamBuckets.get(tid);
             if (!existing) {
               const wallet = state.teamWallets?.[tid] ?? p.cash;
@@ -8426,7 +8426,7 @@ export class GameEngine {
       >();
 
       for (const p of state.players) {
-        const tid = p.teamId ?? 'red';
+        const tid = p.teamId ?? TEAM_IDS[0];
         const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
         const cashShare = this.getSettlementCashShare(state, p);
         const totalAssets = cashShare + animalValue;
@@ -9728,7 +9728,7 @@ export class GameEngine {
       >();
 
       for (const p of state.players) {
-        const tid = p.teamId ?? 'red';
+        const tid = p.teamId ?? TEAM_IDS[0];
         const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
         const cashShare = this.getSettlementCashShare(state, p);
         const totalAssets = cashShare + animalValue;
@@ -10398,7 +10398,7 @@ export class GameEngine {
       const nextRolePlayerIdx = state.players.findIndex((p) => !p.teamRole);
       if (nextRolePlayerIdx !== -1) {
         const nextPlayer = state.players[nextRolePlayerIdx];
-        const teamId = nextPlayer.teamId ?? 'red';
+        const teamId = nextPlayer.teamId ?? TEAM_IDS[0];
         const takenRoles = state.players
           .filter((p) => p.id !== nextPlayer.id && p.teamId === teamId && p.teamRole)
           .map((p) => p.teamRole!);

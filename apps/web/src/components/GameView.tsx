@@ -2036,11 +2036,11 @@ export function GameView({
   return (
     <div className="flex h-[100dvh] w-screen flex-col overflow-hidden bg-[#F6F1E6]">
       {/* 顶部控制条（手机端精简展示状态与设置按钮，桌面端保留完整工具栏） */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-white/95 px-3 py-1.5 shadow-xs sm:gap-3 sm:px-4 sm:py-2.5">
-        <div className="flex min-w-0 items-center gap-2 sm:gap-3">
+      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-amber-200 bg-white/95 px-2.5 py-1.5 shadow-xs sm:gap-3 sm:px-4 sm:py-2.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden sm:flex-initial sm:gap-3 sm:overflow-visible">
           <span className="shrink-0 text-xl sm:text-2xl">🦁</span>
-          <div className="flex min-w-0 items-center gap-1.5 sm:gap-2">
-            <span className="truncate text-sm font-black whitespace-nowrap text-slate-900 sm:text-base">
+          <div className="flex min-w-0 items-center gap-1 overflow-hidden sm:gap-2 sm:overflow-visible">
+            <span className="hidden truncate text-sm font-black whitespace-nowrap text-slate-900 sm:inline sm:text-base">
               动物大富翁
             </span>
             {(() => {
@@ -2067,14 +2067,15 @@ export function GameView({
               <button
                 type="button"
                 onClick={handleLocateBountyTarget}
-                className="animate-pulse inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-rose-700 shadow-xs transition hover:bg-rose-100 active:scale-95 sm:px-2 sm:text-xs"
+                className="animate-pulse inline-flex min-w-0 shrink items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-rose-700 shadow-xs transition hover:bg-rose-100 active:scale-95 sm:shrink-0 sm:px-2 sm:text-xs"
                 title={`悬赏通缉：决斗击败 / 断魂暗箭 / ≥${BOUNTY_TOLL_THRESHOLD}高额路费独吞全额 ${game.bounty.reward} 金币赏金，其他控制/狙击分走 40%！（点击立即在棋盘定位通缉目标）`}
               >
-                <span>👑</span>
-                <span className="max-w-[96px] truncate sm:max-w-[140px]">
-                  通缉 {game.bounty.targetLabel}
+                <span className="shrink-0">👑</span>
+                <span className="min-w-0 max-w-[76px] truncate sm:max-w-[140px]">
+                  <span className="hidden sm:inline">通缉 </span>
+                  {game.bounty.targetLabel}
                 </span>
-                <span className="rounded bg-rose-600 px-1 py-0.2 text-[10px] text-white">
+                <span className="shrink-0 rounded bg-rose-600 px-1 py-0.2 text-[10px] text-white">
                   💰{game.bounty.reward}
                 </span>
               </button>
@@ -2091,7 +2092,7 @@ export function GameView({
                   type="button"
                   onClick={() => setWeatherModalOpen(true)}
                   title={`${meta.name}：${meta.summary}${nextMeta ? `（下季预告：${nextMeta.name}）` : ''}（点击查看详情）`}
-                  className={`inline-flex shrink-0 items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap transition hover:brightness-95 active:scale-95 sm:px-2 sm:text-xs ${meta.badgeClass}`}
+                  className={`hidden shrink-0 items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap transition hover:brightness-95 active:scale-95 sm:inline-flex sm:px-2 sm:text-xs ${meta.badgeClass}`}
                 >
                   <span>{meta.emoji}</span>
                   <span>{meta.shortTag}</span>
@@ -2104,7 +2105,7 @@ export function GameView({
                 </button>
               );
             })()}
-            <span className="rounded-lg bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 sm:px-2 sm:text-xs">
+            <span className="hidden rounded-lg bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 sm:inline sm:px-2 sm:text-xs">
               #{room.roomId}
             </span>
             {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
@@ -2171,7 +2172,7 @@ export function GameView({
         </div>
 
         {/* 手机端右上角精简区：状态微标 + 侧滑设置按钮 */}
-        <div className="flex shrink-0 items-center gap-1.5 sm:hidden">
+        <div className="flex shrink-0 items-center gap-1 sm:hidden">
           {(isSpectator || (room.spectators?.length ?? 0) > 0) && (
             <span className="inline-flex items-center gap-0.5 rounded-lg border border-indigo-200 bg-indigo-50 px-1.5 py-1 text-[10px] font-black text-indigo-700">
               <Eye className="h-3 w-3" />
@@ -2187,7 +2188,7 @@ export function GameView({
             type="button"
             onClick={() => setMobileSettingsOpen(true)}
             aria-label="打开游戏设置"
-            className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2.5 py-1.5 text-xs font-black text-amber-900 shadow-2xs active:scale-95"
+            className="inline-flex items-center gap-1 rounded-xl border border-amber-300 bg-amber-50 px-2 py-1 text-[11px] font-black text-amber-900 shadow-2xs active:scale-95"
           >
             <Settings className="h-3.5 w-3.5" />
             <span>设置</span>
@@ -2359,6 +2360,24 @@ export function GameView({
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
                   获胜目标 {game.config.winAnimalCount} 只动物
                 </span>
+                {game.config.ecoWeather && game.ecoWeather && (() => {
+                  const meta = ECO_WEATHER_META[game.ecoWeather.currentId];
+                  const leftRounds = Math.max(1, game.ecoWeather.nextSwitchRound - Math.max(1, game.round));
+                  return (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileSettingsOpen(false);
+                        setWeatherModalOpen(true);
+                      }}
+                      className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 font-black transition active:scale-95 ${meta.badgeClass}`}
+                    >
+                      <span>{meta.emoji}</span>
+                      <span>{meta.shortTag}</span>
+                      <span className="text-[10px] opacity-80">·余{leftRounds}轮</span>
+                    </button>
+                  );
+                })()}
                 {game.config.chanceCardMode && game.config.chanceCardMode !== 'classic' && (
                   <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-indigo-700">
                     {CHANCE_MODE_LABELS[game.config.chanceCardMode].badge}

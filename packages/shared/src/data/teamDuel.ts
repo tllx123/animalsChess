@@ -85,7 +85,7 @@ export function validateFixed2v2Roster(
   return { ok: true, teamCount: requiredTeams };
 }
 
-/** 计算给定位置 idx 的默认平衡队伍（如 4人：红蓝红蓝；6人：红蓝黄红蓝黄） */
+/** 计算给定位置 idx 的默认平衡队伍（如 4人：蓝红蓝红；6人：蓝红黄蓝红黄） */
 export function getDefaultBalancedTeamId(index: number, totalCount: number): TeamId {
   const teamCount = getRequiredTeamCount(Math.max(4, totalCount));
   return TEAM_IDS[index % teamCount];

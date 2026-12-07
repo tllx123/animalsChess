@@ -37,6 +37,7 @@ export function buildAnimals(category: AnimalCategory, rows: CompactAnimalTuple[
     tags,
     emoji,
     image: `/animals/${id}.png`,
+    imageWebp: `/animals/${id}.webp`,
     description,
   }));
 }

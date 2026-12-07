@@ -275,7 +275,7 @@ export class RoomManager {
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: PLAYER_COLORS[0],
-      teamId: savedConfig?.teamMode === 'fixed_2v2' ? 'red' : undefined,
+      teamId: savedConfig?.teamMode === 'fixed_2v2' ? TEAM_IDS[0] : undefined,
       isAI: false,
       isLocalHuman: false,
       socketId,
