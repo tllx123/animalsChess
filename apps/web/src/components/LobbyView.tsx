@@ -2013,6 +2013,22 @@ export function LobbyView({
                             className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
                           />
                         </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>🛡️ 队内双人职业分工（6职业2选互补，开启将关闭领主天赋）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamRoles)}
+                            onChange={(e) =>
+                              onUpdateConfig(
+                                e.target.checked
+                                  ? { teamRoles: true, lordTalents: false }
+                                  : { teamRoles: false }
+                              )
+                            }
+                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
                       </div>
                     ) : (
                       <>
@@ -2099,6 +2115,58 @@ export function LobbyView({
                         checked={Boolean(room.config.strategyCards)}
                         onChange={(e) => onUpdateConfig({ strategyCards: e.target.checked })}
                         className="h-4 w-4 accent-violet-600"
+                      />
+                    </label>
+
+                    <label
+                      className={`flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50/80 to-yellow-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
+                        room.config.teamMode === 'fixed_2v2' && room.config.teamRoles
+                          ? 'cursor-not-allowed opacity-65'
+                          : 'cursor-pointer'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        🎯 开局领主天赋三选一（每局开场 3 选 1 强力常驻被动）
+                        {room.config.teamMode === 'fixed_2v2' && room.config.teamRoles && (
+                          <span className="ml-1 text-[10px] font-extrabold text-indigo-600">
+                            · 开启2v2职业分工时自动关闭
+                          </span>
+                        )}
+                      </span>
+                      <input
+                        type="checkbox"
+                        disabled={
+                          !isHost ||
+                          (room.config.teamMode === 'fixed_2v2' && Boolean(room.config.teamRoles))
+                        }
+                        checked={
+                          !(room.config.teamMode === 'fixed_2v2' && Boolean(room.config.teamRoles)) &&
+                          Boolean(room.config.lordTalents)
+                        }
+                        onChange={(e) => onUpdateConfig({ lordTalents: e.target.checked })}
+                        className="h-4 w-4 shrink-0 accent-amber-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-orange-200 bg-gradient-to-r from-orange-50/80 to-rose-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🔨 黑市动物拍卖行（放弃购买无主动物进入全场 5 折起拍抢购）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.animalAuction)}
+                        onChange={(e) => onUpdateConfig({ animalAuction: e.target.checked })}
+                        className="h-4 w-4 accent-orange-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-teal-200 bg-gradient-to-r from-teal-50/80 to-cyan-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>🌫️ 盲盒迷雾探险（开局隐藏无主动物真容，首位踩中翻牌享 8 折）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.fogExploration)}
+                        onChange={(e) => onUpdateConfig({ fogExploration: e.target.checked })}
+                        className="h-4 w-4 accent-teal-600"
                       />
                     </label>
 
@@ -2448,6 +2516,29 @@ export function LobbyView({
             heading: '✨ 通用玩法模组（混战 / 组队均可叠加）',
             items: [
               {
+                title: '🎯 开局领主天赋三选一',
+                status:
+                  isTeam && cfg.teamRoles
+                    ? '2v2职业分工已替代'
+                    : cfg.lordTalents
+                      ? '已开启'
+                      : '未开启',
+                active: Boolean(cfg.lordTalents && !(isTeam && cfg.teamRoles)),
+                desc: '选完出发角后，每位玩家依次从随机 3 个领主天赋中选 1 个常驻整局：生态大亨（买兽 9 折，单只顶省 100 金）/ 赌神附体（拼点 1~2 点重掷，未开拼点 +60 攻）/ 越狱惯犯（坐牢减 1 轮最少 1 轮，出狱送卡或 +150 金，滑倒少退 1 格）/ 地产中介（卖兽 80% 折现且收租 +10% 上限 +150）/ 狩猎本能（决斗胜 +150 金且坐骑 +30 攻）/ 顺风旅人（过停起点 +200 金且固定扣款减免 20%）。（注：固定 2v2 开启队内双人职业分工时自动关闭，避免被动叠加膨胀）。',
+              },
+              {
+                title: '🔨 黑市动物拍卖行',
+                status: cfg.animalAuction ? '已开启' : '未开启',
+                active: Boolean(cfg.animalAuction),
+                desc: '玩家踩中无主动物格并放弃购买时，不直接流拍，而是立刻进入全场轮流竞价抢拍（放弃者本人不可参与本次抢拍）：起拍价为原价 50%（按 10 取整，最低 50 金币），每次加价至少 +50 金币，无人跟拍即落锤成交。',
+              },
+              {
+                title: '🌫️ 盲盒迷雾探险',
+                status: cfg.fogExploration ? '已开启' : '未开启',
+                active: Boolean(cfg.fogExploration),
+                desc: '开局所有无主动物格隐藏真实动物头像、名称与攻防，仅展示所在生态区域提示；首位踩中的玩家翻牌揭晓真容并立享 8 折首探购买优惠（可与生态大亨/领地大亨/天气折扣叠加，总折扣保底 6 折）。',
+              },
+              {
                 title: '👑 悬赏通缉模式',
                 status: cfg.bountyHunt ? '已开启' : '未开启',
                 active: Boolean(cfg.bountyHunt),
@@ -2547,6 +2638,12 @@ export function LobbyView({
                 status: cfg.teamReviveOrGhost ? '已开启' : '未开启',
                 active: Boolean(cfg.teamReviveOrGhost),
                 desc: '只要同队还有队友存活，破产后轮到你不再干等，而是化身为「幽灵军师」每轮三选一辅助队友（下场决斗 +120 攻 / +150 金筹款 / 下次敌方路费 -25% 护盾）；存活队友也可在自己回合花费 1500 金币将破产队友以 800 启动金拉回战场（每名队友单局限复活 1 次）。',
+              },
+              {
+                title: '🛡️ 队内双人职业分工',
+                status: cfg.teamRoles ? '已开启' : '未开启',
+                active: Boolean(cfg.teamRoles),
+                desc: '开局固定 2v2 同队两人依次从 6 个职业中认领互不重复的专属职业（开启将自动关闭领主天赋三选一）：① 破阵先锋（决斗 +100 攻、胜场 +100 金，买兽贵 10%）；② 领地大亨（买兽 9 折顶省 100、路费 +10% 上限 +120、队友踩自家地 +100 金，决斗 -50 攻）；③ 军师策士（手牌上限升至 4 张、开局送 1 张卡、替队友挡无懈反抽 1 张；未开策略卡则开局 +250 金且奇遇 +60 金）；④ 疾风斥候（过/停起点 +150 金，每 4 轮可发动主动技令自己或队友双骰择优 +1 步）；⑤ 铁壁卫士（自己路费减免 15% 顶减 150，队友实付路费 ≥300 银行补 +100 每轮限 1 次，过/停起点 -100 金）；⑥ 驯兽导师（2v2 协同 +80 战力且绿星/决斗胜顺带给在场队友坐骑 +40 攻或 +80 金，抵债卖兽折现 -10%）。',
               },
             ],
           },

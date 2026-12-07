@@ -87,10 +87,22 @@ export interface MapNode {
   flyTargetNodeId?: string;  // trap_fly 陷阱格触发后飞跃直达的目标节点 ID
 }
 
+export type LordTalentId =
+  | 'eco_tycoon'
+  | 'duel_gambler'
+  | 'jail_breaker'
+  | 'estate_broker'
+  | 'hunter_instinct'
+  | 'fortune_traveler';
+
+export type TeamRoleId = 'vanguard' | 'tycoon' | 'strategist' | 'scout' | 'guardian' | 'tamer';
+
 export interface BoardTileState {
   nodeId: string;
   animalId?: string;
   ownerId: string | null;
+  /** 盲盒迷雾探险模式：是否尚未被第一位玩家踩中揭晓 */
+  fogHidden?: boolean;
 }
 
 export type ChanceCategory = 'reward' | 'penalty' | 'collect' | 'interact';
@@ -391,6 +403,16 @@ export interface PlayerState {
   ghostTollDiscountRate?: number;
   /** 固定组队模式下已被队友付金复活次数（单局每人上限 1 次） */
   revivedCount?: number;
+  /** 开局领主天赋三选一获得的常驻被动 */
+  lordTalent?: LordTalentId;
+  /** 固定组队双人职业分工所选职业 */
+  teamRole?: TeamRoleId;
+  /** 铁壁卫士：最近一次触发队友高额过路费保险补贴的回合号（每大轮限 1 次） */
+  guardianAidUsedRound?: number;
+  /** 疾风斥候主动技【疾风神行】下次可用大轮次 */
+  scoutSkillReadyRound?: number;
+  /** 疾风斥候【疾风神行】赋予的下次普通掷骰双骰择优 +1 步增益 */
+  scoutDiceBoost?: boolean;
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
   skipTurnsLeft?: number;       // >0 表示被【禁足封锁令】限制，下一次轮到该玩家时跳过并扣减 1 回合
   declinedWordCoopTargets?: string[]; // 本回合已拒绝过拼字合作的 `${setId}:${partnerId}` 冷却列表
@@ -486,6 +508,8 @@ export function calcBankruptBuybackQuote(
 export type TurnPhase =
   | 'START_CORNER_ROLL'  // 开局阶段：依次投骰决定从哪个角出发
   | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
+  | 'TEAM_ROLE_PICK'     // 开局固定组队双人职业分工选择
+  | 'LORD_TALENT_PICK'   // 开局领主天赋三选一
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
   | 'WORD_COOP_OFFER'    // 集字合作拼字请求等待搭档同意或拒绝
@@ -495,6 +519,7 @@ export type TurnPhase =
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
   | 'STAR_SCAN_FORK'     // 蓝星/黄星搜寻途中遇到分岔路口，等待投骰决定路线
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
+  | 'ANIMAL_AUCTION'     // 黑市动物拍卖行：放弃购买后全场轮流竞价抢拍
   | 'TOLL_CHOICE'        // 踩到他人动物且持有免路费券，自选免交或原价付钱留券
   | 'STAR_RED_SELECT'    // 红星：选择战斗对手
   | 'STAR_RED_DUEL_ROLL' // 红星拼点波动：攻守双方轮流投掷拼点骰子
@@ -517,16 +542,59 @@ export interface PendingBuy {
   playerId: string;
   tileId: string;
   animalId: string;
-  /** 动物实付购买价格（若触发天气折扣则为折后价） */
+  /** 动物实付购买价格（若触发天气/迷雾/天赋/职业折扣则为折后价） */
   price: number;
-  /** 动物原本价格（触发折扣时提供，用于前端原价对比） */
+  /** 动物原本价格（触发折扣或溢价时提供，用于前端原价对比） */
   originalPrice?: number;
   /** 天气折扣标签说明（如“🌾 丰收季 85 折”） */
   weatherDiscountLabel?: string;
+  /** 合并折扣标签明细（天气/盲盒首探/生态大亨/领地大亨） */
+  discountLabels?: string[];
+  /** 是否刚刚踩开迷雾盲盒首探翻牌 */
+  fogDiscovered?: boolean;
+  /** 破阵先锋等购买溢价标签 */
+  priceMarkupLabel?: string;
   /** 持有半价券时的折后价 */
   halfPrice?: number;
   hasHalfCoupon?: boolean;
   halfCouponCount?: number;
+}
+
+export interface PendingTeamRolePick {
+  type: 'TEAM_ROLE_PICK';
+  playerId: string;
+  teamId: TeamId;
+  takenRoles: TeamRoleId[];
+  availableRoles: TeamRoleId[];
+  pickedCount: number;
+  totalPlayers: number;
+}
+
+export interface PendingLordTalentPick {
+  type: 'LORD_TALENT_PICK';
+  playerId: string;
+  options: LordTalentId[];
+  pickedCount: number;
+  totalPlayers: number;
+}
+
+export interface PendingAnimalAuction {
+  type: 'ANIMAL_AUCTION';
+  tileId: string;
+  animalId: string;
+  initiatorId: string;
+  initiatorName: string;
+  basePrice: number;
+  startPrice: number;
+  minIncrement: number;
+  currentBid: number;
+  highestBidderId: string | null;
+  highestBidderName?: string;
+  highestBidderEmoji?: string;
+  eligiblePlayerIds: string[];
+  passedPlayerIds: string[];
+  currentBidderId: string;
+  bidHistory: Array<{ playerId: string; playerName: string; amount: number }>;
 }
 
 export interface PendingTollChoice {
@@ -546,6 +614,8 @@ export interface PendingTollChoice {
   polarDiscount?: number;
   /** 幽灵军师「护盾庇护」减免的过路费金额 */
   ghostDiscount?: number;
+  /** 铁壁卫士减免的过路费金额 */
+  guardianDiscount?: number;
   /** 福祸相依契约：互踩搭档动物格直接减半 */
   fateBondHalf?: boolean;
   freeTollCount: number;
@@ -651,6 +721,8 @@ export interface TeamDuelFighter {
   color: string;
   /** 固定组队模式下的所属队伍 */
   teamId?: TeamId;
+  /** 固定组队职业分工（用于 2v2 驯兽导师 +80 协同加成计算） */
+  teamRole?: TeamRoleId;
   ridingAnimal: OwnedAnimal;
   basePower: number;
 }
@@ -1002,12 +1074,15 @@ export interface PendingCounterOffer {
 export type PendingAction =
   | PendingStartCornerRoll
   | PendingStartCornerPick
+  | PendingTeamRolePick
+  | PendingLordTalentPick
   | PendingJailTurn
   | PendingJailPassOffer
   | PendingWordCoopOffer
   | PendingCounterOffer
   | PendingBankruptBuyback
   | PendingBuy
+  | PendingAnimalAuction
   | PendingTollChoice
   | PendingFork
   | PendingStarScanFork
@@ -1334,6 +1409,14 @@ export interface GameConfig {
   teamAllyStation?: boolean;
   /** 默认 false：固定组队 2v2 破产队友化为幽灵军师支援且存活队友可付金复活 */
   teamReviveOrGhost?: boolean;
+  /** 默认 false：开局领主天赋三选一（轻量肉鸽常驻被动） */
+  lordTalents?: boolean;
+  /** 默认 false：固定组队 2v2 队内双人职业分工（先锋/大亨/策士/斥候） */
+  teamRoles?: boolean;
+  /** 默认 false：黑市动物拍卖行（放弃购买无主动物后全场竞价） */
+  animalAuction?: boolean;
+  /** 默认 false：盲盒迷雾探险（开局隐藏无主动物真容，首探翻牌享 8 折） */
+  fogExploration?: boolean;
 }
 
 /** 悬赏通缉模式局内状态 */
@@ -1345,6 +1428,12 @@ export interface BountyState {
   startedRound: number;
   lastAccruedRound: number;
   cooldownUntilRound?: number;
+  /** 每次新挂出通缉令时递增的全局序号，驱动前端一次性登场动画 */
+  issuedSeq?: number;
+  /** 挂出通缉令时目标拥有的动物总数 */
+  targetAnimalCount?: number;
+  /** 挂出通缉令时领先第二名的动物数 */
+  leadCount?: number;
 }
 
 export type EcoWeatherId = 'blizzard' | 'drought' | 'harvest' | 'monsoon' | 'night_hunt';
@@ -1421,6 +1510,10 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   teamEmergencyAid: false,
   teamAllyStation: false,
   teamReviveOrGhost: false,
+  lordTalents: false,
+  teamRoles: false,
+  animalAuction: false,
+  fogExploration: false,
 };
 
 const VALID_CHANCE_MODES = new Set<ChanceCardMode>(['classic', 'hardcore', 'chaos', 'welfare']);
@@ -1448,6 +1541,15 @@ export function sanitizeGameConfig(
   const nextTeamMode =
     (src.teamMode ?? base.teamMode) === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
   const nextEcosystemSynergy = Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false);
+  const nextTeamRoles =
+    nextTeamMode === 'fixed_2v2'
+      ? Boolean(src.teamRoles ?? base.teamRoles ?? false)
+      : false;
+  // 固定 2v2 开启队内双人职业分工时自动关闭开局领主天赋三选一，避免叠加膨胀
+  const nextLordTalents =
+    nextTeamMode === 'fixed_2v2' && nextTeamRoles
+      ? false
+      : Boolean(src.lordTalents ?? base.lordTalents ?? false);
 
   return {
     ...base,
@@ -1501,6 +1603,10 @@ export function sanitizeGameConfig(
     teamEmergencyAid: Boolean(src.teamEmergencyAid ?? base.teamEmergencyAid ?? false),
     teamAllyStation: Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false),
     teamReviveOrGhost: Boolean(src.teamReviveOrGhost ?? base.teamReviveOrGhost ?? false),
+    lordTalents: nextLordTalents,
+    teamRoles: nextTeamRoles,
+    animalAuction: Boolean(src.animalAuction ?? base.animalAuction ?? false),
+    fogExploration: Boolean(src.fogExploration ?? base.fogExploration ?? false),
     aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
     turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
   };
@@ -1597,7 +1703,7 @@ export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
   {
     id: 'team_tactics',
     label: '🤝 2v2战术全开',
-    desc: '固定2v2全组队增强包（共享生态/紧急输血/补给站/幽灵复活）+悬赏',
+    desc: '固定2v2全增强包+双人职业分工+悬赏通缉',
     patch: {
       teamMode: 'fixed_2v2',
       startingCash: 3500,
@@ -1607,9 +1713,26 @@ export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
       teamEmergencyAid: true,
       teamAllyStation: true,
       teamReviveOrGhost: true,
+      teamRoles: true,
+      lordTalents: false,
       bountyHunt: true,
       redStarDuelDice: true,
       strategyCards: true,
+    },
+  },
+  {
+    id: 'rogue_auction',
+    label: '🎭 肉鸽盲盒拍卖',
+    desc: '领主天赋3选1+黑市拍卖行+盲盒迷雾+生态羁绊+策略卡',
+    patch: {
+      startingCash: 3500,
+      winAnimalCount: 10,
+      lordTalents: true,
+      animalAuction: true,
+      fogExploration: true,
+      ecosystemSynergy: true,
+      strategyCards: true,
+      redStarDuelDice: true,
     },
   },
 ];
@@ -2016,7 +2139,11 @@ export type GameActionPayload =
   | { type: 'TEAM_EMERGENCY_AID_DECISION'; amount: number }
   | { type: 'TEAM_ALLY_STATION_DECISION'; choice: 'train' | 'transfer_mount' | 'supply' }
   | { type: 'TEAM_GHOST_SUPPORT_DECISION'; choice: 'atk_boost' | 'cash_grant' | 'toll_shield' }
-  | { type: 'TEAM_REVIVE_ALLY' };
+  | { type: 'TEAM_REVIVE_ALLY' }
+  | { type: 'PICK_TEAM_ROLE'; roleId: TeamRoleId }
+  | { type: 'PICK_LORD_TALENT'; talentId: LordTalentId }
+  | { type: 'AUCTION_ACTION'; action: 'bid' | 'pass'; amount?: number }
+  | { type: 'TEAM_SCOUT_SKILL'; targetPlayerId: string };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',
@@ -2112,6 +2239,15 @@ export const PLAYER_AVATARS = ['🦊', '🐼', '🦁', '🐸', '🦉', '🐳', '
  * 但在出狱券交易询价阶段为被请求的持券卖家）。
  */
 export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction' | 'players' | 'currentPlayerIndex'>): string | null {
+  if (game.phase === 'TEAM_ROLE_PICK' && game.pendingAction?.type === 'TEAM_ROLE_PICK') {
+    return game.pendingAction.playerId;
+  }
+  if (game.phase === 'LORD_TALENT_PICK' && game.pendingAction?.type === 'LORD_TALENT_PICK') {
+    return game.pendingAction.playerId;
+  }
+  if (game.phase === 'ANIMAL_AUCTION' && game.pendingAction?.type === 'ANIMAL_AUCTION') {
+    return game.pendingAction.currentBidderId;
+  }
   if (game.phase === 'JAIL_PASS_OFFER' && game.pendingAction?.type === 'JAIL_PASS_OFFER') {
     return game.pendingAction.sellerId;
   }

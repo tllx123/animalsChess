@@ -2,11 +2,12 @@ import { useEffect, useState } from 'react';
 import {
   MAP_NODE_MAP,
   STRATEGY_CARD_META,
-  STRATEGY_HAND_LIMIT,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
   TEAM_META,
   calcWeatherDuelPowerBonus,
   getAnimalDef,
+  getOwnerPassiveDuelAttackBonus,
+  getPlayerStrategyHandLimit,
   getWeatherDuelBonusBreakdown,
   type GameActionPayload,
   type GameState,
@@ -49,6 +50,7 @@ export function StrategyCardModal({
   if (!open) return null;
 
   const hand = player.strategyCards ?? [];
+  const handLimit = getPlayerStrategyHandLimit(player);
   const usedThisTurn = Boolean(player.usedStrategyCardThisTurn);
   const nodeMap = new Map(
     (game.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
@@ -64,6 +66,8 @@ export function StrategyCardModal({
       ? myRidingDef.attack +
         myRiding.bonusAttack +
         (player.tempAttackBoost ?? 0) +
+        (player.ghostAttackBoost ?? 0) +
+        getOwnerPassiveDuelAttackBonus(player, game.config) +
         calcWeatherDuelPowerBonus(myRidingDef.tags, 'attacker', weatherId)
       : 0;
 
@@ -164,10 +168,10 @@ export function StrategyCardModal({
           <div>
             <h3 className="flex items-center gap-1.5 text-sm font-black sm:gap-2 sm:text-lg">
               <Sparkles className="h-4 w-4 text-amber-200 sm:h-5 sm:w-5" />
-              策略手牌槽 ({hand.length} / {STRATEGY_HAND_LIMIT})
+              策略手牌槽 ({hand.length} / {handLimit})
             </h3>
             <p className="mt-0.5 text-[10px] font-medium text-violet-100 sm:text-[11px]">
-              每回合投骰前限用 1 张（上限 3 张，满槽抽卡时可自选替换或放弃）
+              每回合投骰前限用 1 张（上限 {handLimit} 张，满槽抽卡时可自选替换或放弃）
             </p>
           </div>
           <button

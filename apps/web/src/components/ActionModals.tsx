@@ -7,6 +7,7 @@ import {
   CHANCE_MODE_LABELS,
   ECO_WEATHER_META,
   ECOSYSTEM_SYNERGY_THRESHOLD,
+  LORD_TALENT_META,
   START_CORNERS,
   STRATEGY_CARD_META,
   STRATEGY_CHANCE_CARDS,
@@ -16,6 +17,8 @@ import {
   TEAM_DUEL_PAIR_BONUS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
+  TEAM_ROLE_LIST,
+  TEAM_ROLE_META,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcEffectiveAnimalToll,
@@ -24,6 +27,7 @@ import {
   evaluateTeamDuelSide,
   getAnimalDef,
   getOwnerEffectiveBiomeCounts,
+  getOwnerPassiveDuelAttackBonus,
   getPendingActorId,
   getRankRewardList,
   getRankRewardScore,
@@ -135,16 +139,19 @@ function resolveWheelSlotByCard(card: ChanceCardDef, slots: LotteryWheelSlot[]):
   return idx >= 0 ? idx : 0;
 }
 
-/** 计算指定动物在当前玩家狂暴状态、幽灵鼓舞与生态天气下的决斗实战总攻击力 */
+/** 计算指定动物在当前玩家狂暴状态、幽灵鼓舞、天赋职业与生态天气下的决斗实战总攻击力 */
 function calcMountCombatPower(
   owned: GameState['players'][number]['animals'][number],
   owner: GameState['players'][number] | undefined,
   role: 'attacker' | 'defender',
-  activeWeatherId: NonNullable<GameState['ecoWeather']>['currentId'] | null
+  activeWeatherId: NonNullable<GameState['ecoWeather']>['currentId'] | null,
+  config?: GameState['config']
 ) {
   const def = getAnimalDef(owned.animalId);
   const tempBoost =
-    Math.max(0, owner?.tempAttackBoost ?? 0) + Math.max(0, owner?.ghostAttackBoost ?? 0);
+    Math.max(0, owner?.tempAttackBoost ?? 0) +
+    Math.max(0, owner?.ghostAttackBoost ?? 0) +
+    getOwnerPassiveDuelAttackBonus(owner, config);
   const weather = getWeatherDuelBonusBreakdown(def.tags, role, activeWeatherId);
   const totalPower = Math.max(0, def.attack + owned.bonusAttack + tempBoost + weather.totalBonus);
   return { def, tempBoost, weather, totalPower };
@@ -1276,17 +1283,18 @@ export function ActionModals({
   const hasActiveTeamDuelModal =
     Boolean(duelOutro?.teamBattle) ||
     (!duelOutro && !suppressModal && pending?.type === 'STAR_RED_TEAM_DUEL_ROLL');
-  // 幸运抽奖转盘与结果揭晓对全房间玩家及观战者同步公开展示，仅当事人本人可点击操纵
+  // 幸运抽奖转盘、结果揭晓与黑市拍卖对全房间玩家及观战者同步公开展示，仅当事人本人可点击操纵
   const hasActiveChanceModal =
     !suppressModal && (pending?.type === 'CHANCE_DRAW' || pending?.type === 'CHANCE_DISPLAY');
-  const isSharedLiveModal = hasActiveDuelModal || hasActiveChanceModal;
+  const hasActiveAuctionModal = !suppressModal && pending?.type === 'ANIMAL_AUCTION';
+  const isSharedLiveModal = hasActiveDuelModal || hasActiveChanceModal || hasActiveAuctionModal;
 
   if (!hasActiveDuelModal && (suppressModal || game.phase === 'GAME_OVER' || !pending || !currentPlayer)) return null;
 
   // 开局掷骰选角直接通过底部主按钮操作，不遮挡棋盘
   if (!hasActiveDuelModal && pending?.type === 'START_CORNER_ROLL') return null;
 
-  // 若当前正在行动的是其他在线玩家或 AI，仅共享直播类弹窗（红星决斗、幸运大抽奖）面向所有人展示只读态
+  // 若当前正在行动的是其他在线玩家或 AI，仅共享直播类弹窗（红星决斗、幸运大抽奖、黑市拍卖）面向所有人展示只读态
   if (!isSharedLiveModal && !canControlCurrent) {
     return null;
   }
@@ -1298,11 +1306,14 @@ export function ActionModals({
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-[2px] sm:p-4">
       <div
         className={`max-h-[94dvh] w-full ${
-          pending?.type === 'STAR_BLACK_SELECT' ||
-          pending?.type === 'STAR_RED_TEAM_PICK' ||
-          hasActiveTeamDuelModal
-            ? 'max-w-xl'
-            : 'max-w-lg'
+          pending?.type === 'LORD_TALENT_PICK' || pending?.type === 'TEAM_ROLE_PICK'
+            ? 'max-w-2xl'
+            : pending?.type === 'STAR_BLACK_SELECT' ||
+                pending?.type === 'STAR_RED_TEAM_PICK' ||
+                pending?.type === 'ANIMAL_AUCTION' ||
+                hasActiveTeamDuelModal
+              ? 'max-w-xl'
+              : 'max-w-lg'
         } overflow-y-auto rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:rounded-3xl`}
       >
         {/* 红星 2v2 双打拼点波动（四人依次投掷拼点骰界面，含立体骰子动画） */}
@@ -3207,9 +3218,29 @@ export function ActionModals({
             )}
 
             <div className="mt-4 rounded-2xl bg-amber-100/70 p-3 text-xs leading-relaxed text-amber-950">
-              {pending.weatherDiscountLabel && pending.originalPrice && (
-                <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
-                  {pending.weatherDiscountLabel}：原价 {pending.originalPrice} → 实付 {pending.price} 金币！
+              {pending.fogDiscovered && (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-teal-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
+                  🌫️ 盲盒首探揭晓 · 享 8 折首购优惠！
+                </div>
+              )}
+              {(pending.discountLabels?.length || pending.weatherDiscountLabel) && pending.originalPrice && (
+                <div className="mb-1.5 flex flex-wrap gap-1">
+                  {(pending.discountLabels?.length
+                    ? pending.discountLabels
+                    : [pending.weatherDiscountLabel!]
+                  ).map((lbl, idx) => (
+                    <span
+                      key={`${lbl}-${idx}`}
+                      className="inline-flex items-center rounded-full bg-amber-500 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm"
+                    >
+                      {lbl}
+                    </span>
+                  ))}
+                </div>
+              )}
+              {pending.priceMarkupLabel && (
+                <div className="mb-1.5 inline-flex items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm">
+                  {pending.priceMarkupLabel}
                 </div>
               )}
               {pending.hasHalfCoupon && pending.halfPrice !== undefined && (
@@ -3257,8 +3288,14 @@ export function ActionModals({
                     className="rounded-2xl border-2 border-amber-400 bg-amber-50 px-3 py-3 text-xs font-extrabold text-amber-900 hover:bg-amber-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400 sm:text-sm"
                   >
                     {currentPlayer.cash < pending.price
-                      ? `${pending.originalPrice ? '85折' : '原价'}不足 (${pending.price})`
-                      : `💰 ${pending.originalPrice ? '85折' : '原价'}收服留券 (-${pending.price})`}
+                      ? `${pending.originalPrice ? '现价' : '原价'}不足 (${pending.price})`
+                      : `💰 ${
+                          pending.originalPrice && pending.price < pending.originalPrice
+                            ? '折后'
+                            : pending.originalPrice && pending.price > pending.originalPrice
+                              ? '含溢价'
+                              : '原价'
+                        }收服留券 (-${pending.price})`}
                   </button>
                 </div>
                 <button
@@ -3376,6 +3413,11 @@ export function ActionModals({
                 {pending.ghostDiscount && pending.ghostDiscount > 0 ? (
                   <span className="ml-1 font-bold text-indigo-700">
                     （含👻幽灵护盾 -{pending.ghostDiscount}）
+                  </span>
+                ) : null}
+                {pending.guardianDiscount && pending.guardianDiscount > 0 ? (
+                  <span className="ml-1 font-bold text-sky-700">
+                    （含🛡️铁壁减免 -{pending.guardianDiscount}）
                   </span>
                 ) : null}
                 {pending.fateBondHalf ? (
@@ -4276,7 +4318,7 @@ export function ActionModals({
             .map((p) => {
               const riding = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
               return riding
-                ? calcMountCombatPower(riding, p, 'defender', activeWeatherId).totalPower
+                ? calcMountCombatPower(riding, p, 'defender', activeWeatherId, game.config).totalPower
                 : null;
             })
             .filter((pw): pw is number => pw !== null);
@@ -4284,7 +4326,7 @@ export function ActionModals({
           const selectedAnimal =
             pending.animals.find((a) => a.instanceId === selectedBlackRidingId) ?? null;
           const selectedCombat = selectedAnimal
-            ? calcMountCombatPower(selectedAnimal, currentPlayer, 'attacker', activeWeatherId)
+            ? calcMountCombatPower(selectedAnimal, currentPlayer, 'attacker', activeWeatherId, game.config)
             : null;
           const isKeepingCurrent = Boolean(
             selectedAnimal && selectedAnimal.instanceId === pending.currentRidingId
@@ -4355,7 +4397,7 @@ export function ActionModals({
                         ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
                         : undefined;
                       const oppCombat = oppRiding
-                        ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId)
+                        ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId, game.config)
                         : null;
                       const mateSynergy =
                         isMate &&
@@ -4516,7 +4558,8 @@ export function ActionModals({
                     a,
                     currentPlayer,
                     'attacker',
-                    activeWeatherId
+                    activeWeatherId,
+                    game.config
                   );
                   const beatCount = activeMountedOpponents.filter(
                     (oppPow) => selfCombat.totalPower > oppPow
@@ -5665,6 +5708,273 @@ export function ActionModals({
             </div>
           </div>
         )}
+
+        {/* P1-1. 固定组队双人职业分工选择 */}
+        {pending?.type === 'TEAM_ROLE_PICK' && (() => {
+          const teamMeta = TEAM_META[pending.teamId];
+          const actor = game.players.find((p) => p.id === pending.playerId);
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span
+                    className="rounded-xl border px-2.5 py-1 text-xs font-black"
+                    style={{
+                      backgroundColor: teamMeta.badgeBg,
+                      borderColor: teamMeta.borderTint,
+                      color: teamMeta.textColor,
+                    }}
+                  >
+                    {teamMeta.emoji} {teamMeta.name}
+                  </span>
+                  <h3 className="text-lg font-black text-slate-900 sm:text-xl">
+                    选择你的队内专属职业
+                  </h3>
+                </div>
+                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                  进度 {pending.pickedCount + 1}/{pending.totalPlayers}
+                </span>
+              </div>
+              <p className="mt-1.5 text-xs font-semibold text-slate-600">
+                请 {actor?.avatarEmoji} <b>{actor?.name}</b> 挑选本局队内分工（同队 2 人职业不可重复，将伴随整局生效）：
+              </p>
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                {TEAM_ROLE_LIST.map((role) => {
+                  const takenByAlly = pending.takenRoles.includes(role.id);
+                  const available = pending.availableRoles.includes(role.id);
+                  return (
+                    <button
+                      key={role.id}
+                      type="button"
+                      disabled={!available || !canControlCurrent}
+                      onClick={() => send({ type: 'PICK_TEAM_ROLE', roleId: role.id })}
+                      className={`flex w-full flex-col items-stretch justify-between rounded-2xl border-2 p-3 text-left transition ${
+                        takenByAlly || !available
+                          ? 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-60'
+                          : 'border-indigo-200 bg-white hover:border-indigo-500 hover:bg-indigo-50/70 hover:shadow-md active:scale-[0.99]'
+                      }`}
+                    >
+                      <div className="w-full">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-base font-black text-slate-900">
+                            {role.emoji} {role.name}
+                          </span>
+                          <span
+                            className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black text-white"
+                            style={{ backgroundColor: takenByAlly ? '#94A3B8' : role.accentColor }}
+                          >
+                            {takenByAlly ? '队友已选' : '点击认领'}
+                          </span>
+                        </div>
+                        <div className="mt-1.5 text-[11px] font-extrabold text-emerald-700">
+                          ✅ {role.prosText}
+                        </div>
+                        <div className="mt-0.5 text-[10.5px] font-semibold text-rose-600">
+                          ⚖️ {role.consOrCostText}
+                        </div>
+                      </div>
+                      <p className="mt-2 border-t border-slate-100 pt-1.5 text-[10.5px] leading-relaxed text-slate-500">
+                        {role.description}
+                      </p>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* P1-2. 开局领主天赋三选一 */}
+        {pending?.type === 'LORD_TALENT_PICK' && (() => {
+          const actor = game.players.find((p) => p.id === pending.playerId);
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-lg font-black text-amber-950 sm:text-xl">
+                  🎯 觉醒开局领主天赋（3 选 1）
+                </h3>
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
+                  {pending.pickedCount + 1}/{pending.totalPlayers}
+                </span>
+              </div>
+              <p className="mt-1 text-xs font-semibold text-slate-600">
+                请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从以下 3 个随机天赋中挑选 1 个作为本局常驻被动：
+              </p>
+              <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {pending.options.map((tid) => {
+                  const meta = LORD_TALENT_META[tid];
+                  return (
+                    <button
+                      key={tid}
+                      type="button"
+                      disabled={!canControlCurrent}
+                      onClick={() => send({ type: 'PICK_LORD_TALENT', talentId: tid })}
+                      className="group flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-amber-200 bg-white p-3.5 text-left transition hover:-translate-y-0.5 hover:border-amber-500 hover:bg-amber-50/70 hover:shadow-md active:scale-[0.98]"
+                    >
+                      <div className="w-full">
+                        <div className="flex items-center gap-2">
+                          <span className="text-2xl leading-none">{meta.emoji}</span>
+                          <span className="text-base font-black text-slate-900">{meta.name}</span>
+                        </div>
+                        <div className="mt-2">
+                          <span
+                            className="inline-flex w-fit max-w-full items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-black text-white shadow-2xs"
+                            style={{ backgroundColor: meta.accentColor }}
+                          >
+                            {meta.badgeText}
+                          </span>
+                        </div>
+                        <p className="mt-2 text-[11px] leading-relaxed font-medium text-slate-600">
+                          {meta.description}
+                        </p>
+                      </div>
+                      <div className="mt-3 w-full rounded-xl bg-amber-100/90 py-1.5 text-center text-xs font-black text-amber-900 transition group-hover:bg-amber-500 group-hover:text-white">
+                        选择该天赋
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* P1-3. 黑市动物拍卖行 */}
+        {pending?.type === 'ANIMAL_AUCTION' && (() => {
+          const aucAnimal = getAnimalDef(pending.animalId);
+          const curBidder = game.players.find((p) => p.id === pending.currentBidderId);
+          const minBid =
+            pending.currentBid > 0
+              ? pending.currentBid + pending.minIncrement
+              : pending.startPrice;
+          const passedSet = new Set(pending.passedPlayerIds);
+          const stepOptions =
+            pending.currentBid > 0
+              ? [minBid, minBid + 50, minBid + 150]
+              : [pending.startPrice, pending.startPrice + 50, pending.startPrice + 150];
+          const uniqueStepOptions = Array.from(new Set(stepOptions));
+
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-orange-600 px-3 py-1 text-xs font-black text-white shadow-xs">
+                    🔨 黑市动物拍卖行
+                  </span>
+                  <span className="text-xs font-bold text-slate-600">
+                    （{pending.initiatorName} 放弃购买）
+                  </span>
+                </div>
+                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-900">
+                  起拍 {pending.startPrice} · 原价 {pending.basePrice}
+                </span>
+              </div>
+
+              <div className="mt-3">
+                <AnimalCard
+                  animalId={pending.animalId}
+                  tollMultiplier={game.config.tollMultiplier}
+                  showBiomeBadge={Boolean(game.config.ecosystemSynergy)}
+                />
+              </div>
+
+              {/* 当前最高报价看板 */}
+              <div className="mt-3 grid grid-cols-2 gap-2 rounded-2xl border border-orange-200 bg-orange-50/80 p-3">
+                <div>
+                  <div className="text-[10.5px] font-bold text-orange-800">当前最高报价</div>
+                  <div className="mt-0.5 text-xl font-black text-orange-600">
+                    {pending.currentBid > 0 ? `${pending.currentBid} 金币` : '尚无人出价'}
+                  </div>
+                  <div className="text-[11px] font-bold text-slate-600">
+                    {pending.highestBidderId
+                      ? `领跑者：${pending.highestBidderEmoji ?? ''} ${pending.highestBidderName ?? ''}`
+                      : `首位起拍价：${pending.startPrice} 金币`}
+                  </div>
+                </div>
+                <div className="border-l border-orange-200 pl-3">
+                  <div className="text-[10.5px] font-bold text-slate-500">当前轮到报价</div>
+                  <div className="mt-0.5 flex items-center gap-1.5 text-sm font-black text-slate-900">
+                    {curBidder && (
+                      <>
+                        <PlayerAvatar
+                          avatarEmoji={curBidder.avatarEmoji}
+                          avatarImage={curBidder.avatarImage}
+                          alt={curBidder.name}
+                          className="h-5 w-5 border bg-white"
+                          emojiClassName="text-xs"
+                        />
+                        <span>{curBidder.name}</span>
+                      </>
+                    )}
+                  </div>
+                  <div className="mt-0.5 text-[11px] font-bold text-emerald-700">
+                    现金：{curBidder?.cash ?? 0} 金币
+                  </div>
+                </div>
+              </div>
+
+              {/* 各参与者竞拍/弃权状态胶囊 */}
+              <div className="mt-2.5 flex flex-wrap gap-1.5">
+                {pending.eligiblePlayerIds.map((pid) => {
+                  const p = game.players.find((pl) => pl.id === pid);
+                  if (!p) return null;
+                  const isTurn = pid === pending.currentBidderId;
+                  const isTop = pid === pending.highestBidderId;
+                  const isPassed = passedSet.has(pid);
+                  return (
+                    <span
+                      key={pid}
+                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-extrabold ${
+                        isTurn
+                          ? 'border-orange-500 bg-orange-500 text-white shadow-xs'
+                          : isTop
+                            ? 'border-emerald-400 bg-emerald-100 text-emerald-800'
+                            : isPassed
+                              ? 'border-slate-200 bg-slate-100 text-slate-400 line-through'
+                              : 'border-slate-200 bg-white text-slate-700'
+                      }`}
+                    >
+                      {p.avatarEmoji} {p.name}
+                      {isTop ? ` (${pending.currentBid})` : isTurn ? ' · 出价中' : isPassed ? ' (弃)' : ''}
+                    </span>
+                  );
+                })}
+              </div>
+
+              {canControlCurrent && curBidder ? (
+                <div className="mt-4 space-y-2">
+                  <div className="grid grid-cols-3 gap-2">
+                    {uniqueStepOptions.map((amt) => {
+                      const canAfford = curBidder.cash >= amt;
+                      return (
+                        <button
+                          key={amt}
+                          type="button"
+                          disabled={!canAfford}
+                          onClick={() => send({ type: 'AUCTION_ACTION', action: 'bid', amount: amt })}
+                          className="rounded-2xl bg-gradient-to-r from-orange-500 to-amber-500 py-2.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:bg-none disabled:text-slate-400 sm:text-sm"
+                        >
+                          {pending.currentBid > 0 ? `出价 ${amt}` : `起拍 ${amt}`}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => send({ type: 'AUCTION_ACTION', action: 'pass' })}
+                    className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-xs font-bold text-slate-700 transition hover:bg-slate-50 sm:text-sm"
+                  >
+                    放弃竞拍（退出本轮【{aucAnimal.name}】抢拍）
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-center text-xs font-extrabold text-amber-800">
+                  ⏳ 等待 {curBidder?.avatarEmoji} {curBidder?.name} 决定是否加价竞拍...
+                </div>
+              )}
+            </div>
+          );
+        })()}
           </>
         )}
       </div>

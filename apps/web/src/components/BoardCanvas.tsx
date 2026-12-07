@@ -22,6 +22,7 @@ import {
   calcWeatherTollAdjust,
   getAnimalDef,
   getOwnerEffectiveBiomeCounts,
+  getOwnerPassiveTollConfig,
   getTerritoryColor,
   type AnimalDef,
   type BiomeType,
@@ -483,6 +484,7 @@ interface BoardCanvasProps {
   stepDurationMs?: number;
   focusPlayerId?: string | null;
   focusTarget?: { nodeId: string; seq: number } | null;
+  bountySpotlight?: { seq: number; playerIds: string[]; focusNodeId?: string } | null;
   starScanUi?: StarScanUiState | null;
   activeFlightMoves?: ActiveFlightMove[] | null;
   flightFocusNodeId?: string | null;
@@ -505,6 +507,7 @@ export function BoardCanvas({
   stepDurationMs = 460,
   focusPlayerId,
   focusTarget,
+  bountySpotlight,
   starScanUi,
   activeFlightMoves,
   flightFocusNodeId,
@@ -774,7 +777,7 @@ export function BoardCanvas({
     }
 
     if (
-      huntCinematicPhase !== null &&
+      (huntCinematicPhase !== null || Boolean(bountySpotlight?.focusNodeId)) &&
       !activeStepNodeId &&
       !flightFocusNodeId &&
       !starScanUi
@@ -809,7 +812,15 @@ export function BoardCanvas({
       fitAll();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [focusPlayer?.id, currentVisualPos, followCurrent, huntCinematicPhase]);
+  }, [focusPlayer?.id, currentVisualPos, followCurrent, huntCinematicPhase, Boolean(bountySpotlight?.focusNodeId)]);
+
+  // 悬赏通缉登场动画期间临时将镜头锁定到被通缉棋子（不改变 followCurrent，动画结束后自动恢复跟拍）
+  useEffect(() => {
+    const focusNodeId = bountySpotlight?.focusNodeId;
+    if (!focusNodeId) return;
+    centerOnNode(focusNodeId, Math.max(scale, 0.46), { transitionMs: 650 });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bountySpotlight?.seq]);
 
   // 响应外部点击动物/领地的一键居中与高亮定位（采用柔和滑行过去）
   useEffect(() => {
@@ -2162,13 +2173,19 @@ export function BoardCanvas({
             animal && game.config.ecoWeather
               ? calcWeatherTollAdjust(animal.defense, animal.tags, game.ecoWeather?.currentId)
               : 0;
+          const isFogHidden = Boolean(
+            game.config.fogExploration && tileState?.fogHidden && !owner
+          );
+          const passiveToll = getOwnerPassiveTollConfig(owner);
           const tollInfo = animal
             ? calcEffectiveAnimalToll(
                 animal.defense,
                 owner ? (ownerBiomeLookup[owner.id]?.[animal.biome] ?? 0) : 0,
                 game.config,
                 owner?.tempTollBoostRate ?? 0,
-                weatherAdj
+                weatherAdj,
+                passiveToll.rate,
+                passiveToll.maxExtra
               )
             : null;
           const isOnPath = highlightPathSet.has(node.id);
@@ -2304,17 +2321,21 @@ export function BoardCanvas({
                 top: node.y - h / 2,
                 width: w,
                 height: h,
-                backgroundColor: bg,
+                backgroundColor: isFogHidden && animal ? BIOME_TILE_BG[animal.biome] : bg,
                 ...(displayNode.type === 'animal'
                   ? owner && territoryColor
                     ? {
                         backgroundImage: `linear-gradient(180deg, ${territoryColor}42 0%, ${territoryColor}20 60%, #FFFFFF 100%)`,
                       }
-                    : {
-                        backgroundImage: 'linear-gradient(180deg, #FFFFFF 0%, #FDF9F0 100%)',
-                      }
+                    : isFogHidden && animal
+                      ? {
+                          backgroundImage: `linear-gradient(180deg, ${BIOME_TILE_BG[animal.biome]} 0%, #F8FAFC 100%)`,
+                        }
+                      : {
+                          backgroundImage: 'linear-gradient(180deg, #FFFFFF 0%, #FDF9F0 100%)',
+                        }
                   : {}),
-                borderColor,
+                borderColor: isFogHidden && animal ? BIOME_RING[animal.biome] : borderColor,
                 borderStyle: 'solid',
                 borderWidth: '3px',
                 ...(is3D
@@ -2335,13 +2356,15 @@ export function BoardCanvas({
               }}
               title={
                 animal
-                  ? `${animal.name}（攻 ${animal.attack} / 防 ${tollInfo?.totalToll ?? animal.defense}${
-                      tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
-                    }${tollInfo?.tollBoostActive ? ` 暴击印+${tollInfo.tollBoostExtra}` : ''}）${
-                      owner
-                        ? ` - 归属：${ownerTeamMeta ? `${ownerTeamMeta.shortName}·` : ''}${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
-                        : ' - 无主'
-                    }`
+                  ? isFogHidden
+                    ? `神秘生态盲盒（${BIOME_LABELS[animal.biome]}）· 首位踩中翻牌揭晓并享 8 折`
+                    : `${animal.name}（攻 ${animal.attack} / 防 ${tollInfo?.totalToll ?? animal.defense}${
+                        tollInfo?.synergyActive ? ` 含生态+${tollInfo.synergyExtra}` : ''
+                      }${tollInfo?.tollBoostActive ? ` 加成+${tollInfo.tollBoostExtra}` : ''}）${
+                        owner
+                          ? ` - 归属：${ownerTeamMeta ? `${ownerTeamMeta.shortName}·` : ''}${owner.name}${owner.jailTurnsLeft > 0 ? '（狱中服刑·免路费）' : ''}`
+                          : ' - 无主'
+                      }`
                     : displayNode.type === 'star' && displayNode.starColor
                       ? `${displayNode.name}：${STAR_LABELS[displayNode.starColor].desc}${
                           isHuntTemporaryStar ? '（暗夜狩猎季临时异变，换季后恢复原貌）' : ''
@@ -2477,7 +2500,25 @@ export function BoardCanvas({
                 </div>
               )}
 
-              {node.type === 'animal' && animal && (
+              {node.type === 'animal' && animal && isFogHidden && (
+                <>
+                  <div className="flex w-full items-center justify-between px-0.5 text-[8.5px] leading-none font-black">
+                    <span className="rounded bg-teal-600/90 px-1 py-[1px] text-white">首探8折</span>
+                    <span className="text-slate-600">{BIOME_SHORT_LABELS[animal.biome]}</span>
+                  </div>
+                  <div className="flex items-center justify-center gap-1">
+                    <span className="text-xl leading-none">{BIOME_ICONS[animal.biome]}</span>
+                    <span className="flex h-7 w-7 items-center justify-center rounded-xl border-2 border-dashed border-teal-500/70 bg-white/85 text-base font-black text-teal-700 shadow-inner">
+                      ?
+                    </span>
+                  </div>
+                  <div className="w-full truncate text-center text-[10px] leading-tight font-black text-teal-900">
+                    神秘盲盒
+                  </div>
+                </>
+              )}
+
+              {node.type === 'animal' && animal && !isFogHidden && (
                 <>
                   <div className="flex w-full items-center justify-between px-0.5 text-[10px] leading-none font-black">
                     <span className="text-rose-600">⚔{animal.attack}</span>
@@ -2782,6 +2823,7 @@ export function BoardCanvas({
                 ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
                 : game.bounty.targetPlayerId === p.id)
           );
+          const isBountySpotlight = Boolean(bountySpotlight?.playerIds.includes(p.id));
 
           return (
             <div
@@ -2821,10 +2863,20 @@ export function BoardCanvas({
                 {activeEmote && (
                   <div
                     key={activeEmote.id}
-                    className="animate-bounce pointer-events-none absolute -top-9 z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg"
+                    className={`animate-bounce pointer-events-none absolute z-40 flex items-center gap-1 rounded-full border-2 border-amber-400 bg-white px-2.5 py-0.5 text-[11px] font-black whitespace-nowrap text-slate-900 shadow-lg ${
+                      isBountyTarget ? '-top-14' : '-top-9'
+                    }`}
                   >
                     <span className="text-sm">{activeEmote.emote}</span>
                     <span>{activeEmote.label}</span>
+                  </div>
+                )}
+                {isBountyTarget && (
+                  <div
+                    title={`👑 悬赏通缉目标：赏金 ${game.bounty?.reward} 金币`}
+                    className="pointer-events-none absolute -top-6 z-30 flex items-center gap-0.5 rounded-full border border-amber-300 bg-gradient-to-r from-rose-600 via-red-600 to-amber-500 px-1.5 py-[1px] text-[9px] leading-none font-black whitespace-nowrap text-white shadow-[0_2px_8px_rgba(225,29,72,0.7)]"
+                  >
+                    <span>🎯通缉</span>
                   </div>
                 )}
                 <div
@@ -2836,7 +2888,7 @@ export function BoardCanvas({
                         }
                       : {}),
                   }}
-                  className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg ${
+                  className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg transition-transform duration-300 ${
                     p.isAI
                       ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
                       : 'rounded-full bg-white ring-2 ring-amber-300/60'
@@ -2849,9 +2901,45 @@ export function BoardCanvas({
                   } ${
                     isScanRefTarget
                       ? 'scale-125 ring-4 ring-sky-400 shadow-[0_0_20px_rgba(56,189,248,0.95)]'
-                      : ''
+                      : isBountySpotlight
+                        ? 'scale-125'
+                        : ''
                   }`}
                 >
+                  {isBountyTarget && (
+                    <span
+                      className={`animate-bounty-piece-pulse pointer-events-none absolute -inset-1.5 ${
+                        p.isAI ? 'rounded-2xl' : 'rounded-full'
+                      }`}
+                    />
+                  )}
+                  {isBountySpotlight && (
+                    <>
+                      <span className="animate-bounty-radar-ping pointer-events-none absolute -inset-3 rounded-full border-2 border-rose-500" />
+                      <span
+                        className="animate-bounty-radar-ping pointer-events-none absolute -inset-3 rounded-full border-2 border-amber-400"
+                        style={{ animationDelay: '0.45s' }}
+                      />
+                      <svg
+                        viewBox="0 0 60 60"
+                        className="animate-bounty-crosshair-spin pointer-events-none absolute -inset-3.5 h-[calc(100%+28px)] w-[calc(100%+28px)] text-rose-500 drop-shadow-[0_0_6px_rgba(225,29,72,0.9)]"
+                      >
+                        <circle
+                          cx="30"
+                          cy="30"
+                          r="25"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeDasharray="6 5"
+                        />
+                        <line x1="30" y1="0" x2="30" y2="10" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+                        <line x1="30" y1="50" x2="30" y2="60" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+                        <line x1="0" y1="30" x2="10" y2="30" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+                        <line x1="50" y1="30" x2="60" y2="30" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" />
+                      </svg>
+                    </>
+                  )}
                   <PlayerAvatar
                     avatarEmoji={p.avatarEmoji}
                     avatarImage={p.avatarImage}
@@ -2865,14 +2953,6 @@ export function BoardCanvas({
                       className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
                     >
                       🤖
-                    </span>
-                  )}
-                  {isBountyTarget && (
-                    <span
-                      title={`👑 悬赏通缉目标：赏金 ${game.bounty?.reward} 金币`}
-                      className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] text-white shadow ring-1 ring-white"
-                    >
-                      🎯
                     </span>
                   )}
                   {!p.isAI && (
@@ -3003,16 +3083,36 @@ export function BoardCanvas({
                 game.config.teamMode === 'fixed_2v2' && p.teamId
                   ? TEAM_META[p.teamId].color
                   : p.color;
+              const isMiniBounty = Boolean(
+                game.config.bountyHunt &&
+                  game.bounty &&
+                  game.bounty.reward > 0 &&
+                  (game.config.teamMode === 'fixed_2v2'
+                    ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
+                    : game.bounty.targetPlayerId === p.id)
+              );
               return (
-                <circle
-                  key={p.id}
-                  cx={n.x}
-                  cy={n.y}
-                  r="52"
-                  fill={miniTeamColor}
-                  stroke="#FFFFFF"
-                  strokeWidth="16"
-                />
+                <g key={p.id}>
+                  {isMiniBounty && (
+                    <circle
+                      cx={n.x}
+                      cy={n.y}
+                      r="88"
+                      fill="rgba(225,29,72,0.18)"
+                      stroke="#E11D48"
+                      strokeWidth="18"
+                      className="animate-pulse"
+                    />
+                  )}
+                  <circle
+                    cx={n.x}
+                    cy={n.y}
+                    r="52"
+                    fill={miniTeamColor}
+                    stroke="#FFFFFF"
+                    strokeWidth="16"
+                  />
+                </g>
               );
             })}
         </svg>

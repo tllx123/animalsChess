@@ -128,6 +128,16 @@ class SoundService {
       this.playTone(n, idx === notes.length - 1 ? 0.32 : 0.16, 'triangle', 0.095, 0.76 + idx * 0.08)
     );
   }
+
+  /** 悬赏通缉令登场音效：短促警戒号角 -> 0.34s 盖章冲击 -> 清亮赏金双音 */
+  public playBountyWanted() {
+    this.playTone(392, 0.11, 'sawtooth', 0.06, 0);
+    this.playTone(523, 0.14, 'triangle', 0.085, 0.12);
+    this.playTone(145, 0.18, 'triangle', 0.11, 0.34);
+    this.playShatterBurst(0.34, 0.08);
+    this.playTone(987, 0.1, 'sine', 0.075, 0.48);
+    this.playTone(1318, 0.24, 'sine', 0.085, 0.58);
+  }
 }
 
 export const soundService = new SoundService();

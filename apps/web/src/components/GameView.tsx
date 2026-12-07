@@ -2,24 +2,26 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import {
   AI_PERSONALITY_META,
   BIOME_ICONS,
+  BIOME_LABELS,
   BIOME_SHORT_LABELS,
   BOUNTY_TOLL_THRESHOLD,
   CHANCE_MODE_LABELS,
   ECO_WEATHER_LIST,
   ECO_WEATHER_META,
   ECOSYSTEM_SYNERGY_THRESHOLD,
+  LORD_TALENT_META,
   MAP_NODE_MAP,
   ROOM_EMOTES,
   ROOM_QUICK_CHATS,
   STAR_LABELS,
   START_CORNER_MAP,
   STRATEGY_CARD_META,
-  STRATEGY_HAND_LIMIT,
   TAG_LABELS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
+  TEAM_ROLE_META,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
@@ -30,13 +32,17 @@ import {
   getAnimalDef,
   getAvailableWordCoopOptions,
   getOwnerEffectiveBiomeCounts,
+  getOwnerPassiveDuelAttackBonus,
+  getOwnerPassiveTollConfig,
   getPendingActorId,
+  getPlayerStrategyHandLimit,
   getSequentialNextEcoWeatherId,
   getTerritoryColor,
   getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
   hasWeatherWindImmunity,
   type BiomeType,
+  type BountyState,
   type CashChangeItem,
   type GameActionPayload,
   type GameLogEntry,
@@ -82,6 +88,7 @@ import { WordCoopModal } from './WordCoopModal';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
+import { BountyWantedOverlay } from './BountyWantedOverlay';
 import { PlayerAvatar } from './PlayerAvatar';
 import {
   HighlightSelfText,
@@ -150,6 +157,12 @@ export function GameView({
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
+  const [scoutPickerOpen, setScoutPickerOpen] = useState(false);
+
+  // 回合阶段或行动玩家切换时自动收起疾风神行对象选择菜单
+  useEffect(() => {
+    setScoutPickerOpen(false);
+  }, [game.phase, game.currentPlayerIndex]);
   const [focusTarget, setFocusTarget] = useState<{ nodeId: string; seq: number } | null>(null);
   const focusSeqRef = useRef(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -260,6 +273,12 @@ export function GameView({
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
   const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
   const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
+  const [activeBountyReveal, setActiveBountyReveal] = useState<BountyState | null>(null);
+  const [bountySpotlight, setBountySpotlight] = useState<{
+    seq: number;
+    playerIds: string[];
+    focusNodeId?: string;
+  } | null>(null);
   const [duelOutro, setDuelOutro] = useState<DuelOutroState | null>(null);
   const duelOutroTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
@@ -289,6 +308,12 @@ export function GameView({
   const lastSeqRef = useRef<number>(game.lastStep?.actionSeq ?? 0);
   const lastCashSeqRef = useRef<number>(game.recentCashChanges?.seq ?? 0);
   const lastBroadcastSeqRef = useRef<number>(game.publicBroadcast?.seq ?? 0);
+  const lastBountyIssuedSeqRef = useRef<number>(game.bounty?.issuedSeq ?? 0);
+  const pendingBountyRef = useRef<BountyState | null>(null);
+  const bountyRevealTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bountySpotlightTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const bountyLocateIdxRef = useRef<number>(0);
+  const bountySpotlightSeqRef = useRef<number>(1);
   const lastReceivedLogIdRef = useRef<string | null>(game.logs[0]?.id ?? null);
   const lastVisibleLogsRef = useRef<GameLogEntry[]>(game.logs);
   const frozenLogsRef = useRef<GameLogEntry[] | null>(null);
@@ -533,6 +558,19 @@ export function GameView({
     setActiveBroadcast(null);
   };
 
+  const dismissBountyReveal = useCallback(() => {
+    if (bountyRevealTimerRef.current) {
+      clearTimeout(bountyRevealTimerRef.current);
+      bountyRevealTimerRef.current = null;
+    }
+    if (bountySpotlightTimerRef.current) {
+      clearTimeout(bountySpotlightTimerRef.current);
+      bountySpotlightTimerRef.current = null;
+    }
+    setActiveBountyReveal(null);
+    setBountySpotlight(null);
+  }, []);
+
   const presentBroadcastNow = (b: PublicBroadcast) => {
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     if (isBigStageBroadcast(b)) {
@@ -657,6 +695,9 @@ export function GameView({
       if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
       if (duelOutroTimerRef.current) clearTimeout(duelOutroTimerRef.current);
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
+      if (bountyRevealTimerRef.current) clearTimeout(bountyRevealTimerRef.current);
+      if (bountySpotlightTimerRef.current) clearTimeout(bountySpotlightTimerRef.current);
+      pendingBountyRef.current = null;
       animQueueRef.current = [];
       deferredCashRef.current = [];
       deferredBroadcastRef.current = null;
@@ -1327,6 +1368,17 @@ export function GameView({
       }
     }
 
+    // 捕获悬赏通缉首次挂单序号，交由下方排期 effect 在走步与 3D 播报舞台之后登场
+    const curBounty = game.bounty;
+    const curBountySeq =
+      game.config.bountyHunt && curBounty && curBounty.reward > 0 ? (curBounty.issuedSeq ?? 0) : 0;
+    if (curBountySeq > 0 && curBountySeq !== lastBountyIssuedSeqRef.current) {
+      lastBountyIssuedSeqRef.current = curBountySeq;
+      pendingBountyRef.current = curBounty ?? null;
+    } else if (!game.config.bountyHunt || !curBounty || curBounty.reward <= 0) {
+      pendingBountyRef.current = null;
+    }
+
     // 捕获本帧新增战况日志：若有走步动画或处于抽奖开奖中，则延后至棋子落脚停稳后再展示
     const prevLogId = lastReceivedLogIdRef.current;
     const latestLogs = game.logs;
@@ -1472,7 +1524,10 @@ export function GameView({
     );
   isBigStagePlayingRef.current = isBigStagePlaying;
   const effectiveIsAnimating =
-    isStepAnimating || weatherCinematicLabel !== null || isBigStagePlaying;
+    isStepAnimating ||
+    weatherCinematicLabel !== null ||
+    isBigStagePlaying ||
+    Boolean(activeBountyReveal);
   const hasPendingBroadcast = Boolean(
     game.publicBroadcast?.seq && game.publicBroadcast.seq !== lastBroadcastSeqRef.current
   );
@@ -1481,6 +1536,7 @@ export function GameView({
   );
   const hasActiveFeedbackOverlay =
     Boolean(activeBroadcast) ||
+    Boolean(activeBountyReveal) ||
     Boolean(activeTollEvent) ||
     lossOverlayItems.length > 0 ||
     cashBannerItems.length > 0;
@@ -1490,6 +1546,7 @@ export function GameView({
     hasPendingCash ||
     hasActiveFeedbackOverlay ||
     Boolean(deferredBroadcastRef.current) ||
+    Boolean(pendingBountyRef.current) ||
     deferredCashRef.current.length > 0;
 
   const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
@@ -1593,6 +1650,108 @@ export function GameView({
       showCashBannerFor(extraGains, 2200);
     }
   }, [activeTollEvent, lossOverlayItems.length]);
+
+  // 当通缉解除时立即关闭仍悬停中的通缉令与雷达聚光
+  useEffect(() => {
+    if (!game.config.bountyHunt || !game.bounty || game.bounty.reward <= 0) {
+      pendingBountyRef.current = null;
+      if (activeBountyReveal || bountySpotlight) {
+        dismissBountyReveal();
+      }
+    }
+  }, [game.config.bountyHunt, game.bounty?.reward, activeBountyReveal, bountySpotlight, dismissBountyReveal]);
+
+  // 悬赏通缉首次挂出时，待走步/大舞台/抽卡/扣款提示让路后，播放全图通缉令动画并把镜头锁定到目标棋子
+  useEffect(() => {
+    const pending = pendingBountyRef.current;
+    if (!pending) return;
+    const inChance = game.phase === 'CHANCE_DRAW' || game.phase === 'CHANCE_DISPLAY';
+    if (
+      isStepAnimating ||
+      isBigStagePlaying ||
+      weatherCinematicLabel !== null ||
+      inChance ||
+      Boolean(activeTollEvent) ||
+      lossOverlayItems.length > 0 ||
+      game.phase === 'GAME_OVER'
+    ) {
+      return;
+    }
+    pendingBountyRef.current = null;
+    if (bountyRevealTimerRef.current) clearTimeout(bountyRevealTimerRef.current);
+    if (bountySpotlightTimerRef.current) clearTimeout(bountySpotlightTimerRef.current);
+
+    const isFixedTeam = game.config.teamMode === 'fixed_2v2' && Boolean(pending.targetTeamId);
+    const targets = game.players.filter(
+      (p) =>
+        !p.bankrupt &&
+        (isFixedTeam ? p.teamId === pending.targetTeamId : p.id === pending.targetPlayerId)
+    );
+    const firstTarget = targets[0];
+    const focusNodeId = firstTarget
+      ? (effectiveVisualPositions[firstTarget.id] ?? firstTarget.position)
+      : undefined;
+
+    setActiveBountyReveal(pending);
+    if (targets.length > 0) {
+      bountySpotlightSeqRef.current += 1;
+      setBountySpotlight({
+        seq: bountySpotlightSeqRef.current,
+        playerIds: targets.map((t) => t.id),
+        focusNodeId,
+      });
+    }
+    soundService.playBountyWanted();
+
+    bountyRevealTimerRef.current = setTimeout(() => {
+      bountyRevealTimerRef.current = null;
+      setActiveBountyReveal(null);
+    }, 3300);
+    bountySpotlightTimerRef.current = setTimeout(() => {
+      bountySpotlightTimerRef.current = null;
+      setBountySpotlight(null);
+    }, 3300);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    isStepAnimating,
+    isBigStagePlaying,
+    weatherCinematicLabel,
+    game.phase,
+    activeTollEvent,
+    lossOverlayItems.length,
+    game.bounty?.issuedSeq,
+  ]);
+
+  const handleLocateBountyTarget = () => {
+    const bounty = game.bounty;
+    if (!game.config.bountyHunt || !bounty || bounty.reward <= 0) return;
+    const isFixedTeam = game.config.teamMode === 'fixed_2v2' && Boolean(bounty.targetTeamId);
+    const targets = game.players.filter(
+      (p) =>
+        !p.bankrupt &&
+        (isFixedTeam ? p.teamId === bounty.targetTeamId : p.id === bounty.targetPlayerId)
+    );
+    if (targets.length === 0) return;
+    const idx = bountyLocateIdxRef.current % targets.length;
+    bountyLocateIdxRef.current = idx + 1;
+    const target = targets[idx];
+    const nodeId = effectiveVisualPositions[target.id] ?? target.position;
+    if (nodeId) {
+      focusSeqRef.current += 1;
+      setFocusTarget({ nodeId, seq: focusSeqRef.current });
+      setInspectTileId(null);
+    }
+    if (bountySpotlightTimerRef.current) clearTimeout(bountySpotlightTimerRef.current);
+    bountySpotlightSeqRef.current += 1;
+    setBountySpotlight({
+      seq: bountySpotlightSeqRef.current,
+      playerIds: targets.map((t) => t.id),
+    });
+    bountySpotlightTimerRef.current = setTimeout(() => {
+      bountySpotlightTimerRef.current = null;
+      setBountySpotlight(null);
+    }, 2600);
+  };
 
   // 倒计时刷新 tick（仅当存在回合截止时间戳时每秒更新一次）
   useEffect(() => {
@@ -1727,9 +1886,11 @@ export function GameView({
               );
             })()}
             {game.config.bountyHunt && game.bounty && game.bounty.reward > 0 && (
-              <span
-                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-rose-700 sm:px-2 sm:text-xs"
-                title={`悬赏通缉：决斗击败 / 断魂暗箭 / ≥${BOUNTY_TOLL_THRESHOLD}高额路费独吞全额 ${game.bounty.reward} 金币赏金，其他控制/狙击分走 40%！`}
+              <button
+                type="button"
+                onClick={handleLocateBountyTarget}
+                className="animate-pulse inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-rose-700 shadow-xs transition hover:bg-rose-100 active:scale-95 sm:px-2 sm:text-xs"
+                title={`悬赏通缉：决斗击败 / 断魂暗箭 / ≥${BOUNTY_TOLL_THRESHOLD}高额路费独吞全额 ${game.bounty.reward} 金币赏金，其他控制/狙击分走 40%！（点击立即在棋盘定位通缉目标）`}
               >
                 <span>👑</span>
                 <span className="max-w-[96px] truncate sm:max-w-[140px]">
@@ -1738,7 +1899,7 @@ export function GameView({
                 <span className="rounded bg-rose-600 px-1 py-0.2 text-[10px] text-white">
                   💰{game.bounty.reward}
                 </span>
-              </span>
+              </button>
             )}
             {game.config.ecoWeather && game.ecoWeather && (() => {
               const meta = ECO_WEATHER_META[game.ecoWeather.currentId];
@@ -2231,6 +2392,7 @@ export function GameView({
               stepDurationMs={stepDurationMs}
               focusPlayerId={effectiveAnimActorId}
               focusTarget={focusTarget}
+              bountySpotlight={bountySpotlight}
               starScanUi={starScanUi}
               activeFlightMoves={activeFlightMoves}
               flightFocusNodeId={flightFocusNodeId}
@@ -2335,6 +2497,14 @@ export function GameView({
               mySlotId={mySlotId}
               teamMode={game.config.teamMode}
             />
+            <BountyWantedOverlay
+              key={activeBountyReveal?.issuedSeq ?? 0}
+              bounty={activeBountyReveal}
+              players={game.players}
+              mySlotId={mySlotId}
+              teamMode={game.config.teamMode}
+              onDismiss={dismissBountyReveal}
+            />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}
             {cashBannerItems.length > 0 &&
@@ -2420,6 +2590,28 @@ export function GameView({
                 </div>
                 {inspectTileInfo.node.type === 'animal' && inspectTileInfo.tile?.animalId ? (() => {
                   const inspectDef = getAnimalDef(inspectTileInfo.tile.animalId);
+                  if (
+                    game.config.fogExploration &&
+                    inspectTileInfo.tile.fogHidden &&
+                    !inspectTileInfo.owner
+                  ) {
+                    return (
+                      <div className="space-y-2 rounded-2xl border-2 border-dashed border-teal-300 bg-teal-50/75 p-4 text-center">
+                        <div className="flex items-center justify-center gap-2 text-2xl">
+                          <span>{BIOME_ICONS[inspectDef.biome]}</span>
+                          <span className="flex h-10 w-10 items-center justify-center rounded-2xl border-2 border-dashed border-teal-500 bg-white text-xl font-black text-teal-700 shadow-inner">
+                            ?
+                          </span>
+                        </div>
+                        <div className="text-sm font-black text-teal-950">
+                          神秘{BIOME_LABELS[inspectDef.biome]}盲盒
+                        </div>
+                        <p className="text-[11px] leading-relaxed font-semibold text-teal-800">
+                          迷雾尚未揭开！首位踩中该格的玩家将自动翻牌揭晓具体动物，并立享 <b>8 折首探购买优惠</b>。
+                        </p>
+                      </div>
+                    );
+                  }
                   const ownerBiomeCnt =
                     inspectTileInfo.owner && game.config.ecosystemSynergy
                       ? getOwnerEffectiveBiomeCounts(inspectTileInfo.owner, game.players, game.config)[
@@ -2445,12 +2637,15 @@ export function GameView({
                         activeWeatherId
                       )
                     : 0;
+                  const inspectPassiveToll = getOwnerPassiveTollConfig(inspectTileInfo.owner);
                   const inspectToll = calcEffectiveAnimalToll(
                     inspectDef.defense,
                     ownerBiomeCnt,
                     game.config,
                     inspectTileInfo.owner?.tempTollBoostRate ?? 0,
-                    weatherAdj
+                    weatherAdj,
+                    inspectPassiveToll.rate,
+                    inspectPassiveToll.maxExtra
                   );
                   const weatherLabel =
                     activeWeatherId
@@ -2474,7 +2669,8 @@ export function GameView({
                         bonusAttack={inspectOwned?.bonusAttack ?? 0}
                         tempAttackBoost={
                           Math.max(0, inspectTileInfo.owner?.tempAttackBoost ?? 0) +
-                          Math.max(0, inspectTileInfo.owner?.ghostAttackBoost ?? 0)
+                          Math.max(0, inspectTileInfo.owner?.ghostAttackBoost ?? 0) +
+                          getOwnerPassiveDuelAttackBonus(inspectTileInfo.owner, game.config)
                         }
                         weatherAttackExtra={inspectWeatherAtk.totalBonus}
                         weatherAttackDefendExtra={inspectWeatherDef.climbDefendBonus}
@@ -2844,8 +3040,86 @@ export function GameView({
                       </button>
                     );
                   })()}
+                  {game.config.teamMode === 'fixed_2v2' &&
+                    game.config.teamRoles &&
+                    currentPlayer.teamRole === 'scout' &&
+                    (() => {
+                      const readyRound = currentPlayer.scoutSkillReadyRound ?? 1;
+                      const isReady = game.round >= readyRound;
+                      const scoutTargets = game.players.filter(
+                        (p) =>
+                          !p.bankrupt &&
+                          p.jailTurnsLeft === 0 &&
+                          !p.scoutDiceBoost &&
+                          (p.id === currentPlayer.id ||
+                            (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
+                      );
+                      const canCast = isReady && scoutTargets.length > 0;
+                      return (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            disabled={isActionPending || !canCast}
+                            onClick={() => {
+                              if (!canCast) return;
+                              if (scoutTargets.length === 1) {
+                                void dispatchAction(currentPlayer.id, {
+                                  type: 'TEAM_SCOUT_SKILL',
+                                  targetPlayerId: scoutTargets[0].id,
+                                });
+                              } else {
+                                setScoutPickerOpen((v) => !v);
+                              }
+                            }}
+                            title={
+                              isReady
+                                ? '疾风神行：为自己或存活未入狱队友赋予下次普通掷骰双骰择优 +1 步（冷却 4 轮）'
+                                : `疾风神行冷却中（第 ${readyRound} 轮就绪）`
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl border-2 border-emerald-300 bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                          >
+                            <span>🏃 疾风神行</span>
+                            {!isReady && (
+                              <span className="rounded bg-black/15 px-1 text-[10px]">
+                                {readyRound}轮
+                              </span>
+                            )}
+                          </button>
+                          {scoutPickerOpen && canCast && scoutTargets.length > 1 && (
+                            <div className="absolute right-0 bottom-full z-40 mb-2 w-48 rounded-2xl border-2 border-emerald-300 bg-white p-2 shadow-xl">
+                              <div className="mb-1 px-1 text-[10.5px] font-black text-emerald-800">
+                                选择赋予【疾风神行】对象：
+                              </div>
+                              <div className="space-y-1">
+                                {scoutTargets.map((t) => (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setScoutPickerOpen(false);
+                                      void dispatchAction(currentPlayer.id, {
+                                        type: 'TEAM_SCOUT_SKILL',
+                                        targetPlayerId: t.id,
+                                      });
+                                    }}
+                                    className="flex w-full items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-emerald-100"
+                                  >
+                                    <span>
+                                      {t.avatarEmoji}{' '}
+                                      {t.id === currentPlayer.id ? '自己' : t.name}
+                                    </span>
+                                    <span className="text-[10px] text-emerald-700">双骰+1</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
                   {game.config.strategyCards && (() => {
                     const handCount = currentPlayer.strategyCards?.length ?? 0;
+                    const handLimit = getPlayerStrategyHandLimit(currentPlayer);
                     const usedTurn = Boolean(currentPlayer.usedStrategyCardThisTurn);
                     const mod = currentPlayer.pendingRollModifier;
                     return (
@@ -2882,7 +3156,7 @@ export function GameView({
                                 : 'bg-violet-200/80 text-violet-800'
                             }`}
                           >
-                            {handCount}/{STRATEGY_HAND_LIMIT}
+                            {handCount}/{handLimit}
                           </span>
                         </button>
                       </>
@@ -2914,6 +3188,24 @@ export function GameView({
                   {(() => {
                     const pending = game.pendingAction;
                     const actorLabel = currentPlayer?.isAI ? `🤖 ${currentPlayer.name}` : currentPlayer?.name ?? '玩家';
+                    if (game.phase === 'TEAM_ROLE_PICK') {
+                      return pendingActor?.isAI
+                        ? `🛡️ ${pendingActor.name} 认领队内职业中`
+                        : `🛡️ 等 ${pendingActor?.name} 选择队内职业`;
+                    }
+                    if (game.phase === 'LORD_TALENT_PICK') {
+                      return pendingActor?.isAI
+                        ? `🎯 ${pendingActor.name} 挑选领主天赋中`
+                        : `🎯 等 ${pendingActor?.name} 选择领主天赋`;
+                    }
+                    if (game.phase === 'ANIMAL_AUCTION' && pending?.type === 'ANIMAL_AUCTION') {
+                      const aucAnimal = getAnimalDef(pending.animalId).name;
+                      const priceTag =
+                        pending.currentBid > 0
+                          ? `当前 ${pending.currentBid}`
+                          : `起拍 ${pending.startPrice}`;
+                      return `🔨 黑市拍卖【${aucAnimal}】（${priceTag}）：等 ${pendingActor?.name} 报价`;
+                    }
                     if (game.phase === 'JAIL_PASS_OFFER') {
                       return pendingActor?.isAI
                         ? `🤖 ${pendingActor.name} 考虑出售出狱券`
@@ -3557,6 +3849,32 @@ export function GameView({
                                   🧪攻+{p.tempAttackBoost}
                                 </span>
                               )}
+                              {p.teamRole && TEAM_ROLE_META[p.teamRole] && (
+                                <span
+                                  className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800"
+                                  title={`队内职业【${TEAM_ROLE_META[p.teamRole].name}】：${TEAM_ROLE_META[p.teamRole].description}`}
+                                >
+                                  {TEAM_ROLE_META[p.teamRole].emoji}
+                                  {TEAM_ROLE_META[p.teamRole].badgeText}
+                                </span>
+                              )}
+                              {p.lordTalent && LORD_TALENT_META[p.lordTalent] && (
+                                <span
+                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900"
+                                  title={`领主天赋【${LORD_TALENT_META[p.lordTalent].name}】：${LORD_TALENT_META[p.lordTalent].description}`}
+                                >
+                                  {LORD_TALENT_META[p.lordTalent].emoji}
+                                  {LORD_TALENT_META[p.lordTalent].name}
+                                </span>
+                              )}
+                              {p.scoutDiceBoost && (
+                                <span
+                                  className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                                  title="疾风神行生效中：下次普通掷骰双骰择优 +1 步"
+                                >
+                                  🏃疾风+1
+                                </span>
+                              )}
                               {(p.ghostAttackBoost ?? 0) > 0 && (
                                 <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800" title="幽灵军师战意鼓舞（下场决斗战力加成）">
                                   👻攻+{p.ghostAttackBoost}
@@ -3890,6 +4208,81 @@ export function GameView({
                     </button>
                   ))}
                 </div>
+                {/* 领主天赋 & 队内职业分工专属卡片（开启对应模式时在卡组面板清晰展示完整效果） */}
+                {game.config.lordTalents && (() => {
+                  const talentMeta = deckTargetPlayer.lordTalent
+                    ? LORD_TALENT_META[deckTargetPlayer.lordTalent]
+                    : null;
+                  return talentMeta ? (
+                    <div className="rounded-2xl border border-amber-200 bg-gradient-to-br from-amber-50/90 to-yellow-50/70 p-3 shadow-2xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 text-xs font-black text-amber-950">
+                          <span className="text-base leading-none">{talentMeta.emoji}</span>
+                          <span>领主天赋 · {talentMeta.name}</span>
+                        </div>
+                        <span
+                          className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black text-white shadow-2xs"
+                          style={{ backgroundColor: talentMeta.accentColor }}
+                        >
+                          {talentMeta.badgeText}
+                        </span>
+                      </div>
+                      <p className="mt-1.5 text-[11px] leading-relaxed font-medium text-amber-900/90">
+                        {talentMeta.description}
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-dashed border-amber-200 bg-amber-50/50 px-3 py-2 text-[11px] font-bold text-amber-700">
+                      🎯 开局尚未觉醒领主天赋
+                    </div>
+                  );
+                })()}
+                {game.config.teamMode === 'fixed_2v2' &&
+                  game.config.teamRoles &&
+                  (() => {
+                    const roleMeta = deckTargetPlayer.teamRole
+                      ? TEAM_ROLE_META[deckTargetPlayer.teamRole]
+                      : null;
+                    const scoutReadyRound = deckTargetPlayer.scoutSkillReadyRound ?? 1;
+                    const scoutReady = game.round >= scoutReadyRound;
+                    return roleMeta ? (
+                      <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/90 to-sky-50/70 p-3 shadow-2xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1.5 text-xs font-black text-indigo-950">
+                            <span className="text-base leading-none">{roleMeta.emoji}</span>
+                            <span>队内职业 · {roleMeta.name}</span>
+                          </div>
+                          <span
+                            className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black text-white shadow-2xs"
+                            style={{ backgroundColor: roleMeta.accentColor }}
+                          >
+                            {roleMeta.badgeText}
+                          </span>
+                        </div>
+                        <p className="mt-1.5 text-[11px] leading-relaxed font-medium text-indigo-900/90">
+                          {roleMeta.description}
+                        </p>
+                        {deckTargetPlayer.teamRole === 'scout' && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-emerald-700 ring-1 ring-emerald-200">
+                            {scoutReady
+                              ? '✅ 【疾风神行】已就绪（投骰前可发动）'
+                              : `⏳ 【疾风神行】冷却中（第 ${scoutReadyRound} 轮就绪）`}
+                          </div>
+                        )}
+                        {deckTargetPlayer.teamRole === 'guardian' && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-sky-700 ring-1 ring-sky-200">
+                            {game.round > 0 && (deckTargetPlayer.guardianAidUsedRound ?? 0) >= game.round
+                              ? '⏳ 本轮队友过路费保险已触发'
+                              : '✅ 本轮队友保险就绪（队友实付≥300金补+100）'}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/50 px-3 py-2 text-[11px] font-bold text-indigo-700">
+                        🛡️ 开局尚未认领队内职业
+                      </div>
+                    );
+                  })()}
                 {/* 持有特权道具券一览（出狱券 / 免路费护身符 / 半价驯兽券） */}
                 <div className="rounded-2xl border border-slate-200/80 bg-white p-3 shadow-2xs">
                   <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
@@ -3954,7 +4347,7 @@ export function GameView({
                     <div className="flex items-center justify-between text-xs font-black text-violet-900">
                       <span>
                         🃏 策略手牌槽 ({deckTargetPlayer.strategyCards?.length ?? 0}/
-                        {STRATEGY_HAND_LIMIT})
+                        {getPlayerStrategyHandLimit(deckTargetPlayer)})
                       </span>
                       <span className="text-[10px] font-bold text-violet-600">
                         {deckTargetPlayer.usedStrategyCardThisTurn ? '本回合已使用' : '投骰前可用1张'}
@@ -4126,7 +4519,8 @@ export function GameView({
                     : undefined;
                   const tempRageBoost = Math.max(0, deckTargetPlayer.tempAttackBoost ?? 0);
                   const ghostAtkBoost = Math.max(0, deckTargetPlayer.ghostAttackBoost ?? 0);
-                  const tempAttackBoost = tempRageBoost + ghostAtkBoost;
+                  const passiveAtkBoost = getOwnerPassiveDuelAttackBonus(deckTargetPlayer, game.config);
+                  const tempAttackBoost = tempRageBoost + ghostAtkBoost + passiveAtkBoost;
                   const deckAttackBreakdowns = deckTargetPlayer.animals.map((a) => {
                     const def = getAnimalDef(a.animalId);
                     const weatherAtk = activeWeatherId
@@ -4171,7 +4565,12 @@ export function GameView({
                           : null;
 
                   const hasDeckAttackFactors =
-                    Boolean(weatherAtkRuleText) || tempAttackBoost > 0 || permBoostCount > 0;
+                    Boolean(weatherAtkRuleText) ||
+                    tempAttackBoost !== 0 ||
+                    tempRageBoost > 0 ||
+                    ghostAtkBoost > 0 ||
+                    passiveAtkBoost !== 0 ||
+                    permBoostCount > 0;
 
                   return (
                     <>
@@ -4226,6 +4625,18 @@ export function GameView({
                                 👻 幽灵鼓舞：下场决斗攻 +{ghostAtkBoost}
                               </span>
                             )}
+                            {passiveAtkBoost !== 0 && (
+                              <span
+                                title="当前职业分工/领主天赋带来的常驻决斗战力修正"
+                                className={`inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-extrabold ring-1 ${
+                                  passiveAtkBoost > 0
+                                    ? 'bg-rose-100 text-rose-800 ring-rose-200'
+                                    : 'bg-amber-100 text-amber-900 ring-amber-200'
+                                }`}
+                              >
+                                ⚔️ 天赋/职业修正：决斗攻 {passiveAtkBoost > 0 ? `+${passiveAtkBoost}` : passiveAtkBoost}
+                              </span>
+                            )}
                             {permBoostCount > 0 && (
                               <span
                                 title="通过绿星、奇遇或决斗等获得的单只动物永久攻击力变化"
@@ -4253,12 +4664,15 @@ export function GameView({
                             const weatherAdj = activeWeatherId
                               ? calcWeatherTollAdjust(def.defense, def.tags, activeWeatherId)
                               : 0;
+                            const deckPassiveToll = getOwnerPassiveTollConfig(deckTargetPlayer);
                             const tollInfo = calcEffectiveAnimalToll(
                               def.defense,
                               ownerBiomeCnt,
                               game.config,
                               deckTargetPlayer.tempTollBoostRate ?? 0,
-                              weatherAdj
+                              weatherAdj,
+                              deckPassiveToll.rate,
+                              deckPassiveToll.maxExtra
                             );
                             return (
                               <div

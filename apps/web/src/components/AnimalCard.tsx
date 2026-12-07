@@ -89,12 +89,15 @@ function buildAttackReasons(params: {
         bonusAttack > 0 ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800',
     });
   }
-  if (tempAttackBoost > 0) {
+  if (tempAttackBoost !== 0) {
     reasons.push({
       key: 'potion',
-      label: '🧪狂暴药水',
+      label: tempAttackBoost > 0 ? '🧪战力增益' : '⚖️职业修正',
       delta: tempAttackBoost,
-      badgeClass: 'bg-rose-100 text-rose-800',
+      badgeClass:
+        tempAttackBoost > 0
+          ? 'bg-rose-100 text-rose-800'
+          : 'bg-amber-100 text-amber-800',
     });
   }
   if (weatherAttackExtra !== 0) {

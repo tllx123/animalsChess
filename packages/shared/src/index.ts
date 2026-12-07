@@ -6,3 +6,4 @@ export * from './data/chanceCards.js';
 export * from './data/ecoWeather.js';
 export * from './data/debtAdvice.js';
 export * from './data/teamDuel.js';
+export * from './data/openingSetup.js';

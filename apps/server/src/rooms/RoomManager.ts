@@ -87,6 +87,7 @@ export class RoomManager {
   private lastWeatherCycleByRoom = new Map<string, number>();
   private lastWeatherMutationSeqByRoom = new Map<string, number>();
   private lastWeatherMonsoonSeqByRoom = new Map<string, number>();
+  private lastBountyIssuedSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
@@ -646,6 +647,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.scheduleAIIfNeeded(room);
@@ -665,6 +667,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     room.status = 'lobby';
@@ -911,6 +914,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.deleteRoomTokens(room.roomId);
@@ -939,6 +943,9 @@ export class RoomManager {
     const turnOwnerId = room.game.players[room.game.currentPlayerIndex]?.id;
     const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
     const isInteractiveCrossActor =
+      room.game.phase === 'TEAM_ROLE_PICK' ||
+      room.game.phase === 'LORD_TALENT_PICK' ||
+      room.game.phase === 'ANIMAL_AUCTION' ||
       room.game.phase === 'JAIL_PASS_OFFER' ||
       room.game.phase === 'WORD_COOP_OFFER' ||
       room.game.phase === 'COUNTER_OFFER' ||
@@ -1049,8 +1056,20 @@ export class RoomManager {
           ? 2400
           : 0;
 
+    // 悬赏通缉令首次挂出时，前端需播放全图 3D 通缉令登场动画（3.3s），需为人类倒计时与 AI 下一步预留时长
+    const bountySeq =
+      room.game.config.bountyHunt && room.game.bounty && room.game.bounty.reward > 0
+        ? (room.game.bounty.issuedSeq ?? 0)
+        : 0;
+    const lastBountySeq = this.lastBountyIssuedSeqByRoom.get(room.roomId) ?? 0;
+    let bountyCinematicMs = 0;
+    if (bountySeq > lastBountySeq && !inChanceStage) {
+      this.lastBountyIssuedSeqByRoom.set(room.roomId, bountySeq);
+      bountyCinematicMs = 3400;
+    }
+
     if (!current.isAI && !current.autoManaged) {
-      this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs + stageTimeoutPadMs);
+      this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs + stageTimeoutPadMs + bountyCinematicMs);
       return;
     }
 
@@ -1098,19 +1117,22 @@ export class RoomManager {
       ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
       : 0;
     const powerUpExtraMs = hasFreshNonBattle3D ? 3600 : hasFreshPlainBroadcast ? 1450 : 0;
-    const stageFloorMs = hasDuelOutro
-      ? 5280
-      : hasFreshNonBattle3D || hasBattle
-        ? 2900
-        : hasFreshPlainBroadcast
-          ? 1100
-          : 0;
+    const bountyFloorMs = bountyCinematicMs > 0 ? 2600 : 0;
+    const stageFloorMs =
+      (hasDuelOutro
+        ? 5280
+        : hasFreshNonBattle3D || hasBattle
+          ? 2900
+          : hasFreshPlainBroadcast
+            ? 1100
+            : 0) + bountyFloorMs;
     const effectExtraMs =
       (hasBattle ? (hasDuelOutro ? 5000 : 3600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +
       specialMoveMs +
       powerUpExtraMs +
-      huntCinematicMs;
+      huntCinematicMs +
+      bountyCinematicMs;
 
     let delayMs: number;
     if (isNewStep) {
@@ -1140,7 +1162,8 @@ export class RoomManager {
                 : 1150) +
         (hasBattle ? (hasDuelOutro ? 4800 : 3400) : hasCashLoss ? 900 : 0) +
         powerUpExtraMs +
-        huntCinematicMs;
+        huntCinematicMs +
+        bountyCinematicMs;
     }
 
     // 换人切镜头时，留出 ~950ms 运镜过渡时间让镜头先缓慢滑向该 AI 所在格子后再出手

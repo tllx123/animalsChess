@@ -10,6 +10,10 @@ import {
   getAnimalDef,
   getOwnerEffectiveBiomeCounts,
 } from './animals/index.js';
+import {
+  getOwnerPassiveTollConfig,
+  getPlayerSellRefundRate,
+} from './openingSetup.js';
 import { calcWeatherTollAdjust } from './ecoWeather.js';
 import { MAP_NODES } from './mapGraph.js';
 
@@ -145,7 +149,7 @@ export function evaluateDebtSellOptions(
 
   const list = debtor.animals.map((owned: OwnedAnimal): DebtAnimalSellAdvice => {
     const def = getAnimalDef(owned.animalId);
-    const sellRefund = Math.floor(def.attack * game.config.sellRefundRate);
+    const sellRefund = Math.floor(def.attack * getPlayerSellRefundRate(debtor, game.config));
     const isRiding = debtor.ridingAnimalId === owned.instanceId;
     const biomeCount = biomeCounts ? biomeCounts[def.biome] : 0;
     const breaksSynergy = Boolean(
@@ -154,12 +158,15 @@ export function evaluateDebtSellOptions(
     const weatherAdj = game.config.ecoWeather
       ? calcWeatherTollAdjust(def.defense, def.tags, game.ecoWeather?.currentId)
       : 0;
+    const passiveToll = getOwnerPassiveTollConfig(debtor);
     const tollInfo = calcEffectiveAnimalToll(
       def.defense,
       biomeCount,
       game.config,
       debtor.tempTollBoostRate ?? 0,
-      weatherAdj
+      weatherAdj,
+      passiveToll.rate,
+      passiveToll.maxExtra
     );
 
     let totalMissProb = 1;

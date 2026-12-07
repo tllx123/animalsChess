@@ -14,13 +14,17 @@ import {
   getAnimalDef,
   getAvailableWordCoopOptions,
   getOwnerEffectiveBiomeCounts,
+  getOwnerPassiveDuelAttackBonus,
   getPendingActorId,
+  getPlayerSellRefundRate,
   hasWeatherWindImmunity,
   type GameActionPayload,
   type GameState,
+  type LordTalentId,
   type MapNode,
   type PlayerState,
   type StrategyCardKind,
+  type TeamRoleId,
 } from '@animal-monopoly/shared';
 
 export class AIController {
@@ -58,6 +62,44 @@ export class AIController {
         return { type: 'PICK_START_CORNER', cornerNodeId: bestCorner.nodeId };
       }
 
+      case 'TEAM_ROLE_PICK': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TEAM_ROLE_PICK' || pending.availableRoles.length === 0) return null;
+        const personality = currentPlayer.aiPersonality ?? 'steady';
+        const prefs: TeamRoleId[] =
+          personality === 'hunter'
+            ? ['vanguard', 'tamer', 'scout', 'guardian', 'tycoon', 'strategist']
+            : personality === 'hoarder'
+              ? ['tycoon', 'guardian', 'scout', 'tamer', 'strategist', 'vanguard']
+              : ['guardian', 'strategist', 'tamer', 'tycoon', 'scout', 'vanguard'];
+        const chosen = prefs.find((r) => pending.availableRoles.includes(r)) ?? pending.availableRoles[0];
+        return { type: 'PICK_TEAM_ROLE', roleId: chosen };
+      }
+
+      case 'LORD_TALENT_PICK': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'LORD_TALENT_PICK' || pending.options.length === 0) return null;
+        const personality = currentPlayer.aiPersonality ?? 'steady';
+        const scoreTalent = (t: LordTalentId): number => {
+          switch (t) {
+            case 'eco_tycoon':
+              return personality === 'hoarder' ? 95 : 80;
+            case 'hunter_instinct':
+              return personality === 'hunter' ? 95 : 70;
+            case 'duel_gambler':
+              return state.config.redStarDuelDice ? (personality === 'hunter' ? 90 : 78) : 65;
+            case 'estate_broker':
+              return personality === 'steady' ? 88 : 74;
+            case 'fortune_traveler':
+              return 72;
+            case 'jail_breaker':
+              return (state.config.jailTurns ?? 3) >= 3 ? 76 : 60;
+          }
+        };
+        const best = [...pending.options].sort((a, b) => scoreTalent(b) - scoreTalent(a))[0];
+        return { type: 'PICK_LORD_TALENT', talentId: best };
+      }
+
       case 'WAIT_ROLL': {
         if (
           state.config.teamMode === 'fixed_2v2' &&
@@ -74,6 +116,28 @@ export class AIController {
           );
           if (revivableMate) {
             return { type: 'TEAM_REVIVE_ALLY' };
+          }
+        }
+        if (
+          state.config.teamMode === 'fixed_2v2' &&
+          state.config.teamRoles &&
+          currentPlayer.teamRole === 'scout' &&
+          state.round >= (currentPlayer.scoutSkillReadyRound ?? 1)
+        ) {
+          const teamTargets = state.players.filter(
+            (p) =>
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              !p.scoutDiceBoost &&
+              (p.id === currentPlayer.id || (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
+          );
+          if (teamTargets.length > 0) {
+            const bestTarget = [...teamTargets].sort((a, b) => {
+              if (a.id === currentPlayer.id && b.id !== currentPlayer.id) return -1;
+              if (b.id === currentPlayer.id && a.id !== currentPlayer.id) return 1;
+              return b.cash - a.cash;
+            })[0];
+            return { type: 'TEAM_SCOUT_SKILL', targetPlayerId: bestTarget.id };
           }
         }
         const coopAction = this.maybeProposeWordCoop(state, currentPlayer);
@@ -285,10 +349,12 @@ export class AIController {
             return { type: 'BUY_DECISION', buy: false };
           }
           const couponMinPrice = personality === 'steady' ? 700 : 550;
+          const halfActuallyCheaper = halfPrice < pending.price;
           const worthUsingCoupon =
-            pending.price >= couponMinPrice ||
-            !canBuyFull ||
-            (nearWin && currentPlayer.cash - pending.price < 200);
+            halfActuallyCheaper &&
+            (pending.price >= couponMinPrice ||
+              !canBuyFull ||
+              (nearWin && currentPlayer.cash - pending.price < 200));
           if (worthUsingCoupon) {
             const shouldBuyHalf =
               nearWin ||
@@ -307,6 +373,38 @@ export class AIController {
         const remainAfterBuy = currentPlayer.cash - pending.price;
         const shouldBuy = nearWin || remainAfterBuy >= cashFloor || currentPlayer.animals.length === 0;
         return { type: 'BUY_DECISION', buy: shouldBuy };
+      }
+
+      case 'ANIMAL_AUCTION': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'ANIMAL_AUCTION') return null;
+        const minBid =
+          pending.currentBid > 0
+            ? pending.currentBid + pending.minIncrement
+            : pending.startPrice;
+        if (currentPlayer.cash < minBid) {
+          return { type: 'AUCTION_ACTION', action: 'pass' };
+        }
+        const def = getAnimalDef(pending.animalId);
+        const personality = currentPlayer.aiPersonality ?? 'steady';
+        const needMount = !currentPlayer.ridingAnimalId;
+        let maxWillingRate = personality === 'hoarder' ? 0.95 : personality === 'hunter' ? 0.9 : 0.8;
+        if (needMount) maxWillingRate += 0.15;
+        if (state.config.ecosystemSynergy) {
+          const cnt = getOwnerEffectiveBiomeCounts(currentPlayer, state.players, state.config)[
+            def.biome
+          ];
+          if (cnt >= ECOSYSTEM_SYNERGY_THRESHOLD - 1) maxWillingRate += 0.2;
+        }
+        const reserveCash = personality === 'hoarder' ? 250 : personality === 'hunter' ? 350 : 600;
+        const maxBudget = Math.min(
+          currentPlayer.cash - reserveCash,
+          Math.round(pending.basePrice * maxWillingRate)
+        );
+        if (minBid <= maxBudget || (needMount && minBid <= currentPlayer.cash - 150 && minBid <= pending.basePrice)) {
+          return { type: 'AUCTION_ACTION', action: 'bid', amount: minBid };
+        }
+        return { type: 'AUCTION_ACTION', action: 'pass' };
       }
 
       case 'TOLL_CHOICE': {
@@ -678,7 +776,7 @@ export class AIController {
         const maxSellRefund = debtor
           ? debtor.animals.reduce(
               (sum, a) =>
-                sum + Math.floor(getAnimalDef(a.animalId).attack * state.config.sellRefundRate),
+                sum + Math.floor(getAnimalDef(a.animalId).attack * getPlayerSellRefundRate(debtor, state.config)),
               0
             )
           : 0;
@@ -809,7 +907,8 @@ export class AIController {
         getAnimalDef(m.animalId).attack +
         m.bonusAttack +
         Math.max(0, p.tempAttackBoost ?? 0) +
-        Math.max(0, p.ghostAttackBoost ?? 0)
+        Math.max(0, p.ghostAttackBoost ?? 0) +
+        getOwnerPassiveDuelAttackBonus(p, state.config)
       );
     };
 

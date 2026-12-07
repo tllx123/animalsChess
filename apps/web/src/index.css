@@ -1213,6 +1213,95 @@
   animation: mountSwitchMythic3D 1.15s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+/* 悬赏通缉令 3D 登场与棋盘雷达锁定动效 */
+@keyframes bountyPosterSlam {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -42px, 90px) rotateX(26deg) scale(1.22);
+  }
+  48% {
+    opacity: 1;
+    transform: translate3d(0, 6px, 24px) rotateX(-6deg) scale(0.96);
+  }
+  74% {
+    opacity: 1;
+    transform: translate3d(0, -3px, 14px) rotateX(2deg) scale(1.03);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 12px) rotateX(0deg) scale(1);
+  }
+}
+
+@keyframes bountyStampSlam {
+  0% {
+    opacity: 0;
+    transform: rotate(-16deg) scale(2.4);
+  }
+  58% {
+    opacity: 1;
+    transform: rotate(-11deg) scale(0.9);
+  }
+  80% {
+    opacity: 1;
+    transform: rotate(-12deg) scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: rotate(-12deg) scale(1);
+  }
+}
+
+@keyframes bountyCrosshairSpin {
+  0% {
+    transform: rotate(0deg);
+  }
+  100% {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes bountyRadarPing {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.75);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.15);
+  }
+}
+
+@keyframes bountyPiecePulse {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(225, 29, 72, 0.9), 0 0 12px rgba(244, 63, 94, 0.65);
+  }
+  50% {
+    box-shadow: 0 0 0 5px rgba(251, 191, 36, 0.85), 0 0 20px rgba(225, 29, 72, 0.9);
+  }
+}
+
+.animate-bounty-poster-slam {
+  animation: bountyPosterSlam 0.55s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-bounty-stamp-slam {
+  opacity: 0;
+  animation: bountyStampSlam 0.42s cubic-bezier(0.22, 1, 0.36, 1) 0.32s forwards;
+}
+
+.animate-bounty-crosshair-spin {
+  animation: bountyCrosshairSpin 8s linear infinite;
+}
+
+.animate-bounty-radar-ping {
+  animation: bountyRadarPing 1.25s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+
+.animate-bounty-piece-pulse {
+  animation: bountyPiecePulse 1.7s ease-in-out infinite;
+}
+
 /* 自定义细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

@@ -29,9 +29,28 @@ import {
   MONSOON_DRAW_BONUS,
   START_CORNERS,
   START_CORNER_MAP,
+  AUCTION_MIN_INCREMENT,
+  FORTUNE_TRAVELER_PENALTY_REDUCTION,
+  FORTUNE_TRAVELER_START_BONUS,
+  GUARDIAN_ALLY_INSURANCE_CASH,
+  GUARDIAN_ALLY_TOLL_THRESHOLD,
+  GUARDIAN_START_PENALTY,
+  GUARDIAN_TOLL_DISCOUNT_MAX,
+  GUARDIAN_TOLL_DISCOUNT_RATE,
+  HUNTER_INSTINCT_ATK_BONUS,
+  HUNTER_INSTINCT_REWARD_CASH,
+  JAIL_BREAKER_FALLBACK_CASH,
+  LORD_TALENT_LIST,
+  LORD_TALENT_META,
+  SCOUT_START_BONUS,
+  STRATEGIST_NO_CARD_CHANCE_BONUS,
+  STRATEGIST_NO_CARD_START_CASH,
+  STRATEGY_CARD_LIST,
   STRATEGY_CARD_META,
-  STRATEGY_HAND_LIMIT,
   TAG_LABELS,
+  TAMER_2V2_SYNERGY_BONUS,
+  TAMER_ALLY_ATK_BONUS,
+  TAMER_ALLY_FALLBACK_CASH,
   TEAM_ALLY_SUPPLY_CASH,
   TEAM_ALLY_TRAIN_ATK_BONUS,
   TEAM_ALLY_TRAIN_COST,
@@ -48,11 +67,18 @@ import {
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
   TEAM_REVIVE_START_CASH,
+  TEAM_ROLE_LIST,
+  TEAM_ROLE_META,
+  TEAM_SCOUT_SKILL_COOLDOWN,
+  TEAM_TYCOON_ALLY_SUPPLY,
+  VANGUARD_WIN_CASH_BONUS,
   WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
+  calcAuctionStartPrice,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
+  calcDiscountedBuyPrice,
   calcEffectiveAnimalToll,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
@@ -68,8 +94,12 @@ import {
   getAnimalDef,
   getMapNode,
   getOwnerEffectiveBiomeCounts,
+  getOwnerPassiveDuelAttackBonus,
+  getOwnerPassiveTollConfig,
   getPendingActorId,
   getPlayerBiomeCounts,
+  getPlayerSellRefundRate,
+  getPlayerStrategyHandLimit,
   getRankRewardScore,
   getSequentialNextEcoWeatherId,
   getTeamRankRewardScore,
@@ -97,6 +127,7 @@ import {
   type HuntingStarMutation,
   type LastStepResult,
   type LobbyPlayerSlot,
+  type LordTalentId,
   type MapNode,
   type OwnedAnimal,
   type PendingChance,
@@ -111,6 +142,7 @@ import {
   type TeamDuelFighter,
   type TeamDuelTeamCandidate,
   type TeamId,
+  type TeamRoleId,
   type SpecialMoveVisual,
   type StrategyCardKind,
   type WeatherTileMutation,
@@ -235,11 +267,19 @@ export class GameEngine {
       basePower: e.basePower,
     }));
     if (fighters.length >= 2) {
-      return evaluateTeamDuelSide(
+      const res = evaluateTeamDuelSide(
         fighters[0].ridingAnimal.animalId,
         fighters[1].ridingAnimal.animalId,
         enemyInputs
       );
+      if (fighters.some((f) => f.teamRole === 'tamer')) {
+        return {
+          ...res,
+          synergyBonus: res.synergyBonus + TAMER_2V2_SYNERGY_BONUS,
+          synergyLabels: [...res.synergyLabels, `🐾 驯兽导师协同 +${TAMER_2V2_SYNERGY_BONUS}`],
+        };
+      }
+      return res;
     }
     const solo = fighters[0];
     let enemyMousePenalty = 0;
@@ -278,10 +318,22 @@ export class GameEngine {
           const aRiding = a.animals.find((x) => x.instanceId === a.ridingAnimalId);
           const bRiding = b.animals.find((x) => x.instanceId === b.ridingAnimalId);
           const aPow = aRiding
-            ? this.getEffectiveAnimalPower(aRiding, a, weatherId, teamId === myTeamId ? 'attacker' : 'defender')
+            ? this.getEffectiveAnimalPower(
+                aRiding,
+                a,
+                weatherId,
+                teamId === myTeamId ? 'attacker' : 'defender',
+                state.config
+              )
             : 0;
           const bPow = bRiding
-            ? this.getEffectiveAnimalPower(bRiding, b, weatherId, teamId === myTeamId ? 'attacker' : 'defender')
+            ? this.getEffectiveAnimalPower(
+                bRiding,
+                b,
+                weatherId,
+                teamId === myTeamId ? 'attacker' : 'defender',
+                state.config
+              )
             : 0;
           return bPow - aPow;
         });
@@ -601,6 +653,13 @@ export class GameEngine {
     }
 
     const board = this.generateBoardTiles(mapNodes);
+    if (config.fogExploration) {
+      for (const tile of Object.values(board)) {
+        if (tile.animalId) {
+          tile.fogHidden = true;
+        }
+      }
+    }
     const useCornerRoll = config.randomStartCorner !== false;
     const useRandomOrder = config.randomTurnOrder !== false;
     const orderedSlots = useRandomOrder ? shuffle(slots, this.rng) : slots;
@@ -682,7 +741,7 @@ export class GameEngine {
 
     const state: GameState = {
       roomId,
-      round: useCornerRoll ? 0 : 1,
+      round: 0,
       currentPlayerIndex: 0,
       phase: useCornerRoll ? 'START_CORNER_ROLL' : 'WAIT_ROLL',
       config: { ...config },
@@ -724,6 +783,10 @@ export class GameEngine {
 
     if (state.config.ecoWeather && !state.ecoWeather) {
       this.initOrSwitchEcoWeather(state, true);
+    }
+
+    if (!useCornerRoll) {
+      return this.enterPostCornerOpeningOrStart(state);
     }
 
     return state;
@@ -868,6 +931,14 @@ export class GameEngine {
         return this.handleTeamGhostSupportDecision(state, currentPlayer, action.choice);
       case 'TEAM_REVIVE_ALLY':
         return this.handleTeamReviveAlly(state, currentPlayer);
+      case 'PICK_TEAM_ROLE':
+        return this.handlePickTeamRole(state, currentPlayer, action.roleId);
+      case 'PICK_LORD_TALENT':
+        return this.handlePickLordTalent(state, currentPlayer, action.talentId);
+      case 'AUCTION_ACTION':
+        return this.handleAuctionAction(state, currentPlayer, action.action, action.amount);
+      case 'TEAM_SCOUT_SKILL':
+        return this.handleTeamScoutSkill(state, currentPlayer, action.targetPlayerId);
       default:
         throw new Error('未知操作类型');
     }
@@ -973,20 +1044,9 @@ export class GameEngine {
       return state;
     }
 
-    // 全部玩家已确定出发角，正式开启第 1 回合！
-    state.round = 1;
-    state.currentPlayerIndex = 0;
-    state.phase = 'WAIT_ROLL';
-    state.pendingAction = null;
-    this.addLog(
-      state,
-      'system',
-      `🏁 全体玩家落位四大角！第 1 回合正式开始，集齐 ${state.config.winAnimalCount} 只动物获胜！`
-    );
-    if (state.config.ecoWeather && !state.ecoWeather) {
-      this.initOrSwitchEcoWeather(state, true);
-    }
-    return state;
+    // 全部玩家已确定出发角，进入职业分工/领主天赋选择或正式开局第 1 回合
+    this.addLog(state, 'system', `🏁 全体玩家落位四大角！`);
+    return this.enterPostCornerOpeningOrStart(state);
   }
 
   private handleUseStrategyCard(
@@ -1635,6 +1695,24 @@ export class GameEngine {
         }
       );
 
+      // 军师策士：替队友打出【无懈可击】挡刀成功后，若手牌未满则自动反抽 1 张策略卡
+      if (isAllyRescue && player.teamRole === 'strategist' && state.config.strategyCards) {
+        const limit = getPlayerStrategyHandLimit(player);
+        const curHand = [...(player.strategyCards ?? [])];
+        if (curHand.length < limit) {
+          const drawn = this.pickRandomStrategyCardKind(state);
+          const drawnMeta = STRATEGY_CARD_META[drawn];
+          curHand.push(drawn);
+          player.strategyCards = curHand;
+          this.addLog(
+            state,
+            'chance',
+            `🃏 军师策士触发！${player.avatarEmoji} ${player.name} 替队友挡刀后顺势反抽 1 张策略卡【${drawnMeta.emoji} ${drawnMeta.name}】（${curHand.length}/${limit}）！`,
+            player.id
+          );
+        }
+      }
+
       if (pending.sourceKind === 'strategy_card') {
         state.phase = 'WAIT_ROLL';
         return state;
@@ -1740,6 +1818,7 @@ export class GameEngine {
 
     const mod = player.pendingRollModifier;
     player.pendingRollModifier = undefined;
+    const hasScoutBoost = Boolean(player.scoutDiceBoost);
 
     let diceDisplay = 1;
     let diceValues: number[] | undefined;
@@ -1766,6 +1845,20 @@ export class GameEngine {
         state,
         'move',
         `${meta.emoji} ${player.avatarEmoji} ${player.name} 凭【${meta.name}】投出了 ${raw} 点`
+      );
+    } else if (hasScoutBoost) {
+      player.scoutDiceBoost = false;
+      const d1 = this.rollD6();
+      const d2 = this.rollD6();
+      const best = Math.max(d1, d2);
+      diceValues = [d1, d2];
+      diceDisplay = best;
+      steps = best + 1;
+      notes.push(`🏃 疾风神行 ${d1}/${d2}取${best}+1=${steps}步`);
+      this.addLog(
+        state,
+        'move',
+        `🏃 疾风神行生效！${player.avatarEmoji} ${player.name} 投出 ${d1} 与 ${d2} 点，择优 ${best} + 1 = 前进 ${steps} 步！`
       );
     } else {
       const raw = this.rollD6();
@@ -2019,10 +2112,22 @@ export class GameEngine {
         const extraTags: string[] = [];
         if (harvestBonus > 0) extraTags.push(`🌾丰收补贴+${harvestBonus}`);
         if (monsoonStartBonus > 0) extraTags.push(`🌊季风风行+${monsoonStartBonus}`);
+        const talentStartBonus =
+          player.lordTalent === 'fortune_traveler' ? FORTUNE_TRAVELER_START_BONUS : 0;
+        const scoutStartBonus = player.teamRole === 'scout' ? SCOUT_START_BONUS : 0;
+        const guardianStartPenalty = player.teamRole === 'guardian' ? GUARDIAN_START_PENALTY : 0;
+        if (talentStartBonus > 0) extraTags.push(`🧭顺风旅人+${talentStartBonus}`);
+        if (scoutStartBonus > 0) extraTags.push(`🏃疾风斥候+${scoutStartBonus}`);
+        if (guardianStartPenalty > 0) extraTags.push(`🛡️铁壁卫士-${guardianStartPenalty}`);
         const harvestTag = extraTags.length > 0 ? `（含${extraTags.join('·')}）` : '';
-        const weatherBonus = harvestBonus + monsoonStartBonus;
+        const weatherBonus =
+          harvestBonus +
+          monsoonStartBonus +
+          talentStartBonus +
+          scoutStartBonus -
+          guardianStartPenalty;
         if (remaining > 0) {
-          const totalBonus = state.config.passStartBonus + weatherBonus;
+          const totalBonus = Math.max(0, state.config.passStartBonus + weatherBonus);
           this.changeCash(player, totalBonus, `经过自家起点补贴${harvestTag}`);
           this.addLog(
             state,
@@ -2030,7 +2135,7 @@ export class GameEngine {
             `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${totalBonus} 金币${harvestTag}！`
           );
         } else {
-          const totalBonus = state.config.landStartBonus + weatherBonus;
+          const totalBonus = Math.max(0, state.config.landStartBonus + weatherBonus);
           this.changeCash(player, totalBonus, `停靠自家起点大奖${harvestTag}`);
           this.addLog(
             state,
@@ -2149,8 +2254,29 @@ export class GameEngine {
         );
         return this.endTurn(state);
       }
-      const backSteps = Math.abs(delta);
-      this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格！`);
+      const rawBackSteps = Math.abs(delta);
+      const backSteps =
+        player.lordTalent === 'jail_breaker' ? Math.max(0, rawBackSteps - 1) : rawBackSteps;
+      const slipReduceNote =
+        player.lordTalent === 'jail_breaker' && backSteps < rawBackSteps
+          ? '（🗝️ 越狱惯犯少退 1 格）'
+          : '';
+      if (backSteps === 0) {
+        this.addLog(
+          state,
+          'move',
+          `🗝️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，凭【越狱惯犯】少退 1 格成功稳住脚步免退！`
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `🗝️ 越狱惯犯免疫 1 格滑坡！`,
+          'good',
+          `${player.name} 凭越狱惯犯稳住脚步`
+        );
+        return this.endTurn(state);
+      }
+      this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格${slipReduceNote}！`);
       this.setActorFloatingNotice(state, player, `${node.name} -${backSteps}格！`, 'bad', `${player.name} 触发${node.name} -${backSteps}格`);
       const currentPath = state.lastStep?.pathTaken ?? [player.position];
       return this.retreatSteps(state, player, backSteps, currentPath, trapDepth + 1);
@@ -2327,13 +2453,21 @@ export class GameEngine {
         this.addLog(state, 'chance', `💰 ${player.avatarEmoji} ${player.name} 在【${node.name}】拾获宝藏 +${cashDelta} 金币！`);
         return this.endTurn(state);
       }
-      const owe = -cashDelta;
+      const rawOwe = -cashDelta;
+      const owe =
+        player.lordTalent === 'fortune_traveler'
+          ? Math.max(1, Math.ceil(rawOwe * (1 - FORTUNE_TRAVELER_PENALTY_REDUCTION)))
+          : rawOwe;
+      const reducedNote =
+        owe < rawOwe
+          ? `（🧭 顺风旅人减免 ${Math.round(FORTUNE_TRAVELER_PENALTY_REDUCTION * 100)}%，实扣 ${owe}）`
+          : '';
       if (player.cash >= owe) {
         this.changeCash(player, -owe, `踩中【${node.name}】`);
-        this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币。`);
+        this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币${reducedNote}。`);
         return this.endTurn(state);
       }
-      this.addLog(state, 'debt', `${player.avatarEmoji} ${player.name} 现金不足以承担【${node.name}】的 ${owe} 金币损失，需变卖动物抵债！`);
+      this.addLog(state, 'debt', `${player.avatarEmoji} ${player.name} 现金不足以承担【${node.name}】的 ${owe} 金币损失${reducedNote}，需变卖动物抵债！`);
       return this.enterDebtOrEmergencyAid(state, {
         type: 'DEBT_SETTLE',
         playerId: player.id,
@@ -2346,24 +2480,51 @@ export class GameEngine {
     if (node.type === 'animal' && tile.animalId) {
       const animal = getAnimalDef(tile.animalId);
       if (tile.ownerId === null) {
+        let isFogDiscovery = false;
+        if (state.config.fogExploration && tile.fogHidden) {
+          tile.fogHidden = false;
+          isFogDiscovery = true;
+          this.addLog(
+            state,
+            'move',
+            `🌫️ 盲盒揭晓！${player.avatarEmoji} ${player.name} 首位探明【${animal.name}】（原价 ${animal.attack}），首探立享 8 折！`
+          );
+          this.setActorFloatingNotice(
+            state,
+            player,
+            `🌫️ 首探翻牌【${animal.name}】8折！`,
+            'good',
+            `${player.name} 翻开盲盒【${animal.name}】`
+          );
+        }
         const couponCount = player.halfPriceBuyCharges ?? 0;
         const hasHalfCoupon = couponCount > 0;
         const discountInfo = state.config.ecoWeather
           ? calcWeatherBuyDiscountPrice(animal.attack, animal.tags, state.ecoWeather?.currentId)
           : { finalPrice: animal.attack, discountSaved: 0, discountLabel: undefined };
+        const priceCalc = calcDiscountedBuyPrice(animal.attack, {
+          weatherPrice: discountInfo.finalPrice,
+          weatherDiscountLabel: discountInfo.discountLabel,
+          isFogDiscovery,
+          lordTalent: player.lordTalent,
+          teamRole: player.teamRole,
+        });
         state.phase = 'BUY_PROMPT';
         state.pendingAction = {
           type: 'BUY_PROMPT',
           playerId: player.id,
           tileId: node.id,
           animalId: animal.id,
-          price: discountInfo.finalPrice,
+          price: priceCalc.finalPrice,
+          ...(priceCalc.changed ? { originalPrice: priceCalc.originalPrice } : {}),
           ...(discountInfo.discountSaved > 0
-            ? {
-                originalPrice: animal.attack,
-                weatherDiscountLabel: discountInfo.discountLabel,
-              }
+            ? { weatherDiscountLabel: discountInfo.discountLabel }
             : {}),
+          ...(priceCalc.discountLabels.length > 0
+            ? { discountLabels: priceCalc.discountLabels }
+            : {}),
+          ...(isFogDiscovery ? { fogDiscovered: true } : {}),
+          ...(priceCalc.markupLabel ? { priceMarkupLabel: priceCalc.markupLabel } : {}),
           halfPrice: hasHalfCoupon ? Math.floor(animal.attack * 0.5) : undefined,
           hasHalfCoupon: hasHalfCoupon || undefined,
           halfCouponCount: hasHalfCoupon ? couponCount : undefined,
@@ -2395,9 +2556,21 @@ export class GameEngine {
         return this.endTurn(state);
       }
 
-      // 他人动物：固定组队下若为同队队友，免缴过路费并友好休憩（若启用友军补给站则进入互动选项）
+      // 他人动物：固定组队下若为同队队友，免缴过路费并友好休憩（领地大亨发放补给；若启用友军补给站则进入互动选项）
       const owner = this.getPlayer(state, tile.ownerId);
       if (this.isTeammate(state, player, owner)) {
+        if (owner.teamRole === 'tycoon' && !owner.bankrupt && owner.jailTurnsLeft === 0) {
+          this.changeCash(
+            player,
+            TEAM_TYCOON_ALLY_SUPPLY,
+            `💰 领地大亨队友（${owner.name}）领地补给`
+          );
+          this.addLog(
+            state,
+            'toll',
+            `💰 领地大亨补给！${player.avatarEmoji} ${player.name} 踏入队友 ${owner.avatarEmoji} ${owner.name} 的领地，银行额外发放 +${TEAM_TYCOON_ALLY_SUPPLY} 金币！`
+          );
+        }
         if (state.config.teamAllyStation && !owner.bankrupt && owner.jailTurnsLeft === 0) {
           const owned = owner.animals.find((a) => a.tileId === node.id);
           if (owned) {
@@ -2469,12 +2642,15 @@ export class GameEngine {
       const weatherAdjust = activeWeatherId
         ? calcWeatherTollAdjust(animal.defense, animal.tags, activeWeatherId)
         : 0;
+      const passiveToll = getOwnerPassiveTollConfig(owner);
       const { totalToll: rawToll, synergyExtra, tollBoostExtra, weatherExtra } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
         state.config,
         owner.tempTollBoostRate ?? 0,
-        weatherAdjust
+        weatherAdjust,
+        passiveToll.rate,
+        passiveToll.maxExtra
       );
       const payerRidingInfo = this.getPlayerRidingInfo(player);
       const polarDiscount = activeWeatherId
@@ -2485,7 +2661,12 @@ export class GameEngine {
         (player.ghostTollDiscountRate ?? 0) > 0 && afterPolar > 0
           ? Math.round(afterPolar * (player.ghostTollDiscountRate ?? 0))
           : 0;
-      const baseToll = Math.max(0, afterPolar - ghostDiscount);
+      const afterGhost = Math.max(0, afterPolar - ghostDiscount);
+      const guardianDiscount =
+        player.teamRole === 'guardian' && afterGhost > 0
+          ? Math.min(GUARDIAN_TOLL_DISCOUNT_MAX, Math.round(afterGhost * GUARDIAN_TOLL_DISCOUNT_RATE))
+          : 0;
+      const baseToll = Math.max(0, afterGhost - guardianDiscount);
       const bond = this.getFateBondPartner(state, player);
       const fateBondHalf = Boolean(bond && bond.partner.id === owner.id && baseToll > 0);
       const toll = fateBondHalf && bond ? splitFateBondPay(baseToll, bond.role) : baseToll;
@@ -2507,6 +2688,7 @@ export class GameEngine {
           weatherExtra: weatherExtra !== 0 ? weatherExtra : undefined,
           polarDiscount: polarDiscount > 0 ? polarDiscount : undefined,
           ghostDiscount: ghostDiscount > 0 ? ghostDiscount : undefined,
+          guardianDiscount: guardianDiscount > 0 ? guardianDiscount : undefined,
           fateBondHalf: fateBondHalf || undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
@@ -2528,7 +2710,8 @@ export class GameEngine {
         weatherExtra,
         polarDiscount,
         fateBondHalf,
-        ghostDiscount
+        ghostDiscount,
+        guardianDiscount
       );
     }
 
@@ -2564,7 +2747,8 @@ export class GameEngine {
     weatherExtra = 0,
     polarDiscount = 0,
     fateBondSelfHalf = false,
-    ghostDiscount = 0
+    ghostDiscount = 0,
+    guardianDiscount = 0
   ): GameState {
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
@@ -2573,6 +2757,7 @@ export class GameEngine {
     else if (weatherExtra < 0) extraParts.push(`天气${weatherExtra}`);
     if (polarDiscount > 0) extraParts.push(`极地破冰-${polarDiscount}`);
     if (ghostDiscount > 0) extraParts.push(`👻幽灵护盾-${ghostDiscount}`);
+    if (guardianDiscount > 0) extraParts.push(`🛡️铁壁减免-${guardianDiscount}`);
     if (fateBondSelfHalf) extraParts.push('🤝福祸相依减半');
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
@@ -2672,6 +2857,9 @@ export class GameEngine {
           debts.length > 0 ? '，现金不足者进入抵债！' : '。'
         }`
       );
+      if (player.cash >= 0 && myShare > 0 && debts.every((d) => d.playerId !== player.id)) {
+        this.triggerGuardianAllyInsuranceIfApplicable(state, player, owner, myShare);
+      }
       return this.enqueueDebtsAndSettle(state, debts);
     }
 
@@ -2711,6 +2899,7 @@ export class GameEngine {
         'toll',
         `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}${subsidyNote}。`
       );
+      this.triggerGuardianAllyInsuranceIfApplicable(state, player, owner, toll);
       if (toll === 0) {
         this.setActorFloatingNotice(state, player, `${animal.name} 过路费 0 金币`, 'neutral', `${player.name} 过路费 0 金币`);
       }
@@ -2785,7 +2974,8 @@ export class GameEngine {
       pending.weatherExtra ?? 0,
       pending.polarDiscount ?? 0,
       Boolean(pending.fateBondHalf),
-      pending.ghostDiscount ?? 0
+      pending.ghostDiscount ?? 0,
+      pending.guardianDiscount ?? 0
     );
   }
 
@@ -2804,6 +2994,9 @@ export class GameEngine {
     state.pendingAction = null;
 
     if (!buy) {
+      if (state.config.animalAuction) {
+        return this.maybeStartAnimalAuction(state, player, pending.tileId, pending.animalId);
+      }
       this.addLog(state, 'buy', `${player.avatarEmoji} ${player.name} 放弃购买【${animal.name}】。`);
       this.setActorFloatingNotice(state, player, `放弃购买 ${animal.name}`, 'neutral', `${player.name} 放弃购买【${animal.name}】`);
       return this.endTurn(state);
@@ -2822,12 +3015,18 @@ export class GameEngine {
       throw new Error('金币不足，无法购买该动物');
     }
 
-    const hasWeatherDiscount = Boolean(!willUseCoupon && pending.originalPrice && pending.weatherDiscountLabel);
+    const hasCombinedDiscount = Boolean(!willUseCoupon && pending.originalPrice && pending.price < pending.originalPrice);
+    const hasMarkupOnly = Boolean(!willUseCoupon && pending.originalPrice && pending.price > pending.originalPrice);
+    const labelSummary = pending.discountLabels?.length
+      ? pending.discountLabels.join('·')
+      : pending.weatherDiscountLabel;
     const reasonTag = willUseCoupon
       ? '(半价券)'
-      : hasWeatherDiscount
-        ? `(${pending.weatherDiscountLabel})`
-        : '';
+      : hasCombinedDiscount && labelSummary
+        ? `(${labelSummary})`
+        : hasMarkupOnly && pending.priceMarkupLabel
+          ? `(${pending.priceMarkupLabel})`
+          : '';
     this.changeCash(player, -actualPrice, `收服【${animal.name}】${reasonTag}`);
     if (willUseCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
       player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
@@ -2836,9 +3035,11 @@ export class GameEngine {
 
     const buyDesc = willUseCoupon
       ? '（使用半价券五折！）'
-      : hasWeatherDiscount
-        ? `（${pending.weatherDiscountLabel}，原价 ${pending.originalPrice}！）`
-        : '';
+      : hasCombinedDiscount && labelSummary
+        ? `（${labelSummary}，原价 ${pending.originalPrice}！）`
+        : hasMarkupOnly && pending.priceMarkupLabel
+          ? `（${pending.priceMarkupLabel}，原价 ${pending.originalPrice}）`
+          : '';
     this.addLog(
       state,
       'buy',
@@ -2923,6 +3124,7 @@ export class GameEngine {
             },
           }
         );
+        this.grantTamerAllyBonus(state, player, '绿星强化');
         return this.endTurn(state);
       }
 
@@ -3028,7 +3230,7 @@ export class GameEngine {
             type: 'STAR_RED_SELECT',
             playerId: player.id,
             myRidingAnimal: myRiding,
-            myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker'),
+            myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker', state.config),
             isFixedTeamMode: true,
             myTeamPreview,
             teamCandidates,
@@ -3050,7 +3252,7 @@ export class GameEngine {
               playerId: p.id,
               playerName: p.name,
               ridingAnimal: pRiding,
-              attack: this.getEffectiveAnimalPower(pRiding, p, weatherId, 'defender'),
+              attack: this.getEffectiveAnimalPower(pRiding, p, weatherId, 'defender', state.config),
             };
           });
 
@@ -3099,7 +3301,7 @@ export class GameEngine {
           type: 'STAR_RED_SELECT',
           playerId: player.id,
           myRidingAnimal: myRiding,
-          myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker'),
+          myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker', state.config),
           canTeamDuel: canTeamDuel || undefined,
           teamDuelFallbackReason,
           teamDuelMode: canTeamDuel ? teamDuelMode : undefined,
@@ -3384,8 +3586,9 @@ export class GameEngine {
       avatarImage: player.avatarImage,
       color: player.color,
       ...(this.isFixedTeamMode(state) && player.teamId ? { teamId: player.teamId } : {}),
+      ...(this.isFixedTeamMode(state) && player.teamRole ? { teamRole: player.teamRole } : {}),
       ridingAnimal,
-      basePower: this.getEffectiveAnimalPower(ridingAnimal, player, weatherId, role),
+      basePower: this.getEffectiveAnimalPower(ridingAnimal, player, weatherId, role, state.config),
     };
   }
 
@@ -3591,8 +3794,8 @@ export class GameEngine {
         }
         const aRiding = a.animals.find((x) => x.instanceId === a.ridingAnimalId);
         const bRiding = b.animals.find((x) => x.instanceId === b.ridingAnimalId);
-        const aPow = aRiding ? this.getEffectiveAnimalPower(aRiding, a, weatherId, 'defender') : 0;
-        const bPow = bRiding ? this.getEffectiveAnimalPower(bRiding, b, weatherId, 'defender') : 0;
+        const aPow = aRiding ? this.getEffectiveAnimalPower(aRiding, a, weatherId, 'defender', state.config) : 0;
+        const bPow = bRiding ? this.getEffectiveAnimalPower(bRiding, b, weatherId, 'defender', state.config) : 0;
         return bPow - aPow;
       });
 
@@ -3755,10 +3958,10 @@ export class GameEngine {
   ): GameState {
     const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
     const myBasePower =
-      explicitMyPower ?? this.getEffectiveAnimalPower(myAnimal, player, weatherId, 'attacker');
+      explicitMyPower ?? this.getEffectiveAnimalPower(myAnimal, player, weatherId, 'attacker', state.config);
     const targetBasePower =
       explicitTargetPower ??
-      this.getEffectiveAnimalPower(targetAnimal, targetPlayer, weatherId, 'defender');
+      this.getEffectiveAnimalPower(targetAnimal, targetPlayer, weatherId, 'defender', state.config);
 
     // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
     if (state.config.redStarDuelDice) {
@@ -3825,7 +4028,7 @@ export class GameEngine {
       if (actor.id !== pending.attackerId) {
         throw new Error('当前轮到进攻方投掷拼点骰');
       }
-      const attackerDice = this.rollD6();
+      const attackerDice = this.rollDuelDiceWithTalent(state, actor);
       pending.attackerDice = attackerDice;
       pending.turnRole = 'defender';
       const curPower = pending.attackerBasePower + attackerDice * 50;
@@ -3846,7 +4049,7 @@ export class GameEngine {
     if (actor.id !== pending.defenderId) {
       throw new Error('当前轮到防守方投掷拼点骰');
     }
-    const defenderDice = this.rollD6();
+    const defenderDice = this.rollDuelDiceWithTalent(state, actor);
     const attacker = this.getPlayer(state, pending.attackerId);
     const attackerDice = pending.attackerDice ?? this.rollD6();
     const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
@@ -3944,6 +4147,7 @@ export class GameEngine {
 
     this.claimBountyIfApplicable(state, loser, [winner], '红星决斗击败');
     this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
+    this.applyDuelWinTalentAndRoleRewards(state, [winner]);
 
     const summary = {
       attackerId: player.id,
@@ -4035,7 +4239,7 @@ export class GameEngine {
       if (actor.id !== pending.attacker.playerId) {
         throw new Error('当前轮到进攻主将投掷拼点骰');
       }
-      const dice = this.rollD6();
+      const dice = this.rollDuelDiceWithTalent(state, actor);
       pending.attackerDice = dice;
       if (pending.attackerAlly) {
         pending.turnRole = 'attackerAlly';
@@ -4059,7 +4263,7 @@ export class GameEngine {
       if (!pending.attackerAlly || actor.id !== pending.attackerAlly.playerId) {
         throw new Error('当前轮到进攻副将投掷拼点骰');
       }
-      const dice = this.rollD6();
+      const dice = this.rollDuelDiceWithTalent(state, actor);
       pending.attackerAllyDice = dice;
       pending.turnRole = 'defender';
       const pairHit = pending.attackerDice === dice;
@@ -4077,7 +4281,7 @@ export class GameEngine {
       if (actor.id !== pending.defender.playerId) {
         throw new Error('当前轮到防守主将投掷拼点骰');
       }
-      const dice = this.rollD6();
+      const dice = this.rollDuelDiceWithTalent(state, actor);
       pending.defenderDice = dice;
       if (pending.defenderAlly) {
         pending.turnRole = 'defenderAlly';
@@ -4123,7 +4327,7 @@ export class GameEngine {
     if (!pending.defenderAlly || actor.id !== pending.defenderAlly.playerId) {
       throw new Error('当前轮到防守副将投掷拼点骰');
     }
-    const defenderAllyDice = this.rollD6();
+    const defenderAllyDice = this.rollDuelDiceWithTalent(state, actor);
     const attackerDice = pending.attackerDice ?? this.rollD6();
     const attackerAllyDice = pending.attackerAlly
       ? (pending.attackerAllyDice ?? this.rollD6())
@@ -4423,6 +4627,7 @@ export class GameEngine {
         winAllyMount.bonusAttack += TEAM_DUEL_ALLY_ATK_BONUS;
       }
     }
+    this.applyDuelWinTalentAndRoleRewards(state, hunters);
 
     const finalTeamBattlePayload = {
       ...teamBattlePayload,
@@ -4676,7 +4881,7 @@ export class GameEngine {
         : undefined;
       const currDef = currRiding ? getAnimalDef(currRiding.animalId) : null;
       const currPower = currRiding
-        ? this.getEffectiveAnimalPower(currRiding, player, weatherId, 'attacker')
+        ? this.getEffectiveAnimalPower(currRiding, player, weatherId, 'attacker', state.config)
         : 0;
       this.addLog(
         state,
@@ -4700,10 +4905,10 @@ export class GameEngine {
       ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
       : undefined;
     const weatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
-    const newPower = this.getEffectiveAnimalPower(chosen, player, weatherId, 'attacker');
+    const newPower = this.getEffectiveAnimalPower(chosen, player, weatherId, 'attacker', state.config);
     const prevDef = prevRiding ? getAnimalDef(prevRiding.animalId) : null;
     const prevPower = prevRiding
-      ? this.getEffectiveAnimalPower(prevRiding, player, weatherId, 'attacker')
+      ? this.getEffectiveAnimalPower(prevRiding, player, weatherId, 'attacker', state.config)
       : undefined;
 
     player.ridingAnimalId = chosen.instanceId;
@@ -5693,8 +5898,13 @@ export class GameEngine {
       }
 
       case 'goto_jail': {
-        const turns = state.config.jailTurns ?? 3;
-        outcomeText = `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合！`;
+        const rawTurns = state.config.jailTurns ?? 3;
+        const turns =
+          player.lordTalent === 'jail_breaker' ? Math.max(1, rawTurns - 1) : rawTurns;
+        outcomeText =
+          turns < rawTurns
+            ? `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合（🗝️ 越狱惯犯减刑 1 轮）！`
+            : `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合！`;
         break;
       }
 
@@ -5974,13 +6184,14 @@ export class GameEngine {
       case 'gain_strategy_card': {
         const meta = STRATEGY_CARD_META[eff.cardKind];
         const hand = [...(player.strategyCards ?? [])];
-        if (hand.length >= STRATEGY_HAND_LIMIT) {
+        const handLimit = getPlayerStrategyHandLimit(player);
+        if (hand.length >= handLimit) {
           pendingStrategyCard = eff.cardKind;
-          outcomeText = `🃏 手牌已满 ${STRATEGY_HAND_LIMIT} 张！请选择替换手牌中的 1 张，或直接放弃这张【${meta.emoji} ${meta.name}】！`;
+          outcomeText = `🃏 手牌已满 ${handLimit} 张！请选择替换手牌中的 1 张，或直接放弃这张【${meta.emoji} ${meta.name}】！`;
         } else {
           hand.push(eff.cardKind);
           player.strategyCards = hand;
-          outcomeText = `🃏 获得策略卡【${meta.emoji} ${meta.name}】（当前手牌 ${hand.length}/${STRATEGY_HAND_LIMIT}）！轮到你投骰前可随时打开手牌栏使用！`;
+          outcomeText = `🃏 获得策略卡【${meta.emoji} ${meta.name}】（当前手牌 ${hand.length}/${handLimit}）！轮到你投骰前可随时打开手牌栏使用！`;
         }
         const ridingInfo = this.getPlayerRidingInfo(player);
         if (hasWeatherWindImmunity(ridingInfo.tags, activeWeatherId)) {
@@ -6022,13 +6233,37 @@ export class GameEngine {
       }
     }
 
+    // 军师策士未开启策略手牌模式时，每次踏入奇遇额外发放 +60 战术补给
+    if (!state.config.strategyCards && player.teamRole === 'strategist') {
+      this.grantChanceReward(
+        state,
+        player,
+        STRATEGIST_NO_CARD_CHANCE_BONUS,
+        '🃏 军师策士奇遇补给',
+        fateBondNotes
+      );
+      if (cashDelta >= 0) {
+        cashDelta += STRATEGIST_NO_CARD_CHANCE_BONUS;
+      }
+      outcomeText += ` 🃏 军师策士奇遇补给 +${STRATEGIST_NO_CARD_CHANCE_BONUS} 金币！`;
+    }
+
     if (fateBondNotes.length > 0) {
       outcomeText += ` ${fateBondNotes.join(' ')}`;
     }
 
     // 针对惩罚类的负数 cashDelta，若处于【福祸相依契约】则一人一半扣款（各自不足各自抵债），否则按单人常规处理
     if (cashDelta < 0 && !cashLossAlreadyApplied) {
-      const owe = -cashDelta;
+      const rawOwe = -cashDelta;
+      const isPercentPenalty = card.effect.kind === 'penalty_cash_percent';
+      const owe =
+        !isPercentPenalty && player.lordTalent === 'fortune_traveler'
+          ? Math.max(1, Math.ceil(rawOwe * (1 - FORTUNE_TRAVELER_PENALTY_REDUCTION)))
+          : rawOwe;
+      if (owe < rawOwe) {
+        cashDelta = -owe;
+        outcomeText += `（🧭 顺风旅人减免 ${Math.round(FORTUNE_TRAVELER_PENALTY_REDUCTION * 100)}%，实扣 ${owe}）`;
+      }
       const bond = this.getFateBondPartner(state, player);
       if (bond) {
         const myOwe = splitFateBondPay(owe, bond.role);
@@ -6174,10 +6409,11 @@ export class GameEngine {
           'chance'
         );
       } else {
+        const handLimit = getPlayerStrategyHandLimit(player);
         this.addLog(
           state,
           'chance',
-          `🃏 ${player.avatarEmoji} ${player.name} 手牌已满（${hand.length}/${STRATEGY_HAND_LIMIT}），放弃了新抽中的【${newMeta.emoji} ${newMeta.name}】，保留原有手牌。`,
+          `🃏 ${player.avatarEmoji} ${player.name} 手牌已满（${hand.length}/${handLimit}），放弃了新抽中的【${newMeta.emoji} ${newMeta.name}】，保留原有手牌。`,
           player.id
         );
         this.setActorFloatingNotice(
@@ -6805,6 +7041,7 @@ export class GameEngine {
       throw new Error('请至少选择 1 只动物进行变卖');
     }
 
+    const sellRate = getPlayerSellRefundRate(player, state.config);
     const soldList: Array<{ ownedIndex: number; def: AnimalDef; refund: number }> = [];
     for (const id of uniqueIds) {
       const idx = player.animals.findIndex((a) => a.instanceId === id);
@@ -6813,7 +7050,7 @@ export class GameEngine {
       }
       const owned = player.animals[idx];
       const def = getAnimalDef(owned.animalId);
-      const refund = Math.floor(def.attack * state.config.sellRefundRate);
+      const refund = Math.floor(def.attack * sellRate);
       soldList.push({ ownedIndex: idx, def, refund });
     }
 
@@ -6825,7 +7062,7 @@ export class GameEngine {
       if (idx === -1) continue;
       const owned = player.animals[idx];
       const def = getAnimalDef(owned.animalId);
-      const refund = Math.floor(def.attack * state.config.sellRefundRate);
+      const refund = Math.floor(def.attack * sellRate);
 
       player.animals.splice(idx, 1);
       if (player.ridingAnimalId === owned.instanceId) {
@@ -7196,6 +7433,7 @@ export class GameEngine {
 
     newOwner.animals.push(newInstance);
     tile.ownerId = newOwnerId;
+    tile.fogHidden = false;
 
     if (newOwner.ridingAnimalId === null) {
       newOwner.ridingAnimalId = newInstance.instanceId;
@@ -7234,20 +7472,23 @@ export class GameEngine {
     return getAnimalDef(owned.animalId).attack + owned.bonusAttack;
   }
 
-  /** 获取动物在决斗中的即时有效战力（含玩家临时狂暴药水加成、幽灵军师战意鼓舞与当前生态天气决斗加成） */
+  /** 获取动物在决斗中的即时有效战力（含玩家临时狂暴药水加成、幽灵军师战意鼓舞、领主天赋/组队职业及当前生态天气决斗加成） */
   public getEffectiveAnimalPower(
     owned: OwnedAnimal,
     owner?: PlayerState,
     weatherId?: EcoWeatherId | null,
-    role: 'attacker' | 'defender' = 'attacker'
+    role: 'attacker' | 'defender' = 'attacker',
+    config?: Pick<GameConfig, 'redStarDuelDice'> | null
   ): number {
     const def = getAnimalDef(owned.animalId);
     const weatherBonus = weatherId ? calcWeatherDuelPowerBonus(def.tags, role, weatherId) : 0;
+    const passiveBonus = getOwnerPassiveDuelAttackBonus(owner, config);
     return Math.max(
       0,
       this.getAnimalPower(owned) +
         Math.max(0, owner?.tempAttackBoost ?? 0) +
         Math.max(0, owner?.ghostAttackBoost ?? 0) +
+        passiveBonus +
         weatherBonus
     );
   }
@@ -7984,7 +8225,9 @@ export class GameEngine {
     reason: string,
     createFreshStep = false
   ): void {
-    const turns = state.config.jailTurns ?? 3;
+    const rawTurns = state.config.jailTurns ?? 3;
+    const turns =
+      player.lordTalent === 'jail_breaker' ? Math.max(1, rawTurns - 1) : rawTurns;
     const prevPos = player.position;
     player.position = JAIL_NODE_ID;
     player.jailTurnsLeft = turns;
@@ -8033,6 +8276,7 @@ export class GameEngine {
         `🎫 ${player.avatarEmoji} ${player.name} 使用了手中的【出狱券】，立即恢复自由，本回合可正常掷骰！`
       );
       this.setBroadcast(player, '🎫 使用出狱券自由！', '你凭手中【出狱券】立即释放，本回合可正常掷骰！', 'good');
+      this.grantJailBreakerReleaseBonus(state, player);
       return this.enterWaitRollOrBuyback(state, player);
     }
 
@@ -8096,6 +8340,7 @@ export class GameEngine {
         `⛓️ ${player.avatarEmoji} ${player.name} 刑满释放！下回合起恢复正常行动。`
       );
       this.setBroadcast(player, '⛓️ 刑满释放', '你已服完监狱刑期，下回合起恢复自由！', 'good');
+      this.grantJailBreakerReleaseBonus(state, player);
     } else {
       this.addLog(
         state,
@@ -8154,6 +8399,7 @@ export class GameEngine {
           : `${seller.name} 同意以 ${price} 金币售出【出狱券】，${buyer.name} 恢复自由！`,
         'good'
       );
+      this.grantJailBreakerReleaseBonus(state, buyer);
       return this.enterWaitRollOrBuyback(state, buyer);
     }
 
@@ -9099,6 +9345,9 @@ export class GameEngine {
           reward: BOUNTY_BASE_TEAM,
           startedRound: state.round,
           lastAccruedRound: state.round,
+          issuedSeq: this.nextSeq(),
+          targetAnimalCount: top.animals,
+          leadCount: lead,
         };
         this.addLog(
           state,
@@ -9164,6 +9413,9 @@ export class GameEngine {
         reward: BOUNTY_BASE_FFA,
         startedRound: state.round,
         lastAccruedRound: state.round,
+        issuedSeq: this.nextSeq(),
+        targetAnimalCount: top.animals.length,
+        leadCount: lead,
       };
       this.addLog(
         state,
@@ -9243,6 +9495,537 @@ export class GameEngine {
       );
     }
     return payout;
+  }
+
+  // ==================== P1 开局职业/领主天赋/黑市拍卖/疾风斥候 ====================
+
+  private pickRandomStrategyCardKind(state: GameState): StrategyCardKind {
+    const allowTeamDuel = this.isFixedTeamMode(state) || Boolean(state.config.redStarTeamDuel);
+    const pool = STRATEGY_CARD_LIST.filter(
+      (c) => allowTeamDuel || c.kind !== 'team_duel_challenge'
+    );
+    const weighted: StrategyCardKind[] = [];
+    for (const item of pool) {
+      const cnt = Math.max(1, item.poolCount);
+      for (let i = 0; i < cnt; i++) weighted.push(item.kind);
+    }
+    return weighted[Math.floor(this.rng() * weighted.length)] ?? 'odd_dice';
+  }
+
+  private rollDuelDiceWithTalent(state: GameState, player: PlayerState): number {
+    const first = this.rollD6();
+    if (player.lordTalent === 'duel_gambler' && first <= 2) {
+      const second = this.rollD6();
+      this.addLog(
+        state,
+        'battle',
+        `🎲 赌神附体触发！${player.avatarEmoji} ${player.name} 拼点投出 ${first} 点，自动免费重掷 → ${second} 点！`
+      );
+      return second;
+    }
+    return first;
+  }
+
+  private grantJailBreakerReleaseBonus(state: GameState, player: PlayerState): void {
+    if (player.lordTalent !== 'jail_breaker') return;
+    if (state.config.strategyCards) {
+      const limit = getPlayerStrategyHandLimit(player);
+      const hand = [...(player.strategyCards ?? [])];
+      if (hand.length < limit) {
+        const card = this.pickRandomStrategyCardKind(state);
+        const meta = STRATEGY_CARD_META[card];
+        hand.push(card);
+        player.strategyCards = hand;
+        this.addLog(
+          state,
+          'chance',
+          `🗝️ 越狱惯犯触发！${player.avatarEmoji} ${player.name} 出狱顺走 1 张策略卡【${meta.emoji} ${meta.name}】（${hand.length}/${limit}）！`,
+          player.id
+        );
+        return;
+      }
+    }
+    this.changeCash(player, JAIL_BREAKER_FALLBACK_CASH, '🗝️ 越狱惯犯出狱赏金');
+    this.addLog(
+      state,
+      'chance',
+      `🗝️ 越狱惯犯触发！${player.avatarEmoji} ${player.name} 出狱额外领取 +${JAIL_BREAKER_FALLBACK_CASH} 金币！`,
+      player.id
+    );
+  }
+
+  private applyDuelWinTalentAndRoleRewards(state: GameState, winners: PlayerState[]): void {
+    for (const p of winners) {
+      if (p.lordTalent === 'hunter_instinct') {
+        this.changeCash(p, HUNTER_INSTINCT_REWARD_CASH, '🏹 狩猎本能决斗胜出赏金');
+        const mount = p.ridingAnimalId
+          ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
+          : undefined;
+        if (mount) {
+          mount.bonusAttack += HUNTER_INSTINCT_ATK_BONUS;
+        }
+        this.addLog(
+          state,
+          'battle',
+          `🏹 狩猎本能！${p.avatarEmoji} ${p.name} 赢下决斗，额外领 +${HUNTER_INSTINCT_REWARD_CASH} 金币${
+            mount ? `且骑行【${getAnimalDef(mount.animalId).name}】永久 +${HUNTER_INSTINCT_ATK_BONUS} 攻` : ''
+          }！`
+        );
+      }
+      if (p.teamRole === 'vanguard') {
+        this.changeCash(p, VANGUARD_WIN_CASH_BONUS, '⚔️ 破阵先锋决斗掠夺赏金');
+        this.addLog(
+          state,
+          'battle',
+          `⚔️ 破阵先锋！${p.avatarEmoji} ${p.name} 胜出额外掠夺 +${VANGUARD_WIN_CASH_BONUS} 金币！`
+        );
+      }
+      if (p.teamRole === 'tamer') {
+        this.grantTamerAllyBonus(state, p, '决斗胜出');
+      }
+    }
+  }
+
+  /** 铁壁卫士被动：队友踩敌方动物格实付过路费达阈值时，每大轮触发 1 次银行保险补贴 */
+  private triggerGuardianAllyInsuranceIfApplicable(
+    state: GameState,
+    payer: PlayerState,
+    owner: PlayerState,
+    paidAmount: number
+  ): void {
+    if (
+      !this.isFixedTeamMode(state) ||
+      !state.config.teamRoles ||
+      paidAmount < GUARDIAN_ALLY_TOLL_THRESHOLD ||
+      this.isTeammate(state, payer, owner)
+    ) {
+      return;
+    }
+    const guardianMate = state.players.find(
+      (p) =>
+        p.id !== payer.id &&
+        this.isTeammate(state, payer, p) &&
+        this.isActiveOnBoard(p) &&
+        p.teamRole === 'guardian'
+    );
+    if (!guardianMate || (guardianMate.guardianAidUsedRound ?? 0) >= state.round) {
+      return;
+    }
+    guardianMate.guardianAidUsedRound = state.round;
+    this.changeCash(
+      payer,
+      GUARDIAN_ALLY_INSURANCE_CASH,
+      `🛡️ ${guardianMate.name}铁壁卫士过路费保险补贴`
+    );
+    this.addLog(
+      state,
+      'toll',
+      `🛡️ 铁壁卫士保险生效！${guardianMate.avatarEmoji} ${guardianMate.name} 为刚付 ${paidAmount} 金过路费的队友 ${payer.avatarEmoji} ${payer.name} 触发银行补贴 +${GUARDIAN_ALLY_INSURANCE_CASH} 金币（本轮已用）！`
+    );
+  }
+
+  /** 驯兽导师联动：绿星强化或决斗胜出时，顺带强化同队存活未坐牢队友的骑行坐骑（无坐骑则补金币） */
+  private grantTamerAllyBonus(
+    state: GameState,
+    actor: PlayerState,
+    sourceLabel: string
+  ): void {
+    if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'tamer') {
+      return;
+    }
+    const ally = state.players.find(
+      (p) => p.id !== actor.id && this.isTeammate(state, actor, p) && this.isActiveOnBoard(p)
+    );
+    if (!ally) return;
+    const allyMount = ally.ridingAnimalId
+      ? ally.animals.find((a) => a.instanceId === ally.ridingAnimalId)
+      : undefined;
+    if (allyMount) {
+      allyMount.bonusAttack += TAMER_ALLY_ATK_BONUS;
+      this.addLog(
+        state,
+        sourceLabel === '绿星强化' ? 'star' : 'battle',
+        `🐾 驯兽导师联动（${sourceLabel}）！${actor.avatarEmoji} ${actor.name} 顺带为队友 ${ally.avatarEmoji} ${ally.name} 骑行的【${getAnimalDef(allyMount.animalId).name}】永久 +${TAMER_ALLY_ATK_BONUS} 攻！`
+      );
+      return;
+    }
+    this.changeCash(ally, TAMER_ALLY_FALLBACK_CASH, `🐾 驯兽导师（${sourceLabel}）补贴`);
+    this.addLog(
+      state,
+      sourceLabel === '绿星强化' ? 'star' : 'battle',
+      `🐾 驯兽导师联动（${sourceLabel}）！队友 ${ally.avatarEmoji} ${ally.name} 暂无坐骑，改为银行补贴 +${TAMER_ALLY_FALLBACK_CASH} 金币！`
+    );
+  }
+
+  private enterPostCornerOpeningOrStart(state: GameState): GameState {
+    if (this.isFixedTeamMode(state) && state.config.teamRoles) {
+      const nextRolePlayerIdx = state.players.findIndex((p) => !p.teamRole);
+      if (nextRolePlayerIdx !== -1) {
+        const nextPlayer = state.players[nextRolePlayerIdx];
+        const teamId = nextPlayer.teamId ?? 'red';
+        const takenRoles = state.players
+          .filter((p) => p.id !== nextPlayer.id && p.teamId === teamId && p.teamRole)
+          .map((p) => p.teamRole!);
+        const availableRoles = TEAM_ROLE_LIST.map((r) => r.id).filter(
+          (id) => !takenRoles.includes(id)
+        );
+        const pickedCount = state.players.filter((p) => Boolean(p.teamRole)).length;
+        state.currentPlayerIndex = nextRolePlayerIdx;
+        state.phase = 'TEAM_ROLE_PICK';
+        state.pendingAction = {
+          type: 'TEAM_ROLE_PICK',
+          playerId: nextPlayer.id,
+          teamId,
+          takenRoles,
+          availableRoles,
+          pickedCount,
+          totalPlayers: state.players.length,
+        };
+        return state;
+      }
+    }
+
+    // 固定 2v2 开启队内双人职业分工时互斥关闭开局领主天赋三选一
+    if (state.config.lordTalents && !(this.isFixedTeamMode(state) && state.config.teamRoles)) {
+      const nextTalentPlayerIdx = state.players.findIndex((p) => !p.lordTalent);
+      if (nextTalentPlayerIdx !== -1) {
+        const nextPlayer = state.players[nextTalentPlayerIdx];
+        const pool = shuffle(
+          LORD_TALENT_LIST.map((t) => t.id),
+          this.rng
+        );
+        const options = pool.slice(0, 3);
+        const pickedCount = state.players.filter((p) => Boolean(p.lordTalent)).length;
+        state.currentPlayerIndex = nextTalentPlayerIdx;
+        state.phase = 'LORD_TALENT_PICK';
+        state.pendingAction = {
+          type: 'LORD_TALENT_PICK',
+          playerId: nextPlayer.id,
+          options,
+          pickedCount,
+          totalPlayers: state.players.length,
+        };
+        return state;
+      }
+    }
+
+    // 全部开局选择完毕，正式开启第 1 回合！
+    state.round = 1;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const isTeamMode = this.isFixedTeamMode(state);
+    const targetCount = isTeamMode
+      ? (state.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS)
+      : state.config.winAnimalCount;
+    this.addLog(
+      state,
+      'system',
+      `🏁 第 1 回合正式开始！${isTeamMode ? `全队合计集齐 ${targetCount} 只动物获胜` : `集齐 ${targetCount} 只动物获胜`}！`
+    );
+    if (state.config.ecoWeather && !state.ecoWeather) {
+      this.initOrSwitchEcoWeather(state, true);
+    }
+    return state;
+  }
+
+  private handlePickTeamRole(
+    state: GameState,
+    player: PlayerState,
+    roleId: TeamRoleId
+  ): GameState {
+    if (state.phase !== 'TEAM_ROLE_PICK' || state.pendingAction?.type !== 'TEAM_ROLE_PICK') {
+      throw new Error('当前不在组队职业分工选择阶段');
+    }
+    const pending = state.pendingAction;
+    if (player.id !== pending.playerId) {
+      throw new Error('当前不是你选择队内职业');
+    }
+    if (!pending.availableRoles.includes(roleId)) {
+      throw new Error('该职业已被队友选走或不可用，请选择其他职业');
+    }
+
+    player.teamRole = roleId;
+    const meta = TEAM_ROLE_META[roleId];
+    let extraNote = '';
+    if (roleId === 'scout') {
+      player.scoutSkillReadyRound = 1;
+    } else if (roleId === 'strategist') {
+      if (state.config.strategyCards) {
+        const card = this.pickRandomStrategyCardKind(state);
+        const cardMeta = STRATEGY_CARD_META[card];
+        player.strategyCards = [...(player.strategyCards ?? []), card];
+        extraNote = `，开局自动领到策略卡【${cardMeta.emoji} ${cardMeta.name}】`;
+      } else {
+        this.changeCash(player, STRATEGIST_NO_CARD_START_CASH, '🃏 军师策士开局军费');
+        extraNote = `，开局获得 +${STRATEGIST_NO_CARD_START_CASH} 军费`;
+      }
+    }
+
+    this.addLog(
+      state,
+      'system',
+      `${meta.emoji} ${player.avatarEmoji} ${player.name} 认领队内职业【${meta.name}】${extraNote}！`
+    );
+    return this.enterPostCornerOpeningOrStart(state);
+  }
+
+  private handlePickLordTalent(
+    state: GameState,
+    player: PlayerState,
+    talentId: LordTalentId
+  ): GameState {
+    if (state.phase !== 'LORD_TALENT_PICK' || state.pendingAction?.type !== 'LORD_TALENT_PICK') {
+      throw new Error('当前不在开局领主天赋选择阶段');
+    }
+    const pending = state.pendingAction;
+    if (player.id !== pending.playerId) {
+      throw new Error('当前不是你选择领主天赋');
+    }
+    if (!pending.options.includes(talentId)) {
+      throw new Error('请从本轮随机提供的 3 个领主天赋中选择 1 个');
+    }
+
+    player.lordTalent = talentId;
+    const meta = LORD_TALENT_META[talentId];
+    this.addLog(
+      state,
+      'system',
+      `${meta.emoji} ${player.avatarEmoji} ${player.name} 觉醒领主天赋【${meta.name}】（${meta.shortHint}）！`
+    );
+    return this.enterPostCornerOpeningOrStart(state);
+  }
+
+  private handleTeamScoutSkill(
+    state: GameState,
+    actor: PlayerState,
+    targetPlayerId: string
+  ): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在等待掷骰阶段发动【疾风神行】');
+    }
+    if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'scout') {
+      throw new Error('只有开启职业分工且身为【疾风斥候】才可发动该技能');
+    }
+    const readyRound = actor.scoutSkillReadyRound ?? 1;
+    if (state.round < readyRound) {
+      throw new Error(`【疾风神行】冷却中，还需等待至第 ${readyRound} 轮`);
+    }
+
+    const target = this.getPlayer(state, targetPlayerId);
+    if (target.id !== actor.id && !this.isTeammate(state, actor, target)) {
+      throw new Error('【疾风神行】只能对自己或同队队友发动');
+    }
+    if (target.bankrupt || target.jailTurnsLeft > 0) {
+      throw new Error('目标当前已破产或正在坐牢，无法接受【疾风神行】');
+    }
+    if (target.scoutDiceBoost) {
+      throw new Error('目标身上已挂有【疾风神行】增益，无需重复施放');
+    }
+
+    target.scoutDiceBoost = true;
+    actor.scoutSkillReadyRound = state.round + TEAM_SCOUT_SKILL_COOLDOWN;
+    const isSelf = target.id === actor.id;
+    this.addLog(
+      state,
+      'chance',
+      isSelf
+        ? `🏃 疾风斥候 ${actor.avatarEmoji} ${actor.name} 开启主动技【疾风神行】：本次普通掷骰双骰择优 +1 步（冷却 ${TEAM_SCOUT_SKILL_COOLDOWN} 轮）！`
+        : `🏃 疾风斥候 ${actor.avatarEmoji} ${actor.name} 为队友 ${target.avatarEmoji} ${target.name} 施放【疾风神行】：对方下次普通掷骰双骰择优 +1 步！`
+    );
+    this.setBroadcast(
+      actor,
+      '🏃 疾风神行已就绪！',
+      isSelf
+        ? '你激活了【疾风神行】，本次掷骰将投 2 颗取大再 +1 步！'
+        : `你为队友 ${target.name} 赋予了【疾风神行】（下次普通掷骰双骰择优 +1 步）！`,
+      'good'
+    );
+    return state;
+  }
+
+  private maybeStartAnimalAuction(
+    state: GameState,
+    initiator: PlayerState,
+    tileId: string,
+    animalId: string
+  ): GameState {
+    const animal = getAnimalDef(animalId);
+    const startPrice = calcAuctionStartPrice(animal.attack);
+    const initiatorIdx = state.players.findIndex((p) => p.id === initiator.id);
+    const orderedCandidates: PlayerState[] = [];
+    for (let offset = 1; offset < state.players.length; offset++) {
+      const cand = state.players[(initiatorIdx + offset) % state.players.length];
+      if (!cand.bankrupt && cand.jailTurnsLeft === 0 && cand.id !== initiator.id) {
+        orderedCandidates.push(cand);
+      }
+    }
+
+    const eligiblePlayerIds = orderedCandidates.map((p) => p.id);
+    const passedPlayerIds = orderedCandidates
+      .filter((p) => p.cash < startPrice)
+      .map((p) => p.id);
+    const firstBidder = orderedCandidates.find((p) => p.cash >= startPrice);
+
+    if (!firstBidder) {
+      this.addLog(
+        state,
+        'buy',
+        `🔨 ${initiator.avatarEmoji} ${initiator.name} 放弃购买【${animal.name}】，黑市无人买得起起拍价（${startPrice} 金币），遗憾流拍！`
+      );
+      this.setActorFloatingNotice(
+        state,
+        initiator,
+        `放弃【${animal.name}】·无人竞拍流拍`,
+        'neutral',
+        `${animal.name} 拍卖流拍`
+      );
+      return this.endTurn(state);
+    }
+
+    state.phase = 'ANIMAL_AUCTION';
+    state.pendingAction = {
+      type: 'ANIMAL_AUCTION',
+      tileId,
+      animalId,
+      initiatorId: initiator.id,
+      initiatorName: initiator.name,
+      basePrice: animal.attack,
+      startPrice,
+      minIncrement: AUCTION_MIN_INCREMENT,
+      currentBid: 0,
+      highestBidderId: null,
+      eligiblePlayerIds,
+      passedPlayerIds,
+      currentBidderId: firstBidder.id,
+      bidHistory: [],
+    };
+    this.addLog(
+      state,
+      'buy',
+      `🔨 黑市拍卖开锤！${initiator.avatarEmoji} ${initiator.name} 放弃【${animal.name}】（原价 ${animal.attack}），起拍价 ${startPrice} 金币！首先由 ${firstBidder.avatarEmoji} ${firstBidder.name} 报价！`
+    );
+    return state;
+  }
+
+  private handleAuctionAction(
+    state: GameState,
+    actor: PlayerState,
+    action: 'bid' | 'pass',
+    amount?: number
+  ): GameState {
+    if (state.phase !== 'ANIMAL_AUCTION' || state.pendingAction?.type !== 'ANIMAL_AUCTION') {
+      throw new Error('当前不在黑市动物拍卖阶段');
+    }
+    const pending = state.pendingAction;
+    if (actor.id !== pending.currentBidderId) {
+      throw new Error('当前未轮到你出价');
+    }
+
+    const animal = getAnimalDef(pending.animalId);
+    const passedSet = new Set(pending.passedPlayerIds);
+
+    if (action === 'bid') {
+      const minBid =
+        pending.currentBid > 0
+          ? pending.currentBid + pending.minIncrement
+          : pending.startPrice;
+      const finalBid = amount !== undefined ? Math.round(amount) : minBid;
+      if (!Number.isFinite(finalBid) || finalBid < minBid) {
+        throw new Error(`出价不能低于当前最低合法出价 ${minBid} 金币`);
+      }
+      if (finalBid > actor.cash) {
+        throw new Error('现金不足，无法按该价格竞拍');
+      }
+      pending.currentBid = finalBid;
+      pending.highestBidderId = actor.id;
+      pending.highestBidderName = actor.name;
+      pending.highestBidderEmoji = actor.avatarEmoji;
+      pending.bidHistory.push({
+        playerId: actor.id,
+        playerName: actor.name,
+        amount: finalBid,
+      });
+      this.addLog(
+        state,
+        'buy',
+        `🔨 ${actor.avatarEmoji} ${actor.name} 出价 ${finalBid} 金币竞拍【${animal.name}】！`
+      );
+    } else {
+      passedSet.add(actor.id);
+      this.addLog(
+        state,
+        'buy',
+        `🙋 ${actor.avatarEmoji} ${actor.name} 放弃竞拍【${animal.name}】。`
+      );
+    }
+
+    const nextMinBid =
+      pending.currentBid > 0 ? pending.currentBid + pending.minIncrement : pending.startPrice;
+    const curIdx = pending.eligiblePlayerIds.indexOf(actor.id);
+    const total = pending.eligiblePlayerIds.length;
+    let nextBidder: PlayerState | null = null;
+
+    for (let step = 1; step <= total; step++) {
+      const candId = pending.eligiblePlayerIds[(curIdx + step) % total];
+      if (passedSet.has(candId)) continue;
+      if (candId === pending.highestBidderId) continue;
+      const cand = this.getPlayer(state, candId);
+      if (cand.bankrupt || cand.jailTurnsLeft > 0 || cand.cash < nextMinBid) {
+        passedSet.add(candId);
+        continue;
+      }
+      nextBidder = cand;
+      break;
+    }
+
+    pending.passedPlayerIds = Array.from(passedSet);
+
+    if (nextBidder) {
+      pending.currentBidderId = nextBidder.id;
+      return state;
+    }
+
+    // 所有其他潜在竞拍者均已弃权或无力继续加价，结算成交或流拍
+    state.pendingAction = null;
+    if (pending.highestBidderId && pending.currentBid > 0) {
+      const winner = this.getPlayer(state, pending.highestBidderId);
+      const finalPrice = pending.currentBid;
+      this.changeCash(winner, -finalPrice, `🔨 黑市拍卖竞得【${animal.name}】`);
+      this.grantAnimalToPlayer(state, pending.tileId, winner.id);
+      const saved = animal.attack - finalPrice;
+      const savedText = saved > 0 ? `（比原价省 ${saved} 金币）` : '';
+      this.addLog(
+        state,
+        'buy',
+        `🔨 落锤成交！${winner.avatarEmoji} ${winner.name} 以 ${finalPrice} 金币拍得【${animal.name}】${savedText}！`
+      );
+      this.setBroadcast(
+        winner,
+        '🔨 黑市拍卖成交！',
+        `${winner.name} 以 ${finalPrice} 金币力压全场竞得【${animal.name}】${savedText}！`,
+        'good',
+        { animalId: animal.id }
+      );
+      if (this.checkWinAndFinish(state)) {
+        return state;
+      }
+      return this.endTurn(state);
+    }
+
+    this.addLog(
+      state,
+      'buy',
+      `🔨 无人出价竞拍【${animal.name}】，本轮黑市流拍！`
+    );
+    this.setActorFloatingNotice(
+      state,
+      actor,
+      `【${animal.name}】无人出价流拍`,
+      'neutral',
+      `${animal.name} 黑市流拍`
+    );
+    return this.endTurn(state);
   }
 
   private addLog(

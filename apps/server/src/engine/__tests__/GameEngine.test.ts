@@ -12,13 +12,18 @@ import {
   STRATEGY_HAND_LIMIT,
   TAG_LABELS,
   TEAM_DUEL_CHANCE_CARDS,
+  TEAM_REVIVE_COST,
+  TEAM_SCOUT_SKILL_COOLDOWN,
+  TEAM_TYCOON_ALLY_SUPPLY,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   WORD_SETS,
+  calcAuctionStartPrice,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
   calcDefense,
   calcEffectiveAnimalToll,
+  calcDiscountedBuyPrice,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
   getWeatherDuelBonusBreakdown,
@@ -36,6 +41,8 @@ import {
   getAnimalDef,
   getAvailableWordCoopOptions,
   getPendingActorId,
+  getPlayerSellRefundRate,
+  getPlayerStrategyHandLimit,
   pickChanceCardByMode,
   resolveChanceWheelCategory,
   sanitizeGameConfig,
@@ -5939,8 +5946,12 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
     expect(state.bounty?.targetPlayerId).toBe('p1');
     expect(state.bounty?.reward).toBe(200);
+    expect(state.bounty?.issuedSeq).toBeGreaterThan(0);
+    expect(state.bounty?.targetAnimalCount).toBe(4);
+    expect(state.bounty?.leadCount).toBe(4);
+    const firstIssuedSeq = state.bounty?.issuedSeq;
 
-    // 推至第 2 轮（p3 结束回合），悬赏自动加码 +100 到 300
+    // 推至第 2 轮（p3 结束回合），悬赏自动加码 +100 到 300（加码不更新 issuedSeq，避免重复弹窗）
     state.currentPlayerIndex = 2;
     state.players[2].position = 'n_start';
     engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
@@ -5949,6 +5960,7 @@ describe('GameEngine 核心规则引擎', () => {
     }
     expect(state.round).toBe(2);
     expect(state.bounty?.reward).toBe(300);
+    expect(state.bounty?.issuedSeq).toBe(firstIssuedSeq);
 
     // 1) p3 用轻狙卡【禁足封锁令】命中通缉目标 p1 -> 仅分走 40%（120 金），池中剩 180 金且不结案
     state.currentPlayerIndex = 2;
@@ -6110,5 +6122,569 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.phase).toBe('TEAM_EMERGENCY_AID');
     expect(ai.decideAction(state)).toEqual({ type: 'TEAM_EMERGENCY_AID_DECISION', amount: 0 });
+  });
+});
+
+describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒迷雾', () => {
+  const make2v2Slots = (): LobbyPlayerSlot[] => [
+    { id: 'p1', name: '红A', avatarEmoji: '🦊', color: '#DC2626', teamId: 'red', isAI: false, isLocalHuman: false, socketId: null, ready: true, connected: true },
+    { id: 'p2', name: '红B', avatarEmoji: '🐼', color: '#DC2626', teamId: 'red', isAI: false, isLocalHuman: false, socketId: null, ready: true, connected: true },
+    { id: 'p3', name: '蓝A', avatarEmoji: '🦁', color: '#2563EB', teamId: 'blue', isAI: false, isLocalHuman: false, socketId: null, ready: true, connected: true },
+    { id: 'p4', name: '蓝B', avatarEmoji: '🐸', color: '#2563EB', teamId: 'blue', isAI: false, isLocalHuman: false, socketId: null, ready: true, connected: true },
+  ];
+
+  it('固定组队开启职业分工时自动互斥关闭领主天赋，同队职业不可重复且策士/大亨/先锋/斥候联动生效', () => {
+    // 1) sanitizeGameConfig 强制互斥：fixed_2v2 下 teamRoles=true 会自动关闭 lordTalents
+    const sanitizedMutex = sanitizeGameConfig({
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      lordTalents: true,
+    });
+    expect(sanitizedMutex.teamRoles).toBe(true);
+    expect(sanitizedMutex.lordTalents).toBe(false);
+
+    // 未开启 teamRoles 的 fixed_2v2 仍可单独开启 lordTalents
+    const sanitizedTalentOnly = sanitizeGameConfig({
+      teamMode: 'fixed_2v2',
+      teamRoles: false,
+      lordTalents: true,
+    });
+    expect(sanitizedTalentOnly.teamRoles).toBe(false);
+    expect(sanitizedTalentOnly.lordTalents).toBe(true);
+
+    const engine = new GameEngine(() => 0.5);
+    const state = engine.createInitialGameState('r_p1_roles', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      lordTalents: true,
+      strategyCards: true,
+      startingCash: 3000,
+    });
+
+    // 先依次选择 4 人的职业分工
+    expect(state.phase).toBe('TEAM_ROLE_PICK');
+    expect(state.round).toBe(0);
+    engine.applyAction(state, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'strategist' });
+    // p1 选策士后开局领到 1 张策略卡，且手牌上限升至 4
+    expect(state.players[0].strategyCards?.length).toBe(1);
+    expect(getPlayerStrategyHandLimit(state.players[0])).toBe(4);
+    expect(state.phase).toBe('TEAM_ROLE_PICK');
+    // 同队队友 p2 不可重复选 strategist
+    expect(() =>
+      engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'strategist' })
+    ).toThrow();
+    engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'tycoon' });
+    engine.applyAction(state, 'p3', { type: 'PICK_TEAM_ROLE', roleId: 'vanguard' });
+    engine.applyAction(state, 'p4', { type: 'PICK_TEAM_ROLE', roleId: 'scout' });
+
+    // 互斥生效：选完职业后直接进入第 1 回合 WAIT_ROLL，不再弹 LORD_TALENT_PICK
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.round).toBe(1);
+    expect(state.players.every((p) => !p.lordTalent)).toBe(true);
+
+    // 验证关闭 teamRoles 时，固定 2v2 仍可正常进入 LORD_TALENT_PICK 三选一
+    const talentOnlyState = engine.createInitialGameState('r_p1_talent_only', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: false,
+      lordTalents: true,
+    });
+    expect(talentOnlyState.phase).toBe('LORD_TALENT_PICK');
+    expect(talentOnlyState.pendingAction?.type).toBe('LORD_TALENT_PICK');
+
+    // 验证大亨 p2 的动物被队友 p1 踩中时获得 +100 补给，且大亨自身决斗战力 -50
+    state.board['seg_forest_2'].animalId = 'm_cat';
+    state.board['seg_forest_2'].ownerId = 'p2';
+    state.players[1].animals = [
+      { instanceId: 'cat_p2', animalId: 'm_cat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    expect(
+      engine.getEffectiveAnimalPower(state.players[1].animals[0], state.players[1], null, 'attacker', state.config)
+    ).toBe(getAnimalDef('m_cat').attack - 50);
+    state.players[0].position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+    const p1CashBefore = state.players[0].cash;
+    const rollOne = new GameEngine(() => 0.0); // 1点
+    rollOne.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(p1CashBefore + TEAM_TYCOON_ALLY_SUPPLY);
+
+    // 验证先锋 p3 的战力自带 +100，且在买无主格时加价 10%
+    const vanguardMount = {
+      instanceId: 'wolf_p3',
+      animalId: 'm_wolf',
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    };
+    state.players[2].animals = [vanguardMount];
+    state.players[2].ridingAnimalId = 'wolf_p3';
+    const baseAtk = getAnimalDef('m_wolf').attack;
+    expect(engine.getEffectiveAnimalPower(vanguardMount, state.players[2], null, 'attacker', state.config)).toBe(
+      baseAtk + 100
+    );
+
+    // 验证生态大亨买兽 9 折最高省 100
+    const buyEle = calcDiscountedBuyPrice(1600, { lordTalent: 'eco_tycoon' });
+    expect(buyEle.finalPrice).toBe(1500);
+    const buySmall = calcDiscountedBuyPrice(400, { lordTalent: 'eco_tycoon' });
+    expect(buySmall.finalPrice).toBe(360);
+
+    // 验证疾风斥候 p4 发动主动技给队友 p3 加成，且 4 轮冷却控制生效
+    state.players[3].position = 'seg_forest_1';
+    state.currentPlayerIndex = 3;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p4', { type: 'TEAM_SCOUT_SKILL', targetPlayerId: 'p3' });
+    expect(state.players[2].scoutDiceBoost).toBe(true);
+    expect(state.players[3].scoutSkillReadyRound).toBe(1 + TEAM_SCOUT_SKILL_COOLDOWN);
+    // 冷却中不可再次发动
+    expect(() =>
+      engine.applyAction(state, 'p4', { type: 'TEAM_SCOUT_SKILL', targetPlayerId: 'p4' })
+    ).toThrow();
+  });
+
+  it('固定组队新增职业：铁壁卫士（减伤/队友每轮1次保险/起点代价）与驯兽导师（2v2协同+80/绿星与决斗养队友/卖兽-10%）', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰1点
+    const state = engine.createInitialGameState('r_p1_guardian_tamer', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      passStartBonus: 300,
+      landStartBonus: 500,
+      startingCash: 6000,
+    });
+
+    // 红队：p1 铁壁卫士，p2 驯兽导师；蓝队：p3 破阵先锋，p4 领地大亨
+    engine.applyAction(state, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'guardian' });
+    engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'tamer' });
+    engine.applyAction(state, 'p3', { type: 'PICK_TEAM_ROLE', roleId: 'vanguard' });
+    engine.applyAction(state, 'p4', { type: 'PICK_TEAM_ROLE', roleId: 'tycoon' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.round).toBe(1);
+
+    // 1) 铁壁卫士自己踩高价敌方动物：非洲象(1400攻 -> 1200防) 15%=180 封顶减免 150 -> 实付 1050
+    const elephantToll = calcEffectiveAnimalToll(getAnimalDef('m_elephant').defense, 0, state.config).totalToll;
+    state.board['seg_forest_2'].animalId = 'm_elephant';
+    state.board['seg_forest_2'].ownerId = 'p3';
+    state.players[2].animals = [
+      { instanceId: 'e_p3', animalId: 'm_elephant', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[2].ridingAnimalId = 'e_p3';
+    state.players[0].position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+    const p1BeforeToll = state.players[0].cash;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(p1BeforeToll - (elephantToll - 150));
+
+    // 2) 铁壁卫士队友 p2 踩敌方高额过路费（≥300）后触发每轮1次银行+100保险补贴，同轮再踩不重复触发
+    state.board['seg_forest_4'].animalId = 'm_lion';
+    state.board['seg_forest_4'].ownerId = 'p3';
+    state.players[2].animals.push({
+      instanceId: 'l_p3',
+      animalId: 'm_lion',
+      tileId: 'seg_forest_4',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    const lionToll = calcEffectiveAnimalToll(getAnimalDef('m_lion').defense, 0, state.config).totalToll;
+    state.players[1].position = 'seg_forest_3';
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    const p2BeforeInsurance = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(p2BeforeInsurance - lionToll + 100);
+    expect(state.players[0].guardianAidUsedRound).toBe(state.round);
+
+    // 同轮再踩另1个高价敌兽不重复发保险
+    state.players[1].position = 'seg_forest_1';
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    const p2BeforeSecond = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(p2BeforeSecond - elephantToll);
+
+    // 跨到大轮次推进后可再次触发保险
+    state.round += 1;
+    state.players[1].position = 'seg_forest_3';
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    const p2BeforeNextRound = state.players[1].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[1].cash).toBe(p2BeforeNextRound - lionToll + 100);
+    expect(state.players[0].guardianAidUsedRound).toBe(state.round);
+
+    // 3) 铁壁卫士停靠起点代价：landStartBonus 500 - 100 = +400（关闭十字起点时 seg_return_6 下一格即 n_start）
+    state.players[0].position = 'seg_return_6';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    const p1BeforeStart = state.players[0].cash;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(p1BeforeStart + 400);
+
+    // 4) 驯兽导师抵债折现率 -10%（0.6 -> 0.5，保底 0.4）
+    expect(getPlayerSellRefundRate(state.players[1], state.config)).toBe(0.5);
+    expect(getPlayerSellRefundRate(state.players[1], { sellRefundRate: 0.3 })).toBe(0.4);
+
+    // 5) 驯兽导师绿星强化成功：p2 骑行+200，同时队友 p1 无坐骑得 +80 金币；给 p1 配上坐骑后绿星给 p1 永久 +40 攻
+    const greenNode = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'green')!;
+    state.board['seg_forest_5'].animalId = 'm_wolf';
+    state.board['seg_forest_5'].ownerId = 'p2';
+    state.players[1].animals = [
+      { instanceId: 'w_p2', animalId: 'm_wolf', tileId: 'seg_forest_5', bonusAttack: 0, acquiredRound: 2 },
+    ];
+    state.players[1].ridingAnimalId = 'w_p2';
+    state.players[0].animals = [];
+    state.players[0].ridingAnimalId = null;
+    state.players[1].position = greenNode.prev[0];
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    const p1CashBeforeGreen = state.players[0].cash;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[0].cash).toBe(p1CashBeforeGreen + 80);
+
+    // 给 p1 装坐骑，p2 再踩绿星：p1 坐骑 +40 攻
+    state.board['seg_forest_6'].animalId = 'm_tiger';
+    state.board['seg_forest_6'].ownerId = 'p1';
+    state.players[0].animals = [
+      { instanceId: 't_p1', animalId: 'm_tiger', tileId: 'seg_forest_6', bonusAttack: 0, acquiredRound: 2 },
+    ];
+    state.players[0].ridingAnimalId = 't_p1';
+    state.players[1].position = greenNode.prev[0];
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.players[0].animals[0].bonusAttack).toBe(40);
+
+    // 6) 驯兽导师 2v2 双打协同额外 +80 战力（红星直打验证 battleSummary + 决斗胜出再给队友 +40 攻）
+    state.board['seg_forest_2'].ownerId = null;
+    state.board['seg_forest_4'].animalId = 'm_fox';
+    state.players[2].animals = [
+      { instanceId: 'f_p3', animalId: 'm_fox', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 2 },
+    ];
+    state.players[2].ridingAnimalId = 'f_p3';
+    state.board['seg_forest_7'].animalId = 'm_cat';
+    state.board['seg_forest_7'].ownerId = 'p4';
+    state.players[3].animals = [
+      { instanceId: 'c_p4', animalId: 'm_cat', tileId: 'seg_forest_7', bonusAttack: 0, acquiredRound: 2 },
+    ];
+    state.players[3].ridingAnimalId = 'c_p4';
+    const redNode = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'red')!;
+    // 场上4人皆有坐骑且仅红蓝两队，p2 踩红星自动开 2v2 并获胜
+    state.players[1].position = redNode.prev[0];
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.lastStep?.battleSummary?.teamBattle?.attackerSynergyLabels).toContain('🐾 驯兽导师协同 +80');
+    expect((state.lastStep?.battleSummary?.teamBattle?.attackerSynergyBonus ?? 0) >= 80).toBe(true);
+    // p2 决斗胜出顺带再给队友 p1 坐骑 +40 攻（加绿星40与2v2副将100 = 180）
+    expect(state.players[0].animals[0].bonusAttack).toBeGreaterThanOrEqual(80);
+  });
+
+  it('领主天赋效果校验：越狱惯犯、地产中介、赌神重掷、狩猎本能与顺风旅人', () => {
+    const engine = new GameEngine(fixedRng([0.05, 0.9, 0.9, 0.9])); // 先投1点触发赌神重掷得6点
+    const state = engine.createInitialGameState('r_p1_talents', makeSlots(2), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      redStarDuelDice: true,
+      jailTurns: 3,
+      strategyCards: true,
+      startingCash: 3000,
+    });
+    const [p1, p2] = state.players;
+    p1.lordTalent = 'jail_breaker';
+    p2.lordTalent = 'estate_broker';
+
+    // 越狱惯犯：坐牢回合自动减 1 轮（3 -> 2）、滑倒陷阱少退 1 格，且出狱白嫖策略卡
+    const slipNode = MAP_NODES.find((n) => n.type === 'slip' && (n.stepDelta ?? -2) <= -2)!;
+    state.phase = 'WAIT_ROLL';
+    state.board['seg_forest_2'].ownerId = null;
+    p1.position = slipNode.prev[0];
+    state.currentPlayerIndex = 0;
+    const slipRoller = new GameEngine(() => 0.0);
+    slipRoller.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    // 原退 |stepDelta| 格，减 1 格后停在 slipNode 向前退 (|stepDelta|-1) 格处
+    const expectedBack = Math.abs(slipNode.stepDelta ?? -2) - 1;
+    let curBack = slipNode.id;
+    for (let k = 0; k < expectedBack; k++) {
+      curBack = MAP_NODE_MAP[curBack].prev[0];
+    }
+    expect(p1.position).toBe(curBack);
+
+    const gotoJailNode = MAP_NODES.find((n) => n.type === 'goto_jail')!;
+    p1.position = gotoJailNode.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    slipRoller.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(p1.jailTurnsLeft).toBe(2);
+
+    p1.position = JAIL_NODE_ID;
+    p1.jailTurnsLeft = 1;
+    state.currentPlayerIndex = 0;
+    // 通过 handleJailDecision wait 验证释放奖励
+    state.phase = 'JAIL_TURN';
+    state.pendingAction = {
+      type: 'JAIL_TURN',
+      playerId: p1.id,
+      jailTurnsLeft: 1,
+      hasOwnCard: false,
+      cardPrice: 500,
+      sellers: [],
+      canAffordBuy: false,
+    };
+    engine.applyAction(state, 'p1', { type: 'JAIL_DECISION', choice: 'wait' });
+    expect(p1.jailTurnsLeft).toBe(0);
+    expect(p1.strategyCards?.length).toBe(1);
+
+    // 地产中介抵债按 80% 折现（evaluateDebtSellOptions 一致），且常驻 +10% 路费单次最多 +150
+    const highTollCheck = calcEffectiveAnimalToll(1800, 0, state.config, 0, 0, 0.1, 150);
+    expect(highTollCheck.tollBoostExtra).toBe(150);
+    expect(highTollCheck.totalToll).toBe(1950);
+    const lowTollCheck = calcEffectiveAnimalToll(200, 0, state.config, 0, 0, 0.1, 150);
+    expect(lowTollCheck.tollBoostExtra).toBe(20);
+    const defCat = getAnimalDef('m_cat');
+    state.board['seg_forest_2'].animalId = 'm_cat';
+    state.board['seg_forest_2'].ownerId = 'p2';
+    p2.animals = [
+      { instanceId: 'c_p2', animalId: 'm_cat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p2.cash = 0;
+    const advice = evaluateDebtSellOptions(state, p2);
+    expect(advice[0].sellRefund).toBe(Math.floor(defCat.attack * 0.8));
+    state.currentPlayerIndex = 1;
+    state.phase = 'DEBT_SETTLE';
+    state.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: p2.id,
+      amountOwed: 100,
+      creditorId: null,
+      reason: '测试抵债',
+    };
+    engine.applyAction(state, 'p2', { type: 'DEBT_SELL_ANIMALS', animalInstanceIds: ['c_p2'] });
+    expect(p2.cash).toBe(Math.floor(defCat.attack * 0.8) - 100);
+
+    // 赌神附体拼点 1 点重掷出 6 点 + 狩猎本能赢决斗 +150 金 +30 攻
+    p1.lordTalent = 'duel_gambler';
+    p2.lordTalent = 'hunter_instinct';
+    state.board['seg_forest_1'].animalId = 'm_fox';
+    state.board['seg_forest_1'].ownerId = 'p1';
+    p1.animals = [
+      { instanceId: 'f_p1', animalId: 'm_fox', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p1.ridingAnimalId = 'f_p1';
+    state.board['seg_forest_4'].animalId = 'm_lion';
+    state.board['seg_forest_4'].ownerId = 'p2';
+    p2.animals = [
+      { instanceId: 'l_p2', animalId: 'm_lion', tileId: 'seg_forest_4', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p2.ridingAnimalId = 'l_p2';
+    const p2CashBeforeDuel = p2.cash;
+    state.currentPlayerIndex = 0;
+    state.phase = 'STAR_RED_DUEL_ROLL';
+    state.pendingAction = {
+      type: 'STAR_RED_DUEL_ROLL',
+      attackerId: p1.id,
+      attackerName: p1.name,
+      attackerEmoji: p1.avatarEmoji,
+      attackerColor: p1.color,
+      attackerAnimal: p1.animals[0],
+      attackerBasePower: getAnimalDef('m_fox').attack,
+      defenderId: p2.id,
+      defenderName: p2.name,
+      defenderEmoji: p2.avatarEmoji,
+      defenderColor: p2.color,
+      defenderAnimal: p2.animals[0],
+      defenderBasePower: getAnimalDef('m_lion').attack,
+      turnRole: 'attacker',
+    };
+    engine.applyAction(state, 'p1', { type: 'STAR_RED_DUEL_ROLL' });
+    // fixedRng 先 0.05 (1点) 再重掷 0.9 (6点)
+    expect(
+      state.pendingAction?.type === 'STAR_RED_DUEL_ROLL' && state.pendingAction.attackerDice
+    ).toBe(6);
+    engine.applyAction(state, 'p2', { type: 'STAR_RED_DUEL_ROLL' });
+    // 狮子胜出，p2 触发狩猎本能 +150 金币且狮子 +30 攻
+    expect(p2.cash).toBe(p2CashBeforeDuel + 150);
+    expect(p2.animals.find((a) => a.instanceId === 'l_p2')?.bonusAttack).toBe(30);
+
+    // 顺风旅人：税格扣款减免 20%
+    const taxNode = MAP_NODES.find((n) => n.type === 'tax' && (n.cashDelta ?? 0) < 0)!;
+    const rawTax = -(taxNode.cashDelta ?? 0);
+    p1.lordTalent = 'fortune_traveler';
+    p1.cash = 2000;
+    p1.position = taxNode.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    // 用 0.0 掷出 1 点走 1 步踏入 taxNode
+    const taxEngine = new GameEngine(() => 0.0);
+    taxEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(p1.cash).toBe(2000 - Math.ceil(rawTax * 0.8));
+  });
+
+  it('黑市拍卖行：放弃购买进入拍卖、放弃者不可自拍、轮流加价成交与全员弃权流拍', () => {
+    const engine = new GameEngine(() => 0.0); // 1点
+    const state = engine.createInitialGameState('r_p1_auction', makeSlots(3), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      animalAuction: true,
+      startingCash: 3000,
+    });
+    const targetAnimal = getAnimalDef('m_elephant');
+    const expectedStart = calcAuctionStartPrice(targetAnimal.attack);
+    state.board['seg_forest_2'].animalId = 'm_elephant';
+    state.board['seg_forest_2'].ownerId = null;
+    state.players[0].position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+
+    // p1 放弃购买 -> 进入 ANIMAL_AUCTION，p1 不在 eligiblePlayerIds 中，由 p2 先报价
+    engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: false });
+    expect(state.phase).toBe('ANIMAL_AUCTION');
+    expect(state.pendingAction?.type).toBe('ANIMAL_AUCTION');
+    if (state.pendingAction?.type === 'ANIMAL_AUCTION') {
+      expect(state.pendingAction.startPrice).toBe(expectedStart);
+      expect(state.pendingAction.eligiblePlayerIds).toEqual(['p2', 'p3']);
+      expect(state.pendingAction.currentBidderId).toBe('p2');
+    }
+
+    // p2 以起拍价报价，p3 加价 +100，p2 弃权 -> p3 落锤成交并扣除竞拍价
+    engine.applyAction(state, 'p2', { type: 'AUCTION_ACTION', action: 'bid', amount: expectedStart });
+    expect(getPendingActorId(state)).toBe('p3');
+    const winBid = expectedStart + 100;
+    engine.applyAction(state, 'p3', { type: 'AUCTION_ACTION', action: 'bid', amount: winBid });
+    expect(getPendingActorId(state)).toBe('p2');
+    engine.applyAction(state, 'p2', { type: 'AUCTION_ACTION', action: 'pass' });
+
+    expect(state.board['seg_forest_2'].ownerId).toBe('p3');
+    expect(state.players[2].cash).toBe(3000 - winBid);
+    expect(state.phase).toBe('WAIT_ROLL');
+
+    // 再测无人出价流拍
+    state.board['seg_forest_4'].animalId = 'm_cat';
+    state.board['seg_forest_4'].ownerId = null;
+    state.players[1].position = 'seg_forest_3';
+    state.currentPlayerIndex = 1;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
+    expect(state.phase).toBe('ANIMAL_AUCTION');
+    engine.applyAction(state, 'p3', { type: 'AUCTION_ACTION', action: 'pass' });
+    engine.applyAction(state, 'p1', { type: 'AUCTION_ACTION', action: 'pass' });
+    expect(state.board['seg_forest_4'].ownerId).toBeNull();
+    expect(state.phase).toBe('WAIT_ROLL');
+  });
+
+  it('盲盒迷雾探险：开局所有动物格隐藏真容，首位踩中翻牌揭晓并立享 8 折首购优惠', () => {
+    const engine = new GameEngine(() => 0.0); // 1点
+    const state = engine.createInitialGameState('r_p1_fog', makeSlots(2), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      fogExploration: true,
+      startingCash: 3000,
+    });
+
+    const animalTiles = Object.values(state.board).filter((t) => Boolean(t.animalId));
+    expect(animalTiles.length).toBeGreaterThan(20);
+    expect(animalTiles.every((t) => t.fogHidden === true)).toBe(true);
+
+    const defCat = getAnimalDef('m_cat');
+    state.board['seg_forest_2'].animalId = 'm_cat';
+    state.board['seg_forest_2'].ownerId = null;
+    state.board['seg_forest_2'].fogHidden = true;
+    state.players[0].position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.board['seg_forest_2'].fogHidden).toBe(false);
+    expect(state.phase).toBe('BUY_PROMPT');
+    expect(state.pendingAction?.type).toBe('BUY_PROMPT');
+    if (state.pendingAction?.type === 'BUY_PROMPT') {
+      expect(state.pendingAction.fogDiscovered).toBe(true);
+      expect(state.pendingAction.originalPrice).toBe(defCat.attack);
+      expect(state.pendingAction.price).toBe(Math.round(defCat.attack * 0.8));
+    }
+
+    // 购买成功后保持翻开，且下一位踩到其他已翻牌无主格不再享有首探 8 折
+    engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: false });
+    expect(state.board['seg_forest_2'].fogHidden).toBe(false);
+    state.players[1].position = 'seg_forest_1';
+    state.currentPlayerIndex = 1;
+    engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    expect(state.pendingAction?.type).toBe('BUY_PROMPT');
+    if (state.pendingAction?.type === 'BUY_PROMPT') {
+      expect(state.pendingAction.fogDiscovered).toBeUndefined();
+      expect(state.pendingAction.price).toBe(defCat.attack);
+    }
+  });
+
+  it('集成回归：6人固定2v2全开 P0+P1 全部模组的纯AI完整对局可顺利推进至 GAME_OVER 无死锁', () => {
+    const slots: LobbyPlayerSlot[] = [
+      { id: 'r1', name: '红1', avatarEmoji: '🦊', color: '#DC2626', teamId: 'red', isAI: true, isLocalHuman: false, aiPersonality: 'hunter', socketId: null, ready: true, connected: true },
+      { id: 'r2', name: '红2', avatarEmoji: '🐼', color: '#DC2626', teamId: 'red', isAI: true, isLocalHuman: false, aiPersonality: 'hoarder', socketId: null, ready: true, connected: true },
+      { id: 'b1', name: '蓝1', avatarEmoji: '🦁', color: '#2563EB', teamId: 'blue', isAI: true, isLocalHuman: false, aiPersonality: 'steady', socketId: null, ready: true, connected: true },
+      { id: 'b2', name: '蓝2', avatarEmoji: '🐸', color: '#2563EB', teamId: 'blue', isAI: true, isLocalHuman: false, aiPersonality: 'hunter', socketId: null, ready: true, connected: true },
+      { id: 'y1', name: '黄1', avatarEmoji: '🦉', color: '#EAB308', teamId: 'yellow', isAI: true, isLocalHuman: false, aiPersonality: 'hoarder', socketId: null, ready: true, connected: true },
+      { id: 'y2', name: '黄2', avatarEmoji: '🐳', color: '#EAB308', teamId: 'yellow', isAI: true, isLocalHuman: false, aiPersonality: 'steady', socketId: null, ready: true, connected: true },
+    ];
+    let seed = 20261207;
+    const rng = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const engine = new GameEngine(rng);
+    const ai = new AIController();
+    const state = engine.createInitialGameState('r_p0_p1_sim', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      teamMode: 'fixed_2v2',
+      startingCash: 3500,
+      teamWinAnimalCount: 12,
+      maxRounds: 15,
+      ecosystemSynergy: true,
+      teamSharedSynergy: true,
+      teamEmergencyAid: true,
+      teamAllyStation: true,
+      teamReviveOrGhost: true,
+      bountyHunt: true,
+      strategyCards: true,
+      ecoWeather: true,
+      redStarDuelDice: true,
+      lordTalents: true,
+      teamRoles: true,
+      animalAuction: true,
+      fogExploration: true,
+    });
+
+    let steps = 0;
+    while (state.phase !== 'GAME_OVER' && steps < 2200) {
+      const actorId = getPendingActorId(state);
+      expect(actorId).toBeTruthy();
+      const action = ai.decideAction(state);
+      expect(action).not.toBeNull();
+      engine.applyAction(state, actorId!, action!);
+      steps += 1;
+    }
+
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.players.every((p) => Boolean(p.teamRole) && !p.lordTalent)).toBe(true);
+    expect(state.rankings && state.rankings.length).toBe(6);
   });
 });
