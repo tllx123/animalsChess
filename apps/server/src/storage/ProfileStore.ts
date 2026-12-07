@@ -6,6 +6,7 @@ import {
   DEFAULT_GAME_CONFIG,
   getAnimalDef,
   getRankRewardScore,
+  getTeamRankRewardScore,
   resolveAnimalAvatarByName,
   sanitizeGameConfig,
   type AchievementId,
@@ -770,10 +771,22 @@ export class ProfileStore {
           ensureAvatarProfile.run(name, fallbackEmoji, fallbackImg, now);
         }
 
+        const isFixedTeam = game.config?.teamMode === 'fixed_2v2';
+        const teamCount = isFixedTeam
+          ? Math.max(2, new Set(game.rankings!.map((r) => r.teamId ?? r.playerId)).size)
+          : game.players.length;
+        const teamAllBankrupt =
+          isFixedTeam && entry.teamId
+            ? game.rankings!
+                .filter((r) => r.teamId === entry.teamId)
+                .every((r) => r.bankrupt && !r.isWinner)
+            : entry.bankrupt;
         const scoreEarned =
           typeof entry.scoreEarned === 'number'
             ? entry.scoreEarned
-            : getRankRewardScore(entry.rank, game.players.length, entry.bankrupt);
+            : isFixedTeam
+              ? getTeamRankRewardScore(entry.rank, teamCount, teamAllBankrupt)
+              : getRankRewardScore(entry.rank, game.players.length, entry.bankrupt);
         const prev = selectExisting.get(name) as
           | {
               is_ai: number;

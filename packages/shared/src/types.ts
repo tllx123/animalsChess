@@ -1117,6 +1117,13 @@ export const RANK_SCORE_BY_PLAYERS: Record<number, number[]> = {
   8: [10, 6, 3, 2, 1],
 };
 
+/** 固定组队 2v2 模式按参赛队伍数（2 / 3 / 4 队）对应的每名队员名次积分 */
+export const TEAM_RANK_SCORE_BY_TEAMS: Record<number, number[]> = {
+  2: [3],       // 4 人局（2 队）：第 1 队每人 +3，第 2 队 +0
+  3: [6, 3],    // 6 人局（3 队）：第 1 队每人 +6，第 2 队每人 +3，第 3 队 +0
+  4: [8, 4, 1], // 8 人局（4 队）：第 1 队每人 +8，第 2 队每人 +4，第 3 队每人 +1，第 4 队 +0
+};
+
 /** 默认最高档位（8 人满员局）名次积分映射，保留用于兼容引用 */
 export const RANK_SCORE_REWARDS: Record<number, number> = {
   1: 10,
@@ -1141,6 +1148,23 @@ export function getRankRewardScore(
   const clamped = Math.max(2, Math.min(8, Math.round(playerCount)));
   const arr = RANK_SCORE_BY_PLAYERS[clamped] ?? RANK_SCORE_BY_PLAYERS[8];
   return arr[rank - 1] ?? 0;
+}
+
+export function getTeamRankRewardList(teamCount: number): Array<{ rank: number; score: number }> {
+  const clamped = Math.max(2, Math.min(4, Math.round(teamCount)));
+  const arr = TEAM_RANK_SCORE_BY_TEAMS[clamped] ?? TEAM_RANK_SCORE_BY_TEAMS[4];
+  return arr.map((score, idx) => ({ rank: idx + 1, score }));
+}
+
+export function getTeamRankRewardScore(
+  teamRank: number,
+  teamCount = 4,
+  allBankrupt = false
+): number {
+  if (allBankrupt || teamRank < 1) return 0;
+  const clamped = Math.max(2, Math.min(4, Math.round(teamCount)));
+  const arr = TEAM_RANK_SCORE_BY_TEAMS[clamped] ?? TEAM_RANK_SCORE_BY_TEAMS[4];
+  return arr[teamRank - 1] ?? 0;
 }
 
 /** 单局结束时玩家所持有的单只动物快照 */

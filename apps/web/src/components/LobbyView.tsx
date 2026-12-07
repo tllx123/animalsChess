@@ -13,6 +13,7 @@ import {
   RANK_SCORE_BY_PLAYERS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
+  TEAM_RANK_SCORE_BY_TEAMS,
   calcBankruptBuybackAnimalCap,
   getActiveTeamIds,
   validateFixed2v2Roster,
@@ -127,6 +128,7 @@ export function LobbyView({
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
+  const [scoreRuleModeTab, setScoreRuleModeTab] = useState<'ffa' | 'fixed_2v2'>('ffa');
   const [confirmDisband, setConfirmDisband] = useState(false);
   const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -761,10 +763,14 @@ export function LobbyView({
                           <HelpCircle
                             role="button"
                             tabIndex={0}
-                            onClick={() => setScoreRuleOpen(true)}
+                            onClick={() => {
+                              setScoreRuleModeTab(leaderboardTeamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa');
+                              setScoreRuleOpen(true);
+                            }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
+                                setScoreRuleModeTab(leaderboardTeamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa');
                                 setScoreRuleOpen(true);
                               }
                             }}
@@ -1932,44 +1938,118 @@ export function LobbyView({
               </button>
             </div>
 
-            <div className="mt-4 space-y-3 text-xs text-slate-600">
-              <div className="rounded-2xl bg-amber-50/80 p-3">
-                <div className="mb-2 font-black text-amber-900">🏅 按开局人数动态计算名次积分</div>
-                <div className="space-y-1.5 font-bold">
-                  {Object.entries(RANK_SCORE_BY_PLAYERS).map(([count, scores]) => (
-                    <div
-                      key={count}
-                      className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-slate-800"
-                    >
-                      <span className="shrink-0 font-black text-amber-900">{count} 人局</span>
-                      <div className="flex flex-wrap justify-end gap-1">
-                        {scores.map((s, idx) => (
-                          <span
-                            key={`${count}-${idx}`}
-                            className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
-                              idx === 0
-                                ? 'bg-amber-100 text-amber-700'
-                                : idx === 1
-                                  ? 'bg-slate-100 text-slate-700'
-                                  : 'bg-orange-50 text-orange-700'
-                            }`}
-                          >
-                            第{idx + 1} +{s}
-                          </span>
-                        ))}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <div className="mt-2 text-[11px] leading-relaxed text-slate-500">
-                  未上榜名次及破产淘汰玩家固定记 0 分（+0）；至少需 2 人开局，排名按冠军优先、未破产淘汰顺序、总资产与动物数量排序。
-                </div>
+            <div className="mt-4 max-h-[72dvh] space-y-3 overflow-y-auto pr-0.5 text-xs text-slate-600">
+              {/* 个人混战 vs 固定组队 2v2 规则切换 Tab */}
+              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-1">
+                <button
+                  type="button"
+                  onClick={() => setScoreRuleModeTab('ffa')}
+                  className={`rounded-xl py-1.5 text-xs font-black transition ${
+                    scoreRuleModeTab === 'ffa'
+                      ? 'bg-white text-amber-800 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  👤 个人混战 (2~8人)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScoreRuleModeTab('fixed_2v2')}
+                  className={`rounded-xl py-1.5 text-xs font-black transition ${
+                    scoreRuleModeTab === 'fixed_2v2'
+                      ? 'bg-white text-indigo-700 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  🤝 固定组队 2v2 (2~4队)
+                </button>
               </div>
 
+              {scoreRuleModeTab === 'ffa' ? (
+                <div className="rounded-2xl bg-amber-50/80 p-3">
+                  <div className="mb-2 font-black text-amber-900">
+                    🏅 个人混战：按开局人数动态计分
+                  </div>
+                  <div className="space-y-1.5 font-bold">
+                    {Object.entries(RANK_SCORE_BY_PLAYERS).map(([count, scores]) => (
+                      <div
+                        key={count}
+                        className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-slate-800"
+                      >
+                        <span className="shrink-0 font-black text-amber-900">{count} 人局</span>
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {scores.map((s, idx) => (
+                            <span
+                              key={`${count}-${idx}`}
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                                idx === 0
+                                  ? 'bg-amber-100 text-amber-700'
+                                  : idx === 1
+                                    ? 'bg-slate-100 text-slate-700'
+                                    : 'bg-orange-50 text-orange-700'
+                              }`}
+                            >
+                              第{idx + 1} +{s}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-[11px] leading-relaxed text-slate-500">
+                    除第 1 名率先集齐动物（或全员破产幸存）外，其余未破产选手优先按「现金 + 持有动物原价」总资产降序排名；未上榜名次及破产淘汰固定记 0 分（+0）。
+                  </div>
+                </div>
+              ) : (
+                <div className="rounded-2xl bg-indigo-50/80 p-3">
+                  <div className="mb-2 font-black text-indigo-950">
+                    🤝 固定组队 2v2：按队伍数计分（同队每人同享）
+                  </div>
+                  <div className="space-y-1.5 font-bold">
+                    {Object.entries(TEAM_RANK_SCORE_BY_TEAMS).map(([teamCount, scores]) => (
+                      <div
+                        key={teamCount}
+                        className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl bg-white px-2.5 py-1.5 text-slate-800"
+                      >
+                        <span className="shrink-0 font-black text-indigo-900">
+                          {teamCount} 队（{Number(teamCount) * 2} 人局）
+                        </span>
+                        <div className="flex flex-wrap justify-end gap-1">
+                          {scores.map((s, idx) => (
+                            <span
+                              key={`team-${teamCount}-${idx}`}
+                              className={`rounded-md px-1.5 py-0.5 text-[11px] font-black ${
+                                idx === 0
+                                  ? 'bg-amber-100 text-amber-800'
+                                  : idx === 1
+                                    ? 'bg-indigo-100 text-indigo-800'
+                                    : 'bg-slate-100 text-slate-700'
+                              }`}
+                            >
+                              第{idx + 1}队 +{s}/人
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                    除第 1 队外，其余非全队破产队伍优先按「全队总资产（现金 + 持有动物原价）」降序排名；单人破产但队友撑住拿名次时仍共享本队积分，全队双双破产或未上榜记 0 分。
+                  </div>
+                </div>
+              )}
+
               <div className="space-y-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-3 leading-relaxed">
-                <div className="font-black text-slate-800">📊 统计与战报说明</div>
-                <p>• 真人与 AI 对局成绩均按昵称持久化入库，支持在榜单上方切换「总榜（含AI）」与「只看真人」。</p>
-                <p>• 点击任意排行榜玩家，可查看其历次参战对局，再点单局即可查阅全员资产、动物明细与高光战报。</p>
+                <div className="font-black text-slate-800">🔀 模式切换与榜单说明</div>
+                <p>
+                  • 点击榜单右上角「筛选」可自由切换 <b>全部模式 / 个人混战 / 固定组队</b>，也可切换「总榜（含AI）」与「只看真人」。
+                </p>
+                <p>
+                  • 「个人混战」与「固定组队」会各自独立统计积分、名次与胜场；切至「全部模式」时将两者总积分与参战场次合并排行。
+                </p>
+                <p>
+                  • 点击任意排行榜玩家，可查看其历次参战对局，再点单局即可查阅全员资产、动物明细与本局对应积分规则。
+                </p>
               </div>
             </div>
 

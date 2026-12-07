@@ -5301,8 +5301,66 @@ describe('GameEngine 核心规则引擎', () => {
     engineWin.applyAction(st, 'p2', { type: 'BUY_DECISION', buy: true });
     expect(st.phase).toBe('GAME_OVER');
     expect(st.winnerTeamId).toBe('red');
-    expect(st.rankings?.filter((r) => r.teamId === 'red').every((r) => r.rank === 1 && r.isWinner)).toBe(true);
-    expect(st.rankings?.filter((r) => r.teamId === 'blue').every((r) => r.rank === 2 && !r.isWinner)).toBe(true);
+    expect(st.rankings?.filter((r) => r.teamId === 'red').every((r) => r.rank === 1 && r.isWinner && r.scoreEarned === 3)).toBe(true);
+    expect(st.rankings?.filter((r) => r.teamId === 'blue').every((r) => r.rank === 2 && !r.isWinner && r.scoreEarned === 0)).toBe(true);
+
+    // 1.5) 6人 2v2v2 校验：除冠军队外，其余队伍优先按全队总资产（现金+动物原价）降序排名，而非只比动物数量
+    const engineRank = new GameEngine(fixedRng([0.01]));
+    const stRank = engineRank.createInitialGameState('TEAM_RANK_ASSETS', makeFixedTeamSlots(6), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      teamWinAnimalCount: 5,
+    });
+    // 红队(p1,p2) 凑齐 5 只动物夺冠
+    ['seg_forest_4', 'seg_forest_5', 'seg_forest_7', 'seg_forest_8'].forEach((tid, i) => {
+      stRank.board[tid].animalId = 'm_squirrel';
+      stRank.board[tid].ownerId = 'p1';
+      stRank.players[0].animals.push({
+        instanceId: `rk_r_${i}`,
+        animalId: 'm_squirrel',
+        tileId: tid,
+        bonusAttack: 0,
+        acquiredRound: 1,
+      });
+    });
+    // 蓝队(p3,p4) 有 4 只廉价动物但现金少（总资产更低）
+    ['seg_forest_9', 'seg_forest_10', 'seg_forest_11', 'seg_forest_12'].forEach((tid, i) => {
+      stRank.board[tid].animalId = 'm_squirrel';
+      stRank.board[tid].ownerId = 'p3';
+      stRank.players[2].animals.push({
+        instanceId: `rk_b_${i}`,
+        animalId: 'm_squirrel',
+        tileId: tid,
+        bonusAttack: 0,
+        acquiredRound: 1,
+      });
+    });
+    stRank.players[2].cash = 500;
+    stRank.players[3].cash = 500;
+    // 黄队(p5,p6) 只有 1 只动物但高资产 + 大量现金（总资产远高于蓝队）
+    stRank.board['branch_a1_1'].animalId = 'm_elephant';
+    stRank.board['branch_a1_1'].ownerId = 'p5';
+    stRank.players[4].animals.push({
+      instanceId: 'rk_y_0',
+      animalId: 'm_elephant',
+      tileId: 'branch_a1_1',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    stRank.players[4].cash = 5000;
+    stRank.players[5].cash = 5000;
+
+    stRank.players[1].position = 'seg_forest_1';
+    stRank.currentPlayerIndex = 1;
+    engineRank.applyAction(stRank, 'p2', { type: 'ROLL_DICE' });
+    engineRank.applyAction(stRank, 'p2', { type: 'BUY_DECISION', buy: true });
+    expect(stRank.phase).toBe('GAME_OVER');
+    expect(stRank.rankings?.find((r) => r.teamId === 'red')?.rank).toBe(1);
+    expect(stRank.rankings?.find((r) => r.teamId === 'red')?.scoreEarned).toBe(6);
+    expect(stRank.rankings?.find((r) => r.teamId === 'yellow')?.rank).toBe(2);
+    expect(stRank.rankings?.find((r) => r.teamId === 'yellow')?.scoreEarned).toBe(3);
+    expect(stRank.rankings?.find((r) => r.teamId === 'blue')?.rank).toBe(3);
+    expect(stRank.rankings?.find((r) => r.teamId === 'blue')?.scoreEarned).toBe(0);
 
     // 2) 全 AI 模拟：分别跑 4 人 2v2 与 6 人 2v2v2（含拼点+策略卡+天气），验证永不卡死并正常完赛
     for (const total of [4, 6] as const) {

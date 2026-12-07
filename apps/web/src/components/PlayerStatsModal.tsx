@@ -3,6 +3,8 @@ import {
   ACHIEVEMENT_DEFS,
   ANIMALS,
   TEAM_META,
+  getRankRewardList,
+  getTeamRankRewardList,
   groupRankingsByTeam,
   type MatchDetailRecord,
   type MatchPlayerDetail,
@@ -479,37 +481,61 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
             const championTeam = groupedTeams[0];
             const championTeamMeta =
               championTeam?.teamId ? TEAM_META[championTeam.teamId] : null;
+            const rewardScopeCount = isFixedTeamDetail
+              ? groupedTeams.length || Math.max(2, Math.round(matchDetail.playerCount / 2))
+              : matchDetail.playerCount;
+            const rewardList = isFixedTeamDetail
+              ? getTeamRankRewardList(rewardScopeCount)
+              : getRankRewardList(rewardScopeCount);
             return (
               /* 二级：单局详细数据 */
               <div className="space-y-4">
-                {/* 本局概览条 */}
-                <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-200 bg-white px-3.5 py-3 text-xs shadow-2xs sm:px-4">
-                  <div className="flex flex-wrap items-center gap-2 font-bold text-slate-700 sm:gap-3">
-                    {isFixedTeamDetail && (
-                      <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-700">
-                        🤝 固定组队 2v2
+                {/* 本局概览条（含本局按人数/队数对应的积分规则） */}
+                <div className="space-y-2.5 rounded-2xl border border-amber-200 bg-white px-3.5 py-3 text-xs shadow-2xs sm:px-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2 font-bold text-slate-700 sm:gap-3">
+                      {isFixedTeamDetail && (
+                        <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-700">
+                          🤝 固定组队 2v2
+                        </span>
+                      )}
+                      <span className="inline-flex items-center gap-1 text-amber-700">
+                        <Crown className="h-4 w-4" />{' '}
+                        {championTeamMeta
+                          ? `冠军队伍：${championTeamMeta.emoji} ${championTeamMeta.name}`
+                          : `本局冠军：${matchDetail.winnerName ?? '-'}`}
                       </span>
-                    )}
-                    <span className="inline-flex items-center gap-1 text-amber-700">
-                      <Crown className="h-4 w-4" />{' '}
-                      {championTeamMeta
-                        ? `冠军队伍：${championTeamMeta.emoji} ${championTeamMeta.name}`
-                        : `本局冠军：${matchDetail.winnerName ?? '-'}`}
-                    </span>
-                    <span className="inline-flex items-center gap-1">
-                      <Users className="h-3.5 w-3.5 text-slate-400" />{' '}
-                      {isFixedTeamDetail
-                        ? `${groupedTeams.length} 支队伍 (${matchDetail.playerCount} 人)`
-                        : `${matchDetail.playerCount} 名选手`}{' '}
-                      · 共 {matchDetail.roundCount} 轮
-                    </span>
-                    <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                      目标：{isFixedTeamDetail ? '全队' : ''}集齐 {matchDetail.winAnimalCount} 只动物
+                      <span className="inline-flex items-center gap-1">
+                        <Users className="h-3.5 w-3.5 text-slate-400" />{' '}
+                        {isFixedTeamDetail
+                          ? `${groupedTeams.length} 支队伍 (${matchDetail.playerCount} 人)`
+                          : `${matchDetail.playerCount} 名选手`}{' '}
+                        · 共 {matchDetail.roundCount} 轮
+                      </span>
+                      <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                        目标：{isFixedTeamDetail ? '全队' : ''}集齐 {matchDetail.winAnimalCount} 只动物
+                      </span>
+                    </div>
+                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
+                      <CalendarClock className="h-3.5 w-3.5" /> {formatDateTime(matchDetail.finishedAt)}
                     </span>
                   </div>
-                  <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-                    <CalendarClock className="h-3.5 w-3.5" /> {formatDateTime(matchDetail.finishedAt)}
-                  </span>
+                  <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px]">
+                    <span className="font-extrabold text-slate-600">
+                      🏅 积分规则（{isFixedTeamDetail ? `${rewardScopeCount} 队 / ${matchDetail.playerCount} 人 · 同队共享` : `${rewardScopeCount} 人局`}）：
+                    </span>
+                    {rewardList.map(({ rank, score }) => (
+                      <span
+                        key={rank}
+                        className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-black text-amber-800"
+                      >
+                        {isFixedTeamDetail ? `第${rank}队` : `第${rank}名`} +{score}
+                      </span>
+                    ))}
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
+                      {isFixedTeamDetail ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
+                    </span>
+                  </div>
                 </div>
 
                 {/* 全员 / 分队排名与动物阵容明细 */}

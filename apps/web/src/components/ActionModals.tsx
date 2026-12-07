@@ -27,6 +27,8 @@ import {
   getPlayerBiomeCounts,
   getRankRewardList,
   getRankRewardScore,
+  getTeamRankRewardList,
+  getTeamRankRewardScore,
   getTerritoryColor,
   getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
@@ -841,11 +843,14 @@ export function ActionModals({
             <div className="mb-2.5 space-y-1 text-[10.5px] font-semibold text-slate-500 sm:mb-3 sm:space-y-1.5 sm:text-xs">
               <p className="leading-snug">
                 {isFixedTeamOver
-                  ? `固定组队 2v2 按队伍总动物数与总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
+                  ? `固定组队 2v2 除冠军队外按全队「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
                   : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
               </p>
               <div className="flex flex-wrap gap-1">
-                {getRankRewardList(rewardScopeCount).map(({ rank, score }) => (
+                {(isFixedTeamOver
+                  ? getTeamRankRewardList(rewardScopeCount)
+                  : getRankRewardList(rewardScopeCount)
+                ).map(({ rank, score }) => (
                   <span
                     key={rank}
                     className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
@@ -854,7 +859,7 @@ export function ActionModals({
                   </span>
                 ))}
                 <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                  {isFixedTeamOver ? '全队破产 +0' : '破产淘汰 +0'}
+                  {isFixedTeamOver ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
                 </span>
               </div>
             </div>
@@ -867,7 +872,7 @@ export function ActionModals({
                   const isExpanded = Boolean(expandedGameOverTeams[team.teamKey]);
                   const earned =
                     team.earnedPerMember ||
-                    getRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
+                    getTeamRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
 
                   return (
                     <div
@@ -1001,7 +1006,7 @@ export function ActionModals({
                           {team.members.map((r) => {
                             const memberEarned =
                               r.scoreEarned ??
-                              getRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
+                              getTeamRankRewardScore(team.rank, rewardScopeCount, team.allBankrupt);
                             return (
                               <div
                                 key={r.playerId}

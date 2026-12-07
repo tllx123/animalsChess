@@ -48,6 +48,7 @@ import {
   getPlayerBiomeCounts,
   getRankRewardScore,
   getSequentialNextEcoWeatherId,
+  getTeamRankRewardScore,
   hasWeatherSlipImmunity,
   hasWeatherWindImmunity,
   pickChanceCardByMode,
@@ -7482,19 +7483,20 @@ export class GameEngine {
         if (!a.hasActive && !b.hasActive && b.maxBankruptOrder !== a.maxBankruptOrder) {
           return b.maxBankruptOrder - a.maxBankruptOrder;
         }
-        if (b.totalAnimals !== a.totalAnimals) return b.totalAnimals - a.totalAnimals;
-        return b.totalAssets - a.totalAssets;
+        if (b.totalAssets !== a.totalAssets) return b.totalAssets - a.totalAssets;
+        return b.totalAnimals - a.totalAnimals;
       });
 
       const teamCount = sortedTeams.length;
       const result: RankingEntry[] = [];
       sortedTeams.forEach((team, teamIdx) => {
         const teamRank = teamIdx + 1;
-        // 若该队已全双双破产（且非获胜队），整队得 0 分；否则共享对应队伍名次分
-        const teamScore =
-          team.hasActive || team.isWinningTeam
-            ? getRankRewardScore(teamRank, teamCount, false)
-            : 0;
+        // 若该队已双双破产（且非获胜队），整队得 0 分；否则共享对应组队名次分
+        const teamScore = getTeamRankRewardScore(
+          teamRank,
+          teamCount,
+          !(team.hasActive || team.isWinningTeam)
+        );
         const sortedMembers = [...team.members].sort((x, y) => {
           if (x.player.bankrupt !== y.player.bankrupt) return x.player.bankrupt ? 1 : -1;
           if (y.totalAssets !== x.totalAssets) return y.totalAssets - x.totalAssets;
@@ -7551,9 +7553,9 @@ export class GameEngine {
       return b.animalCount - a.animalCount;
     });
 
+    const playerCount = state.players.length;
     return entries.map((e, idx) => {
       const rank = idx + 1;
-      const rewardMap: Record<number, number> = { 1: 10, 2: 5, 3: 2, 4: 1 };
       return {
         rank,
         playerId: e.playerId,
@@ -7568,7 +7570,7 @@ export class GameEngine {
         isWinner: e.isWinner,
         bankrupt: e.bankrupt,
         isAI: e.isAI,
-        scoreEarned: rewardMap[rank] ?? 0,
+        scoreEarned: getRankRewardScore(rank, playerCount, e.bankrupt),
       };
     });
   }

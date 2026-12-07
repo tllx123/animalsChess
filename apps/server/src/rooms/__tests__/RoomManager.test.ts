@@ -12,6 +12,8 @@ import {
   DEFAULT_GAME_CONFIG,
   getRankRewardList,
   getRankRewardScore,
+  getTeamRankRewardList,
+  getTeamRankRewardScore,
   type GameState,
 } from '@animal-monopoly/shared';
 
@@ -722,6 +724,21 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     expect(getRankRewardScore(1, 8, false)).toBe(10);
     expect(getRankRewardScore(5, 8, false)).toBe(1);
     expect(getRankRewardScore(6, 8, false)).toBe(0);
+
+    // 固定组队 2v2 独立积分表：2队(+3/0)、3队(+6/+3/0)、4队(+8/+4/+1/0)
+    expect(getTeamRankRewardList(2)).toEqual([{ rank: 1, score: 3 }]);
+    expect(getTeamRankRewardList(3)).toEqual([
+      { rank: 1, score: 6 },
+      { rank: 2, score: 3 },
+    ]);
+    expect(getTeamRankRewardList(4)).toEqual([
+      { rank: 1, score: 8 },
+      { rank: 2, score: 4 },
+      { rank: 3, score: 1 },
+    ]);
+    expect(getTeamRankRewardScore(2, 3, false)).toBe(3);
+    expect(getTeamRankRewardScore(2, 3, true)).toBe(0);
+    expect(getTeamRankRewardScore(4, 4, false)).toBe(0);
 
     // 持久化落库校验：2 人局第 1 名写入 +2 分，破产第 2 名写入 0 分
     const tmp = createTempStore();
