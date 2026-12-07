@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AI_PERSONALITY_META,
   BIOME_ICONS,
@@ -83,16 +83,13 @@ import {
 import { BoardCanvas, type ActiveFlightMove, type StarScanUiState } from './BoardCanvas';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
-import { ActionModals, type DuelOutroState } from './ActionModals';
-import { StrategyCardModal } from './StrategyCardModal';
-import { WordCoopModal } from './WordCoopModal';
+import type { DuelOutroState } from './ActionModals';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
 import {
   PassiveTriggerToastStack,
   type ActivePassiveToast,
 } from './PassiveTriggerToastStack';
-import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
 import { BountyWantedOverlay } from './BountyWantedOverlay';
 import { PlayerAvatar } from './PlayerAvatar';
 import {
@@ -103,6 +100,20 @@ import {
 } from '../utils/playerView';
 import { soundService } from '../services/sound';
 import { socketService } from '../services/socket';
+
+// 局内重型互动弹窗、3D 大事件舞台与策略/拼字弹窗采用按需懒加载，拆分 GameView 主 chunk
+const ActionModals = lazy(() =>
+  import('./ActionModals').then((m) => ({ default: m.ActionModals }))
+);
+const PublicBroadcastOverlay = lazy(() =>
+  import('./PublicBroadcastOverlay').then((m) => ({ default: m.PublicBroadcastOverlay }))
+);
+const StrategyCardModal = lazy(() =>
+  import('./StrategyCardModal').then((m) => ({ default: m.StrategyCardModal }))
+);
+const WordCoopModal = lazy(() =>
+  import('./WordCoopModal').then((m) => ({ default: m.WordCoopModal }))
+);
 
 function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
   return Boolean(
@@ -301,6 +312,14 @@ export function GameView({
   useEffect(() => {
     setEnableCashEffectAnim(Boolean(game.config.enableCashEffectAnim));
   }, [game.roomId, game.config.enableCashEffectAnim]);
+
+  // 对局首屏稳定后静默预取 3D 大事件舞台，避免首次触发播报动画时等待网络拉取
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void import('./PublicBroadcastOverlay').catch(() => {});
+    }, 1200);
+    return () => window.clearTimeout(timer);
+  }, []);
   const [playerCashBadges, setPlayerCashBadges] = useState<
     Record<string, { delta: number; reason: string }>
   >({});
@@ -2599,13 +2618,17 @@ export function GameView({
                 setLossOverlayItems([]);
               }}
             />
-            <PublicBroadcastOverlay
-              key={visibleBroadcast?.seq ?? 0}
-              broadcast={visibleBroadcast}
-              players={game.players}
-              mySlotId={mySlotId}
-              teamMode={game.config.teamMode}
-            />
+            {visibleBroadcast && (
+              <Suspense fallback={null}>
+                <PublicBroadcastOverlay
+                  key={visibleBroadcast.seq}
+                  broadcast={visibleBroadcast}
+                  players={game.players}
+                  mySlotId={mySlotId}
+                  teamMode={game.config.teamMode}
+                />
+              </Suspense>
+            )}
             <BountyWantedOverlay
               key={activeBountyReveal?.issuedSeq ?? 0}
               bounty={activeBountyReveal}
@@ -4849,70 +4872,83 @@ export function GameView({
       </div>
 
       {/* 局内所有互动弹窗 & 终局结算 */}
-      <ActionModals
-        game={game}
-        mySlotId={mySlotId}
-        canControlCurrent={canOperatePendingActor}
-        suppressModal={effectiveIsAnimating}
-        suppressGameOver={suppressGameOverModal}
-        duelOutro={duelOutro}
-        onAction={dispatchAction}
-        isHost={isHost}
-        onRestartToLobby={onRestartToLobby}
-      />
+      <Suspense fallback={null}>
+        <ActionModals
+          game={game}
+          mySlotId={mySlotId}
+          canControlCurrent={canOperatePendingActor}
+          suppressModal={effectiveIsAnimating}
+          suppressGameOver={suppressGameOverModal}
+          duelOutro={duelOutro}
+          onAction={dispatchAction}
+          isHost={isHost}
+          onRestartToLobby={onRestartToLobby}
+        />
+      </Suspense>
 
       {/* 投骰前主动策略手牌使用弹窗 */}
-      {game.config.strategyCards && currentPlayer && (
-        <StrategyCardModal
-          open={strategyModalOpen && game.phase === 'WAIT_ROLL' && canOperateCurrent && !effectiveIsAnimating}
-          game={game}
-          player={currentPlayer}
-          disabled={isActionPending || effectiveIsAnimating}
-          onClose={() => setStrategyModalOpen(false)}
-          onUseCard={(act) => {
-            setStrategyModalOpen(false);
-            void dispatchAction(currentPlayer.id, act);
-          }}
-        />
-      )}
+      {game.config.strategyCards &&
+        currentPlayer &&
+        strategyModalOpen &&
+        game.phase === 'WAIT_ROLL' &&
+        canOperateCurrent &&
+        !effectiveIsAnimating && (
+          <Suspense fallback={null}>
+            <StrategyCardModal
+              open
+              game={game}
+              player={currentPlayer}
+              disabled={isActionPending || effectiveIsAnimating}
+              onClose={() => setStrategyModalOpen(false)}
+              onUseCard={(act) => {
+                setStrategyModalOpen(false);
+                void dispatchAction(currentPlayer.id, act);
+              }}
+            />
+          </Suspense>
+        )}
 
       {/* 手动点选的集字合作弹窗（查看自己集字进度时随时可预览，投骰前可发起） */}
-      {(() => {
-        const coopViewer =
-          (deckTargetPlayer &&
-          (deckTargetPlayer.id === mySlotId || (deckTargetPlayer.isLocalHuman && isHost))
-            ? deckTargetPlayer
-            : myPlayer) ?? currentPlayer;
-        if (!coopViewer) return null;
-        const canProposeNow =
-          !isSpectator &&
-          coopViewer.id === currentPlayer?.id &&
-          game.phase === 'WAIT_ROLL' &&
-          canOperateCurrent &&
-          coopViewer.jailTurnsLeft === 0;
-        const waitReason =
-          coopViewer.jailTurnsLeft > 0
-            ? '坐牢期间暂不可发起拼字合作'
-            : coopViewer.id !== currentPlayer?.id || game.phase !== 'WAIT_ROLL'
-              ? '请等待轮到你回合「投骰前」再发起拼字合作'
-              : undefined;
-        return (
-          <WordCoopModal
-            open={wordCoopModalOpen && !effectiveIsAnimating}
-            game={game}
-            player={coopViewer}
-            mySlotId={mySlotId}
-            canProposeNow={canProposeNow}
-            waitReason={waitReason}
-            disabled={isActionPending || effectiveIsAnimating}
-            onClose={() => setWordCoopModalOpen(false)}
-            onPropose={(act) => {
-              setWordCoopModalOpen(false);
-              void dispatchAction(coopViewer.id, act);
-            }}
-          />
-        );
-      })()}
+      {wordCoopModalOpen &&
+        !effectiveIsAnimating &&
+        (() => {
+          const coopViewer =
+            (deckTargetPlayer &&
+            (deckTargetPlayer.id === mySlotId || (deckTargetPlayer.isLocalHuman && isHost))
+              ? deckTargetPlayer
+              : myPlayer) ?? currentPlayer;
+          if (!coopViewer) return null;
+          const canProposeNow =
+            !isSpectator &&
+            coopViewer.id === currentPlayer?.id &&
+            game.phase === 'WAIT_ROLL' &&
+            canOperateCurrent &&
+            coopViewer.jailTurnsLeft === 0;
+          const waitReason =
+            coopViewer.jailTurnsLeft > 0
+              ? '坐牢期间暂不可发起拼字合作'
+              : coopViewer.id !== currentPlayer?.id || game.phase !== 'WAIT_ROLL'
+                ? '请等待轮到你回合「投骰前」再发起拼字合作'
+                : undefined;
+          return (
+            <Suspense fallback={null}>
+              <WordCoopModal
+                open
+                game={game}
+                player={coopViewer}
+                mySlotId={mySlotId}
+                canProposeNow={canProposeNow}
+                waitReason={waitReason}
+                disabled={isActionPending || effectiveIsAnimating}
+                onClose={() => setWordCoopModalOpen(false)}
+                onPropose={(act) => {
+                  setWordCoopModalOpen(false);
+                  void dispatchAction(coopViewer.id, act);
+                }}
+              />
+            </Suspense>
+          );
+        })()}
 
       {/* 生态天气 / 季度详情弹窗 */}
       {weatherModalOpen && game.config.ecoWeather && game.ecoWeather && (() => {
