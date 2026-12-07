@@ -21,6 +21,7 @@ import {
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
+  TEAM_SHARED_WALLET_REVIVE_COST,
   TEAM_ROLE_META,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
@@ -3206,10 +3207,13 @@ export function GameView({
                           )
                         : undefined;
                     if (!revivableAlly) return null;
-                    const canAffordRevive = currentPlayer.cash >= TEAM_REVIVE_COST;
                     const isSharedWallet =
                       game.config.teamMode === 'fixed_2v2' &&
                       game.config.teamEconomyMode === 'shared_wallet';
+                    const reviveCost = isSharedWallet
+                      ? TEAM_SHARED_WALLET_REVIVE_COST
+                      : TEAM_REVIVE_COST;
+                    const canAffordRevive = currentPlayer.cash >= reviveCost;
                     return (
                       <button
                         type="button"
@@ -3218,15 +3222,15 @@ export function GameView({
                         title={
                           canAffordRevive
                             ? isSharedWallet
-                              ? `从联合金库支付 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}，并注回 800 启动金（净耗 ${TEAM_REVIVE_COST - 800}）`
-                              : `花费 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
-                            : `需要 ${TEAM_REVIVE_COST} 金币才可复活队友 ${revivableAlly.name}`
+                              ? `从联合金库实扣 ${reviveCost} 金币复活队友 ${revivableAlly.name}（复活后共用队库）`
+                              : `花费 ${reviveCost} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
+                            : `需要 ${reviveCost} 金币才可复活队友 ${revivableAlly.name}`
                         }
                         className="inline-flex items-center gap-1 rounded-xl border-2 border-rose-300 bg-gradient-to-r from-rose-500 to-pink-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
                       >
                         <span>❤️ 复活队友</span>
                         <span className="rounded bg-black/15 px-1 py-0.2 text-[10px]">
-                          -{TEAM_REVIVE_COST}
+                          -{reviveCost}
                         </span>
                       </button>
                     );

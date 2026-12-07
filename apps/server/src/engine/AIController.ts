@@ -6,6 +6,7 @@ import {
   TEAM_DUEL_MIN_ACTIVE_RIDING,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
+  TEAM_SHARED_WALLET_REVIVE_COST,
   calcBankruptBuybackAnimalCap,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
@@ -105,7 +106,11 @@ export class AIController {
           state.config.teamMode === 'fixed_2v2' &&
           state.config.teamReviveOrGhost &&
           currentPlayer.teamId &&
-          currentPlayer.cash >= TEAM_REVIVE_COST + 500
+          currentPlayer.cash >=
+            (state.config.teamEconomyMode === 'shared_wallet'
+              ? TEAM_SHARED_WALLET_REVIVE_COST
+              : TEAM_REVIVE_COST) +
+              500
         ) {
           const revivableMate = state.players.find(
             (p) =>

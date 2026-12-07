@@ -15,6 +15,7 @@ import {
   TEAM_DUEL_CHANCE_CARDS,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_START_CASH,
+  TEAM_SHARED_WALLET_REVIVE_COST,
   TEAM_SCOUT_SKILL_COOLDOWN,
   TEAM_TYCOON_ALLY_SUPPLY,
   WHEEL_CENTER_X,
@@ -7154,7 +7155,7 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(state.players[1].completedWordSets).toBe(r2WordSetsBefore + 1);
     expect(state.players[0].wordProgress[wordSet.id]).toEqual([firstChar]);
 
-    // 6) 队库耗尽后当前欠债人个人破产：队库归零、队友继续赚金进队库，再付金复活（净耗 700）
+    // 6) 队库耗尽后当前欠债人个人破产：队库归零、队友继续赚金进队库，再付金复活（联合金库实扣 1000）
     state.teamWallets!.red = 100;
     state.players[0].cash = 100;
     state.players[1].cash = 100;
@@ -7178,14 +7179,18 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(state.teamWallets?.red).toBe(0);
     expect(state.players[1].cash).toBe(0);
 
-    // 队友 r2 经/停起点赚金后，复活破产的 r1（消耗 TEAM_REVIVE_COST 并注回 TEAM_REVIVE_START_CASH）
-    state.teamWallets!.red = 2000;
-    state.players[1].cash = 2000;
+    // 队友 r2 经/停起点赚金后，复活破产的 r1（联合金库下直接实扣 TEAM_SHARED_WALLET_REVIVE_COST，不再额外发 800 启动金）
+    state.teamWallets!.red = TEAM_SHARED_WALLET_REVIVE_COST - 100;
+    state.players[1].cash = TEAM_SHARED_WALLET_REVIVE_COST - 100;
     state.currentPlayerIndex = 1;
     state.phase = 'WAIT_ROLL';
     state.pendingAction = null;
+    expect(() => engine.applyAction(state, 'r2', { type: 'TEAM_REVIVE_ALLY' })).toThrow();
+
+    state.teamWallets!.red = 2000;
+    state.players[1].cash = 2000;
     engine.applyAction(state, 'r2', { type: 'TEAM_REVIVE_ALLY' });
-    const expectedAfterRevive = 2000 - TEAM_REVIVE_COST + TEAM_REVIVE_START_CASH;
+    const expectedAfterRevive = 2000 - TEAM_SHARED_WALLET_REVIVE_COST;
     expect(state.players[0].bankrupt).toBe(false);
     expect(state.teamWallets?.red).toBe(expectedAfterRevive);
     expect(state.players[0].cash).toBe(expectedAfterRevive);

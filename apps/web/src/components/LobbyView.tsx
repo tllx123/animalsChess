@@ -2038,7 +2038,10 @@ export function LobbyView({
                           />
                         </label>
                         <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
-                          <span>👻 幽灵军师 &amp; 付金复活（破产助战 / 花1500复活1次）</span>
+                          <span>
+                            👻 幽灵军师 &amp; 付金复活（破产助战 / 复活1次
+                            {room.config.teamEconomyMode === 'shared_wallet' ? '·联合金库实扣1000' : '·1500起'}）
+                          </span>
                           <input
                             type="checkbox"
                             disabled={!isHost}
@@ -2674,7 +2677,7 @@ export function LobbyView({
                 title: '👻 幽灵军师 & ❤️ 付金复活',
                 status: cfg.teamReviveOrGhost ? '已开启' : '未开启',
                 active: Boolean(cfg.teamReviveOrGhost),
-                desc: '只要同队还有队友存活，破产后轮到你不再干等，而是化身为「幽灵军师」每轮三选一辅助队友（下场决斗 +120 攻 / +150 金筹款 / 下次敌方路费 -25% 护盾）；存活队友也可在自己回合花费 1500 金币将破产队友以 800 启动金拉回战场（每名队友单局限复活 1 次）。',
+                desc: '只要同队还有队友存活，破产后轮到你不再干等，而是化身为「幽灵军师」每轮三选一辅助队友（下场决斗 +120 攻 / +150 金筹款 / 下次敌方路费 -25% 护盾）；存活队友也可在自己回合花费 1500 金币将破产队友以 800 启动金拉回战场（若开启「联合金库」，则直接实扣 1000 队库资金复活且不另发启动金，复活后共用队库；每名队友单局限复活 1 次）。',
               },
               {
                 title: '🛡️ 队内双人职业分工',

@@ -17,8 +17,10 @@ import {
   TEAM_DUEL_PAIR_BONUS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
+  TEAM_REVIVE_COST,
   TEAM_ROLE_LIST,
   TEAM_ROLE_META,
+  TEAM_SHARED_WALLET_REVIVE_COST,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcEffectiveAnimalToll,
@@ -5787,7 +5789,11 @@ export function ActionModals({
                   选择一项力量支援队友 {pending.allyName}！
                 </h3>
                 <div className="text-[11px] font-semibold text-slate-500">
-                  即使破产淘汰也能持续辅佐队友，或等队友攒够 1500 金币复活你重返赛场！
+                  即使破产淘汰也能持续辅佐队友，或等队友攒够{' '}
+                  {game.config.teamEconomyMode === 'shared_wallet'
+                    ? TEAM_SHARED_WALLET_REVIVE_COST
+                    : TEAM_REVIVE_COST}{' '}
+                  金币复活你重返赛场！
                 </div>
               </div>
             </div>

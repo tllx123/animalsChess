@@ -17,6 +17,7 @@ export const TEAM_GHOST_ATK_BOOST = 120;
 export const TEAM_GHOST_CASH_GRANT = 150;
 export const TEAM_GHOST_TOLL_DISCOUNT_RATE = 0.25;
 export const TEAM_REVIVE_COST = 1500;
+export const TEAM_SHARED_WALLET_REVIVE_COST = 1000;
 export const TEAM_REVIVE_START_CASH = 800;
 export const TEAM_REVIVE_MAX_PER_PLAYER = 1;
 

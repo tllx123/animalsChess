@@ -67,6 +67,7 @@ import {
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
   TEAM_REVIVE_START_CASH,
+  TEAM_SHARED_WALLET_REVIVE_COST,
   TEAM_ROLE_LIST,
   TEAM_ROLE_META,
   TEAM_SCOUT_SKILL_COOLDOWN,
@@ -9607,7 +9608,7 @@ export class GameEngine {
     return this.endTurn(state);
   }
 
-  /** 存活队友在 WAIT_ROLL 阶段花费 1500 金币将已破产队友复活拉回战场（每名玩家单局限 1 次） */
+  /** 存活队友在 WAIT_ROLL 阶段付金将已破产队友复活拉回战场（每名玩家单局限 1 次；联合金库实扣 1000 且不另发启动金） */
   private handleTeamReviveAlly(state: GameState, player: PlayerState): GameState {
     if (state.phase !== 'WAIT_ROLL') {
       throw new Error('只能在投骰前的等待阶段复活队友');
@@ -9618,8 +9619,10 @@ export class GameEngine {
     if (player.bankrupt) {
       throw new Error('已破产玩家无法执行复活');
     }
-    if (player.cash < TEAM_REVIVE_COST) {
-      throw new Error(`复活队友需要 ${TEAM_REVIVE_COST} 金币（当前现金不足）`);
+    const isSharedWallet = this.isSharedWalletMode(state);
+    const reviveCost = isSharedWallet ? TEAM_SHARED_WALLET_REVIVE_COST : TEAM_REVIVE_COST;
+    if (player.cash < reviveCost) {
+      throw new Error(`复活队友需要 ${reviveCost} 金币（当前现金不足）`);
     }
     const mate = this.getTeammate(state, player, false);
     if (!mate || !mate.bankrupt) {
@@ -9629,11 +9632,15 @@ export class GameEngine {
       throw new Error(`队友 ${mate.name} 本局已达到复活次数上限（${TEAM_REVIVE_MAX_PER_PLAYER} 次）`);
     }
 
-    this.changeCash(player, -TEAM_REVIVE_COST, `❤️ 付金复活队友 ${mate.name}`);
+    this.changeCash(
+      player,
+      -reviveCost,
+      isSharedWallet ? `❤️ 从联合金库付金复活队友 ${mate.name}` : `❤️ 付金复活队友 ${mate.name}`
+    );
     mate.bankrupt = false;
     mate.bankruptOrder = null;
-    if (this.isSharedWalletMode(state)) {
-      this.changeCash(mate, TEAM_REVIVE_START_CASH, `❤️ 复活启动资金注入联合金库`);
+    if (isSharedWallet) {
+      mate.cash = (mate.teamId ? state.teamWallets?.[mate.teamId] : undefined) ?? player.cash;
     } else {
       mate.cash = TEAM_REVIVE_START_CASH;
     }
@@ -9654,16 +9661,16 @@ export class GameEngine {
     this.addLog(
       state,
       'system',
-      this.isSharedWalletMode(state)
-        ? `❤️ 重返战场！${player.avatarEmoji} ${player.name} 从联合金库花费 ${TEAM_REVIVE_COST} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点，并注回 ${TEAM_REVIVE_START_CASH} 启动资金（净耗 ${TEAM_REVIVE_COST - TEAM_REVIVE_START_CASH}）！`
-        : `❤️ 重返战场！${player.avatarEmoji} ${player.name} 花费 ${TEAM_REVIVE_COST} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点（携带 ${TEAM_REVIVE_START_CASH} 启动资金）！`
+      isSharedWallet
+        ? `❤️ 重返战场！${player.avatarEmoji} ${player.name} 从联合金库实扣 ${reviveCost} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点，复活后直接共用队库资金！`
+        : `❤️ 重返战场！${player.avatarEmoji} ${player.name} 花费 ${reviveCost} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点（携带 ${TEAM_REVIVE_START_CASH} 启动资金）！`
     );
     this.setBroadcast(
       player,
       '❤️ 队友复活重返战场！',
-      this.isSharedWalletMode(state)
-        ? `${player.name} 动用联合金库复活了队友 ${mate.name}（实耗 ${TEAM_REVIVE_COST - TEAM_REVIVE_START_CASH} 金币）！`
-        : `${player.name} 豪掷 ${TEAM_REVIVE_COST} 金币复活了队友 ${mate.name}，携带 ${TEAM_REVIVE_START_CASH} 金币重归战局！`,
+      isSharedWallet
+        ? `${player.name} 从联合金库花费 ${reviveCost} 金币复活了队友 ${mate.name}，复活后共用队库！`
+        : `${player.name} 豪掷 ${reviveCost} 金币复活了队友 ${mate.name}，携带 ${TEAM_REVIVE_START_CASH} 金币重归战局！`,
       'good'
     );
     return state;
