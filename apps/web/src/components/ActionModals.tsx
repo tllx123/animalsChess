@@ -1016,7 +1016,9 @@ export function ActionModals({
                             🐾 全队 {team.totalAnimals} 只 · 折算 {team.totalAnimalValue}
                           </span>
                           <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">
-                            💰 现金 {team.totalCash}
+                            {game.config.teamEconomyMode === 'shared_wallet'
+                              ? `🏦 联合金库 ${team.totalCash}`
+                              : `💰 现金 ${team.totalCash}`}
                           </span>
                           {earned > 0 && (
                             <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
@@ -1123,7 +1125,11 @@ export function ActionModals({
                                     🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
                                   </span>
                                   <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
-                                    💰 现金 {r.cash}
+                                    {game.config.teamEconomyMode === 'shared_wallet'
+                                      ? team.members.filter((m) => !m.bankrupt).length <= 1
+                                        ? `🏦 联合金库 ${r.cash}`
+                                        : `🏦 金库分摊 ${r.cash}`
+                                      : `💰 现金 ${r.cash}`}
                                   </span>
                                   {memberEarned > 0 && (
                                     <span className="rounded bg-amber-500 px-1.5 py-0.5 font-black text-white">

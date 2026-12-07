@@ -171,6 +171,7 @@ function uid(prefix: string): string {
 export class GameEngine {
   private rng: () => number;
   private seqCounter = 1;
+  private currentActionState: GameState | null = null;
   private turnCashItems: CashChangeItem[] = [];
   private turnPassiveTriggers: PassiveTriggerItem[] = [];
   private turnBroadcast: Omit<PublicBroadcast, 'seq' | 'linkedActionSeq'> | null = null;
@@ -222,6 +223,47 @@ export class GameEngine {
   /** 当前是否处于「固定组队 2v2」赛制 */
   private isFixedTeamMode(state: GameState): boolean {
     return state.config.teamMode === 'fixed_2v2';
+  }
+
+  private isSharedWalletMode(state: GameState): boolean {
+    return this.isFixedTeamMode(state) && state.config.teamEconomyMode === 'shared_wallet';
+  }
+
+  private isEmergencyAidMode(state: GameState): boolean {
+    return this.isFixedTeamMode(state) && state.config.teamEconomyMode === 'emergency_aid';
+  }
+
+  private getTeamActiveMemberCount(state: GameState, teamId?: TeamId | null): number {
+    if (!teamId) return 1;
+    const count = state.players.filter((p) => p.teamId === teamId && !p.bankrupt).length;
+    return Math.max(1, count);
+  }
+
+  /** 按比例扣款或首富比较使用的现金基数（联合金库模式下按存活队员人均折算） */
+  private getEffectiveCashForRatio(state: GameState, player: PlayerState): number {
+    if (this.isSharedWalletMode(state) && player.teamId) {
+      const wallet = state.teamWallets?.[player.teamId] ?? player.cash;
+      return Math.floor(wallet / this.getTeamActiveMemberCount(state, player.teamId));
+    }
+    return player.cash;
+  }
+
+  /** 终局/积分排名统计时单名玩家对应的现金份额（联合金库仅平摊队库，防止全队总资产翻倍） */
+  private getSettlementCashShare(state: GameState, player: PlayerState): number {
+    if (!this.isSharedWalletMode(state) || !player.teamId) {
+      return player.cash;
+    }
+    if (player.bankrupt) return 0;
+    const wallet = state.teamWallets?.[player.teamId] ?? player.cash;
+    const activeMembers = state.players.filter((p) => p.teamId === player.teamId && !p.bankrupt);
+    if (activeMembers.length <= 1) {
+      return activeMembers[0]?.id === player.id ? wallet : 0;
+    }
+    const idx = activeMembers.findIndex((p) => p.id === player.id);
+    if (idx < 0) return 0;
+    const base = Math.floor(wallet / activeMembers.length);
+    const rem = wallet - base * activeMembers.length;
+    return base + (idx < rem ? 1 : 0);
   }
 
   /** 判断两名玩家在固定组队模式下是否为同队队友 */
@@ -476,6 +518,30 @@ export class GameEngine {
         player.wordProgress[setDef.id] = nextMy;
         ally.wordProgress[setDef.id] = nextAlly;
 
+        if (this.isSharedWalletMode(state)) {
+          this.grantChanceReward(
+            state,
+            player,
+            setDef.reward,
+            `与队友 ${ally.name} 合集【${setDef.name}】字牌大奖（注入联合金库）`,
+            fateBondNotes
+          );
+          player.completedWordSets += 1;
+          ally.completedWordSets += 1;
+          this.addLog(
+            state,
+            'chance',
+            `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，全额 +${setDef.reward} 金币注入联合金库！`
+          );
+          return {
+            completed: true,
+            playerReward: setDef.reward,
+            allyReward: 0,
+            allyName: ally.name,
+            sharedProgressCount: 0,
+          };
+        }
+
         const myShare = Math.ceil(setDef.reward / 2);
         const allyShare = Math.floor(setDef.reward / 2);
         this.grantChanceReward(
@@ -582,7 +648,21 @@ export class GameEngine {
 
   private changeCash(player: PlayerState, delta: number, reason: string): void {
     if (delta === 0) return;
-    player.cash += delta;
+    const state = this.currentActionState;
+    if (state && this.isSharedWalletMode(state) && player.teamId) {
+      if (!state.teamWallets) state.teamWallets = {};
+      const prevWallet = state.teamWallets[player.teamId] ?? player.cash;
+      const nextWallet = prevWallet + delta;
+      state.teamWallets[player.teamId] = nextWallet;
+      for (const member of state.players) {
+        if (member.teamId !== player.teamId) continue;
+        if (!member.bankrupt || member.id === player.id) {
+          member.cash = nextWallet;
+        }
+      }
+    } else {
+      player.cash += delta;
+    }
     this.turnCashItems.push({
       id: uid('cash'),
       playerId: player.id,
@@ -701,6 +781,19 @@ export class GameEngine {
     const orderedSlots = useRandomOrder ? shuffle(slots, this.rng) : slots;
 
     const isTeamMode = config.teamMode === 'fixed_2v2';
+    const isSharedWallet = isTeamMode && config.teamEconomyMode === 'shared_wallet';
+    const teamWallets: Partial<Record<TeamId, number>> | undefined = isSharedWallet ? {} : undefined;
+    if (isSharedWallet && teamWallets) {
+      const teamCounts = new Map<TeamId, number>();
+      for (const slot of orderedSlots) {
+        if (!slot.teamId) continue;
+        teamCounts.set(slot.teamId, (teamCounts.get(slot.teamId) ?? 0) + 1);
+      }
+      for (const [tid, count] of teamCounts.entries()) {
+        teamWallets[tid] = config.startingCash * count;
+      }
+    }
+
     const players: PlayerState[] = orderedSlots.map((slot) => ({
       id: slot.id,
       name: slot.name,
@@ -711,7 +804,10 @@ export class GameEngine {
       isAI: slot.isAI,
       isLocalHuman: slot.isLocalHuman,
       ownerSocketId: slot.socketId,
-      cash: config.startingCash,
+      cash:
+        isSharedWallet && slot.teamId && teamWallets
+          ? (teamWallets[slot.teamId] ?? config.startingCash * 2)
+          : config.startingCash,
       homeCornerId: 'n_start',
       position: 'n_start',
       jailTurnsLeft: 0,
@@ -782,6 +878,7 @@ export class GameEngine {
       phase: useCornerRoll ? 'START_CORNER_ROLL' : 'WAIT_ROLL',
       config: { ...config },
       players,
+      ...(teamWallets ? { teamWallets } : {}),
       mapNodes,
       board,
       pendingAction: useCornerRoll
@@ -807,8 +904,11 @@ export class GameEngine {
       .join(' → ');
     const roundLimitSuffix =
       (config.maxRounds ?? 0) > 0 ? `（限时 ${config.maxRounds} 轮积分赛）` : '';
+    const economyHint = isSharedWallet
+      ? `（🏦 联合金库模式：每队初始共享资金池 ${config.startingCash * 2} 金币）`
+      : '';
     const goalText = isTeamMode
-      ? `固定组队 2v2 开启！全队合计集齐 ${teamTargetAnimals} 只动物即刻夺冠${roundLimitSuffix}！`
+      ? `固定组队 2v2 开启！全队合计集齐 ${teamTargetAnimals} 只动物即刻夺冠${economyHint}${roundLimitSuffix}！`
       : `集齐 ${config.winAnimalCount} 只动物即刻获胜${roundLimitSuffix}！`;
     this.addLog(
       state,
@@ -880,7 +980,13 @@ export class GameEngine {
     this.turnPassiveTriggers = [];
     this.turnBroadcast = null;
 
-    const resultState = this.dispatchAction(state, activeActor, action);
+    let resultState: GameState;
+    this.currentActionState = state;
+    try {
+      resultState = this.dispatchAction(state, activeActor, action);
+    } finally {
+      this.currentActionState = null;
+    }
     if (this.turnCashItems.length > 0) {
       resultState.recentCashChanges = {
         seq: this.nextSeq(),
@@ -1527,7 +1633,8 @@ export class GameEngine {
     }
 
     if (cardKind === 'cash_raid') {
-      const rawSteal = Math.min(600, Math.max(200, Math.round(target.cash * 0.2)));
+      const ratioBase = this.getEffectiveCashForRatio(state, target);
+      const rawSteal = Math.min(600, Math.max(200, Math.round(ratioBase * 0.2)));
       const actualSteal = Math.min(target.cash, rawSteal);
       if (actualSteal > 0) {
         this.changeCash(target, -actualSteal, `遭 ${player.name} 发动【${meta.name}】掠夺`);
@@ -2443,7 +2550,11 @@ export class GameEngine {
 
     if (node.type === 'tax') {
       const cashDelta = node.cashDelta ?? 0;
-      const bond = this.getFateBondPartner(state, player);
+      const rawBond = this.getFateBondPartner(state, player);
+      const bond =
+        rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
+          ? rawBond
+          : null;
       if (bond && cashDelta !== 0) {
         if (cashDelta > 0) {
           const myGain = splitFateBondGain(cashDelta, bond.role);
@@ -2761,7 +2872,11 @@ export class GameEngine {
           ? Math.min(GUARDIAN_TOLL_DISCOUNT_MAX, Math.round(afterGhost * GUARDIAN_TOLL_DISCOUNT_RATE))
           : 0;
       const baseToll = Math.max(0, afterGhost - guardianDiscount);
-      const bond = this.getFateBondPartner(state, player);
+      const rawBond = this.getFateBondPartner(state, player);
+      const bond =
+        rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
+          ? rawBond
+          : null;
       const fateBondHalf = Boolean(bond && bond.partner.id === owner.id && baseToll > 0);
       const toll = fateBondHalf && bond ? splitFateBondPay(baseToll, bond.role) : baseToll;
       const freeTollCount = player.freeTollCharges ?? 0;
@@ -2959,8 +3074,12 @@ export class GameEngine {
     const ownerHarvestSubsidy =
       toll > 0 && activeWeatherId ? calcWeatherTollOwnerSubsidy(animal.tags, activeWeatherId) : 0;
 
-    // 若踩坑玩家处于【福祸相依契约】中且动物主人不是搭档本人，过路费由双方一人一半承担
-    const bond = this.getFateBondPartner(state, player);
+    // 若踩坑玩家处于【福祸相依契约】中且动物主人不是搭档本人，过路费由双方一人一半承担（联合金库下同队搭档不拆账）
+    const rawBond = this.getFateBondPartner(state, player);
+    const bond =
+      rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
+        ? rawBond
+        : null;
     if (!fateBondSelfHalf && bond && bond.partner.id !== owner.id && toll > 0) {
       const myShare = splitFateBondPay(toll, bond.role);
       const partnerShare = toll - myShare;
@@ -5974,10 +6093,13 @@ export class GameEngine {
       }
 
       case 'penalty_cash_percent': {
-        const raw = Math.floor((player.cash * eff.percent) / 100);
+        const ratioBase = this.getEffectiveCashForRatio(state, player);
+        const raw = Math.floor((ratioBase * eff.percent) / 100);
         const owe = Math.max(eff.minAmount ?? 150, raw);
         cashDelta = -owe;
-        outcomeText = `遭遇重税风暴！需按当前现金 ${eff.percent}% 缴纳 ${owe} 金币重税！`;
+        outcomeText = this.isSharedWalletMode(state)
+          ? `遭遇重税风暴！按队库人均基数（${ratioBase}）的 ${eff.percent}% 缴纳 ${owe} 金币重税！`
+          : `遭遇重税风暴！需按当前现金 ${eff.percent}% 缴纳 ${owe} 金币重税！`;
         break;
       }
 
@@ -6140,7 +6262,13 @@ export class GameEngine {
       }
 
       case 'each_player_gives_you': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const isShared = this.isSharedWalletMode(state);
+        const others = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            this.isActiveOnBoard(p) &&
+            (!isShared || !this.isTeammate(state, player, p))
+        );
         let gained = 0;
         for (const other of others) {
           const paid = Math.min(other.cash, eff.amount);
@@ -6151,13 +6279,19 @@ export class GameEngine {
         cashDelta = gained;
         outcomeText =
           others.length > 0
-            ? `其他 ${others.length} 位在场玩家为你送上礼金，共收到 +${gained} 金币！`
+            ? `${isShared ? '其他队伍 ' : '其他 '}${others.length} 位在场${isShared ? '对手' : '玩家'}为你送上礼金，共收到 +${gained} 金币！`
             : '场上暂无其他活跃对手。';
         break;
       }
 
       case 'you_give_each_player': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
+        const isShared = this.isSharedWalletMode(state);
+        const others = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            this.isActiveOnBoard(p) &&
+            (!isShared || !this.isTeammate(state, player, p))
+        );
         const totalNeed = others.length * eff.amount;
         if (others.length === 0) {
           outcomeText = '场上暂无其他活跃玩家。';
@@ -6168,29 +6302,38 @@ export class GameEngine {
           }
           cashDelta = -totalNeed;
           cashLossAlreadyApplied = true;
-          outcomeText = `已向其他 ${others.length} 位在场玩家各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
+          outcomeText = `已向其他 ${others.length} 位在场${isShared ? '对手' : '玩家'}各支付 ${eff.amount} 金币（共 -${totalNeed}）。`;
         } else {
           cashDelta = -totalNeed;
           cashLossAlreadyApplied = true;
           needsDebtSettle = true;
           splitCreditorIds = others.map((o) => o.id);
-          outcomeText = `需支付其他 ${others.length} 位在场玩家共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
+          outcomeText = `需支付其他 ${others.length} 位在场${isShared ? '对手' : '玩家'}共 ${totalNeed} 金币（当前现金不足，确认后需变卖抵债）！`;
         }
         break;
       }
 
       case 'steal_from_richest': {
-        const others = state.players.filter((p) => p.id !== player.id && this.isActiveOnBoard(p));
-        const maxCash = Math.max(0, ...others.map((o) => o.cash));
-        const richest = others.find((o) => o.cash === maxCash);
-        if (!richest || player.cash >= richest.cash) {
-          outcomeText = '你已经是场上首富（或无人现金超过你），未征收资金。';
+        const isShared = this.isSharedWalletMode(state);
+        const others = state.players.filter(
+          (p) =>
+            p.id !== player.id &&
+            this.isActiveOnBoard(p) &&
+            (!isShared || !this.isTeammate(state, player, p))
+        );
+        const myEffective = this.getEffectiveCashForRatio(state, player);
+        const maxEffective = Math.max(0, ...others.map((o) => this.getEffectiveCashForRatio(state, o)));
+        const richest = others.find((o) => this.getEffectiveCashForRatio(state, o) === maxEffective);
+        if (!richest || myEffective >= maxEffective) {
+          outcomeText = isShared
+            ? '你所在队伍的人均现金已居首位（或无人超过你），未征收资金。'
+            : '你已经是场上首富（或无人现金超过你），未征收资金。';
         } else {
           const taken = Math.min(richest.cash, eff.amount);
           this.changeCash(richest, -taken, `被 ${player.name} 征收资金（${card.title}）`);
           this.changeCash(player, taken, `向首富 ${richest.name} 征税（${card.title}）`);
           cashDelta = taken;
-          outcomeText = `向现金最多的 ${richest.name} 征收了 ${taken} 金币！`;
+          outcomeText = `向${isShared ? '人均现金最多队的 ' : '现金最多的 '}${richest.name} 征收了 ${taken} 金币！`;
           if (taken > 0) {
             pendingCashRaid = {
               victimId: richest.id,
@@ -6323,7 +6466,90 @@ export class GameEngine {
           outcomeText = '场上仅余一名活跃玩家，无需重新分配现金。';
           break;
         }
-        if (eff.mode === 'average_all') {
+        if (this.isSharedWalletMode(state)) {
+          // 联合金库模式下按队伍真实资金池汇总，避免将双人同步余额重复加倍
+          const teamBuckets = new Map<
+            TeamId,
+            {
+              teamId: TeamId;
+              rep: PlayerState;
+              members: PlayerState[];
+              wallet: number;
+              perCapita: number;
+            }
+          >();
+          for (const p of activePlayers) {
+            const tid = p.teamId ?? 'red';
+            const existing = teamBuckets.get(tid);
+            if (!existing) {
+              const wallet = state.teamWallets?.[tid] ?? p.cash;
+              teamBuckets.set(tid, {
+                teamId: tid,
+                rep: p,
+                members: [p],
+                wallet,
+                perCapita: wallet,
+              });
+            } else {
+              if (p.id === player.id) existing.rep = p;
+              existing.members.push(p);
+            }
+          }
+          for (const b of teamBuckets.values()) {
+            b.perCapita = Math.floor(b.wallet / Math.max(1, b.members.length));
+          }
+          const teams = [...teamBuckets.values()];
+          if (eff.mode === 'average_all') {
+            const totalRealCash = teams.reduce((sum, t) => sum + t.wallet, 0);
+            const perCapita = Math.floor(totalRealCash / activePlayers.length);
+            const rem = totalRealCash - perCapita * activePlayers.length;
+            for (const t of teams) {
+              const isActorTeam = t.teamId === player.teamId;
+              const targetWallet = perCapita * t.members.length + (isActorTeam ? rem : 0);
+              const diff = targetWallet - t.wallet;
+              if (diff !== 0) {
+                this.changeCash(t.rep, diff, `共同富裕洗牌（${card.title}）`);
+              }
+              if (isActorTeam) cashDelta = diff;
+            }
+            outcomeText = `均贫富完成！全场真实资金按人均约 ${perCapita} 金币重新分配给各队联合金库！`;
+          } else {
+            const sortedTeams = [...teams].sort((a, b) => b.perCapita - a.perCapita);
+            const richestTeam = sortedTeams[0];
+            const globalAvg =
+              teams.reduce((sum, t) => sum + t.wallet, 0) / Math.max(1, activePlayers.length);
+            const otherTeams = teams.filter((t) => t.teamId !== richestTeam.teamId);
+            const poorTeams = otherTeams.filter((t) => t.perCapita < globalAvg);
+            const targetTeams = poorTeams.length > 0 ? poorTeams : otherTeams;
+            const shareRate = eff.shareRate ?? 0.3;
+            const takeTotal = Math.floor(richestTeam.perCapita * shareRate);
+            if (takeTotal <= 0 || targetTeams.length === 0) {
+              outcomeText = '首富队人均资金过少，未能触发慈善分红。';
+            } else {
+              const perTeam = Math.floor(takeTotal / targetTeams.length);
+              const actualOut = perTeam * targetTeams.length;
+              if (actualOut > 0) {
+                this.changeCash(
+                  richestTeam.rep,
+                  -actualOut,
+                  `首富队慈善分红（${card.title}）`
+                );
+                for (const t of targetTeams) {
+                  this.changeCash(
+                    t.rep,
+                    perTeam,
+                    `收到 ${TEAM_META[richestTeam.teamId].name} 慈善分红`
+                  );
+                  if (t.teamId === player.teamId) cashDelta = perTeam;
+                }
+                if (richestTeam.teamId === player.teamId) cashDelta = -actualOut;
+                outcomeText = `首富队 ${TEAM_META[richestTeam.teamId].name} 从队库捐出 ${actualOut} 金币，${targetTeams.length} 支队伍金库各获 +${perTeam} 金币！`;
+              } else {
+                outcomeText = '捐款金额过小，未产生资金变动。';
+              }
+            }
+          }
+        } else if (eff.mode === 'average_all') {
           const totalCash = activePlayers.reduce((sum, p) => sum + p.cash, 0);
           const avg = Math.floor(totalCash / activePlayers.length);
           const rem = totalCash - avg * activePlayers.length;
@@ -6611,7 +6837,11 @@ export class GameEngine {
           'toast'
         );
       }
-      const bond = this.getFateBondPartner(state, player);
+      const rawBond = this.getFateBondPartner(state, player);
+      const bond =
+        rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
+          ? rawBond
+          : null;
       if (bond) {
         const myOwe = splitFateBondPay(owe, bond.role);
         const partnerOwe = owe - myOwe;
@@ -7552,6 +7782,9 @@ export class GameEngine {
       this.changeCash(player, -player.cash, '破产清算归零');
     }
     player.bankrupt = true;
+    if (this.isSharedWalletMode(state)) {
+      player.cash = 0;
+    }
     this.clearPlayerFateBond(state, player, false);
     const alreadyBankruptCount = state.players.filter((p) => p.bankrupt).length;
     player.bankruptOrder = alreadyBankruptCount;
@@ -7641,7 +7874,11 @@ export class GameEngine {
     fateBondNotes: string[]
   ): void {
     if (amount <= 0) return;
-    const bond = this.getFateBondPartner(state, player);
+    const rawBond = this.getFateBondPartner(state, player);
+    const bond =
+      rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
+        ? rawBond
+        : null;
     if (!bond) {
       this.changeCash(player, amount, reason);
       return;
@@ -8081,7 +8318,8 @@ export class GameEngine {
           bucket.activeMembers.push(p);
           bucket.animalCount += p.animals.length;
           bucket.totalAssets +=
-            p.cash + p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+            this.getSettlementCashShare(state, p) +
+            p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
         }
       }
 
@@ -8181,6 +8419,7 @@ export class GameEngine {
             player: PlayerState;
             animalValue: number;
             totalAssets: number;
+            cashShare: number;
           }>;
         }
       >();
@@ -8188,7 +8427,8 @@ export class GameEngine {
       for (const p of state.players) {
         const tid = p.teamId ?? 'red';
         const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
-        const totalAssets = p.cash + animalValue;
+        const cashShare = this.getSettlementCashShare(state, p);
+        const totalAssets = cashShare + animalValue;
         let bucket = teamBuckets.get(tid);
         if (!bucket) {
           bucket = {
@@ -8206,7 +8446,7 @@ export class GameEngine {
         bucket.maxBankruptOrder = Math.max(bucket.maxBankruptOrder, p.bankruptOrder ?? 0);
         bucket.totalAnimals += p.animals.length;
         bucket.totalAssets += totalAssets;
-        bucket.members.push({ player: p, animalValue, totalAssets });
+        bucket.members.push({ player: p, animalValue, totalAssets, cashShare });
       }
 
       const sortedTeams = [...teamBuckets.values()].sort((a, b) => {
@@ -8244,7 +8484,7 @@ export class GameEngine {
             color: m.player.color,
             teamId: team.teamId,
             animalCount: m.player.animals.length,
-            cash: m.player.cash,
+            cash: m.cashShare,
             animalValue: m.animalValue,
             totalAssets: m.totalAssets,
             isWinner: team.isWinningTeam,
@@ -9065,7 +9305,7 @@ export class GameEngine {
 
   /** 统一进入抵债流程：固定组队且启用紧急输血时，先询问未破产且资金充足的队友是否支援 */
   private enterDebtOrEmergencyAid(state: GameState, debt: PendingDebt): GameState {
-    if (this.isFixedTeamMode(state) && state.config.teamEmergencyAid && !debt.emergencyAidAsked) {
+    if (this.isEmergencyAidMode(state) && !debt.emergencyAidAsked) {
       const debtor = state.players.find((p) => p.id === debt.playerId);
       const helper = debtor ? this.getTeammate(state, debtor, true) : null;
       if (
@@ -9392,7 +9632,11 @@ export class GameEngine {
     this.changeCash(player, -TEAM_REVIVE_COST, `❤️ 付金复活队友 ${mate.name}`);
     mate.bankrupt = false;
     mate.bankruptOrder = null;
-    mate.cash = TEAM_REVIVE_START_CASH;
+    if (this.isSharedWalletMode(state)) {
+      this.changeCash(mate, TEAM_REVIVE_START_CASH, `❤️ 复活启动资金注入联合金库`);
+    } else {
+      mate.cash = TEAM_REVIVE_START_CASH;
+    }
     mate.position = mate.homeCornerId || 'n_start';
     mate.jailTurnsLeft = 0;
     mate.skipTurnsLeft = 0;
@@ -9410,12 +9654,16 @@ export class GameEngine {
     this.addLog(
       state,
       'system',
-      `❤️ 重返战场！${player.avatarEmoji} ${player.name} 花费 ${TEAM_REVIVE_COST} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点（携带 ${TEAM_REVIVE_START_CASH} 启动资金）！`
+      this.isSharedWalletMode(state)
+        ? `❤️ 重返战场！${player.avatarEmoji} ${player.name} 从联合金库花费 ${TEAM_REVIVE_COST} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点，并注回 ${TEAM_REVIVE_START_CASH} 启动资金（净耗 ${TEAM_REVIVE_COST - TEAM_REVIVE_START_CASH}）！`
+        : `❤️ 重返战场！${player.avatarEmoji} ${player.name} 花费 ${TEAM_REVIVE_COST} 金币将队友 ${mate.avatarEmoji} ${mate.name} 复活拉回出发点（携带 ${TEAM_REVIVE_START_CASH} 启动资金）！`
     );
     this.setBroadcast(
       player,
       '❤️ 队友复活重返战场！',
-      `${player.name} 豪掷 ${TEAM_REVIVE_COST} 金币复活了队友 ${mate.name}，携带 ${TEAM_REVIVE_START_CASH} 金币重归战局！`,
+      this.isSharedWalletMode(state)
+        ? `${player.name} 动用联合金库复活了队友 ${mate.name}（实耗 ${TEAM_REVIVE_COST - TEAM_REVIVE_START_CASH} 金币）！`
+        : `${player.name} 豪掷 ${TEAM_REVIVE_COST} 金币复活了队友 ${mate.name}，携带 ${TEAM_REVIVE_START_CASH} 金币重归战局！`,
       'good'
     );
     return state;
@@ -9436,7 +9684,7 @@ export class GameEngine {
       };
     }
     const animalValue = player.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
-    const assets = player.cash + animalValue;
+    const assets = this.getSettlementCashShare(state, player) + animalValue;
     const biomeCounts = getPlayerBiomeCounts(player.animals);
     const ecoSets = Object.values(biomeCounts).filter((c) => c >= ECOSYSTEM_SYNERGY_THRESHOLD).length;
     const ecoSetsBonus = ecoSets * 400;
@@ -9466,6 +9714,7 @@ export class GameEngine {
             player: PlayerState;
             animalValue: number;
             totalAssets: number;
+            cashShare: number;
             scoreInfo: ReturnType<GameEngine['calcPlayerLimitScore']>;
           }>;
         }
@@ -9474,7 +9723,8 @@ export class GameEngine {
       for (const p of state.players) {
         const tid = p.teamId ?? 'red';
         const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
-        const totalAssets = p.cash + animalValue;
+        const cashShare = this.getSettlementCashShare(state, p);
+        const totalAssets = cashShare + animalValue;
         const scoreInfo = this.calcPlayerLimitScore(state, p);
         let bucket = teamBuckets.get(tid);
         if (!bucket) {
@@ -9496,7 +9746,7 @@ export class GameEngine {
         bucket.maxBankruptOrder = Math.max(bucket.maxBankruptOrder, p.bankruptOrder ?? 0);
         bucket.totalAssets += totalAssets;
         bucket.teamLimitScore += scoreInfo.limitScore;
-        bucket.members.push({ player: p, animalValue, totalAssets, scoreInfo });
+        bucket.members.push({ player: p, animalValue, totalAssets, scoreInfo, cashShare });
       }
 
       // 若开启同队共享生态套装，将全队合并达标但个人未达标的共享生态加分计入队长，保持队员总和与队伍总积分一致
@@ -9565,7 +9815,7 @@ export class GameEngine {
             color: m.player.color,
             teamId: team.teamId,
             animalCount: m.player.animals.length,
-            cash: m.player.cash,
+            cash: m.cashShare,
             animalValue: m.animalValue,
             totalAssets: m.totalAssets,
             isWinner: isWinningTeam,
@@ -9834,7 +10084,7 @@ export class GameEngine {
         : poolBefore;
     const remaining = poolBefore - payout;
 
-    if (validHunters.length === 1) {
+    if (validHunters.length === 1 || this.isSharedWalletMode(state)) {
       this.changeCash(validHunters[0], payout, `👑 兑现悬赏赏金（${triggerDesc}）`);
     } else {
       const mainShare = splitFateBondGain(payout, 'initiator');

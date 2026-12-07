@@ -11,6 +11,7 @@ import {
   MAP_NODES,
   PLAYER_AVATARS,
   RANK_SCORE_BY_PLAYERS,
+  TEAM_ECONOMY_MODE_META,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_RANK_SCORE_BY_TEAMS,
@@ -26,6 +27,7 @@ import {
   type PlayerHistoryRecord,
   type PlayerProfileInfo,
   type RoomState,
+  type TeamEconomyMode,
   type TeamId,
 } from '@animal-monopoly/shared';
 import {
@@ -1983,16 +1985,48 @@ export function LobbyView({
                             className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
                           />
                         </label>
-                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
-                          <span>💸 队友紧急输血救急（缺钱抵债前可转半数现金救援）</span>
-                          <input
-                            type="checkbox"
-                            disabled={!isHost}
-                            checked={Boolean(room.config.teamEmergencyAid)}
-                            onChange={(e) => onUpdateConfig({ teamEmergencyAid: e.target.checked })}
-                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
-                          />
-                        </label>
+                        <div className="rounded-lg border border-indigo-200/80 bg-white/80 p-2 text-[11px] font-bold text-slate-700">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-indigo-900">💸 组队经济模式（三选一）</span>
+                            <span className="text-[10px] font-bold text-indigo-600">
+                              {TEAM_ECONOMY_MODE_META[room.config.teamEconomyMode ?? 'separate'].label}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['separate', 'emergency_aid', 'shared_wallet'] as TeamEconomyMode[]).map(
+                              (mode) => {
+                                const meta = TEAM_ECONOMY_MODE_META[mode];
+                                const active = (room.config.teamEconomyMode ?? 'separate') === mode;
+                                return (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    disabled={!isHost}
+                                    onClick={() => onUpdateConfig({ teamEconomyMode: mode })}
+                                    title={meta.desc}
+                                    className={`rounded-lg border px-1.5 py-1.5 text-center transition ${
+                                      active
+                                        ? 'border-indigo-600 bg-indigo-600 text-white shadow-2xs'
+                                        : 'border-indigo-100 bg-indigo-50/40 text-slate-700 hover:bg-indigo-50'
+                                    } disabled:cursor-not-allowed`}
+                                  >
+                                    <div className="text-[10.5px] font-black">{meta.label}</div>
+                                    <div
+                                      className={`mt-0.5 text-[9px] font-bold ${
+                                        active ? 'text-indigo-100' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {meta.badge}
+                                    </div>
+                                  </button>
+                                );
+                              }
+                            )}
+                          </div>
+                          <div className="mt-1.5 text-[10px] font-medium leading-snug text-slate-500">
+                            {TEAM_ECONOMY_MODE_META[room.config.teamEconomyMode ?? 'separate'].desc}
+                          </div>
+                        </div>
                         <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
                           <span>🏕️ 踩队友地友军补给站（特训+100攻 / 借骑 / +80金）</span>
                           <input
@@ -2622,10 +2656,13 @@ export function LobbyView({
                 desc: '固定 2v2 下默认各自计算生态套装；开启后队友两人未破产的动物合并统计，例如你 2 只森林 + 队友 1 只森林即可点亮 +20% 生态过路费加成！',
               },
               {
-                title: '💸 队友紧急输血救急',
-                status: cfg.teamEmergencyAid ? '已开启' : '未开启',
-                active: Boolean(cfg.teamEmergencyAid),
-                desc: '当队友因过路费或事件现金不足、即将变卖动物或破产时，先向在场（未坐牢）且手头宽裕的存活队友弹窗求助，允许转出最多自身 50% 现金替其补齐缺口、保住核心神兽。',
+                title: '💸 组队经济模式（三选一）',
+                status:
+                  cfg.teamMode === 'fixed_2v2'
+                    ? TEAM_ECONOMY_MODE_META[cfg.teamEconomyMode ?? 'separate'].shortLabel
+                    : '仅固定2v2',
+                active: cfg.teamMode === 'fixed_2v2' && (cfg.teamEconomyMode ?? 'separate') !== 'separate',
+                desc: '① 各自核算（默认）：各自管理资金，风险自担。② 紧急输血（推荐）：平时各自管钱，队友现金不足即将卖兽或破产时弹窗询问在场队友，可转出至多 50% 现金救援。③ 联合金库：开局按 2 倍初始资金合并成共用队库，一人消费或踩雷全队同步扣款；比例扣款/劫富按队伍存活人数折算人均，队库耗尽由当前欠债人卖兽抵债或个人破产，存活队友继续使用队库。',
               },
               {
                 title: '🏕️ 踩队友地友军补给站',

@@ -1377,6 +1377,39 @@ export interface MatchDetailRecord {
   highlights: string[];
 }
 
+/** 固定组队 2v2 经济模式（三选一） */
+export type TeamEconomyMode = 'separate' | 'emergency_aid' | 'shared_wallet';
+
+/** 固定组队 2v2 经济模式元数据 */
+export const TEAM_ECONOMY_MODE_META: Record<
+  TeamEconomyMode,
+  {
+    label: string;
+    shortLabel: string;
+    badge: string;
+    desc: string;
+  }
+> = {
+  separate: {
+    label: '💰 各自核算',
+    shortLabel: '各自核算',
+    badge: '默认',
+    desc: '各自管理现金，独立买卖、付租与抵债，风险自担。',
+  },
+  emergency_aid: {
+    label: '🆘 紧急输血',
+    shortLabel: '紧急输血',
+    badge: '推荐',
+    desc: '平时各自管钱；当队友现金不足即将卖兽或破产时，弹窗向在场队友求助，可转出至多 50% 现金救急。',
+  },
+  shared_wallet: {
+    label: '🏦 联合金库',
+    shortLabel: '联合金库',
+    badge: '共享',
+    desc: '开局以 2 倍初始资金合并为队伍共享金库，全队共用同一资金池；比例扣款按存活人数折算人均，缺钱由当前欠债人卖兽抵债或个人破产，存活队友继续使用队库。',
+  },
+};
+
 export interface GameConfig {
   startingCash: number;
   winAnimalCount: number;
@@ -1413,8 +1446,8 @@ export interface GameConfig {
   bountyHunt?: boolean;
   /** 默认 false：固定组队 2v2 同队共享生态套装羁绊 */
   teamSharedSynergy?: boolean;
-  /** 默认 false：固定组队 2v2 队友现金不足抵债时可紧急输血救急 */
-  teamEmergencyAid?: boolean;
+  /** 固定组队 2v2 经济模式：separate（各自核算）/ emergency_aid（紧急输血）/ shared_wallet（联合金库） */
+  teamEconomyMode?: TeamEconomyMode;
   /** 默认 false：固定组队 2v2 踩到队友动物格触发友军补给站（特训/借调坐骑/补给） */
   teamAllyStation?: boolean;
   /** 默认 false：固定组队 2v2 破产队友化为幽灵军师支援且存活队友可付金复活 */
@@ -1517,7 +1550,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   maxRounds: 0,
   bountyHunt: false,
   teamSharedSynergy: false,
-  teamEmergencyAid: false,
+  teamEconomyMode: 'separate',
   teamAllyStation: false,
   teamReviveOrGhost: false,
   lordTalents: false,
@@ -1531,6 +1564,11 @@ const VALID_TOLL_MULTIPLIERS = new Set([0.5, 1, 1.5, 2]);
 const VALID_AI_SPEEDS = new Set([1, 1.5, 2, 3]);
 const VALID_TIMEOUTS = new Set([0, 30, 45, 60]);
 const VALID_MAX_ROUNDS = new Set([0, 15, 20, 30]);
+const VALID_TEAM_ECONOMY_MODES = new Set<TeamEconomyMode>([
+  'separate',
+  'emergency_aid',
+  'shared_wallet',
+]);
 
 /** 对任意局部对局配置补丁做范围约束与类型兜底 */
 export function sanitizeGameConfig(
@@ -1550,6 +1588,11 @@ export function sanitizeGameConfig(
   const nextMaxRounds = Number(src.maxRounds ?? base.maxRounds ?? 0);
   const nextTeamMode =
     (src.teamMode ?? base.teamMode) === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
+  const rawTeamEconomyMode = (src.teamEconomyMode ?? base.teamEconomyMode ?? 'separate') as TeamEconomyMode;
+  const nextTeamEconomyMode: TeamEconomyMode =
+    nextTeamMode === 'fixed_2v2' && VALID_TEAM_ECONOMY_MODES.has(rawTeamEconomyMode)
+      ? rawTeamEconomyMode
+      : 'separate';
   const nextEcosystemSynergy = Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false);
   const nextTeamRoles =
     nextTeamMode === 'fixed_2v2'
@@ -1561,7 +1604,7 @@ export function sanitizeGameConfig(
       ? false
       : Boolean(src.lordTalents ?? base.lordTalents ?? false);
 
-  return {
+  const sanitized: GameConfig = {
     ...base,
     ...src,
     startingCash: Number.isFinite(startingCashRaw)
@@ -1610,7 +1653,7 @@ export function sanitizeGameConfig(
     teamSharedSynergy: nextEcosystemSynergy
       ? Boolean(src.teamSharedSynergy ?? base.teamSharedSynergy ?? false)
       : false,
-    teamEmergencyAid: Boolean(src.teamEmergencyAid ?? base.teamEmergencyAid ?? false),
+    teamEconomyMode: nextTeamEconomyMode,
     teamAllyStation: Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false),
     teamReviveOrGhost: Boolean(src.teamReviveOrGhost ?? base.teamReviveOrGhost ?? false),
     lordTalents: nextLordTalents,
@@ -1620,6 +1663,8 @@ export function sanitizeGameConfig(
     aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
     turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
   };
+  delete (sanitized as unknown as Record<string, unknown>).teamEmergencyAid;
+  return sanitized;
 }
 
 export const CHANCE_MODE_LABELS: Record<
@@ -1720,7 +1765,7 @@ export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
       teamWinAnimalCount: 16,
       ecosystemSynergy: true,
       teamSharedSynergy: true,
-      teamEmergencyAid: true,
+      teamEconomyMode: 'emergency_aid',
       teamAllyStation: true,
       teamReviveOrGhost: true,
       teamRoles: true,
@@ -2108,6 +2153,8 @@ export interface GameState {
   phase: TurnPhase;
   config: GameConfig;
   players: PlayerState[];
+  /** 固定组队 2v2 联合金库模式下每队的实时共享资金池 */
+  teamWallets?: Partial<Record<TeamId, number>>;
   mapNodes?: MapNode[]; // 每局动态生成的棋盘节点拓扑（为空时兜底使用全局 MAP_NODES）
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;

@@ -904,14 +904,51 @@ export function GameView({
         } else {
           setVisualCashMap((prev) => {
             const copy = { ...prev };
+            const curGame = gameRef.current;
+            const sharedWalletActive =
+              curGame.config.teamMode === 'fixed_2v2' &&
+              curGame.config.teamEconomyMode === 'shared_wallet';
+            const clearedIds = new Set<string>();
             for (const c of finishedCash) {
+              clearedIds.add(c.playerId);
+              if (sharedWalletActive) {
+                const actor = curGame.players.find((x) => x.id === c.playerId);
+                if (actor?.teamId) {
+                  for (const m of curGame.players) {
+                    if (m.teamId === actor.teamId && !m.bankrupt) {
+                      clearedIds.add(m.id);
+                    }
+                  }
+                }
+              }
+            }
+            for (const pid of clearedIds) {
+              const sameTeamIds = new Set<string>([pid]);
+              if (sharedWalletActive) {
+                const target = curGame.players.find((x) => x.id === pid);
+                if (target?.teamId) {
+                  for (const m of curGame.players) {
+                    if (m.teamId === target.teamId && !m.bankrupt) {
+                      sameTeamIds.add(m.id);
+                    }
+                  }
+                }
+              }
+              let matchingChange: CashChangeItem | undefined;
+              for (let idx = finishedCash.length - 1; idx >= 0; idx--) {
+                const candidate = finishedCash[idx];
+                if (sameTeamIds.has(candidate.playerId)) {
+                  matchingChange = candidate;
+                  break;
+                }
+              }
               const stillQueued = animQueueRef.current.some((q) =>
-                q.cashItems?.some((qi) => qi.playerId === c.playerId)
+                q.cashItems?.some((qi) => sameTeamIds.has(qi.playerId))
               );
-              if (stillQueued) {
-                copy[c.playerId] = c.balanceAfter;
+              if (stillQueued && matchingChange) {
+                copy[pid] = matchingChange.balanceAfter;
               } else {
-                delete copy[c.playerId];
+                delete copy[pid];
               }
             }
             return copy;
@@ -1387,9 +1424,21 @@ export function GameView({
       clearActiveBroadcastAndDuel();
     }
     const lockVisualCash = (items: CashChangeItem[]) => {
+      const sharedWalletActive =
+        game.config.teamMode === 'fixed_2v2' && game.config.teamEconomyMode === 'shared_wallet';
       const netByPlayer: Record<string, number> = {};
       for (const it of items) {
         netByPlayer[it.playerId] = (netByPlayer[it.playerId] ?? 0) + it.delta;
+        if (sharedWalletActive) {
+          const actor = game.players.find((x) => x.id === it.playerId);
+          if (actor?.teamId) {
+            for (const m of game.players) {
+              if (m.id !== it.playerId && m.teamId === actor.teamId && !m.bankrupt) {
+                netByPlayer[m.id] = (netByPlayer[m.id] ?? 0) + it.delta;
+              }
+            }
+          }
+        }
       }
       setVisualCashMap((prev) => {
         const next = { ...prev };
@@ -3158,6 +3207,9 @@ export function GameView({
                         : undefined;
                     if (!revivableAlly) return null;
                     const canAffordRevive = currentPlayer.cash >= TEAM_REVIVE_COST;
+                    const isSharedWallet =
+                      game.config.teamMode === 'fixed_2v2' &&
+                      game.config.teamEconomyMode === 'shared_wallet';
                     return (
                       <button
                         type="button"
@@ -3165,7 +3217,9 @@ export function GameView({
                         onClick={() => void dispatchAction(currentPlayer.id, { type: 'TEAM_REVIVE_ALLY' })}
                         title={
                           canAffordRevive
-                            ? `花费 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
+                            ? isSharedWallet
+                              ? `从联合金库支付 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}，并注回 800 启动金（净耗 ${TEAM_REVIVE_COST - 800}）`
+                              : `花费 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
                             : `需要 ${TEAM_REVIVE_COST} 金币才可复活队友 ${revivableAlly.name}`
                         }
                         className="inline-flex items-center gap-1 rounded-xl border-2 border-rose-300 bg-gradient-to-r from-rose-500 to-pink-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
@@ -3527,6 +3581,8 @@ export function GameView({
               <div className="space-y-2.5">
                 {(() => {
                   const isTeamMode = game.config.teamMode === 'fixed_2v2';
+                  const isSharedWallet =
+                    isTeamMode && game.config.teamEconomyMode === 'shared_wallet';
                   const goal = isTeamMode
                     ? (game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS)
                     : game.config.winAnimalCount;
@@ -3573,26 +3629,41 @@ export function GameView({
                           (s, m) => s + (m.bankrupt ? 0 : m.animals.length),
                           0
                         );
-                        const teamCash = members.reduce(
-                          (s, m) => s + (visualCashMap[m.id] ?? m.cash),
-                          0
-                        );
+                        const teamCash = isSharedWallet
+                          ? (() => {
+                              const aliveMember = members.find((m) => !m.bankrupt);
+                              if (!aliveMember) return 0;
+                              return (
+                                visualCashMap[aliveMember.id] ??
+                                game.teamWallets?.[tid] ??
+                                aliveMember.cash
+                              );
+                            })()
+                          : members.reduce((s, m) => s + (visualCashMap[m.id] ?? m.cash), 0);
                         const allEliminated = members.every((m) => m.bankrupt);
                         const isSelfTeam = Boolean(
                           mySlotId && members.some((m) => m.id === mySlotId)
                         );
-                        const detailTip = members
-                          .map(
-                            (m) =>
-                              `${m.name}: 💰${visualCashMap[m.id] ?? m.cash} · 🐾${m.bankrupt ? '破产' : `${m.animals.length}只`}`
-                          )
-                          .join(' | ');
+                        const detailTip = isSharedWallet
+                          ? `🏦 联合金库余额 ${teamCash} · ${members
+                              .map((m) => `${m.name}: 🐾${m.bankrupt ? '破产' : `${m.animals.length}只`}`)
+                              .join(' | ')}`
+                          : members
+                              .map(
+                                (m) =>
+                                  `${m.name}: 💰${visualCashMap[m.id] ?? m.cash} · 🐾${m.bankrupt ? '破产' : `${m.animals.length}只`}`
+                              )
+                              .join(' | ');
                         const memberRows: SummaryMemberRow[] = members.map((m) => ({
                           id: m.id,
                           name: m.name,
                           avatarEmoji: m.avatarEmoji,
                           avatarImage: m.avatarImage,
-                          cash: visualCashMap[m.id] ?? m.cash,
+                          cash: isSharedWallet
+                            ? m.bankrupt
+                              ? 0
+                              : teamCash
+                            : (visualCashMap[m.id] ?? m.cash),
                           animals: m.bankrupt ? 0 : m.animals.length,
                           bankrupt: Boolean(m.bankrupt),
                           isSelf: m.id === mySlotId,
@@ -3759,8 +3830,11 @@ export function GameView({
                                   )}
                                 </div>
                                 <div className="flex shrink-0 items-center gap-1.5">
-                                  <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700">
-                                    <Coins className="h-2.5 w-2.5" />
+                                  <span
+                                    title={isSharedWallet ? '联合金库共享余额' : '现金余额'}
+                                    className="inline-flex items-center gap-0.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700"
+                                  >
+                                    {isSharedWallet ? <span>🏦</span> : <Coins className="h-2.5 w-2.5" />}
                                     {row.cash}
                                   </span>
                                   <span className="min-w-[42px] text-right font-black text-slate-800">
@@ -3826,8 +3900,16 @@ export function GameView({
                                       </div>
                                       <div className="flex shrink-0 items-center gap-2">
                                         <span className="inline-flex items-center gap-0.5 text-amber-700">
-                                          <Coins className="h-2.5 w-2.5" />
-                                          {m.cash}
+                                          {isSharedWallet ? (
+                                            <span className="rounded bg-amber-100 px-1 py-0 text-[9px] font-black text-amber-800">
+                                              {m.bankrupt ? '🏦 0' : '🏦 共用队库'}
+                                            </span>
+                                          ) : (
+                                            <>
+                                              <Coins className="h-2.5 w-2.5" />
+                                              {m.cash}
+                                            </>
+                                          )}
                                         </span>
                                         <span className="min-w-[34px] text-right text-emerald-700">
                                           🐾 {m.animals} 只
@@ -4112,6 +4194,16 @@ export function GameView({
                             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
                               <span className="inline-flex items-center gap-0.5 font-bold text-amber-700">
                                 <Coins className="h-3 w-3" /> {visualCashMap[p.id] ?? p.cash}
+                                {game.config.teamMode === 'fixed_2v2' &&
+                                  game.config.teamEconomyMode === 'shared_wallet' &&
+                                  !p.bankrupt && (
+                                    <span
+                                      title="联合金库模式：全队共享此资金池"
+                                      className="ml-0.5 rounded bg-amber-100 px-1 py-0 text-[9px] font-black text-amber-800"
+                                    >
+                                      🏦金库
+                                    </span>
+                                  )}
                               </span>
                               {playerCashBadges[p.id] && (
                                 <span

@@ -4,6 +4,7 @@ import {
   CHANCE_CARDS,
   ECO_WEATHER_LIST,
   ECO_WEATHER_TOLL_CAP,
+  GAME_CONFIG_PRESETS,
   HARDCORE_CHANCE_CARDS,
   JAIL_NODE_ID,
   MAP_NODES,
@@ -13,6 +14,7 @@ import {
   TAG_LABELS,
   TEAM_DUEL_CHANCE_CARDS,
   TEAM_REVIVE_COST,
+  TEAM_REVIVE_START_CASH,
   TEAM_SCOUT_SKILL_COOLDOWN,
   TEAM_TYCOON_ALLY_SUPPLY,
   WHEEL_CENTER_X,
@@ -43,6 +45,7 @@ import {
   getPendingActorId,
   getPlayerSellRefundRate,
   getPlayerStrategyHandLimit,
+  groupRankingsByTeam,
   pickChanceCardByMode,
   resolveChanceWheelCategory,
   sanitizeGameConfig,
@@ -5687,7 +5690,7 @@ describe('GameEngine 核心规则引擎', () => {
     const state = engine.createInitialGameState('TEAM_EMERGENCY_AID_TEST', makeFixedTeamSlots(4), {
       ...FIXED_START_CFG,
       teamMode: 'fixed_2v2',
-      teamEmergencyAid: true,
+      teamEconomyMode: 'emergency_aid',
       dynamicMap: false,
     });
 
@@ -6035,7 +6038,7 @@ describe('GameEngine 核心规则引擎', () => {
       bountyHunt: true,
       ecosystemSynergy: true,
       teamSharedSynergy: true,
-      teamEmergencyAid: true,
+      teamEconomyMode: 'emergency_aid',
       teamAllyStation: true,
       teamReviveOrGhost: true,
       strategyCards: true,
@@ -6078,7 +6081,7 @@ describe('GameEngine 核心规则引擎', () => {
       ...FIXED_START_CFG,
       teamMode: 'fixed_2v2',
       teamAllyStation: true,
-      teamEmergencyAid: true,
+      teamEconomyMode: 'emergency_aid',
       dynamicMap: false,
     });
 
@@ -6660,7 +6663,7 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
       maxRounds: 15,
       ecosystemSynergy: true,
       teamSharedSynergy: true,
-      teamEmergencyAid: true,
+      teamEconomyMode: 'emergency_aid',
       teamAllyStation: true,
       teamReviveOrGhost: true,
       bountyHunt: true,
@@ -6924,5 +6927,293 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     const stratTrigger = state.recentPassiveTriggers?.items.find((i) => i.sourceId === 'strategist');
     expect(stratTrigger?.displayMode).toBe('toast');
     expect(stratTrigger?.effectText).toBe('挡刀反抽 1张策略卡');
+  });
+
+  it('组队经济模式（三选一）与联合金库：配置校验、2倍初始金库、买兽/收租同步、人均折算税、破产与复活、排名不翻倍', () => {
+    // 1) sanitizeGameConfig 三选一校验与非 fixed_2v2 自动回落 separate
+    const cfgShared = sanitizeGameConfig({
+      teamMode: 'fixed_2v2',
+      teamEconomyMode: 'shared_wallet',
+    });
+    expect(cfgShared.teamEconomyMode).toBe('shared_wallet');
+    expect(sanitizeGameConfig({ teamMode: 'ffa', teamEconomyMode: 'shared_wallet' }).teamEconomyMode).toBe(
+      'separate'
+    );
+    expect(sanitizeGameConfig({ teamMode: 'fixed_2v2', teamEconomyMode: 'invalid' as never }).teamEconomyMode).toBe(
+      'separate'
+    );
+    const teamPreset = GAME_CONFIG_PRESETS.find((p) => p.id === 'team_tactics');
+    expect(teamPreset?.patch.teamEconomyMode).toBe('emergency_aid');
+
+    // 辅助：创建固定 4 人组队联合金库状态
+    const makeSharedSlots = (): LobbyPlayerSlot[] => [
+      { id: 'r1', name: '红炎1', avatarEmoji: '🐯', color: '#E11D48', teamId: 'red', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'r2', name: '红炎2', avatarEmoji: '🦊', color: '#F43F5E', teamId: 'red', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'b1', name: '苍穹1', avatarEmoji: '🐳', color: '#2563EB', teamId: 'blue', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'b2', name: '苍穹2', avatarEmoji: '🦅', color: '#38BDF8', teamId: 'blue', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+    ];
+
+    const engine = new GameEngine(fixedRng([0.0]));
+    const state = engine.createInitialGameState('TEAM_SHARED_WALLET', makeSharedSlots(), {
+      ...FIXED_START_CFG,
+      startingCash: 3000,
+      teamMode: 'fixed_2v2',
+      teamEconomyMode: 'shared_wallet',
+      teamReviveOrGhost: true,
+      strategyCards: true,
+      dynamicMap: false,
+    });
+
+    // 2) 开局每队 2 * startingCash = 6000 资金池，双人同步
+    expect(state.teamWallets?.red).toBe(6000);
+    expect(state.teamWallets?.blue).toBe(6000);
+    expect(state.players.every((p) => p.cash === 6000)).toBe(true);
+
+    // 3) 买兽扣费与过路费收支实时同步队库与队友 cash
+    const lionDef = getAnimalDef('m_lion');
+    state.board['seg_forest_1'].animalId = 'm_lion';
+    state.board['seg_forest_1'].ownerId = null;
+    state.players[0].position = 'n_start';
+    state.currentPlayerIndex = 0;
+    engine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    engine.applyAction(state, 'r1', { type: 'BUY_DECISION', buy: true });
+    expect(state.teamWallets?.red).toBe(6000 - lionDef.attack);
+    expect(state.players[0].cash).toBe(6000 - lionDef.attack);
+    expect(state.players[1].cash).toBe(6000 - lionDef.attack);
+
+    // 蓝队 b1 踩中红队 r1 的狮子，蓝队扣路费、红队加路费，四人均同步对应队库
+    state.players[2].position = 'n_start';
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'b1', { type: 'ROLL_DICE' });
+    expect(state.teamWallets?.blue).toBe(6000 - lionDef.defense);
+    expect(state.players[2].cash).toBe(6000 - lionDef.defense);
+    expect(state.players[3].cash).toBe(6000 - lionDef.defense);
+    expect(state.teamWallets?.red).toBe(6000 - lionDef.attack + lionDef.defense);
+    expect(state.players[0].cash).toBe(6000 - lionDef.attack + lionDef.defense);
+    expect(state.players[1].cash).toBe(6000 - lionDef.attack + lionDef.defense);
+
+    // 4) 策略卡 cash_raid 按人均基数折算掠夺（而非按全队池算双倍）
+    state.teamWallets!.blue = 4000;
+    state.players[2].cash = 4000;
+    state.players[3].cash = 4000;
+    state.teamWallets!.red = 5000;
+    state.players[0].cash = 5000;
+    state.players[1].cash = 5000;
+    state.players[0].strategyCards = ['cash_raid'];
+    state.players[0].usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cash_raid',
+      targetPlayerId: 'b1',
+    });
+    // 蓝队 2 人存活，人均 = 4000 / 2 = 2000，20% = 400（若未折算人均则会按 4000 * 0.2 = 800 截断到 600）
+    expect(state.teamWallets?.blue).toBe(3600);
+    expect(state.teamWallets?.red).toBe(5400);
+    expect(state.players[2].cash).toBe(3600);
+    expect(state.players[3].cash).toBe(3600);
+    expect(state.players[0].cash).toBe(5400);
+    expect(state.players[1].cash).toBe(5400);
+
+    // 5) 搜索特定奇遇卡 rng 序列并验证：按比例扣款、跨队送礼不扣同队、均贫富与首富分红不翻倍算池
+    const findRngForCard = (
+      predicate: (card: (typeof CHANCE_CARDS)[number]) => boolean
+    ): number => {
+      for (let i = 0; i < 600; i++) {
+        const r = (i + 0.5) / 600;
+        const picked = pickChanceCardByMode('classic', () => r, true, null, false, true);
+        if (predicate(picked)) return r;
+      }
+      throw new Error('未找到匹配的奇遇卡 rng 值');
+    };
+
+    const chanceNode = MAP_NODES.find((n) => n.type === 'chance' && n.prev.length > 0)!;
+    const prevNodeId = chanceNode.prev[0];
+
+    // 5a) penalty_cash_percent 按队库人均折算
+    const pctR = findRngForCard((c) => c.effect.kind === 'penalty_cash_percent');
+    const pctCard = pickChanceCardByMode('classic', () => pctR, true, null, false, true);
+    if (pctCard.effect.kind === 'penalty_cash_percent') {
+      const pctEngine = new GameEngine(fixedRng([0.0, pctR]));
+      state.teamWallets!.red = 5000;
+      state.players[0].cash = 5000;
+      state.players[1].cash = 5000;
+      state.players[0].position = prevNodeId;
+      state.currentPlayerIndex = 0;
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      pctEngine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+      pctEngine.applyAction(state, 'r1', { type: 'CHANCE_DRAW' });
+      pctEngine.applyAction(state, 'r1', { type: 'CHANCE_CONFIRM' });
+      const expectedOwe = Math.max(
+        pctCard.effect.minAmount ?? 150,
+        Math.floor((2500 * pctCard.effect.percent) / 100)
+      );
+      expect(state.teamWallets?.red).toBe(5000 - expectedOwe);
+      expect(state.players[1].cash).toBe(5000 - expectedOwe);
+    }
+
+    // 5b) each_player_gives_you 不向同队队友收钱，只向敌队在场对手收取
+    const giveR = findRngForCard((c) => c.effect.kind === 'each_player_gives_you');
+    const giveCard = pickChanceCardByMode('classic', () => giveR, true, null, false, true);
+    if (giveCard.effect.kind === 'each_player_gives_you') {
+      const giveEngine = new GameEngine(fixedRng([0.0, giveR]));
+      state.teamWallets!.red = 5000;
+      state.players[0].cash = 5000;
+      state.players[1].cash = 5000;
+      state.teamWallets!.blue = 4000;
+      state.players[2].cash = 4000;
+      state.players[3].cash = 4000;
+      state.players[0].position = prevNodeId;
+      state.currentPlayerIndex = 0;
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      giveEngine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+      giveEngine.applyAction(state, 'r1', { type: 'CHANCE_DRAW' });
+      giveEngine.applyAction(state, 'r1', { type: 'CHANCE_CONFIRM' });
+      const expectedTotal = giveCard.effect.amount * 2;
+      expect(state.teamWallets?.red).toBe(5000 + expectedTotal);
+      expect(state.teamWallets?.blue).toBe(4000 - expectedTotal);
+    }
+
+    // 5c) redistribute_wealth (average_all) 按真实队库总额重分（总货币守恒，不翻倍）
+    const avgR = findRngForCard(
+      (c) => c.effect.kind === 'redistribute_wealth' && c.effect.mode === 'average_all'
+    );
+    const avgEngine = new GameEngine(fixedRng([0.0, avgR]));
+    state.teamWallets!.red = 8000;
+    state.players[0].cash = 8000;
+    state.players[1].cash = 8000;
+    state.teamWallets!.blue = 2000;
+    state.players[2].cash = 2000;
+    state.players[3].cash = 2000;
+    state.players[0].position = prevNodeId;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    avgEngine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    avgEngine.applyAction(state, 'r1', { type: 'CHANCE_DRAW' });
+    avgEngine.applyAction(state, 'r1', { type: 'CHANCE_CONFIRM' });
+    expect((state.teamWallets?.red ?? 0) + (state.teamWallets?.blue ?? 0)).toBe(10000);
+    expect(state.teamWallets?.red).toBe(5000);
+    expect(state.teamWallets?.blue).toBe(5000);
+
+    // 5d) redistribute_wealth (tax_richest_to_poor) 首富队捐款并只给敌队加一次
+    const richR = findRngForCard(
+      (c) => c.effect.kind === 'redistribute_wealth' && c.effect.mode === 'tax_richest_to_poor'
+    );
+    const richEngine = new GameEngine(fixedRng([0.0, richR]));
+    state.teamWallets!.red = 8000;
+    state.players[0].cash = 8000;
+    state.players[1].cash = 8000;
+    state.teamWallets!.blue = 2000;
+    state.players[2].cash = 2000;
+    state.players[3].cash = 2000;
+    state.players[0].position = prevNodeId;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    richEngine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    richEngine.applyAction(state, 'r1', { type: 'CHANCE_DRAW' });
+    richEngine.applyAction(state, 'r1', { type: 'CHANCE_CONFIRM' });
+    // 红队人均 4000 * 0.3 = 1200 给蓝队，总额仍守恒为 10000
+    expect(state.teamWallets?.red).toBe(6800);
+    expect(state.teamWallets?.blue).toBe(3200);
+
+    // 5e) 联合金库共享集字：全额奖金入队库且保留多余重复字牌不被误清空
+    const wordSet = WORD_SETS[0];
+    const firstChar = wordSet.chars[0];
+    const wordR = findRngForCard(
+      (c) => c.effect.kind === 'collect_word' && c.effect.setId === wordSet.id
+    );
+    const wordEngine = new GameEngine(fixedRng([0.0, wordR]));
+    state.teamWallets!.red = 3000;
+    state.players[0].cash = 3000;
+    state.players[1].cash = 3000;
+    // r1 持有除最后一个字以外的字牌 + 一张重复的首字；r2 空，合集触发时多余首字应保留
+    state.players[0].wordProgress[wordSet.id] = [...wordSet.chars.slice(0, -1), firstChar];
+    state.players[1].wordProgress[wordSet.id] = [];
+    const r1WordSetsBefore = state.players[0].completedWordSets;
+    const r2WordSetsBefore = state.players[1].completedWordSets;
+    state.players[0].position = prevNodeId;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    wordEngine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    wordEngine.applyAction(state, 'r1', { type: 'CHANCE_DRAW' });
+    wordEngine.applyAction(state, 'r1', { type: 'CHANCE_CONFIRM' });
+    expect(state.teamWallets?.red).toBe(3000 + wordSet.reward);
+    expect(state.players[0].cash).toBe(3000 + wordSet.reward);
+    expect(state.players[1].cash).toBe(3000 + wordSet.reward);
+    expect(state.players[0].completedWordSets).toBe(r1WordSetsBefore + 1);
+    expect(state.players[1].completedWordSets).toBe(r2WordSetsBefore + 1);
+    expect(state.players[0].wordProgress[wordSet.id]).toEqual([firstChar]);
+
+    // 6) 队库耗尽后当前欠债人个人破产：队库归零、队友继续赚金进队库，再付金复活（净耗 700）
+    state.teamWallets!.red = 100;
+    state.players[0].cash = 100;
+    state.players[1].cash = 100;
+    state.players[0].animals = [];
+    state.players[0].ridingAnimalId = null;
+    state.board['seg_forest_2'].animalId = 'm_elephant';
+    state.board['seg_forest_2'].ownerId = 'b1';
+    state.players[2].animals = [
+      { instanceId: 'b1_ele', animalId: 'm_elephant', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[0].position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('DEBT_SETTLE');
+    engine.applyAction(state, 'r1', { type: 'DEBT_DECLARE_BANKRUPT' });
+    expect(state.players[0].bankrupt).toBe(true);
+    expect(state.players[0].cash).toBe(0);
+    expect(state.players[1].bankrupt).toBe(false);
+    expect(state.teamWallets?.red).toBe(0);
+    expect(state.players[1].cash).toBe(0);
+
+    // 队友 r2 经/停起点赚金后，复活破产的 r1（消耗 TEAM_REVIVE_COST 并注回 TEAM_REVIVE_START_CASH）
+    state.teamWallets!.red = 2000;
+    state.players[1].cash = 2000;
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r2', { type: 'TEAM_REVIVE_ALLY' });
+    const expectedAfterRevive = 2000 - TEAM_REVIVE_COST + TEAM_REVIVE_START_CASH;
+    expect(state.players[0].bankrupt).toBe(false);
+    expect(state.teamWallets?.red).toBe(expectedAfterRevive);
+    expect(state.players[0].cash).toBe(expectedAfterRevive);
+    expect(state.players[1].cash).toBe(expectedAfterRevive);
+
+    // 7) 终局/限时积分排名总资产精确等于单份队库 + 动物价值，不翻倍
+    state.teamWallets!.red = 4001;
+    state.players[0].cash = 4001;
+    state.players[1].cash = 4001;
+    state.teamWallets!.blue = 3000;
+    state.players[2].cash = 3000;
+    state.players[3].cash = 3000;
+    state.round = 10;
+    state.config.maxRounds = 10;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const rankEngine = new GameEngine(fixedRng([0.99]));
+    // 推进到回合末触发限时结算
+    const finishState = (rankEngine as unknown as { finishByRoundLimit(s: typeof state): typeof state }).finishByRoundLimit(
+      state
+    );
+    expect(finishState.phase).toBe('GAME_OVER');
+    const grouped = groupRankingsByTeam(finishState.rankings ?? []);
+    const redGroup = grouped.find((g) => g.teamId === 'red');
+    const blueGroup = grouped.find((g) => g.teamId === 'blue');
+    expect(redGroup?.totalCash).toBe(4001);
+    expect(blueGroup?.totalCash).toBe(3000);
+    expect(redGroup?.totalAssets).toBe(4001 + (redGroup?.totalAnimalValue ?? 0));
+    expect(blueGroup?.totalAssets).toBe(3000 + (blueGroup?.totalAnimalValue ?? 0));
   });
 });
