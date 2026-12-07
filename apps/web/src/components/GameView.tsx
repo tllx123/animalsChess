@@ -609,6 +609,10 @@ export function GameView({
         attackerEmoji: atk?.avatarEmoji ?? b.actorEmoji,
         attackerAvatarImage: atk?.avatarImage ?? b.actorAvatarImage,
         attackerColor: atk?.color ?? '#E11D48',
+        attackerTeamId:
+          bs.attackerTeamId ??
+          bs.teamBattle?.attackerTeamId ??
+          (gameRef.current.config.teamMode === 'fixed_2v2' ? atk?.teamId : undefined),
         attackerAnimalId: bs.attackerAnimalId,
         attackerBasePower: bs.attackerBasePower,
         attackerDice: bs.attackerDice,
@@ -617,6 +621,10 @@ export function GameView({
         defenderEmoji: def?.avatarEmoji ?? '🐾',
         defenderAvatarImage: def?.avatarImage,
         defenderColor: def?.color ?? '#2563EB',
+        defenderTeamId:
+          bs.defenderTeamId ??
+          bs.teamBattle?.defenderTeamId ??
+          (gameRef.current.config.teamMode === 'fixed_2v2' ? def?.teamId : undefined),
         defenderAnimalId: bs.defenderAnimalId,
         defenderBasePower: bs.defenderBasePower,
         defenderDice: bs.defenderDice,
@@ -1061,6 +1069,10 @@ export function GameView({
     }
     setStepProgress(null);
 
+    const actorTeamId =
+      gameRef.current.config.teamMode === 'fixed_2v2'
+        ? gameRef.current.players.find((pl) => pl.id === item.actorId)?.teamId
+        : undefined;
     setDiceAnim({
       id: item.seq,
       playerId: item.actorId,
@@ -1068,6 +1080,7 @@ export function GameView({
       playerEmoji: item.actorEmoji,
       playerAvatarImage: item.actorAvatarImage,
       playerColor: item.actorColor,
+      ...(actorTeamId ? { playerTeamId: actorTeamId } : {}),
       finalValue: item.finalVal,
       diceValues: item.diceValues,
       kind: item.kind,
@@ -2254,6 +2267,7 @@ export function GameView({
               broadcast={visibleBroadcast}
               players={game.players}
               mySlotId={mySlotId}
+              teamMode={game.config.teamMode}
             />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}

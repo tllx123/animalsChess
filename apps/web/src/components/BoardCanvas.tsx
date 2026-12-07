@@ -2771,6 +2771,9 @@ export function BoardCanvas({
           const slideMs = isWalkingThisPiece
             ? Math.max(170, Math.round(stepDurationMs * 0.92))
             : 260;
+          const teamMeta =
+            game.config.teamMode === 'fixed_2v2' && p.teamId ? TEAM_META[p.teamId] : null;
+          const pieceColor = teamMeta ? teamMeta.color : p.color;
 
           return (
             <div
@@ -2804,7 +2807,7 @@ export function BoardCanvas({
                 {isTurnCueActive && (
                   <span
                     className="pointer-events-none absolute -inset-2 animate-ping rounded-full opacity-55"
-                    style={{ backgroundColor: p.color }}
+                    style={{ backgroundColor: pieceColor }}
                   />
                 )}
                 {activeEmote && (
@@ -2817,7 +2820,14 @@ export function BoardCanvas({
                   </div>
                 )}
                 <div
-                  style={{ borderColor: p.color }}
+                  style={{
+                    borderColor: pieceColor,
+                    ...(teamMeta
+                      ? {
+                          boxShadow: `0 0 0 2px #ffffff, 0 0 0 4.5px ${teamMeta.color}, 0 6px 12px rgba(15,23,42,0.35)`,
+                        }
+                      : {}),
+                  }}
                   className={`relative flex h-9 w-9 items-center justify-center border-[3px] shadow-lg ${
                     p.isAI
                       ? 'rounded-xl bg-slate-200 ring-1 ring-slate-400/60'
@@ -2869,10 +2879,21 @@ export function BoardCanvas({
                     </span>
                   )}
                 </div>
+                {teamMeta && (
+                  <span
+                    className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
+                    style={{
+                      backgroundColor: teamMeta.color,
+                      color: teamMeta.id === 'yellow' ? '#422006' : '#FFFFFF',
+                    }}
+                  >
+                    {teamMeta.shortName}
+                  </span>
+                )}
                 {is3D && (
                   <div
-                    className={`-mt-1 h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
-                    style={{ backgroundColor: p.color }}
+                    className={`${teamMeta ? 'mt-0.5' : '-mt-1'} h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
+                    style={{ backgroundColor: pieceColor }}
                   />
                 )}
               </div>
@@ -2886,6 +2907,7 @@ export function BoardCanvas({
             players={game.players}
             nodeMap={activeNodeMap}
             mySlotId={mySlotId}
+            teamMode={game.config.teamMode}
             is3D={is3D}
             yawDeg={yawDeg}
             tiltDeg={tiltDeg}
@@ -2961,13 +2983,17 @@ export function BoardCanvas({
             .map((p) => {
               const n = activeNodeMap[visualPositions?.[p.id] ?? p.position];
               if (!n) return null;
+              const miniTeamColor =
+                game.config.teamMode === 'fixed_2v2' && p.teamId
+                  ? TEAM_META[p.teamId].color
+                  : p.color;
               return (
                 <circle
                   key={p.id}
                   cx={n.x}
                   cy={n.y}
                   r="52"
-                  fill={p.color}
+                  fill={miniTeamColor}
                   stroke="#FFFFFF"
                   strokeWidth="16"
                 />

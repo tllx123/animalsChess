@@ -305,6 +305,7 @@ export class AIController {
             type: 'STAR_RED_CHOOSE',
             targetPlayerId: picked.fighters[0].playerId,
             targetTeamId: picked.teamId,
+            duelFormat: myFull && picked.fighters.length >= 2 ? '2v2' : '1v1',
           };
         }
 

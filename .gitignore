@@ -22,3 +22,6 @@ apps/server/data/
 
 # Reverhost 项目关联信息
 .reverhost.json
+
+# 代码知识图谱本地索引（含本机绝对路径）
+.code-review-graph/

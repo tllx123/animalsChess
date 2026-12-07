@@ -4,6 +4,7 @@ import {
   STRATEGY_CARD_META,
   STRATEGY_HAND_LIMIT,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
+  TEAM_META,
   calcWeatherDuelPowerBonus,
   getAnimalDef,
   getWeatherDuelBonusBreakdown,
@@ -11,6 +12,7 @@ import {
   type GameState,
   type PlayerState,
   type StrategyCardKind,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import { Sparkles, Swords, X } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
@@ -108,6 +110,19 @@ export function StrategyCardModal({
     setTargetId(cands[0]?.id ?? '');
   };
 
+  const getTeamMountedCount = (teamId?: TeamId) =>
+    teamId
+      ? game.players.filter(
+          (p) =>
+            p.teamId === teamId &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.ridingAnimalId !== null
+        ).length
+      : 0;
+  const isFixedTeamMode = game.config.teamMode === 'fixed_2v2';
+  const myTeamMountedCount = isFixedTeamMode ? getTeamMountedCount(player.teamId) : 0;
+
   const submitDirect = (kind: StrategyCardKind) => {
     onClose();
     onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind });
@@ -120,8 +135,19 @@ export function StrategyCardModal({
       return;
     }
     if (!targetId) return;
+    let duelFormat: '1v1' | '2v2' | undefined;
+    if (isFixedTeamMode && (kind === 'duel_challenge' || kind === 'team_duel_challenge')) {
+      const targetPlayer = game.players.find((p) => p.id === targetId);
+      const targetMountedCount = getTeamMountedCount(targetPlayer?.teamId);
+      duelFormat = myTeamMountedCount >= 2 && targetMountedCount >= 2 ? '2v2' : '1v1';
+    }
     onClose();
-    onUseCard({ type: 'USE_STRATEGY_CARD', cardKind: kind, targetPlayerId: targetId });
+    onUseCard({
+      type: 'USE_STRATEGY_CARD',
+      cardKind: kind,
+      targetPlayerId: targetId,
+      ...(duelFormat ? { duelFormat } : {}),
+    });
   };
 
   return (
@@ -328,6 +354,17 @@ export function StrategyCardModal({
                                   : 0;
                               const posName = nodeMap.get(c.position)?.name ?? c.position;
                               const selected = targetId === c.id;
+                              const cTeamMeta =
+                                isFixedTeamMode && c.teamId ? TEAM_META[c.teamId] : null;
+                              const isDuelCard =
+                                kind === 'duel_challenge' || kind === 'team_duel_challenge';
+                              const cTeamMountedCount =
+                                isFixedTeamMode && isDuelCard ? getTeamMountedCount(c.teamId) : 0;
+                              const cCan2v2 =
+                                isFixedTeamMode &&
+                                isDuelCard &&
+                                myTeamMountedCount >= 2 &&
+                                cTeamMountedCount >= 2;
                               return (
                                 <button
                                   key={c.id}
@@ -342,7 +379,7 @@ export function StrategyCardModal({
                                   <div className="flex min-w-0 items-center gap-2">
                                     <span
                                       className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
-                                      style={{ borderColor: c.color }}
+                                      style={{ borderColor: cTeamMeta ? cTeamMeta.color : c.color }}
                                     >
                                       <PlayerAvatar
                                         avatarEmoji={c.avatarEmoji}
@@ -354,7 +391,30 @@ export function StrategyCardModal({
                                     </span>
                                     <div className="min-w-0">
                                       <div className="flex flex-wrap items-center gap-1 font-black text-slate-900">
+                                        {cTeamMeta && (
+                                          <span
+                                            className="inline-flex items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-black"
+                                            style={{
+                                              backgroundColor: cTeamMeta.badgeBg,
+                                              borderColor: cTeamMeta.borderTint,
+                                              color: cTeamMeta.textColor,
+                                            }}
+                                          >
+                                            {cTeamMeta.emoji} {cTeamMeta.shortName}
+                                          </span>
+                                        )}
                                         <span className="truncate">{c.name}</span>
+                                        {isFixedTeamMode && isDuelCard && (
+                                          <span
+                                            className={`rounded px-1 py-0.2 text-[9px] font-black ${
+                                              cCan2v2
+                                                ? 'bg-indigo-100 text-indigo-800'
+                                                : 'bg-amber-100 text-amber-800'
+                                            }`}
+                                          >
+                                            {cCan2v2 ? '🤝 只能2v2双打' : '⚔️ 1v1单打'}
+                                          </span>
+                                        )}
                                         {game.config.winAnimalCount - c.animals.length <= 2 && (
                                           <span className="rounded bg-rose-100 px-1 py-0.2 text-[10px] font-black text-rose-700">
                                             ⚠️ 差{Math.max(1, game.config.winAnimalCount - c.animals.length)}只赢
@@ -413,6 +473,52 @@ export function StrategyCardModal({
                         </>
                       )}
 
+                      {isFixedTeamMode &&
+                        (kind === 'duel_challenge' || kind === 'team_duel_challenge') &&
+                        (() => {
+                          const picked = candidates.find((c) => c.id === targetId);
+                          if (!picked || !picked.teamId) return null;
+                          const pickedTeamMeta = TEAM_META[picked.teamId];
+                          const pickedMounted = getTeamMountedCount(picked.teamId);
+                          const is2v2Locked = myTeamMountedCount >= 2 && pickedMounted >= 2;
+                          return (
+                            <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-200 bg-white p-1.5">
+                              <button
+                                type="button"
+                                disabled={is2v2Locked}
+                                className={`rounded-lg px-2 py-1.5 text-[11px] font-black transition ${
+                                  !is2v2Locked
+                                    ? 'bg-amber-500 text-white shadow-xs'
+                                    : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                                }`}
+                              >
+                                ⚔️ 1v1 单打
+                                <div className="text-[9.5px] font-medium">
+                                  {is2v2Locked
+                                    ? '🚫 满足双打不可单挑'
+                                    : pickedMounted < 2
+                                      ? `${pickedTeamMeta.shortName}仅1骑可单打`
+                                      : '我方仅1骑可单打'}
+                                </div>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={!is2v2Locked}
+                                className={`rounded-lg px-2 py-1.5 text-[11px] font-black transition ${
+                                  is2v2Locked
+                                    ? 'bg-indigo-600 text-white shadow-xs'
+                                    : 'cursor-not-allowed bg-slate-100 text-slate-400'
+                                }`}
+                              >
+                                🤝 2v2 双打
+                                <div className="text-[9.5px] font-medium">
+                                  {is2v2Locked ? '双方满2骑锁定双打' : '需双方均满2骑'}
+                                </div>
+                              </button>
+                            </div>
+                          );
+                        })()}
+
                       <button
                         type="button"
                         onClick={() => submitConfigured(kind)}
@@ -430,9 +536,23 @@ export function StrategyCardModal({
                                   ? '😈 确认放逐进南境魔鬼转盘'
                                   : kind === 'swap_mount'
                                     ? '🔀 确认强行掉包互换坐骑'
-                                    : kind === 'team_duel_challenge'
-                                      ? '🤝 确认发起 2v2 双打蛇形点将'
-                                      : '✨ 确认对该对手发动'}
+                                    : isFixedTeamMode &&
+                                        (kind === 'duel_challenge' || kind === 'team_duel_challenge')
+                                      ? (() => {
+                                          const picked = candidates.find((c) => c.id === targetId);
+                                          const pickedMeta =
+                                            picked?.teamId ? TEAM_META[picked.teamId] : null;
+                                          const can2v2 =
+                                            picked?.teamId &&
+                                            myTeamMountedCount >= 2 &&
+                                            getTeamMountedCount(picked.teamId) >= 2;
+                                          return can2v2
+                                            ? `🤝 确认向【${pickedMeta?.name ?? '敌队'}】发起 2v2 双打`
+                                            : `⚔️ 确认向【${pickedMeta?.shortName ?? ''}${picked?.name ?? '对手'}】发起 1v1 单打`;
+                                        })()
+                                      : kind === 'team_duel_challenge'
+                                        ? '🤝 确认发起 2v2 双打蛇形点将'
+                                        : '✨ 确认对该对手发动'}
                       </button>
                     </div>
                   )}

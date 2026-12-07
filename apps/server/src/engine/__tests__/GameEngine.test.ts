@@ -5060,19 +5060,82 @@ describe('GameEngine 核心规则引擎', () => {
       expect(state6.pendingAction.teamCandidates?.map((t) => t.teamId)).toEqual(['blue', 'yellow']);
     }
 
-    // 选中只有 1 名可战骑手的黄队：直接进入 STAR_RED_DUEL_ROLL（1v1 主将单挑拼点），副将 p2 不参与也不加攻
+    // 双方均满 2 骑的红队 vs 蓝队：禁止选单挑（duelFormat: '1v1' 抛错拦截）；仅 1 骑的黄队禁止选双打
+    expect(() =>
+      engine6.applyAction(state6, 'p1', {
+        type: 'STAR_RED_CHOOSE',
+        targetPlayerId: 'p3',
+        targetTeamId: 'blue',
+        duelFormat: '1v1',
+      })
+    ).toThrow(/不可选择单挑/);
+    expect(() =>
+      engine6.applyAction(state6, 'p1', {
+        type: 'STAR_RED_CHOOSE',
+        targetPlayerId: 'p5',
+        targetTeamId: 'yellow',
+        duelFormat: '2v2',
+      })
+    ).toThrow(/不足以开启 2v2 双打/);
+
+    // 选中只有 1 名可战骑手的黄队：直接进入 STAR_RED_DUEL_ROLL（1v1 主将单挑拼点），携带双方队伍 ID，副将 p2 不参与也不加攻
     engine6.applyAction(state6, 'p1', {
       type: 'STAR_RED_CHOOSE',
       targetPlayerId: 'p5',
       targetTeamId: 'yellow',
+      duelFormat: '1v1',
     });
     expect(state6.phase).toBe('STAR_RED_DUEL_ROLL');
+    if (state6.pendingAction?.type === 'STAR_RED_DUEL_ROLL') {
+      expect(state6.pendingAction.attackerTeamId).toBe('red');
+      expect(state6.pendingAction.defenderTeamId).toBe('yellow');
+    }
     engine6.applyAction(state6, 'p1', { type: 'STAR_RED_DUEL_ROLL' }); // attacker p1
     engine6.applyAction(state6, 'p5', { type: 'STAR_RED_DUEL_ROLL' }); // defender p5（1v1 直接结算）
     expect(state6.phase).toBe('WAIT_ROLL');
     expect(state6.players[0].animals.some((a) => a.animalId === 'm_mouse')).toBe(true);
     expect(state6.players[1].animals[0].bonusAttack).toBe(0);
     expect(state6.lastStep?.battleSummary?.teamBattle).toBeUndefined();
+    expect(state6.lastStep?.battleSummary?.attackerTeamId).toBe('red');
+    expect(state6.lastStep?.battleSummary?.defenderTeamId).toBe('yellow');
+
+    // 2.5) 固定组队使用策略卡 duel_challenge：对满足双打的蓝队禁止选单挑，只能 2v2 双打并携带队伍 ID
+    const cardState6 = new GameEngine().createInitialGameState('TEAM_CARD_6', makeFixedTeamSlots(6), {
+      ...FIXED_START_CFG,
+      teamMode: 'fixed_2v2',
+      redStarDuelDice: true,
+      strategyCards: true,
+    });
+    for (const [idx, aid, tid] of mounts6) {
+      cardState6.board[tid].animalId = aid;
+      cardState6.board[tid].ownerId = cardState6.players[idx].id;
+      cardState6.players[idx].animals = [
+        { instanceId: `mc6_${idx}`, animalId: aid, tileId: tid, bonusAttack: 0, acquiredRound: 1 },
+      ];
+      cardState6.players[idx].ridingAnimalId = `mc6_${idx}`;
+    }
+    cardState6.players[0].strategyCards = ['duel_challenge'];
+    expect(() =>
+      engine6.applyAction(cardState6, 'p1', {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'duel_challenge',
+        targetPlayerId: 'p3',
+        duelFormat: '1v1',
+      })
+    ).toThrow(/不可选择单挑/);
+    engine6.applyAction(cardState6, 'p1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'duel_challenge',
+      targetPlayerId: 'p3',
+      duelFormat: '2v2',
+    });
+    expect(cardState6.phase).toBe('STAR_RED_TEAM_DUEL_ROLL');
+    if (cardState6.pendingAction?.type === 'STAR_RED_TEAM_DUEL_ROLL') {
+      expect(cardState6.pendingAction.attackerTeamId).toBe('red');
+      expect(cardState6.pendingAction.defenderTeamId).toBe('blue');
+      expect(cardState6.pendingAction.attacker.teamId).toBe('red');
+      expect(cardState6.pendingAction.defender.teamId).toBe('blue');
+    }
 
     // 3) 4 人 2 队局：若己方队友（p2）未买坐骑，尽管蓝队满2人，p1踩红星仍直接按 1v1 主将单挑结算（不扣蓝副将200金）
     const engineSolo = new GameEngine(fixedRng([0.01]));

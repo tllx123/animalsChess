@@ -585,6 +585,8 @@ export interface TeamDuelFighter {
   avatarEmoji: string;
   avatarImage?: string;
   color: string;
+  /** 固定组队模式下的所属队伍 */
+  teamId?: TeamId;
   ridingAnimal: OwnedAnimal;
   basePower: number;
 }
@@ -633,6 +635,7 @@ export interface PendingStarRedDuelRoll {
   attackerEmoji: string;
   attackerAvatarImage?: string;
   attackerColor: string;
+  attackerTeamId?: TeamId;
   attackerAnimal: OwnedAnimal;
   attackerBasePower: number;
   defenderId: string;
@@ -640,6 +643,7 @@ export interface PendingStarRedDuelRoll {
   defenderEmoji: string;
   defenderAvatarImage?: string;
   defenderColor: string;
+  defenderTeamId?: TeamId;
   defenderAnimal: OwnedAnimal;
   defenderBasePower: number;
   /** 当前轮到哪一方投掷拼点骰子（先攻方，后守方） */
@@ -1486,6 +1490,8 @@ export interface LastStepResult {
   battleSummary?: {
     attackerId: string;
     defenderId: string;
+    attackerTeamId?: TeamId;
+    defenderTeamId?: TeamId;
     attackerAnimalId: string;
     defenderAnimalId: string;
     attackerPower: number;
@@ -1758,6 +1764,7 @@ export type GameActionPayload =
       cardKind: StrategyCardKind;
       remoteSteps?: number;
       targetPlayerId?: string;
+      duelFormat?: '1v1' | '2v2';
     }
   | { type: 'ROLL_FORK_DICE' }
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }

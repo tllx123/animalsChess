@@ -37,6 +37,7 @@ import {
   type GameActionPayload,
   type GameState,
   type LastStepResult,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import {
   ChevronDown,
@@ -212,6 +213,7 @@ export interface DuelOutroState {
   attackerEmoji: string;
   attackerAvatarImage?: string;
   attackerColor: string;
+  attackerTeamId?: TeamId;
   attackerAnimalId: string;
   attackerBasePower: number;
   attackerDice: number;
@@ -220,12 +222,48 @@ export interface DuelOutroState {
   defenderEmoji: string;
   defenderAvatarImage?: string;
   defenderColor: string;
+  defenderTeamId?: TeamId;
   defenderAnimalId: string;
   defenderBasePower: number;
   defenderDice: number;
   attackerPower?: number;
   defenderPower?: number;
   teamBattle?: NonNullable<LastStepResult['battleSummary']>['teamBattle'];
+}
+
+/** 获取组队色实心标签/按钮配色（保证黄队白字同样高对比度清晰可读） */
+function getTeamAccentPalette(teamId?: TeamId): {
+  solidBg: string;
+  gradient: string;
+  text: string;
+} | null {
+  if (!teamId) return null;
+  switch (teamId) {
+    case 'red':
+      return {
+        solidBg: '#DC2626',
+        gradient: 'linear-gradient(90deg, #DC2626, #EF4444)',
+        text: '#FFFFFF',
+      };
+    case 'blue':
+      return {
+        solidBg: '#2563EB',
+        gradient: 'linear-gradient(90deg, #1D4ED8, #3B82F6)',
+        text: '#FFFFFF',
+      };
+    case 'yellow':
+      return {
+        solidBg: '#CA8A04',
+        gradient: 'linear-gradient(90deg, #B45309, #D97706)',
+        text: '#FFFFFF',
+      };
+    case 'green':
+      return {
+        solidBg: '#059669',
+        gradient: 'linear-gradient(90deg, #047857, #10B981)',
+        text: '#FFFFFF',
+      };
+  }
 }
 
 interface ActionModalsProps {
@@ -1245,6 +1283,18 @@ export function ActionModals({
                 defenderSynergyLabels: duelOutro.teamBattle.defenderSynergyLabels,
                 attackerMousePenalty: duelOutro.teamBattle.attackerMousePenalty ?? 0,
                 defenderMousePenalty: duelOutro.teamBattle.defenderMousePenalty ?? 0,
+                attackerTeamId:
+                  duelOutro.teamBattle.attackerTeamId ??
+                  duelOutro.attackerTeamId ??
+                  (game.config.teamMode === 'fixed_2v2'
+                    ? game.players.find((p) => p.id === duelOutro.attackerId)?.teamId
+                    : undefined),
+                defenderTeamId:
+                  duelOutro.teamBattle.defenderTeamId ??
+                  duelOutro.defenderTeamId ??
+                  (game.config.teamMode === 'fixed_2v2'
+                    ? game.players.find((p) => p.id === duelOutro.defenderId)?.teamId
+                    : undefined),
                 turnRole: duelOutro.teamBattle.defenderAllyAnimalId
                   ? ('defenderAlly' as const)
                   : ('defender' as const),
@@ -1281,6 +1331,18 @@ export function ActionModals({
                   defenderSynergyLabels: pending.defenderSynergyLabels,
                   attackerMousePenalty: pending.attackerMousePenalty,
                   defenderMousePenalty: pending.defenderMousePenalty,
+                  attackerTeamId:
+                    pending.attackerTeamId ??
+                    pending.attacker.teamId ??
+                    (game.config.teamMode === 'fixed_2v2'
+                      ? game.players.find((p) => p.id === pending.attacker.playerId)?.teamId
+                      : undefined),
+                  defenderTeamId:
+                    pending.defenderTeamId ??
+                    pending.defender.teamId ??
+                    (game.config.teamMode === 'fixed_2v2'
+                      ? game.players.find((p) => p.id === pending.defender.playerId)?.teamId
+                      : undefined),
                   turnRole: pending.turnRole,
                 }
               : null;
@@ -1368,6 +1430,29 @@ export function ActionModals({
                     ? tbData.attacker
                     : null;
 
+          const atkTeamMeta = tbData.attackerTeamId ? TEAM_META[tbData.attackerTeamId] : null;
+          const defTeamMeta = tbData.defenderTeamId ? TEAM_META[tbData.defenderTeamId] : null;
+          const activeTeamId =
+            tbData.turnRole === 'attacker' || tbData.turnRole === 'attackerAlly'
+              ? tbData.attackerTeamId
+              : tbData.defenderTeamId;
+          const animTeamId = duelRollAnim
+            ? duelRollAnim.role === 'attacker' || duelRollAnim.role === 'attackerAlly'
+              ? tbData.attackerTeamId
+              : tbData.defenderTeamId
+            : activeTeamId;
+          const activeRollerTeamMeta = activeTeamId ? TEAM_META[activeTeamId] : null;
+          const activeRollerPalette = getTeamAccentPalette(activeTeamId);
+          const diceTrayTeamMeta = animTeamId ? TEAM_META[animTeamId] : null;
+          const diceTrayPalette = getTeamAccentPalette(animTeamId);
+          const lastRolledTeamId =
+            defAllyVisibleDice !== undefined || defVisibleDice !== undefined
+              ? tbData.defenderTeamId
+              : atkAllyVisibleDice !== undefined || atkVisibleDice !== undefined
+                ? tbData.attackerTeamId
+                : undefined;
+          const lastRolledTeamMeta = lastRolledTeamId ? TEAM_META[lastRolledTeamId] : null;
+
           return (
             <div className="p-3 sm:p-5">
               <div className="flex items-center justify-between gap-1.5">
@@ -1383,7 +1468,9 @@ export function ActionModals({
                 {[
                   {
                     title: '🔥 进攻阵营',
+                    sideLabel: '🔥 进攻',
                     tone: 'rose' as const,
+                    teamMeta: atkTeamMeta,
                     outcome: atkOutcome,
                     members: [
                       {
@@ -1410,7 +1497,9 @@ export function ActionModals({
                   },
                   {
                     title: '🛡️ 防守阵营',
+                    sideLabel: '🛡️ 防守',
                     tone: 'sky' as const,
+                    teamMeta: defTeamMeta,
                     outcome: defOutcome,
                     members: [
                       {
@@ -1435,28 +1524,66 @@ export function ActionModals({
                     pairBonus: defPairBonus,
                     total: defTotal,
                   },
-                ].map((side) => (
+                ].map((side) => {
+                  const sidePalette = getTeamAccentPalette(side.teamMeta?.id);
+                  return (
                   <div
                     key={side.title}
+                    style={
+                      side.teamMeta
+                        ? {
+                            borderColor: side.outcome === 'win' ? '#FBBF24' : side.teamMeta.color,
+                            backgroundColor:
+                              side.outcome === 'lose' ? 'rgba(241,245,249,0.9)' : side.teamMeta.bgTint,
+                          }
+                        : undefined
+                    }
                     className={`rounded-xl border-2 p-2 transition-all sm:rounded-2xl sm:p-3 ${
                       side.outcome === 'win'
-                        ? 'border-amber-400 bg-gradient-to-b from-amber-50/90 to-yellow-50/70 ring-2 ring-amber-300'
+                        ? side.teamMeta
+                          ? 'ring-2 ring-amber-300'
+                          : 'border-amber-400 bg-gradient-to-b from-amber-50/90 to-yellow-50/70 ring-2 ring-amber-300'
                         : side.outcome === 'lose'
-                          ? 'border-slate-300 bg-slate-100/80 opacity-80'
-                          : side.tone === 'rose'
-                            ? 'border-rose-200 bg-rose-50/60'
-                            : 'border-sky-200 bg-sky-50/60'
+                          ? side.teamMeta
+                            ? 'opacity-85'
+                            : 'border-slate-300 bg-slate-100/80 opacity-80'
+                          : side.teamMeta
+                            ? ''
+                            : side.tone === 'rose'
+                              ? 'border-rose-200 bg-rose-50/60'
+                              : 'border-sky-200 bg-sky-50/60'
                     }`}
                   >
+                    {side.teamMeta && (
+                      <div
+                        className="mb-1.5 h-1.5 w-full rounded-full shadow-2xs"
+                        style={{ backgroundColor: side.teamMeta.color }}
+                      />
+                    )}
                     <div className="flex items-center justify-between gap-1">
-                      <div className="flex items-center gap-1">
-                        <span
-                          className={`text-[11px] font-black sm:text-xs ${
-                            side.tone === 'rose' ? 'text-rose-700' : 'text-sky-700'
-                          }`}
-                        >
-                          {side.title}
-                        </span>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {side.teamMeta ? (
+                          <span
+                            className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] font-black shadow-2xs sm:text-xs"
+                            style={{
+                              backgroundColor: side.teamMeta.badgeBg,
+                              borderColor: side.teamMeta.borderTint,
+                              color: side.teamMeta.textColor,
+                            }}
+                          >
+                            <span>{side.teamMeta.emoji}</span>
+                            <span>{side.teamMeta.name}</span>
+                            <span className="text-[9px] font-bold opacity-75">· {side.sideLabel}</span>
+                          </span>
+                        ) : (
+                          <span
+                            className={`text-[11px] font-black sm:text-xs ${
+                              side.tone === 'rose' ? 'text-rose-700' : 'text-sky-700'
+                            }`}
+                          >
+                            {side.title}
+                          </span>
+                        )}
                         {side.outcome === 'win' && (
                           <span className="rounded-full bg-amber-300 px-1.5 py-0.5 text-[9px] font-black text-slate-950">
                             👑胜出
@@ -1468,7 +1595,7 @@ export function ActionModals({
                           </span>
                         )}
                       </div>
-                      <span className="rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-black text-amber-300 sm:text-[11px]">
+                      <span className="shrink-0 rounded-full bg-slate-900 px-2 py-0.5 text-[10px] font-black text-amber-300 sm:text-[11px]">
                         总战力 {side.total}
                       </span>
                     </div>
@@ -1485,6 +1612,11 @@ export function ActionModals({
                         return (
                           <div
                             key={m.playerId}
+                            style={
+                              side.teamMeta && !(isAnimRollingThis || isAnimResultThis || isRollingTurn)
+                                ? { borderColor: side.teamMeta.borderTint }
+                                : undefined
+                            }
                             className={`flex flex-col rounded-lg border p-1.5 transition-all sm:rounded-xl sm:p-2 ${
                               isAnimRollingThis || isAnimResultThis || isRollingTurn
                                 ? 'border-amber-500 bg-amber-50/90 ring-1 ring-amber-300 sm:ring-2'
@@ -1493,13 +1625,18 @@ export function ActionModals({
                           >
                             <div className="flex items-center justify-between gap-1">
                               <div className="flex min-w-0 items-center gap-1 text-[10px] font-black text-slate-900 sm:text-[11px]">
-                                <PlayerAvatar
-                                  avatarEmoji={m.avatarEmoji}
-                                  avatarImage={m.avatarImage}
-                                  alt={m.playerName}
-                                  className="h-3.5 w-3.5 shrink-0 border bg-white sm:h-4 sm:w-4"
-                                  emojiClassName="text-[9px] sm:text-[10px]"
-                                />
+                                <span
+                                  className="flex h-4 w-4 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white sm:h-4.5 sm:w-4.5"
+                                  style={{ borderColor: side.teamMeta ? side.teamMeta.color : m.color }}
+                                >
+                                  <PlayerAvatar
+                                    avatarEmoji={m.avatarEmoji}
+                                    avatarImage={m.avatarImage}
+                                    alt={m.playerName}
+                                    className="h-full w-full"
+                                    emojiClassName="text-[9px] sm:text-[10px]"
+                                  />
+                                </span>
                                 <PlayerNameTag
                                   playerId={m.playerId}
                                   playerName={m.playerName}
@@ -1507,7 +1644,17 @@ export function ActionModals({
                                   className="truncate"
                                 />
                               </div>
-                              <span className="shrink-0 rounded bg-slate-100 px-1 py-0.5 text-[8.5px] leading-none font-bold text-slate-500 sm:text-[9px]">
+                              <span
+                                className="shrink-0 rounded px-1 py-0.5 text-[8.5px] leading-none font-bold sm:text-[9px]"
+                                style={
+                                  side.teamMeta
+                                    ? {
+                                        backgroundColor: side.teamMeta.badgeBg,
+                                        color: side.teamMeta.textColor,
+                                      }
+                                    : { backgroundColor: '#F1F5F9', color: '#64748B' }
+                                }
+                              >
                                 {m.roleTag}
                               </span>
                             </div>
@@ -1531,8 +1678,13 @@ export function ActionModals({
                             <div className="mt-1 flex justify-center">
                               {m.visibleDice !== undefined ? (
                                 <div
+                                  style={
+                                    sidePalette
+                                      ? { backgroundColor: sidePalette.solidBg, color: sidePalette.text }
+                                      : undefined
+                                  }
                                   className={`w-full rounded-md py-0.5 text-center text-[10px] font-black text-white sm:rounded-lg ${
-                                    side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
+                                    sidePalette ? '' : side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
                                   }`}
                                 >
                                   🎲 {m.visibleDice} (+{m.visibleDice * 50})
@@ -1543,7 +1695,20 @@ export function ActionModals({
                                   <span>扔骰中...</span>
                                 </div>
                               ) : isRollingTurn ? (
-                                <div className="w-full animate-pulse rounded-md bg-amber-100 py-0.5 text-center text-[9.5px] font-black text-amber-900 sm:rounded-lg sm:text-[10px]">
+                                <div
+                                  style={
+                                    side.teamMeta
+                                      ? {
+                                          backgroundColor: side.teamMeta.badgeBg,
+                                          color: side.teamMeta.textColor,
+                                          borderColor: side.teamMeta.borderTint,
+                                        }
+                                      : undefined
+                                  }
+                                  className={`w-full animate-pulse rounded-md py-0.5 text-center text-[9.5px] font-black sm:rounded-lg sm:text-[10px] ${
+                                    side.teamMeta ? 'border' : 'bg-amber-100 text-amber-900'
+                                  }`}
+                                >
                                   轮到投骰
                                 </div>
                               ) : (
@@ -1580,11 +1745,22 @@ export function ActionModals({
                       </div>
                     )}
                   </div>
-                ))}
+                  );
+                })}
               </div>
 
               {/* 内嵌紧凑立体点阵骰台：真人与 AI 投骰均有真实翻滚 -> 定格动画 */}
-              <div className="mt-2 flex items-center gap-3 rounded-xl border-2 border-amber-200 bg-white/95 px-3 py-2 shadow-inner sm:mt-3 sm:rounded-2xl sm:px-4 sm:py-2.5">
+              <div
+                className="mt-2 flex items-center gap-3 rounded-xl border-2 border-amber-200 bg-white/95 px-3 py-2 shadow-inner sm:mt-3 sm:rounded-2xl sm:px-4 sm:py-2.5"
+                style={
+                  diceTrayTeamMeta
+                    ? {
+                        borderColor: diceTrayTeamMeta.color,
+                        backgroundColor: diceTrayTeamMeta.bgTint,
+                      }
+                    : undefined
+                }
+              >
                 <div className={duelRollAnim || lastRolledDice !== undefined ? 'shrink-0' : 'shrink-0 opacity-80'}>
                   <DiceFace
                     value={
@@ -1596,32 +1772,93 @@ export function ActionModals({
                     }
                     rolling={duelRollAnim?.stage === 'rolling'}
                     size="sm"
+                    accentColor={diceTrayTeamMeta?.color}
                   />
                 </div>
                 <div className="min-w-0 flex-1 text-[11px] font-extrabold leading-snug text-slate-700 sm:text-xs">
                   {duelRollAnim ? (
                     duelRollAnim.stage === 'rolling' ? (
-                      <div className="text-slate-700">
-                        🎲 <b className="text-slate-900">{animActor?.playerName}</b> 正在投掷拼点骰子...
+                      <div className="flex flex-wrap items-center gap-1 text-slate-700">
+                        <span>🎲</span>
+                        {diceTrayTeamMeta && (
+                          <span
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[10px] font-black"
+                            style={{
+                              backgroundColor: diceTrayTeamMeta.badgeBg,
+                              color: diceTrayTeamMeta.textColor,
+                            }}
+                          >
+                            {diceTrayTeamMeta.emoji} {diceTrayTeamMeta.shortName}
+                          </span>
+                        )}
+                        <b className="text-slate-900">{animActor?.playerName}</b>
+                        <span>正在投掷拼点骰子...</span>
                       </div>
                     ) : (
-                      <div className="font-black text-rose-600">
-                        🎲 {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                      <div
+                        className="flex flex-wrap items-center gap-1 font-black text-rose-600"
+                        style={diceTrayTeamMeta ? { color: diceTrayTeamMeta.textColor } : undefined}
+                      >
+                        <span>🎲</span>
+                        {diceTrayTeamMeta && (
+                          <span
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.2 text-[10px] font-black"
+                            style={
+                              diceTrayPalette
+                                ? { backgroundColor: diceTrayPalette.solidBg, color: diceTrayPalette.text }
+                                : undefined
+                            }
+                          >
+                            {diceTrayTeamMeta.shortName}
+                          </span>
+                        )}
+                        <span>
+                          {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                        </span>
                       </div>
                     )
                   ) : duelOutro ? (
                     <div className="font-black text-amber-900">
-                      ⚔️ 2v2 拼点已定！攻 {atkTotal} VS 守 {defTotal}
+                      ⚔️ 2v2 拼点已定！{atkTeamMeta ? `${atkTeamMeta.shortName} ` : '攻 '}
+                      {atkTotal} VS {defTeamMeta ? `${defTeamMeta.shortName} ` : '守 '}
+                      {defTotal}
                     </div>
                   ) : (
                     <div className="space-y-0.5">
                       {lastRolledDice !== undefined && lastRolledActor && (
-                        <div className="truncate text-[10px] font-bold text-slate-500">
-                          上一手 {lastRolledActor.playerName} 投出 <b className="text-rose-600">{lastRolledDice}</b> 点
+                        <div className="flex items-center gap-1 truncate text-[10px] font-bold text-slate-500">
+                          <span>上一手</span>
+                          {lastRolledTeamMeta && (
+                            <span
+                              className="rounded px-1 py-0.2 text-[9px] font-black"
+                              style={{
+                                backgroundColor: lastRolledTeamMeta.badgeBg,
+                                color: lastRolledTeamMeta.textColor,
+                              }}
+                            >
+                              {lastRolledTeamMeta.shortName}
+                            </span>
+                          )}
+                          <span>
+                            {lastRolledActor.playerName} 投出 <b className="text-rose-600">{lastRolledDice}</b> 点
+                          </span>
                         </div>
                       )}
-                      <div className="truncate">
-                        🎲 轮到 <b className="text-slate-900">{activeRoller.playerName}</b> 投掷拼点骰子
+                      <div className="flex items-center gap-1 truncate">
+                        <span>🎲 轮到</span>
+                        {activeRollerTeamMeta && (
+                          <span
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.2 text-[10px] font-black"
+                            style={{
+                              backgroundColor: activeRollerTeamMeta.badgeBg,
+                              color: activeRollerTeamMeta.textColor,
+                            }}
+                          >
+                            {activeRollerTeamMeta.emoji} {activeRollerTeamMeta.shortName}
+                          </span>
+                        )}
+                        <b className="truncate text-slate-900">{activeRoller.playerName}</b>
+                        <span className="shrink-0">投掷拼点骰子</span>
                       </div>
                     </div>
                   )}
@@ -1638,16 +1875,26 @@ export function ActionModals({
                 ) : duelRollAnim !== null ? (
                   <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 py-2.5 text-[11px] font-extrabold text-amber-900 sm:rounded-2xl sm:py-3 sm:text-xs">
                     {duelRollAnim.stage === 'rolling'
-                      ? `🎲 ${animActor?.playerName ?? ''} 拼点骰子滚动中...`
-                      : `✨ ${animActor?.playerName ?? ''} 投出 ${duelRollAnim.finalDice} 点，即将轮到下一位...`}
+                      ? `🎲 ${diceTrayTeamMeta ? `[${diceTrayTeamMeta.shortName}] ` : ''}${animActor?.playerName ?? ''} 拼点骰子滚动中...`
+                      : `✨ ${diceTrayTeamMeta ? `[${diceTrayTeamMeta.shortName}] ` : ''}${animActor?.playerName ?? ''} 投出 ${duelRollAnim.finalDice} 点，即将轮到下一位...`}
                   </div>
                 ) : canControlCurrent ? (
                   <button
                     onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
-                    className="flex w-full items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-2.5 text-xs font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:py-3.5 sm:text-sm"
+                    style={
+                      activeRollerPalette
+                        ? { background: activeRollerPalette.gradient, color: activeRollerPalette.text }
+                        : undefined
+                    }
+                    className={`flex w-full items-center justify-center gap-1.5 rounded-xl py-2.5 text-xs font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99] sm:gap-2 sm:rounded-2xl sm:py-3.5 sm:text-sm ${
+                      activeRollerPalette ? '' : 'bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500'
+                    }`}
                   >
                     <Dices className="h-4 w-4 sm:h-5 sm:w-5" />
-                    <span className="truncate">轮到 {activeRoller.playerName} · 点击投掷拼点骰子！</span>
+                    <span className="truncate">
+                      {activeRollerTeamMeta ? `${activeRollerTeamMeta.emoji} ${activeRollerTeamMeta.shortName} · ` : ''}
+                      轮到 {activeRoller.playerName} · 点击投掷拼点骰子！
+                    </span>
                     <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
                       空格
                     </kbd>
@@ -1655,7 +1902,10 @@ export function ActionModals({
                 ) : (
                   <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-100 py-2.5 text-[11px] font-extrabold text-slate-600 sm:rounded-2xl sm:py-3 sm:text-xs">
                     <Dices className="h-3.5 w-3.5 animate-spin text-amber-600 sm:h-4 sm:w-4" />
-                    <span className="truncate">⏳ 正在等待 {activeRoller.playerName} 投掷拼点骰子...</span>
+                    <span className="truncate">
+                      ⏳ 正在等待 {activeRollerTeamMeta ? `[${activeRollerTeamMeta.shortName}] ` : ''}
+                      {activeRoller.playerName} 投掷拼点骰子...
+                    </span>
                   </div>
                 )}
               </div>
@@ -1671,6 +1921,11 @@ export function ActionModals({
                 attackerName: duelOutro.attackerName,
                 attackerEmoji: duelOutro.attackerEmoji,
                 attackerAvatarImage: duelOutro.attackerAvatarImage,
+                attackerTeamId:
+                  duelOutro.attackerTeamId ??
+                  (game.config.teamMode === 'fixed_2v2'
+                    ? game.players.find((p) => p.id === duelOutro.attackerId)?.teamId
+                    : undefined),
                 attackerAnimalId: duelOutro.attackerAnimalId,
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
@@ -1678,6 +1933,11 @@ export function ActionModals({
                 defenderName: duelOutro.defenderName,
                 defenderEmoji: duelOutro.defenderEmoji,
                 defenderAvatarImage: duelOutro.defenderAvatarImage,
+                defenderTeamId:
+                  duelOutro.defenderTeamId ??
+                  (game.config.teamMode === 'fixed_2v2'
+                    ? game.players.find((p) => p.id === duelOutro.defenderId)?.teamId
+                    : undefined),
                 defenderAnimalId: duelOutro.defenderAnimalId,
                 defenderBasePower: duelOutro.defenderBasePower,
                 defenderDice: duelOutro.defenderDice as number | undefined,
@@ -1689,6 +1949,11 @@ export function ActionModals({
                   attackerName: pending.attackerName,
                   attackerEmoji: pending.attackerEmoji,
                   attackerAvatarImage: pending.attackerAvatarImage,
+                  attackerTeamId:
+                    pending.attackerTeamId ??
+                    (game.config.teamMode === 'fixed_2v2'
+                      ? game.players.find((p) => p.id === pending.attackerId)?.teamId
+                      : undefined),
                   attackerAnimalId: pending.attackerAnimal.animalId,
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
@@ -1696,6 +1961,11 @@ export function ActionModals({
                   defenderName: pending.defenderName,
                   defenderEmoji: pending.defenderEmoji,
                   defenderAvatarImage: pending.defenderAvatarImage,
+                  defenderTeamId:
+                    pending.defenderTeamId ??
+                    (game.config.teamMode === 'fixed_2v2'
+                      ? game.players.find((p) => p.id === pending.defenderId)?.teamId
+                      : undefined),
                   defenderAnimalId: pending.defenderAnimal.animalId,
                   defenderBasePower: pending.defenderBasePower,
                   defenderDice: undefined,
@@ -1703,6 +1973,23 @@ export function ActionModals({
                 }
               : null;
           if (!d) return null;
+
+          const atkTeamMeta = d.attackerTeamId ? TEAM_META[d.attackerTeamId] : null;
+          const defTeamMeta = d.defenderTeamId ? TEAM_META[d.defenderTeamId] : null;
+          const atkPalette = getTeamAccentPalette(d.attackerTeamId);
+          const defPalette = getTeamAccentPalette(d.defenderTeamId);
+          const activeRollerTeamMeta = d.turnRole === 'attacker' ? atkTeamMeta : defTeamMeta;
+          const activeRollerPalette = d.turnRole === 'attacker' ? atkPalette : defPalette;
+          const animActorTeamMeta = duelRollAnim
+            ? duelRollAnim.role === 'attacker'
+              ? atkTeamMeta
+              : defTeamMeta
+            : activeRollerTeamMeta;
+          const animActorPalette = duelRollAnim
+            ? duelRollAnim.role === 'attacker'
+              ? atkPalette
+              : defPalette
+            : activeRollerPalette;
 
           const atkAnimalDef = getAnimalDef(d.attackerAnimalId);
           const defAnimalDef = getAnimalDef(d.defenderAnimalId);
@@ -1768,16 +2055,38 @@ export function ActionModals({
               <div className="mt-4 grid grid-cols-[1fr_auto_1fr] items-stretch gap-2.5">
                 {/* 进攻方 */}
                 <div
+                  style={
+                    atkTeamMeta && atkOutroOutcome !== 'lose'
+                      ? {
+                          borderColor: atkOutroOutcome === 'win' ? '#FBBF24' : atkTeamMeta.color,
+                          backgroundColor: atkTeamMeta.bgTint,
+                        }
+                      : atkTeamMeta && atkOutroOutcome === 'lose'
+                        ? { borderColor: atkTeamMeta.borderTint }
+                        : undefined
+                  }
                   className={`relative flex flex-col items-center overflow-hidden rounded-2xl border-2 p-3 text-center transition-all duration-300 ${
                     atkOutroOutcome === 'win'
-                      ? 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                      ? atkTeamMeta
+                        ? 'scale-[1.03] shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                        : 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
                       : atkOutroOutcome === 'lose'
                         ? 'scale-95 border-rose-400/70 bg-slate-200/80 grayscale-[75%] contrast-110'
                         : isAtkTurn || duelRollAnim?.role === 'attacker'
-                          ? 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
-                          : 'border-slate-200 bg-white'
+                          ? atkTeamMeta
+                            ? 'ring-2 ring-amber-300/80'
+                            : 'border-rose-500 bg-rose-50/70 ring-2 ring-rose-300/60'
+                          : atkTeamMeta
+                            ? ''
+                            : 'border-slate-200 bg-white'
                   }`}
                 >
+                  {atkTeamMeta && (
+                    <div
+                      className="mb-1.5 h-1.5 w-full rounded-full"
+                      style={{ backgroundColor: atkTeamMeta.color }}
+                    />
+                  )}
                   {atkOutroOutcome === 'win' && (
                     <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
                       👑 拼点胜出
@@ -1789,13 +2098,18 @@ export function ActionModals({
                     </span>
                   )}
                   <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
-                    <PlayerAvatar
-                      avatarEmoji={d.attackerEmoji}
-                      avatarImage={d.attackerAvatarImage}
-                      alt={d.attackerName}
-                      className="h-5 w-5 border border-rose-300 bg-white"
-                      emojiClassName="text-xs"
-                    />
+                    <span
+                      className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
+                      style={{ borderColor: atkTeamMeta ? atkTeamMeta.color : '#FDA4AF' }}
+                    >
+                      <PlayerAvatar
+                        avatarEmoji={d.attackerEmoji}
+                        avatarImage={d.attackerAvatarImage}
+                        alt={d.attackerName}
+                        className="h-full w-full"
+                        emojiClassName="text-xs"
+                      />
+                    </span>
                     <PlayerNameTag
                       playerId={d.attackerId}
                       playerName={d.attackerName}
@@ -1803,9 +2117,21 @@ export function ActionModals({
                       className="max-w-[75px] truncate"
                     />
                   </div>
-                  <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
-                    进攻方
-                  </span>
+                  {atkTeamMeta ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-black"
+                      style={{
+                        backgroundColor: atkTeamMeta.badgeBg,
+                        color: atkTeamMeta.textColor,
+                      }}
+                    >
+                      {atkTeamMeta.emoji} {atkTeamMeta.shortName} · 进攻方
+                    </span>
+                  ) : (
+                    <span className="mt-0.5 rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                      进攻方
+                    </span>
+                  )}
                   <AnimalAvatar
                     animalId={atkAnimalDef.id}
                     className="mt-2 h-12 w-12"
@@ -1816,7 +2142,12 @@ export function ActionModals({
                     基础攻 {d.attackerBasePower}
                   </div>
                   {atkDiceVisible !== undefined ? (
-                    <div className="mt-2 rounded-xl bg-rose-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
+                    <div
+                      style={atkPalette ? { backgroundColor: atkPalette.solidBg, color: atkPalette.text } : undefined}
+                      className={`mt-2 rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
+                        atkPalette ? '' : 'bg-rose-600'
+                      }`}
+                    >
                       🎲 {atkDiceVisible} (+{atkDiceVisible * 50}) → {atkTotal}
                     </div>
                   ) : duelRollAnim?.role === 'attacker' ? (
@@ -1839,16 +2170,38 @@ export function ActionModals({
 
                 {/* 防守方 */}
                 <div
+                  style={
+                    defTeamMeta && defOutroOutcome !== 'lose'
+                      ? {
+                          borderColor: defOutroOutcome === 'win' ? '#FBBF24' : defTeamMeta.color,
+                          backgroundColor: defTeamMeta.bgTint,
+                        }
+                      : defTeamMeta && defOutroOutcome === 'lose'
+                        ? { borderColor: defTeamMeta.borderTint }
+                        : undefined
+                  }
                   className={`relative flex flex-col items-center overflow-hidden rounded-2xl border-2 p-3 text-center transition-all duration-300 ${
                     defOutroOutcome === 'win'
-                      ? 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                      ? defTeamMeta
+                        ? 'scale-[1.03] shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
+                        : 'scale-[1.03] border-amber-400 bg-gradient-to-b from-amber-50 via-yellow-50/70 to-amber-100/70 shadow-[0_8px_22px_rgba(251,191,36,0.45)] ring-2 ring-amber-300'
                       : defOutroOutcome === 'lose'
                         ? 'scale-95 border-rose-400/70 bg-slate-200/80 grayscale-[75%] contrast-110'
                         : (!isAtkTurn && duelRollAnim === null) || duelRollAnim?.role === 'defender'
-                          ? 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
-                          : 'border-slate-200 bg-white opacity-85'
+                          ? defTeamMeta
+                            ? 'ring-2 ring-amber-300/80'
+                            : 'border-sky-500 bg-sky-50/70 ring-2 ring-sky-300/60'
+                          : defTeamMeta
+                            ? 'opacity-90'
+                            : 'border-slate-200 bg-white opacity-85'
                   }`}
                 >
+                  {defTeamMeta && (
+                    <div
+                      className="mb-1.5 h-1.5 w-full rounded-full"
+                      style={{ backgroundColor: defTeamMeta.color }}
+                    />
+                  )}
                   {defOutroOutcome === 'win' && (
                     <span className="mb-1 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-400 to-yellow-300 px-2 py-0.5 text-[10px] font-black text-slate-950 shadow">
                       👑 拼点胜出
@@ -1860,13 +2213,18 @@ export function ActionModals({
                     </span>
                   )}
                   <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
-                    <PlayerAvatar
-                      avatarEmoji={d.defenderEmoji}
-                      avatarImage={d.defenderAvatarImage}
-                      alt={d.defenderName}
-                      className="h-5 w-5 border border-sky-300 bg-white"
-                      emojiClassName="text-xs"
-                    />
+                    <span
+                      className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
+                      style={{ borderColor: defTeamMeta ? defTeamMeta.color : '#7DD3FC' }}
+                    >
+                      <PlayerAvatar
+                        avatarEmoji={d.defenderEmoji}
+                        avatarImage={d.defenderAvatarImage}
+                        alt={d.defenderName}
+                        className="h-full w-full"
+                        emojiClassName="text-xs"
+                      />
+                    </span>
                     <PlayerNameTag
                       playerId={d.defenderId}
                       playerName={d.defenderName}
@@ -1874,9 +2232,21 @@ export function ActionModals({
                       className="max-w-[75px] truncate"
                     />
                   </div>
-                  <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
-                    防守方
-                  </span>
+                  {defTeamMeta ? (
+                    <span
+                      className="mt-1 inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-black"
+                      style={{
+                        backgroundColor: defTeamMeta.badgeBg,
+                        color: defTeamMeta.textColor,
+                      }}
+                    >
+                      {defTeamMeta.emoji} {defTeamMeta.shortName} · 防守方
+                    </span>
+                  ) : (
+                    <span className="mt-0.5 rounded bg-sky-100 px-1.5 py-0.5 text-[10px] font-bold text-sky-700">
+                      防守方
+                    </span>
+                  )}
                   <AnimalAvatar
                     animalId={defAnimalDef.id}
                     className="mt-2 h-12 w-12"
@@ -1887,7 +2257,12 @@ export function ActionModals({
                     基础攻 {d.defenderBasePower}
                   </div>
                   {defDiceVisible !== undefined ? (
-                    <div className="mt-2 rounded-xl bg-sky-600 px-2.5 py-1 text-xs font-black text-white shadow-sm">
+                    <div
+                      style={defPalette ? { backgroundColor: defPalette.solidBg, color: defPalette.text } : undefined}
+                      className={`mt-2 rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
+                        defPalette ? '' : 'bg-sky-600'
+                      }`}
+                    >
                       🎲 {defDiceVisible} (+{defDiceVisible * 50}) → {defTotal}
                     </div>
                   ) : duelRollAnim?.role === 'defender' ? (
@@ -1907,7 +2282,17 @@ export function ActionModals({
               </div>
 
               {/* 立体点阵拼点骰台（真骰子翻滚 + 定格出点） */}
-              <div className="mt-3.5 flex flex-col items-center justify-center rounded-2xl border-2 border-amber-200 bg-white/90 px-4 py-3.5 shadow-inner">
+              <div
+                className="mt-3.5 flex flex-col items-center justify-center rounded-2xl border-2 border-amber-200 bg-white/90 px-4 py-3.5 shadow-inner"
+                style={
+                  animActorTeamMeta
+                    ? {
+                        borderColor: animActorTeamMeta.color,
+                        backgroundColor: animActorTeamMeta.bgTint,
+                      }
+                    : undefined
+                }
+              >
                 {duelRollAnim ? (
                   <>
                     <DiceFace
@@ -1916,15 +2301,43 @@ export function ActionModals({
                       }
                       rolling={duelRollAnim.stage === 'rolling'}
                       size="md"
+                      accentColor={animActorTeamMeta?.color}
                     />
                     <div className="mt-3 text-center">
                       {duelRollAnim.stage === 'rolling' ? (
-                        <div className="text-xs font-black text-slate-600">
-                          🎲 {animActorName} 正在投掷拼点骰子...
+                        <div className="flex flex-wrap items-center justify-center gap-1 text-xs font-black text-slate-600">
+                          {animActorTeamMeta && (
+                            <span
+                              className="rounded px-1.5 py-0.2 text-[10px] font-black"
+                              style={{
+                                backgroundColor: animActorTeamMeta.badgeBg,
+                                color: animActorTeamMeta.textColor,
+                              }}
+                            >
+                              {animActorTeamMeta.emoji} {animActorTeamMeta.shortName}
+                            </span>
+                          )}
+                          <span>🎲 {animActorName} 正在投掷拼点骰子...</span>
                         </div>
                       ) : (
-                        <div className="text-sm font-black text-rose-600">
-                          🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                        <div
+                          className="flex flex-wrap items-center justify-center gap-1 text-sm font-black text-rose-600"
+                          style={animActorTeamMeta ? { color: animActorTeamMeta.textColor } : undefined}
+                        >
+                          {animActorTeamMeta && animActorPalette && (
+                            <span
+                              className="rounded px-1.5 py-0.2 text-[10px] font-black"
+                              style={{
+                                backgroundColor: animActorPalette.solidBg,
+                                color: animActorPalette.text,
+                              }}
+                            >
+                              {animActorTeamMeta.shortName}
+                            </span>
+                          )}
+                          <span>
+                            🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                          </span>
                         </div>
                       )}
                     </div>
@@ -1932,17 +2345,50 @@ export function ActionModals({
                 ) : (
                   <>
                     <div className={atkDiceVisible !== undefined ? '' : 'opacity-85'}>
-                      <DiceFace value={atkDiceVisible ?? 6} rolling={false} size="sm" />
+                      <DiceFace
+                        value={atkDiceVisible ?? 6}
+                        rolling={false}
+                        size="sm"
+                        accentColor={activeRollerTeamMeta?.color}
+                      />
                     </div>
-                    <div className="mt-2 text-center text-xs font-extrabold text-slate-600">
+                    <div className="mt-2 flex flex-wrap items-center justify-center gap-1 text-center text-xs font-extrabold text-slate-600">
                       {atkDiceVisible !== undefined ? (
                         <>
-                          {d.attackerName} 已投 <b className="text-rose-600">{atkDiceVisible}</b> 点 · 🎲 轮到{' '}
-                          <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                          <span>
+                            {atkTeamMeta ? `[${atkTeamMeta.shortName}] ` : ''}
+                            {d.attackerName} 已投 <b className="text-rose-600">{atkDiceVisible}</b> 点 · 🎲 轮到
+                          </span>
+                          {activeRollerTeamMeta && (
+                            <span
+                              className="rounded px-1.5 py-0.2 text-[10px] font-black"
+                              style={{
+                                backgroundColor: activeRollerTeamMeta.badgeBg,
+                                color: activeRollerTeamMeta.textColor,
+                              }}
+                            >
+                              {activeRollerTeamMeta.emoji} {activeRollerTeamMeta.shortName}
+                            </span>
+                          )}
+                          <b className="text-slate-900">{activeRollerName}</b>
+                          <span>投掷拼点骰子</span>
                         </>
                       ) : (
                         <>
-                          🎲 轮到 <b className="text-slate-900">{activeRollerName}</b> 投掷拼点骰子
+                          <span>🎲 轮到</span>
+                          {activeRollerTeamMeta && (
+                            <span
+                              className="rounded px-1.5 py-0.2 text-[10px] font-black"
+                              style={{
+                                backgroundColor: activeRollerTeamMeta.badgeBg,
+                                color: activeRollerTeamMeta.textColor,
+                              }}
+                            >
+                              {activeRollerTeamMeta.emoji} {activeRollerTeamMeta.shortName}
+                            </span>
+                          )}
+                          <b className="text-slate-900">{activeRollerName}</b>
+                          <span>投掷拼点骰子</span>
                         </>
                       )}
                     </div>
@@ -1972,10 +2418,20 @@ export function ActionModals({
                 ) : canControlCurrent ? (
                   <button
                     onClick={() => send({ type: 'STAR_RED_DUEL_ROLL' })}
-                    className="flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500 py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99]"
+                    style={
+                      activeRollerPalette
+                        ? { background: activeRollerPalette.gradient, color: activeRollerPalette.text }
+                        : undefined
+                    }
+                    className={`flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-sm font-black text-white shadow-lg transition hover:brightness-105 active:scale-[0.99] ${
+                      activeRollerPalette ? '' : 'bg-gradient-to-r from-rose-500 via-orange-500 to-amber-500'
+                    }`}
                   >
                     <Dices className="h-5 w-5" />
-                    <span>轮到 {activeRollerName} · 点击投掷拼点骰子！</span>
+                    <span>
+                      {activeRollerTeamMeta ? `${activeRollerTeamMeta.emoji} ${activeRollerTeamMeta.shortName} · ` : ''}
+                      轮到 {activeRollerName} · 点击投掷拼点骰子！
+                    </span>
                     <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
                       空格
                     </kbd>
@@ -1983,7 +2439,10 @@ export function ActionModals({
                 ) : (
                   <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-slate-200 bg-slate-100 py-3 text-xs font-extrabold text-slate-600">
                     <Dices className="h-4 w-4 animate-spin text-amber-600" />
-                    <span>⏳ 正在等待 {activeRollerName} 投掷拼点骰子...</span>
+                    <span>
+                      ⏳ 正在等待 {activeRollerTeamMeta ? `[${activeRollerTeamMeta.shortName}] ` : ''}
+                      {activeRollerName} 投掷拼点骰子...
+                    </span>
                   </div>
                 )}
               </div>
@@ -2967,14 +3426,16 @@ export function ActionModals({
                 )}
 
                 <p className="mt-2 text-[11px] leading-snug text-slate-600 sm:text-xs">
-                  请选择要挑战的<b>敌方队伍</b>！双方满 2 人开启 2v2；任一方仅 1 人有坐骑则按{' '}
-                  <b>⚔️ 1v1 主将单挑</b> 开战。
+                  请选择要挑战的<b>敌方队伍</b>！双方均满 2 人有坐骑时<b>只能进行 🤝 2v2 双打（不可单挑）</b>；仅当任一方只有 1 人有坐骑时才为{' '}
+                  <b>⚔️ 1v1 单打</b>。
                 </p>
 
                 <div className="mt-2 max-h-[50dvh] space-y-2 overflow-y-auto pr-0.5 sm:mt-3">
                   {pending.teamCandidates.map((tc) => {
-                    const is1v1Fallback =
-                      (myTeam?.fighters.length ?? 1) < 2 || tc.fighters.length < 2;
+                    const myMountedCount = myTeam?.fighters.length ?? 1;
+                    const enemyMountedCount = tc.fighters.length;
+                    const is2v2Locked = myMountedCount >= 2 && enemyMountedCount >= 2;
+                    const is1v1Fallback = !is2v2Locked;
                     const myPow = is1v1Fallback
                       ? pending.myAttack
                       : (myTeam?.totalBasePower ?? pending.myAttack);
@@ -2996,6 +3457,7 @@ export function ActionModals({
                             type: 'STAR_RED_CHOOSE',
                             targetPlayerId: tc.fighters[0].playerId,
                             targetTeamId: tc.teamId,
+                            duelFormat: is2v2Locked ? '2v2' : '1v1',
                           })
                         }
                         className="flex w-full flex-col gap-1.5 rounded-xl border-2 bg-white p-2.5 text-left transition hover:border-rose-500 hover:bg-rose-50/40 sm:gap-2 sm:rounded-2xl sm:p-3"
@@ -3013,9 +3475,13 @@ export function ActionModals({
                             >
                               {tc.teamEmoji} {tc.teamName}
                             </span>
-                            {is1v1Fallback && (
+                            {is2v2Locked ? (
+                              <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-black text-indigo-800 sm:text-[10px]">
+                                🤝 仅可 2v2 双打
+                              </span>
+                            ) : (
                               <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[9.5px] font-black text-amber-800 sm:text-[10px]">
-                                ⚔️ 1v1单挑
+                                ⚔️ 1v1 单打（{enemyMountedCount < 2 ? '对方仅1骑' : '我方仅1骑'}）
                               </span>
                             )}
                             <span className="text-[11px] font-extrabold text-slate-700 sm:text-xs">

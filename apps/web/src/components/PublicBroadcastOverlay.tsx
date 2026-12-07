@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import {
+  TEAM_META,
   getAnimalDef,
   type CashRaidSummary,
   type ControlEffectKind,
   type ControlEffectSummary,
+  type GameConfig,
   type GameState,
   type KillMountSummary,
   type LastStepResult,
@@ -12,6 +14,7 @@ import {
   type PowerUpSummary,
   type PublicBroadcast,
   type StealAnimalSummary,
+  type TeamId,
 } from '@animal-monopoly/shared';
 import { ArrowLeftRight, ArrowRight, Coins, Crown, Flame, Lock, Shield, Skull, Snowflake, Sparkles, Swords, TrendingDown, Zap } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
@@ -22,6 +25,63 @@ interface PublicBroadcastOverlayProps {
   broadcast: PublicBroadcast | null;
   players: GameState['players'];
   mySlotId?: string | null;
+  teamMode?: GameConfig['teamMode'];
+}
+
+/** 3D 暗色战斗舞台上的队伍专属配色主题 */
+function getTeam3DTheme(teamId?: TeamId) {
+  if (!teamId) return null;
+  const meta = TEAM_META[teamId];
+  switch (teamId) {
+    case 'red':
+      return {
+        meta,
+        borderColor: '#F87171',
+        glowColor: 'rgba(239,68,68,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(185,28,28,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(69,10,10,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(127,29,29,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#DC2626',
+        pillText: '#FFFFFF',
+      };
+    case 'blue':
+      return {
+        meta,
+        borderColor: '#60A5FA',
+        glowColor: 'rgba(59,130,246,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(29,78,216,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(23,37,84,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(30,58,138,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#2563EB',
+        pillText: '#FFFFFF',
+      };
+    case 'yellow':
+      return {
+        meta,
+        borderColor: '#FACC15',
+        glowColor: 'rgba(234,179,8,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(161,98,7,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(66,32,6,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(113,63,18,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#EAB308',
+        pillText: '#422006',
+      };
+    case 'green':
+      return {
+        meta,
+        borderColor: '#34D399',
+        glowColor: 'rgba(16,185,129,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(4,120,87,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(2,44,34,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(6,78,59,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#10B981',
+        pillText: '#FFFFFF',
+      };
+  }
 }
 
 /** 数值从初始值顺滑飙升到目标值的动画 Hook（用于 3D 觉醒加攻数值滚屏） */
@@ -172,6 +232,7 @@ function FighterCardSurface({
   isLeft,
   isWinner,
   isLoser,
+  teamId,
   player,
   fallbackPlayerId,
   fallbackName,
@@ -187,6 +248,7 @@ function FighterCardSurface({
   isLeft: boolean;
   isWinner: boolean;
   isLoser: boolean;
+  teamId?: TeamId;
   player?: GameState['players'][number];
   fallbackPlayerId: string;
   fallbackName: string;
@@ -199,6 +261,7 @@ function FighterCardSurface({
   diceValue?: number;
   mySlotId: string | null;
 }) {
+  const teamTheme = getTeam3DTheme(teamId);
   return (
     <>
       {/* 胜方斜角金色流光横扫 */}
@@ -249,10 +312,22 @@ function FighterCardSurface({
       )}
 
       {/* 玩家信息头部 */}
+      {teamTheme && (
+        <div
+          className="relative z-10 mb-1.5 flex w-full items-center justify-center gap-1 rounded-md py-0.5 text-[9.5px] font-black shadow-sm"
+          style={{
+            backgroundColor: teamTheme.pillBg,
+            color: teamTheme.pillText,
+          }}
+        >
+          <span>{teamTheme.meta.emoji}</span>
+          <span>{teamTheme.meta.name}</span>
+        </div>
+      )}
       <div className="relative z-10 flex items-center gap-1.5">
         <span
           className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-950 shadow-sm"
-          style={{ borderColor: player?.color ?? defaultColor }}
+          style={{ borderColor: teamTheme ? teamTheme.borderColor : (player?.color ?? defaultColor) }}
         >
           <PlayerAvatar
             avatarEmoji={player?.avatarEmoji ?? fallbackEmoji}
@@ -315,6 +390,7 @@ function FighterCardSurface({
 /** 3D 兽王擂台单侧战将立体卡（统一承载胜方金光荣耀与败方整卡碎裂散开特效） */
 function BattleFighterCard({
   side,
+  teamId,
   player,
   fallbackPlayerId,
   fallbackName,
@@ -329,6 +405,7 @@ function BattleFighterCard({
   mySlotId = null,
 }: {
   side: 'left' | 'right';
+  teamId?: TeamId;
   player?: GameState['players'][number];
   fallbackPlayerId: string;
   fallbackName: string;
@@ -346,17 +423,35 @@ function BattleFighterCard({
   const isWinner = outcome === 'win';
   const isLoser = outcome === 'lose';
   const isLeft = side === 'left';
+  const teamTheme = getTeam3DTheme(teamId);
 
   const cardShellCls = isWinner
-    ? 'border-amber-300 bg-gradient-to-b from-amber-500/35 via-slate-900/90 to-amber-950/95 shadow-[0_18px_38px_rgba(251,191,36,0.48)] ring-2 ring-amber-300/65'
+    ? teamTheme
+      ? 'shadow-[0_18px_38px_rgba(251,191,36,0.48)] ring-2 ring-amber-300/75'
+      : 'border-amber-300 bg-gradient-to-b from-amber-500/35 via-slate-900/90 to-amber-950/95 shadow-[0_18px_38px_rgba(251,191,36,0.48)] ring-2 ring-amber-300/65'
     : isLoser
-      ? 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/80 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
-      : 'border-slate-500/70 bg-slate-900/85';
+      ? teamTheme
+        ? 'shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
+        : 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/80 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
+      : teamTheme
+        ? ''
+        : 'border-slate-500/70 bg-slate-900/85';
+
+  const cardShellStyle = teamTheme
+    ? {
+        borderColor: isWinner ? '#FCD34D' : teamTheme.borderColor,
+        background: isLoser ? teamTheme.loserGradient : teamTheme.cardGradient,
+        boxShadow: isWinner
+          ? `0 18px 38px rgba(251,191,36,0.45), inset 0 0 24px ${teamTheme.glowColor}`
+          : `0 10px 26px ${teamTheme.glowColor}`,
+      }
+    : undefined;
 
   const surfaceProps = {
     isLeft,
     isWinner,
     isLoser,
+    teamId,
     player,
     fallbackPlayerId,
     fallbackName,
@@ -442,6 +537,7 @@ function BattleFighterCard({
 
         {/* 完整卡片体：败方在 0.74s 受击闪白后隐去，交由下方 8 块真实切片炸飞 */}
         <div
+          style={cardShellStyle}
           className={`preserve-3d relative flex flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-2.5 text-center transition-all ${cardShellCls} ${
             isLoser ? 'animate-battle-card-shatter-hide' : ''
           }`}
@@ -457,6 +553,7 @@ function BattleFighterCard({
                 key={idx}
                 className={`animate-battle-card-piece-shatter preserve-3d absolute inset-0 flex flex-col items-center overflow-hidden rounded-2xl border-2 px-2.5 py-2.5 text-center shadow-[0_8px_20px_rgba(244,63,94,0.45)] ${cardShellCls}`}
                 style={{
+                  ...(cardShellStyle ?? {}),
                   clipPath: piece.clip,
                   animationDelay: `calc(0.74s + ${piece.delay})`,
                   ['--px' as string]: piece.px,
@@ -497,6 +594,7 @@ interface TeamSideSurfaceProps {
   isLeft: boolean;
   isWinner: boolean;
   isLoser: boolean;
+  teamId?: TeamId;
   members: Array<{
     roleLabel: string;
     player?: GameState['players'][number];
@@ -524,6 +622,7 @@ function TeamSideSurface({
   isLeft,
   isWinner,
   isLoser,
+  teamId,
   members,
   totalPower,
   synergyLabels,
@@ -534,6 +633,7 @@ function TeamSideSurface({
   isBalanceExhibition,
   mySlotId,
 }: TeamSideSurfaceProps) {
+  const teamTheme = getTeam3DTheme(teamId);
   return (
     <>
       {/* 胜方斜角金色流光横扫 */}
@@ -578,11 +678,33 @@ function TeamSideSurface({
         </>
       )}
 
-      {/* 阵营顶部：标题 + 总战力同排显示，避免手机端拉长 */}
+      {/* 阵营顶部：队伍颜色标识 + 标题 + 总战力同排显示，避免手机端拉长 */}
+      {teamTheme && (
+        <div
+          className="relative z-10 mb-1.5 h-1.5 w-full rounded-full shadow-sm"
+          style={{ backgroundColor: teamTheme.borderColor }}
+        />
+      )}
       <div className="relative z-10 flex w-full items-center justify-between gap-2">
-        <span className="text-[11px] font-black tracking-wide text-amber-200 sm:text-xs">
-          {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
-        </span>
+        {teamTheme ? (
+          <span
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-black tracking-wide shadow-sm sm:text-xs"
+            style={{
+              backgroundColor: teamTheme.pillBg,
+              color: teamTheme.pillText,
+            }}
+          >
+            <span>{teamTheme.meta.emoji}</span>
+            <span>{teamTheme.meta.name}</span>
+            <span className="text-[9px] font-bold opacity-80">
+              · {isLeft ? '进攻' : '防守'}
+            </span>
+          </span>
+        ) : (
+          <span className="text-[11px] font-black tracking-wide text-amber-200 sm:text-xs">
+            {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
+          </span>
+        )}
         <span className="inline-flex items-center gap-1 rounded-full bg-slate-950/90 px-2.5 py-0.5 text-[11px] font-black text-amber-300 ring-1 ring-amber-400/45 sm:text-xs">
           ⚔️ 总战力 {totalPower}
         </span>
@@ -593,6 +715,11 @@ function TeamSideSurface({
         {members.map((member) => (
           <div
             key={member.id}
+            style={
+              teamTheme && !member.isMainLoser
+                ? { borderColor: `${teamTheme.borderColor}66` }
+                : undefined
+            }
             className={`flex flex-col justify-between rounded-xl border px-2 py-1.5 sm:px-2.5 sm:py-2 ${
               member.isMainLoser
                 ? 'border-rose-400/55 bg-rose-950/45'
@@ -602,13 +729,18 @@ function TeamSideSurface({
             {/* 成员名字与角色徽章同行 */}
             <div className="flex items-center justify-between gap-1">
               <div className="flex min-w-0 items-center gap-1">
-                <PlayerAvatar
-                  avatarEmoji={member.player?.avatarEmoji ?? member.emoji}
-                  avatarImage={member.player?.avatarImage ?? member.avatarImage}
-                  alt={member.player?.name ?? member.name}
-                  className="h-4 w-4 shrink-0 border border-white/30 bg-slate-900 sm:h-4.5 sm:w-4.5"
-                  emojiClassName="text-[10px]"
-                />
+                <span
+                  className="flex h-4.5 w-4.5 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-slate-900 sm:h-5 sm:w-5"
+                  style={{ borderColor: teamTheme ? teamTheme.borderColor : 'rgba(255,255,255,0.35)' }}
+                >
+                  <PlayerAvatar
+                    avatarEmoji={member.player?.avatarEmoji ?? member.emoji}
+                    avatarImage={member.player?.avatarImage ?? member.avatarImage}
+                    alt={member.player?.name ?? member.name}
+                    className="h-full w-full"
+                    emojiClassName="text-[10px]"
+                  />
+                </span>
                 <PlayerNameTag
                   playerId={member.id}
                   playerName={member.player?.name ?? member.name}
@@ -617,7 +749,14 @@ function TeamSideSurface({
                   className="truncate text-[10.5px] font-black sm:text-[11px]"
                 />
               </div>
-              <span className="shrink-0 rounded bg-white/15 px-1 py-0.2 text-[9px] font-bold text-slate-200">
+              <span
+                className="shrink-0 rounded px-1 py-0.2 text-[9px] font-bold"
+                style={
+                  teamTheme
+                    ? { backgroundColor: `${teamTheme.pillBg}CC`, color: teamTheme.pillText }
+                    : { backgroundColor: 'rgba(255,255,255,0.15)', color: '#E2E8F0' }
+                }
+              >
                 {member.roleLabel}
               </span>
             </div>
@@ -693,6 +832,7 @@ function TeamSideSurface({
 /** 3D 2v2 双打兽王擂台单侧阵营立体卡（含胜方金光荣耀 + 败方整卡碎裂散开 8 碎片特效） */
 function TeamBattleSideCard({
   side,
+  teamId,
   mainPlayer,
   mainFallbackId,
   mainFallbackName,
@@ -720,6 +860,7 @@ function TeamBattleSideCard({
   mySlotId,
 }: {
   side: 'left' | 'right';
+  teamId?: TeamId;
   mainPlayer?: GameState['players'][number];
   mainFallbackId: string;
   mainFallbackName: string;
@@ -749,6 +890,7 @@ function TeamBattleSideCard({
   const isLeft = side === 'left';
   const isWinner = outcome === 'win';
   const isLoser = outcome === 'lose';
+  const teamTheme = getTeam3DTheme(teamId);
   const mainDef = getAnimalDef(mainAnimalId);
   const allyDef = allyAnimalId ? getAnimalDef(allyAnimalId) : null;
 
@@ -784,17 +926,34 @@ function TeamBattleSideCard({
   ];
 
   const shellCls = isWinner
-    ? 'border-amber-300 bg-gradient-to-b from-amber-500/30 via-slate-900/92 to-amber-950/90 shadow-[0_14px_32px_rgba(251,191,36,0.44)] ring-2 ring-amber-300/65'
+    ? teamTheme
+      ? 'shadow-[0_14px_32px_rgba(251,191,36,0.44)] ring-2 ring-amber-300/75'
+      : 'border-amber-300 bg-gradient-to-b from-amber-500/30 via-slate-900/92 to-amber-950/90 shadow-[0_14px_32px_rgba(251,191,36,0.44)] ring-2 ring-amber-300/65'
     : isLoser
-      ? 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/82 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
-      : isLeft
-        ? 'border-rose-400/70 bg-gradient-to-b from-rose-950/75 via-slate-900/90 to-slate-950/90'
-        : 'border-sky-400/70 bg-gradient-to-b from-sky-950/75 via-slate-900/90 to-slate-950/90';
+      ? teamTheme
+        ? 'shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
+        : 'border-rose-500/75 bg-gradient-to-b from-zinc-900/92 via-rose-950/82 to-zinc-950/95 shadow-[0_8px_22px_rgba(15,23,42,0.8)]'
+      : teamTheme
+        ? ''
+        : isLeft
+          ? 'border-rose-400/70 bg-gradient-to-b from-rose-950/75 via-slate-900/90 to-slate-950/90'
+          : 'border-sky-400/70 bg-gradient-to-b from-sky-950/75 via-slate-900/90 to-slate-950/90';
+
+  const shellStyle = teamTheme
+    ? {
+        borderColor: isWinner ? '#FCD34D' : teamTheme.borderColor,
+        background: isLoser ? teamTheme.loserGradient : teamTheme.cardGradient,
+        boxShadow: isWinner
+          ? `0 14px 32px rgba(251,191,36,0.44), inset 0 0 22px ${teamTheme.glowColor}`
+          : `0 10px 26px ${teamTheme.glowColor}`,
+      }
+    : undefined;
 
   const surfaceProps: TeamSideSurfaceProps = {
     isLeft,
     isWinner,
     isLoser,
+    teamId,
     members,
     totalPower,
     synergyLabels,
@@ -866,9 +1025,12 @@ function TeamBattleSideCard({
       <div className={`${isLeft ? 'animate-battle-left-3d' : 'animate-battle-right-3d'} preserve-3d relative`}>
         {/* 败方整卡崩解后原地显现的破损残痕底座，确保战报可读 */}
         {isLoser && (
-          <div className="animate-battle-ruin-appear pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-rose-500/45 bg-slate-950/70 px-3 py-3 text-center">
+          <div
+            className="animate-battle-ruin-appear pointer-events-none absolute inset-0 z-0 flex flex-col items-center justify-center rounded-2xl border-2 border-dashed border-rose-500/45 bg-slate-950/70 px-3 py-3 text-center"
+            style={teamTheme ? { borderColor: `${teamTheme.borderColor}88` } : undefined}
+          >
             <div className="text-xs font-extrabold text-slate-400 line-through">
-              {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'} · 总战力 {totalPower}
+              {teamTheme ? `${teamTheme.meta.emoji} ${teamTheme.meta.name}` : isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'} · 总战力 {totalPower}
             </div>
             <div className="mt-1 text-[10.5px] font-semibold text-rose-300/75">
               阵营防线已被击碎夺走坐骑
@@ -878,6 +1040,7 @@ function TeamBattleSideCard({
 
         {/* 完整卡片体：败方在 0.74s 受击闪白后隐去，交由下方 8 块真实切片炸飞 */}
         <div
+          style={shellStyle}
           className={`preserve-3d relative flex flex-col overflow-hidden rounded-2xl border-2 p-2.5 text-center transition-all sm:p-3 ${shellCls} ${
             isLoser ? 'animate-battle-card-shatter-hide' : ''
           }`}
@@ -893,6 +1056,7 @@ function TeamBattleSideCard({
                 key={idx}
                 className={`animate-battle-card-piece-shatter preserve-3d absolute inset-0 flex flex-col overflow-hidden rounded-2xl border-2 p-2.5 text-center shadow-[0_8px_20px_rgba(244,63,94,0.45)] sm:p-3 ${shellCls}`}
                 style={{
+                  ...(shellStyle ?? {}),
                   clipPath: piece.clip,
                   animationDelay: `calc(0.74s + ${piece.delay})`,
                   ['--px' as string]: piece.px,
@@ -934,15 +1098,38 @@ function BattleStage3D({
   battle,
   players,
   mySlotId = null,
+  teamMode,
 }: {
   broadcast: PublicBroadcast;
   battle: NonNullable<LastStepResult['battleSummary']>;
   players: GameState['players'];
   mySlotId?: string | null;
+  teamMode?: GameConfig['teamMode'];
 }) {
   const attacker = players.find((p) => p.id === battle.attackerId);
   const defender = players.find((p) => p.id === battle.defenderId);
   const tb = battle.teamBattle;
+  const isFixedTeam = teamMode === 'fixed_2v2' || Boolean(tb?.isFixedTeamDuel);
+  const attackerTeamId =
+    tb?.attackerTeamId ??
+    battle.attackerTeamId ??
+    (isFixedTeam ? attacker?.teamId : undefined);
+  const defenderTeamId =
+    tb?.defenderTeamId ??
+    battle.defenderTeamId ??
+    (isFixedTeam ? defender?.teamId : undefined);
+  const atkTeamTheme = getTeam3DTheme(attackerTeamId);
+  const defTeamTheme = getTeam3DTheme(defenderTeamId);
+  const stageGlowBg =
+    atkTeamTheme && defTeamTheme
+      ? `linear-gradient(90deg, ${atkTeamTheme.glowColor} 0%, rgba(251,191,36,0.42) 50%, ${defTeamTheme.glowColor} 100%)`
+      : 'radial-gradient(circle, rgba(251,191,36,0.55) 0%, rgba(244,63,94,0.38) 55%, transparent 75%)';
+  const stageBgStyle =
+    atkTeamTheme && defTeamTheme
+      ? {
+          background: `linear-gradient(135deg, ${atkTeamTheme.glowColor.replace('0.48', '0.26')} 0%, rgba(2,6,23,0.97) 50%, ${defTeamTheme.glowColor.replace('0.48', '0.26')} 100%)`,
+        }
+      : undefined;
   const isTie = battle.winnerId === null;
   const attackerWon = tb ? tb.winningSide === 'attacker' : battle.winnerId === battle.attackerId;
   const defenderWon = tb ? tb.winningSide === 'defender' : battle.winnerId === battle.defenderId;
@@ -957,15 +1144,14 @@ function BattleStage3D({
       <div className="pointer-events-none fixed inset-x-0 top-10 z-50 flex justify-center px-2 sm:top-14 sm:px-3">
         <div
           className="animate-arena-enter-3d preserve-3d relative w-full max-w-[460px] overflow-hidden rounded-[26px] border-2 border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-rose-950/92 to-slate-950/97 px-3 pt-3 pb-3.5 text-white shadow-[0_28px_75px_rgba(190,18,60,0.52)] backdrop-blur-xl sm:rounded-[28px] sm:px-5 sm:pt-4 sm:pb-5 md:max-w-[740px]"
-          style={{ perspective: '1200px' }}
+          style={{ perspective: '1200px', ...(stageBgStyle ?? {}) }}
         >
           <div className="animate-battle-impact-shake preserve-3d relative">
             {/* 顶层聚光氛围灯 & 3D 舞台透视旋转光环底座 */}
             <div
-              className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-55 blur-2xl"
+              className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-60 blur-2xl"
               style={{
-                background:
-                  'radial-gradient(circle, rgba(251,191,36,0.55) 0%, rgba(244,63,94,0.38) 55%, transparent 75%)',
+                background: stageGlowBg,
               }}
             />
             <div className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center opacity-45">
@@ -1006,6 +1192,7 @@ function BattleStage3D({
             >
               <TeamBattleSideCard
                 side="left"
+                teamId={attackerTeamId}
                 mainPlayer={attacker}
                 mainFallbackId={battle.attackerId}
                 mainFallbackName={broadcast.actorName}
@@ -1056,6 +1243,7 @@ function BattleStage3D({
 
               <TeamBattleSideCard
                 side="right"
+                teamId={defenderTeamId}
                 mainPlayer={defender}
                 mainFallbackId={battle.defenderId}
                 mainFallbackName="防守主将"
@@ -1096,15 +1284,14 @@ function BattleStage3D({
     <div className="pointer-events-none fixed inset-x-0 top-14 z-50 flex justify-center px-3 sm:top-16">
       <div
         className="animate-arena-enter-3d preserve-3d relative w-full max-w-[550px] overflow-hidden rounded-[28px] border-2 border-amber-400/80 bg-gradient-to-b from-slate-950/96 via-rose-950/92 to-slate-950/97 px-4 pt-3.5 pb-4 text-white shadow-[0_28px_75px_rgba(190,18,60,0.52)] backdrop-blur-xl sm:px-6 sm:pt-4 sm:pb-5"
-        style={{ perspective: '1200px' }}
+        style={{ perspective: '1200px', ...(stageBgStyle ?? {}) }}
       >
         <div className="animate-battle-impact-shake preserve-3d relative">
           {/* 顶层聚光氛围灯 & 3D 舞台透视旋转光环底座 */}
           <div
             className="pointer-events-none absolute inset-x-10 -top-12 h-32 rounded-full opacity-60 blur-2xl"
             style={{
-              background:
-                'radial-gradient(circle, rgba(251,191,36,0.6) 0%, rgba(244,63,94,0.4) 55%, transparent 75%)',
+              background: stageGlowBg,
             }}
           />
           <div className="pointer-events-none absolute inset-x-0 bottom-8 flex justify-center opacity-55">
@@ -1138,6 +1325,7 @@ function BattleStage3D({
             {/* 进攻方 3D 立牌 */}
             <BattleFighterCard
               side="left"
+              teamId={attackerTeamId}
               player={attacker}
               fallbackPlayerId={battle.attackerId}
               fallbackName={broadcast.actorName}
@@ -1172,6 +1360,7 @@ function BattleStage3D({
             {/* 防守方 3D 立牌 */}
             <BattleFighterCard
               side="right"
+              teamId={defenderTeamId}
               player={defender}
               fallbackPlayerId={battle.defenderId}
               fallbackName="对手"
@@ -2717,6 +2906,7 @@ export function PublicBroadcastOverlay({
   broadcast,
   players,
   mySlotId = null,
+  teamMode,
 }: PublicBroadcastOverlayProps) {
   if (!broadcast) return null;
 
@@ -2728,6 +2918,7 @@ export function PublicBroadcastOverlay({
         battle={broadcast.battleSummary}
         players={players}
         mySlotId={mySlotId}
+        teamMode={teamMode}
       />
     );
   }

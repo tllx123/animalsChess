@@ -1157,6 +1157,16 @@ export class GameEngine {
         if (!targetAnimal) {
           throw new Error(`目标玩家当前没有骑行动物，无法对其发动【${meta.name}】`);
         }
+        if (
+          this.isFixedTeamMode(state) &&
+          (action.cardKind === 'duel_challenge' || action.cardKind === 'team_duel_challenge')
+        ) {
+          this.assertFixedTeamDuelFormat(
+            this.countTeamMountedFighters(state, player.teamId),
+            this.countTeamMountedFighters(state, target.teamId),
+            action.duelFormat
+          );
+        }
       }
 
       hand.splice(cardIdx, 1);
@@ -1317,19 +1327,32 @@ export class GameEngine {
       return state;
     }
 
-    if (cardKind === 'duel_challenge') {
+    if (cardKind === 'duel_challenge' || cardKind === 'team_duel_challenge') {
       const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
       const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
       if (!myAnimal || !targetAnimal) {
         return state;
       }
       if (this.isFixedTeamMode(state) && target.teamId) {
+        const is2v2 =
+          this.countTeamMountedFighters(state, player.teamId) >= 2 &&
+          this.countTeamMountedFighters(state, target.teamId) >= 2;
         this.addLog(
           state,
           'battle',
-          `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（主将 ${target.name}）发起整队组队挑战！`
+          is2v2
+            ? `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（主将 ${target.name}）发起 2v2 整队双打挑战！`
+            : `⚔️ ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（${target.name}）发起 1v1 主将单挑！`
         );
         return this.startFixedTeamRedDuel(state, player, target.teamId, true, target.id);
+      }
+      if (cardKind === 'team_duel_challenge') {
+        this.addLog(
+          state,
+          'battle',
+          `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起 2v2 双打擂台挑战！`
+        );
+        return this.initiateTeamRedDuelPick(state, player, target, true);
       }
       this.addLog(
         state,
@@ -1346,28 +1369,6 @@ export class GameEngine {
         );
       }
       return duelState;
-    }
-
-    if (cardKind === 'team_duel_challenge') {
-      const myAnimal = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
-      const targetAnimal = target.animals.find((a) => a.instanceId === target.ridingAnimalId);
-      if (!myAnimal || !targetAnimal) {
-        return state;
-      }
-      if (this.isFixedTeamMode(state) && target.teamId) {
-        this.addLog(
-          state,
-          'battle',
-          `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${TEAM_META[target.teamId].name}（主将 ${target.name}）发起整队组队挑战！`
-        );
-        return this.startFixedTeamRedDuel(state, player, target.teamId, true, target.id);
-      }
-      this.addLog(
-        state,
-        'battle',
-        `🤝 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起 2v2 双打擂台挑战！`
-      );
-      return this.initiateTeamRedDuelPick(state, player, target, true);
     }
 
     if (cardKind === 'cash_raid') {
@@ -2930,6 +2931,30 @@ export class GameEngine {
     }
   }
 
+  /** 统计固定组队中某支队伍当前在场且拥有骑行动物的人数 */
+  private countTeamMountedFighters(state: GameState, teamId?: TeamId): number {
+    if (!teamId) return 0;
+    return state.players.filter(
+      (p) => p.teamId === teamId && this.isActiveOnBoard(p) && p.ridingAnimalId !== null
+    ).length;
+  }
+
+  /** 校验固定组队模式下传入的单/双打格式是否合法：双方均满足 2 人有坐骑时禁止单挑，任一方不足 2 人时仅可单打 */
+  private assertFixedTeamDuelFormat(
+    myMountedCount: number,
+    enemyMountedCount: number,
+    duelFormat?: '1v1' | '2v2'
+  ): boolean {
+    const can2v2 = myMountedCount >= 2 && enemyMountedCount >= 2;
+    if (can2v2 && duelFormat === '1v1') {
+      throw new Error('双方队伍均满足 2v2 双打条件，不可选择单挑，只能进行双打');
+    }
+    if (!can2v2 && duelFormat === '2v2') {
+      throw new Error('当前双方出战人数不足以开启 2v2 双打，仅可进行 1v1 主将单挑');
+    }
+    return can2v2;
+  }
+
   private getTeamDuelAvailablePlayers(state: GameState): PlayerState[] {
     return state.players.filter((p) => this.isActiveOnBoard(p) && p.ridingAnimalId !== null);
   }
@@ -2950,6 +2975,7 @@ export class GameEngine {
       avatarEmoji: player.avatarEmoji,
       avatarImage: player.avatarImage,
       color: player.color,
+      ...(this.isFixedTeamMode(state) && player.teamId ? { teamId: player.teamId } : {}),
       ridingAnimal,
       basePower: this.getEffectiveAnimalPower(ridingAnimal, player, weatherId, role),
     };
@@ -2978,6 +3004,8 @@ export class GameEngine {
       if (!teamPick) {
         throw new Error('请选择有效的敌方队伍');
       }
+      const myMounted = pending.myTeamPreview?.fighters.length ?? this.countTeamMountedFighters(state, player.teamId);
+      this.assertFixedTeamDuelFormat(myMounted, teamPick.fighters.length, duelFormat);
       this.addLog(
         state,
         'battle',
@@ -3326,6 +3354,7 @@ export class GameEngine {
 
     // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
     if (state.config.redStarDuelDice) {
+      const isFixedTeam = this.isFixedTeamMode(state);
       state.phase = 'STAR_RED_DUEL_ROLL';
       state.pendingAction = {
         type: 'STAR_RED_DUEL_ROLL',
@@ -3334,6 +3363,7 @@ export class GameEngine {
         attackerEmoji: player.avatarEmoji,
         attackerAvatarImage: player.avatarImage,
         attackerColor: player.color,
+        ...(isFixedTeam && player.teamId ? { attackerTeamId: player.teamId } : {}),
         attackerAnimal: myAnimal,
         attackerBasePower: myBasePower,
         defenderId: targetPlayer.id,
@@ -3341,6 +3371,7 @@ export class GameEngine {
         defenderEmoji: targetPlayer.avatarEmoji,
         defenderAvatarImage: targetPlayer.avatarImage,
         defenderColor: targetPlayer.color,
+        ...(isFixedTeam && targetPlayer.teamId ? { defenderTeamId: targetPlayer.teamId } : {}),
         defenderAnimal: targetAnimal,
         defenderBasePower: targetBasePower,
         turnRole: 'attacker',
@@ -3449,11 +3480,18 @@ export class GameEngine {
       ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice * 50} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice * 50}）`
       : '';
 
+    const isFixedTeam = this.isFixedTeamMode(state);
+    const fixedTeamFields = {
+      ...(isFixedTeam && player.teamId ? { attackerTeamId: player.teamId } : {}),
+      ...(isFixedTeam && targetPlayer.teamId ? { defenderTeamId: targetPlayer.teamId } : {}),
+    };
+
     if (myPower === targetPower) {
       // 攻击力相同直接平局，无事发生
       const summary = {
         attackerId: player.id,
         defenderId: targetPlayer.id,
+        ...fixedTeamFields,
         attackerAnimalId: myAnimal.animalId,
         defenderAnimalId: targetAnimal.animalId,
         attackerPower: myPower,
@@ -3498,6 +3536,7 @@ export class GameEngine {
     const summary = {
       attackerId: player.id,
       defenderId: targetPlayer.id,
+      ...fixedTeamFields,
       attackerAnimalId: myAnimal.animalId,
       defenderAnimalId: targetAnimal.animalId,
       attackerPower: myPower,

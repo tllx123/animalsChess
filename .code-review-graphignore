@@ -1,0 +1,15 @@
+# code-review-graph 专属索引忽略规则
+**/node_modules/**
+**/dist/**
+**/.vite/**
+**/coverage/**
+**/.code-review-graph/**
+apps/web/public/**
+apps/server/data/**
+pnpm-lock.yaml
+*.tsbuildinfo
+*.png
+*.ico
+*.db
+*.db-wal
+*.db-shm

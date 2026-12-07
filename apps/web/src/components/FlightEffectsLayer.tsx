@@ -2,6 +2,8 @@ import { useEffect, useState } from 'react';
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
+  TEAM_META,
+  type GameConfig,
   type MapNode,
   type PlayerState,
   type SpecialMoveKind,
@@ -26,6 +28,7 @@ interface FlightEffectsLayerProps {
   players: PlayerState[];
   nodeMap: Record<string, MapNode>;
   mySlotId: string | null;
+  teamMode?: GameConfig['teamMode'];
   is3D: boolean;
   yawDeg: number;
   tiltDeg: number;
@@ -101,6 +104,7 @@ export function FlightEffectsLayer({
   players,
   nodeMap,
   mySlotId,
+  teamMode,
   is3D,
   yawDeg,
   tiltDeg,
@@ -318,30 +322,57 @@ export function FlightEffectsLayer({
                       {m.label}
                     </div>
                   )}
-                  <div
-                    style={{ borderColor: act.player.color }}
-                    className={`relative flex h-10 w-10 items-center justify-center border-[3px] shadow-2xl ring-4 ring-white/80 ${
-                      act.player.isAI ? 'rounded-xl bg-slate-200' : 'rounded-full bg-white'
-                    }`}
-                  >
-                    <PlayerAvatar
-                      avatarEmoji={act.player.avatarEmoji}
-                      avatarImage={act.player.avatarImage}
-                      alt={act.player.name}
-                      className={act.player.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
-                      emojiClassName="text-xl"
-                    />
-                    {!act.player.isAI && (
-                      <span
-                        className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ring-1 ring-white/80"
-                        style={{
-                          backgroundColor: act.player.color,
-                        }}
-                      >
-                        {act.player.id === mySlotId ? '我' : '人'}
-                      </span>
-                    )}
-                  </div>
+                  {(() => {
+                    const teamMeta =
+                      teamMode === 'fixed_2v2' && act.player.teamId
+                        ? TEAM_META[act.player.teamId]
+                        : null;
+                    const borderCol = teamMeta ? teamMeta.color : act.player.color;
+                    return (
+                      <>
+                        <div
+                          style={{
+                            borderColor: borderCol,
+                            ...(teamMeta
+                              ? { boxShadow: `0 0 0 2px #ffffff, 0 0 0 4.5px ${teamMeta.color}` }
+                              : {}),
+                          }}
+                          className={`relative flex h-10 w-10 items-center justify-center border-[3px] shadow-2xl ring-4 ring-white/80 ${
+                            act.player.isAI ? 'rounded-xl bg-slate-200' : 'rounded-full bg-white'
+                          }`}
+                        >
+                          <PlayerAvatar
+                            avatarEmoji={act.player.avatarEmoji}
+                            avatarImage={act.player.avatarImage}
+                            alt={act.player.name}
+                            className={act.player.isAI ? 'h-full w-full rounded-[9px]' : 'h-full w-full'}
+                            emojiClassName="text-xl"
+                          />
+                          {!act.player.isAI && (
+                            <span
+                              className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-full text-[9px] font-black text-white shadow ring-1 ring-white/80"
+                              style={{
+                                backgroundColor: act.player.color,
+                              }}
+                            >
+                              {act.player.id === mySlotId ? '我' : '人'}
+                            </span>
+                          )}
+                        </div>
+                        {teamMeta && (
+                          <span
+                            className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
+                            style={{
+                              backgroundColor: teamMeta.color,
+                              color: teamMeta.id === 'yellow' ? '#422006' : '#FFFFFF',
+                            }}
+                          >
+                            {teamMeta.shortName}
+                          </span>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
               </div>
             </div>

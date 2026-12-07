@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { TEAM_META, type TeamId } from '@animal-monopoly/shared';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerNameTag } from '../utils/playerView';
 
@@ -9,6 +10,7 @@ export interface DiceAnimPayload {
   playerEmoji: string;
   playerAvatarImage?: string;
   playerColor: string;
+  playerTeamId?: TeamId;
   finalValue: number;
   diceValues?: number[];
   kind: 'move' | 'fork' | 'start';
@@ -30,10 +32,12 @@ export function DiceFace({
   value,
   rolling,
   size = 'lg',
+  accentColor,
 }: {
   value: number;
   rolling: boolean;
   size?: 'sm' | 'md' | 'lg';
+  accentColor?: string;
 }) {
   const pips = PIP_LAYOUT[value] ?? PIP_LAYOUT[1];
   // 注意：点子尺寸必须 ≤ 3×3 宫格单元尺寸，否则 flex 子项会被横向压缩成椭圆
@@ -66,9 +70,12 @@ export function DiceFace({
       }`}
       style={{
         animationDuration: rolling ? '260ms' : undefined,
+        ...(accentColor ? { borderColor: accentColor } : {}),
         boxShadow: rolling
-          ? '0 10px 25px rgba(245, 158, 11, 0.35)'
-          : '0 8px 0 #D97706, 0 18px 35px rgba(217, 119, 6, 0.45)',
+          ? `0 10px 25px ${accentColor ? `${accentColor}55` : 'rgba(245, 158, 11, 0.35)'}`
+          : accentColor
+            ? `0 8px 0 ${accentColor}, 0 18px 35px ${accentColor}55`
+            : '0 8px 0 #D97706, 0 18px 35px rgba(217, 119, 6, 0.45)',
       }}
     >
       {value === 1 ? (
@@ -124,6 +131,7 @@ export function DiceOverlay({
       ? rollingFace
       : (anim.diceValues?.[0] ?? Math.min(6, Math.max(1, anim.finalValue)));
   const displayVal2 = anim.stage === 'rolling' ? rollingFace2 : (anim.diceValues?.[1] ?? 1);
+  const teamMeta = anim.playerTeamId ? TEAM_META[anim.playerTeamId] : null;
   const kindLabel =
     anim.kind === 'start'
       ? '开局出发角掷骰'
@@ -135,11 +143,14 @@ export function DiceOverlay({
 
   return (
     <div className="pointer-events-none absolute inset-x-0 top-11 z-30 flex justify-center px-3 sm:top-16 sm:px-4">
-      <div className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-300 bg-white/95 px-5 py-3.5 shadow-2xl backdrop-blur-md transition-all sm:gap-2.5 sm:px-6 sm:py-4">
-        <div className="flex items-center gap-2 text-xs font-extrabold text-amber-800">
+      <div
+        className="flex flex-col items-center gap-2 rounded-3xl border-2 border-amber-300 bg-white/95 px-5 py-3.5 shadow-2xl backdrop-blur-md transition-all sm:gap-2.5 sm:px-6 sm:py-4"
+        style={teamMeta ? { borderColor: teamMeta.color } : undefined}
+      >
+        <div className="flex flex-wrap items-center justify-center gap-1.5 text-xs font-extrabold text-amber-800 sm:gap-2">
           <span
             className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white"
-            style={{ borderColor: anim.playerColor }}
+            style={{ borderColor: teamMeta ? teamMeta.color : anim.playerColor }}
           >
             <PlayerAvatar
               avatarEmoji={anim.playerEmoji}
@@ -149,6 +160,18 @@ export function DiceOverlay({
               emojiClassName="text-sm"
             />
           </span>
+          {teamMeta && (
+            <span
+              className="inline-flex items-center gap-0.5 rounded-full border px-1.5 py-0.2 text-[10px] font-black"
+              style={{
+                backgroundColor: teamMeta.badgeBg,
+                borderColor: teamMeta.borderTint,
+                color: teamMeta.textColor,
+              }}
+            >
+              {teamMeta.emoji} {teamMeta.shortName}
+            </span>
+          )}
           <PlayerNameTag
             playerId={anim.playerId}
             playerName={anim.playerName}
@@ -160,8 +183,18 @@ export function DiceOverlay({
         </div>
 
         <div className="flex items-center gap-3">
-          <DiceFace value={displayVal1} rolling={anim.stage === 'rolling'} />
-          {isDouble && <DiceFace value={displayVal2} rolling={anim.stage === 'rolling'} />}
+          <DiceFace
+            value={displayVal1}
+            rolling={anim.stage === 'rolling'}
+            accentColor={teamMeta?.color}
+          />
+          {isDouble && (
+            <DiceFace
+              value={displayVal2}
+              rolling={anim.stage === 'rolling'}
+              accentColor={teamMeta?.color}
+            />
+          )}
         </div>
 
         <div className="text-center">
