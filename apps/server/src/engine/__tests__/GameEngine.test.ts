@@ -7,6 +7,8 @@ import {
   GAME_CONFIG_PRESETS,
   HARDCORE_CHANCE_CARDS,
   JAIL_NODE_ID,
+  JAIL_NODE_IDS,
+  SOUTH_JAIL_NODE_ID,
   MAP_NODES,
   MAP_NODE_MAP,
   STRATEGY_CHANCE_CARDS,
@@ -679,6 +681,82 @@ describe('GameEngine 核心规则引擎', () => {
     landEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(state.players[0].position).toBe(JAIL_NODE_ID);
     expect(state.players[0].jailTurnsLeft).toBe(3);
+  });
+
+  it('南北双监狱：静/动态地图均含上下两座监狱，触发入狱随机飞往其一，踩停南境监狱就地关押', () => {
+    // 1) 静态图与动态图均保留南北两座监狱，且动物格保持 90 个
+    const staticJails = MAP_NODES.filter((n) => n.type === 'jail');
+    expect(staticJails.map((n) => n.id)).toEqual(JAIL_NODE_IDS);
+    expect(MAP_NODE_MAP[JAIL_NODE_ID].y).toBeLessThan(500);
+    expect(MAP_NODE_MAP[SOUTH_JAIL_NODE_ID].y).toBeGreaterThan(2500);
+    expect(MAP_NODES.filter((n) => n.type === 'animal')).toHaveLength(90);
+
+    const dynEngine = new GameEngine(fixedRng([0.37]));
+    const dynState = dynEngine.createInitialGameState('TEST_DYN_JAIL', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: true,
+    });
+    const dynJails = (dynState.mapNodes ?? []).filter((n) => n.type === 'jail');
+    expect(dynJails.map((n) => n.id)).toEqual(JAIL_NODE_IDS);
+    expect(dynJails.find((n) => n.id === JAIL_NODE_ID)!.y).toBeLessThan(500);
+    expect(dynJails.find((n) => n.id === SOUTH_JAIL_NODE_ID)!.y).toBeGreaterThan(2000);
+    expect((dynState.mapNodes ?? []).filter((n) => n.type === 'animal')).toHaveLength(90);
+
+    // 2) 踩入狱陷阱 goto_jail 时，根据 RNG 随机飞往北境或南境监狱
+    const gotoJailNode = MAP_NODES.find((n) => n.type === 'goto_jail')!;
+    const setupEngine = new GameEngine(fixedRng([0.01]));
+    const stNorth = setupEngine.createInitialGameState('TEST_JAIL_NORTH', makeSlots(2), FIXED_START_CFG);
+    stNorth.players[0].position = gotoJailNode.prev[0];
+    const northEngine = new GameEngine(fixedRng([0.01, 0.05])); // 第1个骰1步 -> 第2个随机选索引0(北境监狱)
+    northEngine.applyAction(stNorth, 'p1', { type: 'ROLL_DICE' });
+    expect(stNorth.players[0].position).toBe(JAIL_NODE_ID);
+    expect(stNorth.players[0].jailTurnsLeft).toBe(3);
+    expect(stNorth.lastStep?.specialMoves?.some((m) => m.kind === 'goto_jail' && m.toNodeId === JAIL_NODE_ID)).toBe(true);
+
+    const stSouth = setupEngine.createInitialGameState('TEST_JAIL_SOUTH', makeSlots(2), FIXED_START_CFG);
+    stSouth.players[0].position = gotoJailNode.prev[0];
+    const southEngine = new GameEngine(fixedRng([0.01, 0.85])); // 第1个骰1步 -> 第2个随机选索引1(南境监狱)
+    southEngine.applyAction(stSouth, 'p1', { type: 'ROLL_DICE' });
+    expect(stSouth.players[0].position).toBe(SOUTH_JAIL_NODE_ID);
+    expect(stSouth.players[0].jailTurnsLeft).toBe(3);
+    expect(stSouth.lastStep?.specialMoves?.some((m) => m.kind === 'goto_jail' && m.toNodeId === SOUTH_JAIL_NODE_ID)).toBe(true);
+
+    // 3) 抽中 goto_jail 奇遇卡并确认时，同样随机飞往南境或北境监狱
+    const jailCard = CHANCE_CARDS.find((c) => c.id === 'c_jail_1')!;
+    const cardSouthEngine = new GameEngine(fixedRng([0.85]));
+    const stCardSouth = cardSouthEngine.createInitialGameState('TEST_CARD_JAIL', makeSlots(2), FIXED_START_CFG);
+    stCardSouth.players[0].position = 'n_start';
+    stCardSouth.phase = 'CHANCE_DISPLAY';
+    stCardSouth.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: jailCard,
+      outcomeText: '测试随机入狱',
+      cashDelta: 0,
+      pendingGotoJail: true,
+    };
+    cardSouthEngine.applyAction(stCardSouth, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(stCardSouth.players[0].position).toBe(SOUTH_JAIL_NODE_ID);
+    expect(stCardSouth.players[0].jailTurnsLeft).toBe(3);
+    expect(stCardSouth.lastStep?.specialMoves?.some((m) => m.kind === 'goto_jail' && m.toNodeId === SOUTH_JAIL_NODE_ID)).toBe(true);
+
+    // 4) 路过南境监狱安全；刚好踩停在南境监狱时就地关押在南境监狱
+    const southJailNode = MAP_NODE_MAP[SOUTH_JAIL_NODE_ID];
+    const southPrev = southJailNode.prev[0];
+    const passSouthEngine = new GameEngine(fixedRng([0.2])); // 2点路过
+    const stPass = passSouthEngine.createInitialGameState('TEST_SOUTH_PASS', makeSlots(2), FIXED_START_CFG);
+    stPass.players[0].position = southPrev;
+    passSouthEngine.applyAction(stPass, 'p1', { type: 'ROLL_DICE' });
+    expect(stPass.players[0].position).toBe(southJailNode.next[0]);
+    expect(stPass.players[0].jailTurnsLeft).toBe(0);
+
+    const landSouthEngine = new GameEngine(fixedRng([0.01])); // 1点刚好踩停南境监狱
+    const stLand = landSouthEngine.createInitialGameState('TEST_SOUTH_LAND', makeSlots(2), FIXED_START_CFG);
+    stLand.players[0].position = southPrev;
+    landSouthEngine.applyAction(stLand, 'p1', { type: 'ROLL_DICE' });
+    expect(stLand.players[0].position).toBe(SOUTH_JAIL_NODE_ID);
+    expect(stLand.players[0].jailTurnsLeft).toBe(3);
+    expect(stLand.lastStep?.specialMoves ?? []).toHaveLength(0);
   });
 
   it('加速格与滑倒陷阱应连贯向前/向后位移，并写入 pathTaken', () => {

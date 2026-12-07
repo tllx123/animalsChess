@@ -8,6 +8,7 @@ import {
   ECO_WEATHER_META,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   LORD_TALENT_META,
+  MAP_NODES,
   START_CORNERS,
   STRATEGY_CARD_META,
   STRATEGY_CHANCE_CARDS,
@@ -2716,11 +2717,14 @@ export function ActionModals({
           const hasAnyAvailableSeller = pending.sellers.some(
             (s) => !declinedIds.includes(s.playerId)
           );
+          const currentJailName =
+            (game.mapNodes ?? MAP_NODES).find((n) => n.id === currentPlayer.position)?.name ??
+            '生态监狱';
           return (
             <div className="p-6">
               <div className="flex items-center justify-between gap-2">
                 <span className="rounded-full bg-slate-800 px-3 py-1 text-xs font-extrabold text-white">
-                  ⛓️ 生态监狱 · 停赛中
+                  ⛓️ {currentJailName} · 停赛中
                 </span>
                 <span className="text-xs font-bold text-slate-600">
                   现金 {currentPlayer.cash} · 余 {pending.jailTurnsLeft} 回合

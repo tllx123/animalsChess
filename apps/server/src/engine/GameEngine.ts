@@ -25,6 +25,7 @@ import {
   ECO_WEATHER_META,
   ECO_WEATHER_SWITCH_INTERVAL,
   JAIL_NODE_ID,
+  getJailNodeIds,
   MAP_NODES,
   MONSOON_DRAW_BONUS,
   START_CORNERS,
@@ -2375,10 +2376,16 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
-    // 路过监狱格时在移动循环中不会触发落地，平安无事；但刚好踩中停在监狱格则直接入狱坐牢
+    // 路过监狱格时在移动循环中不会触发落地，平安无事；但刚好踩中停在监狱格则就地入狱坐牢
     if (node.type === 'jail' || node.type === 'goto_jail') {
       const reason = node.type === 'jail' ? `刚好踩中【${node.name}】` : `踩到【${node.name}】`;
-      this.sendPlayerToJail(state, player, reason);
+      this.sendPlayerToJail(
+        state,
+        player,
+        reason,
+        false,
+        node.type === 'jail' ? node.id : undefined
+      );
       return this.endTurn(state);
     }
 
@@ -6380,8 +6387,8 @@ export class GameEngine {
           player.lordTalent === 'jail_breaker' ? Math.max(1, rawTurns - 1) : rawTurns;
         outcomeText =
           turns < rawTurns
-            ? `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合（🗝️ 越狱惯犯减刑 1 轮）！`
-            : `不妙！你被押送进生态监狱，将停止行动 ${turns} 回合！`;
+            ? `不妙！你将被随机押送至【北境/南境收容监狱】，停止行动 ${turns} 回合（🗝️ 越狱惯犯减刑 1 轮）！`
+            : `不妙！你将被随机押送至【北境/南境收容监狱】，停止行动 ${turns} 回合！`;
         break;
       }
 
@@ -8828,7 +8835,8 @@ export class GameEngine {
     state: GameState,
     player: PlayerState,
     reason: string,
-    createFreshStep = false
+    createFreshStep = false,
+    fixedJailNodeId?: string
   ): void {
     const rawTurns = state.config.jailTurns ?? 3;
     const turns =
@@ -8837,18 +8845,25 @@ export class GameEngine {
       player.lordTalent === 'jail_breaker' && turns < rawTurns
         ? '（🗝️ 越狱惯犯减刑 1 轮）'
         : '';
+    const jailIds = getJailNodeIds(state.mapNodes);
+    const targetJailId =
+      fixedJailNodeId && jailIds.includes(fixedJailNodeId)
+        ? fixedJailNodeId
+        : jailIds[Math.floor(this.rng() * jailIds.length)] ?? JAIL_NODE_ID;
+    const jailName = this.getStateNode(state, targetJailId)?.name ?? '生态监狱';
+
     const prevPos = player.position;
-    player.position = JAIL_NODE_ID;
+    player.position = targetJailId;
     player.jailTurnsLeft = turns;
-    if (prevPos !== JAIL_NODE_ID) {
+    if (prevPos !== targetJailId) {
       this.appendSpecialMove(
         state,
         {
           kind: 'goto_jail',
           playerId: player.id,
           fromNodeId: prevPos,
-          toNodeId: JAIL_NODE_ID,
-          label: `🚔 ${player.name} 押送生态监狱`,
+          toNodeId: targetJailId,
+          label: `🚔 ${player.name} 押送${jailName}`,
         },
         createFreshStep
       );
@@ -8856,9 +8871,9 @@ export class GameEngine {
     this.addLog(
       state,
       'chance',
-      `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合${reduceNote}！`
+      `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【${jailName}】，需停赛 ${turns} 回合${reduceNote}！`
     );
-    this.setBroadcast(player, '🚔 抓入生态监狱！', `你因${reason}被关押，停赛 ${turns} 回合${reduceNote}！`, 'bad');
+    this.setBroadcast(player, `🚔 抓入${jailName}！`, `你因${reason}被关押，停赛 ${turns} 回合${reduceNote}！`, 'bad');
     if (player.lordTalent === 'jail_breaker' && turns < rawTurns) {
       this.recordPassiveTrigger(
         player,

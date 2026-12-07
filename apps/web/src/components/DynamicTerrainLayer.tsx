@@ -95,6 +95,8 @@ function getZoneIndexByNode(nodeId: string): number {
   if (
     nodeId === 'n_fork_b' ||
     nodeId === 'n_diamond_east' ||
+    nodeId === 'n_jail_south' ||
+    nodeId === 'n_black_star_east' ||
     nodeId.startsWith('branch_b1_') ||
     nodeId.startsWith('branch_b2_') ||
     nodeId.startsWith('ext_b2a_')

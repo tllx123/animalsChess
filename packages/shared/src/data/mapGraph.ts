@@ -12,6 +12,8 @@ import type {
 import { ANIMALS } from './animals/index.js';
 
 export const JAIL_NODE_ID = 'n_hub_ab';
+export const SOUTH_JAIL_NODE_ID = 'n_jail_south';
+export const JAIL_NODE_IDS: readonly string[] = [JAIL_NODE_ID, SOUTH_JAIL_NODE_ID];
 
 interface SpecTile {
   id: string;
@@ -267,7 +269,9 @@ const BRANCH_A1_IDS: string[] = [
 ];
 
 const BRANCH_B2_SOUTH_IDS: string[] = [
-  ...Array.from({ length: 7 }, (_, i) => `branch_b2_${i + 8}`),
+  ...Array.from({ length: 3 }, (_, i) => `branch_b2_${i + 8}`),
+  SOUTH_JAIL_NODE_ID,
+  ...Array.from({ length: 3 }, (_, i) => `branch_b2_${i + 12}`),
   'n_black_star_east',
   ...Array.from({ length: 8 }, (_, i) => `branch_b2_${i + 15}`),
 ];
@@ -500,12 +504,12 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
   );
   specs.push(...branchA2);
 
-  // 汇合点 A-B：全图核心「动物收容监狱」（路过探监安全，被抓关押在此停 3 回合）
+  // 汇合点 A-B：北境核心「北境收容监狱」（路过探监安全，被抓关押在此停 3 回合）
   specs.push({
     id: JAIL_NODE_ID,
     type: 'jail',
     biome: 'mountain',
-    name: '动物收容监狱',
+    name: '北境收容监狱',
     x: 2235,
     y: 235,
   });
@@ -704,6 +708,14 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     ],
     16
   );
+  const southJail: SpecTile = {
+    id: SOUTH_JAIL_NODE_ID,
+    type: 'jail',
+    biome: 'ocean',
+    name: '南境收容监狱',
+    x: seBottomPts[3][0],
+    y: seBottomPts[3][1],
+  };
   const branchB2bPart1 = assignCoords(
     [
       { type: 'animal', biome: 'wetland' },
@@ -716,10 +728,14 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
     ],
     'branch_b2_tail_a',
     seBottomPts.slice(0, 7)
-  ).map((item, idx) => ({
-    ...item,
-    id: `branch_b2_${idx + 8}`,
-  }));
+  ).map((item, idx) =>
+    idx === 3
+      ? southJail
+      : {
+          ...item,
+          id: `branch_b2_${idx + 8}`,
+        }
+  );
   const blackStarEast: SpecTile = {
     id: 'n_black_star_east',
     type: 'star',
@@ -734,7 +750,7 @@ export function buildMapNodes(options?: { crossStartLoop?: boolean }): MapNode[]
       { type: 'animal', biome: 'wetland' },
       { type: 'animal', biome: 'ocean' },
       { type: 'animal', biome: 'ocean' },
-      { type: 'boost', biome: 'wetland', name: '潮汐风帆(+3步)', stepDelta: 3 },
+      { type: 'chance', biome: 'wetland', name: '贝壳占卜' },
       { type: 'animal', biome: 'wetland' },
       { type: 'chance', biome: 'ocean', name: '黄金港湾抽卡' },
       { type: 'animal', biome: 'ocean' },
@@ -1024,6 +1040,15 @@ export function getMapNode(nodeId: string, mapNodes?: MapNode[]): MapNode {
   return node;
 }
 
+/**
+ * 获取当前地图上的全部监狱节点 ID 列表（默认包含北境与南境两座收容监狱）
+ */
+export function getJailNodeIds(mapNodes?: MapNode[]): string[] {
+  const source = mapNodes ?? MAP_NODES;
+  const ids = source.filter((n) => n.type === 'jail').map((n) => n.id);
+  return ids.length > 0 ? ids : [JAIL_NODE_ID];
+}
+
 function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
   const copy = [...arr];
   for (let i = copy.length - 1; i > 0; i--) {
@@ -1071,6 +1096,7 @@ function getZoneIndex(nodeId: string): number {
   if (
     nodeId === 'n_fork_b' ||
     nodeId === 'n_diamond_east' ||
+    nodeId === SOUTH_JAIL_NODE_ID ||
     nodeId === 'n_black_star_east' ||
     nodeId.startsWith('branch_b1_') ||
     nodeId.startsWith('branch_b2_') ||

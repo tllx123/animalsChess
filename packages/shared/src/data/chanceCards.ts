@@ -605,14 +605,14 @@ export const CHANCE_CARDS: ChanceCardDef[] = [
     id: 'c_jail_1',
     title: '误闯保护禁区 · 立马坐监',
     category: 'penalty',
-    description: '巡逻警长当场查获！立即送往【动物收容监狱】停赛 3 回合！',
+    description: '巡逻警长当场查获！立即随机押送至【北境/南境收容监狱】停赛 3 回合！',
     effect: { kind: 'goto_jail' },
   },
   {
     id: 'c_jail_2',
     title: '违规投喂警报 · 立马坐监',
     category: 'penalty',
-    description: '被监控拍到违规投喂！立即押送【动物收容监狱】反思 3 回合！',
+    description: '被监控拍到违规投喂！立即随机押送至【北境/南境收容监狱】反思 3 回合！',
     effect: { kind: 'goto_jail' },
   },
   {

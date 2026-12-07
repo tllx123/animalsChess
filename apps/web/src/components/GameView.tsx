@@ -2922,9 +2922,9 @@ export function GameView({
                       : inspectTileInfo.node.type === 'chance'
                         ? '踩到此格抽取一张幸运抽奖卡（现金大奖 / 生肖斗兽棋赏金 / 惩罚 / 出狱券 / 步数机关 / 极稀有集字）。'
                         : inspectTileInfo.node.type === 'jail'
-                          ? '生态监狱：正常路过此格平安无事；若刚好踩停在此格，将直接入狱停赛 3 回合（可使用或 500 金币购买出狱券）。'
+                          ? `${inspectTileInfo.node.name}：正常路过此格平安无事；若刚好踩停在此格，将就地入狱停赛 ${game.config.jailTurns ?? 3} 回合（可使用或 ${game.config.jailCardPrice ?? 500} 金币购买出狱券）。全图设有北境、南境两座收容监狱。`
                           : inspectTileInfo.node.type === 'goto_jail'
-                            ? '警报！踩到此格立即被押送进生态监狱停赛 3 回合！'
+                            ? `警报！踩到此格立即随机押送飞往北境或南境收容监狱，停赛 ${game.config.jailTurns ?? 3} 回合！`
                             : inspectTileInfo.node.type === 'boost'
                               ? `疾风机关：踩中后立即顺路向前加速 ${inspectTileInfo.node.stepDelta ?? 2} 格！`
                               : inspectTileInfo.node.type === 'slip'

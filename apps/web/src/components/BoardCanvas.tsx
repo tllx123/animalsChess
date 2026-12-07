@@ -2626,7 +2626,9 @@ export function BoardCanvas({
 
               {displayNode.type === 'jail' && (
                 <>
-                  <div className="text-[10px] font-extrabold text-slate-700">停3回合</div>
+                  <div className="text-[10px] font-extrabold text-slate-700">
+                    停{game.config.jailTurns ?? 3}回合
+                  </div>
                   <div className="text-2xl leading-none">⛓️</div>
                   <div className="w-full truncate text-center text-[10px] font-black text-slate-900">
                     {displayNode.name}
@@ -3055,7 +3057,7 @@ export function BoardCanvas({
                 key={n.id}
                 cx={n.x}
                 cy={n.y}
-                r={isMiniMorph || isMiniRestore ? 54 : showAsStar || isMiniMonsoon ? 32 : 16}
+                r={isMiniMorph || isMiniRestore ? 54 : showAsStar || isMiniMonsoon ? 32 : n.type === 'jail' ? 28 : 16}
                 fill={
                   isMiniRestore
                     ? '#38BDF8'
@@ -3065,12 +3067,14 @@ export function BoardCanvas({
                         ? '#16A34A'
                         : n.type === 'fork'
                           ? '#D97706'
-                          : showAsStar
-                            ? STAR_STYLE[n.starColor!].border
-                            : '#94A3B8'
+                          : n.type === 'jail'
+                            ? '#334155'
+                            : showAsStar
+                              ? STAR_STYLE[n.starColor!].border
+                              : '#94A3B8'
                 }
-                stroke={isMiniMorph || isMiniRestore ? '#FFFFFF' : undefined}
-                strokeWidth={isMiniMorph || isMiniRestore ? 14 : undefined}
+                stroke={isMiniMorph || isMiniRestore ? '#FFFFFF' : n.type === 'jail' ? '#E2E8F0' : undefined}
+                strokeWidth={isMiniMorph || isMiniRestore ? 14 : n.type === 'jail' ? 8 : undefined}
               />
             );
           })}
