@@ -385,6 +385,12 @@ export interface PlayerState {
   };
   tempAttackBoost?: number;     // 临时狂暴战力加成（持续到自己下回合开始）
   tempTollBoostRate?: number;   // 临时过路费增幅倍率（如 0.5 表示 +50%，持续到自己下回合开始）
+  /** 幽灵军师「战意鼓舞」赋予的下一次红星/2v2决斗临时加攻（单次决斗后消耗清零） */
+  ghostAttackBoost?: number;
+  /** 幽灵军师「护盾庇护」赋予的下一次敌方领地过路费减免比例（如 0.25，踩中敌方领地结算时消耗清零） */
+  ghostTollDiscountRate?: number;
+  /** 固定组队模式下已被队友付金复活次数（单局每人上限 1 次） */
+  revivedCount?: number;
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
   skipTurnsLeft?: number;       // >0 表示被【禁足封锁令】限制，下一次轮到该玩家时跳过并扣减 1 回合
   declinedWordCoopTargets?: string[]; // 本回合已拒绝过拼字合作的 `${setId}:${partnerId}` 冷却列表
@@ -500,6 +506,9 @@ export type TurnPhase =
   | 'CHANCE_DRAW'        // 踩到抽奖格，等待玩家亲自点击抽奖并触发开奖动画
   | 'CHANCE_DISPLAY'     // 展示抽奖卡结果，等待确认继续
   | 'CHANCE_TARGET_SELECT'// 强互动奇遇卡：主动选择一位对手作为狙击目标
+  | 'TEAM_EMERGENCY_AID' // 固定组队 2v2：队友欠款即将卖兽/破产时询问是否紧急输血救急
+  | 'TEAM_ALLY_STATION'  // 固定组队 2v2：踩到队友动物格触发友军补给站（特训/借骑/补给）
+  | 'TEAM_GHOST_SUPPORT' // 固定组队 2v2：破产队友作为幽灵军师向存活队友提供战术支援
   | 'DEBT_SETTLE'        // 资金不足，卖动物抵债或宣布破产
   | 'GAME_OVER';         // 游戏结束
 
@@ -535,6 +544,8 @@ export interface PendingTollChoice {
   weatherExtra?: number;
   /** 极地暴雪季骑行【极地】动物破冰减免的过路费金额 */
   polarDiscount?: number;
+  /** 幽灵军师「护盾庇护」减免的过路费金额 */
+  ghostDiscount?: number;
   /** 福祸相依契约：互踩搭档动物格直接减半 */
   fateBondHalf?: boolean;
   freeTollCount: number;
@@ -832,6 +843,57 @@ export interface PendingDebt {
   /** 金秋丰收祭收租触发抵债时记录的主人银行补贴，还清债务后一并补发 */
   ownerHarvestSubsidy?: number;
   subsidyAnimalName?: string;
+  /** 是否已向队友询问过紧急输血（防止同一笔债务反复弹窗） */
+  emergencyAidAsked?: boolean;
+}
+
+export interface PendingTeamEmergencyAid {
+  type: 'TEAM_EMERGENCY_AID';
+  debtorId: string;
+  debtorName: string;
+  debtorEmoji: string;
+  debtorAvatarImage?: string;
+  helperId: string;
+  helperName: string;
+  helperEmoji: string;
+  helperCash: number;
+  debtorCash: number;
+  amountOwed: number;
+  shortfall: number;
+  maxAidAmount: number;
+  suggestedAidAmount: number;
+  reason: string;
+  originalDebt: PendingDebt;
+}
+
+export interface PendingTeamAllyStation {
+  type: 'TEAM_ALLY_STATION';
+  playerId: string;
+  ownerId: string;
+  ownerName: string;
+  ownerEmoji: string;
+  ownerAvatarImage?: string;
+  tileId: string;
+  animalId: string;
+  animalInstanceId: string;
+  animalPower: number;
+  trainCost: number;
+  trainAtkBonus: number;
+  canAffordTrain: boolean;
+  canTransferMount: boolean;
+  supplyCashBonus: number;
+}
+
+export interface PendingTeamGhostSupport {
+  type: 'TEAM_GHOST_SUPPORT';
+  ghostPlayerId: string;
+  allyPlayerId: string;
+  allyName: string;
+  allyEmoji: string;
+  allyAvatarImage?: string;
+  atkBoost: number;
+  cashGrant: number;
+  tollDiscountPercent: number;
 }
 
 export interface PendingStartCornerRoll {
@@ -959,6 +1021,9 @@ export type PendingAction =
   | PendingChanceDraw
   | PendingChance
   | PendingChanceTargetSelect
+  | PendingTeamEmergencyAid
+  | PendingTeamAllyStation
+  | PendingTeamGhostSupport
   | PendingDebt;
 
 export interface GameLogEntry {
@@ -994,6 +1059,15 @@ export interface RankingEntry {
   scoreEarned?: number;
   /** 计入成长榜后的最新历史总积分 */
   totalScore?: number;
+  /** 限时回合积分赛终局综合积分 */
+  limitScore?: number;
+  /** 限时回合积分赛终局积分分项拆解 */
+  limitScoreBreakdown?: {
+    assets: number;
+    ecoSetsBonus: number;
+    wordBonus: number;
+    duelBonus: number;
+  };
 }
 
 /** 玩家按名字统计的成长历史战绩 */
@@ -1248,6 +1322,29 @@ export interface GameConfig {
   ecoWeatherRandom?: boolean;  // 默认 true：换季时随机抽取新天气；设为 false 则按 暴雪→烈日→丰收→季风→狩猎 固定顺序轮换
   bankruptBuyback?: boolean;   // 默认 false：启用“破产回购动物”（抵债卖出的动物保留8轮回购权，120%起每2轮+5%，每回合限1只且封顶不可靠赎回获胜）
   enableCashEffectAnim?: boolean; // 默认 false：扣款与过路费弹窗内是否开启天降金币雨/震动特效（弹窗本身始终显示）
+  /** 限时回合上限：0 为不限回合（默认），15 / 20 / 30 轮到点按综合积分决出冠军 */
+  maxRounds?: number;
+  /** 默认 false：启用「悬赏通缉」反滚雪球模式 */
+  bountyHunt?: boolean;
+  /** 默认 false：固定组队 2v2 同队共享生态套装羁绊 */
+  teamSharedSynergy?: boolean;
+  /** 默认 false：固定组队 2v2 队友现金不足抵债时可紧急输血救急 */
+  teamEmergencyAid?: boolean;
+  /** 默认 false：固定组队 2v2 踩到队友动物格触发友军补给站（特训/借调坐骑/补给） */
+  teamAllyStation?: boolean;
+  /** 默认 false：固定组队 2v2 破产队友化为幽灵军师支援且存活队友可付金复活 */
+  teamReviveOrGhost?: boolean;
+}
+
+/** 悬赏通缉模式局内状态 */
+export interface BountyState {
+  targetPlayerId: string | null;
+  targetTeamId: TeamId | null;
+  targetLabel: string;
+  reward: number;
+  startedRound: number;
+  lastAccruedRound: number;
+  cooldownUntilRound?: number;
 }
 
 export type EcoWeatherId = 'blizzard' | 'drought' | 'harvest' | 'monsoon' | 'night_hunt';
@@ -1318,12 +1415,19 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   ecoWeatherRandom: true,
   bankruptBuyback: false,
   enableCashEffectAnim: false,
+  maxRounds: 0,
+  bountyHunt: false,
+  teamSharedSynergy: false,
+  teamEmergencyAid: false,
+  teamAllyStation: false,
+  teamReviveOrGhost: false,
 };
 
 const VALID_CHANCE_MODES = new Set<ChanceCardMode>(['classic', 'hardcore', 'chaos', 'welfare']);
 const VALID_TOLL_MULTIPLIERS = new Set([0.5, 1, 1.5, 2]);
 const VALID_AI_SPEEDS = new Set([1, 1.5, 2, 3]);
 const VALID_TIMEOUTS = new Set([0, 30, 45, 60]);
+const VALID_MAX_ROUNDS = new Set([0, 15, 20, 30]);
 
 /** 对任意局部对局配置补丁做范围约束与类型兜底 */
 export function sanitizeGameConfig(
@@ -1340,8 +1444,10 @@ export function sanitizeGameConfig(
   const nextMode = (src.chanceCardMode ?? base.chanceCardMode ?? 'classic') as ChanceCardMode;
   const nextSpeed = Number(src.aiSpeed ?? base.aiSpeed ?? 1);
   const nextTimeout = Number(src.turnTimeoutSeconds ?? base.turnTimeoutSeconds ?? 0);
+  const nextMaxRounds = Number(src.maxRounds ?? base.maxRounds ?? 0);
   const nextTeamMode =
     (src.teamMode ?? base.teamMode) === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
+  const nextEcosystemSynergy = Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false);
 
   return {
     ...base,
@@ -1370,7 +1476,7 @@ export function sanitizeGameConfig(
     crossStartLoop: (src.crossStartLoop ?? base.crossStartLoop ?? true) !== false,
     startWithFreeAnimal: Boolean(src.startWithFreeAnimal ?? base.startWithFreeAnimal ?? false),
     homeTileBonus: Boolean(src.homeTileBonus ?? base.homeTileBonus ?? false),
-    ecosystemSynergy: Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false),
+    ecosystemSynergy: nextEcosystemSynergy,
     redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
     // 固定组队 2v2 下默认直接整队对战，与混战红星双打开关互斥
     redStarTeamDuel:
@@ -1386,6 +1492,15 @@ export function sanitizeGameConfig(
     enableCashEffectAnim: Boolean(
       src.enableCashEffectAnim ?? base.enableCashEffectAnim ?? false
     ),
+    maxRounds: VALID_MAX_ROUNDS.has(nextMaxRounds) ? nextMaxRounds : 0,
+    bountyHunt: Boolean(src.bountyHunt ?? base.bountyHunt ?? false),
+    // 共享生态套装羁绊依赖生态套装总开关，总开关关闭时同步关闭避免误导界面
+    teamSharedSynergy: nextEcosystemSynergy
+      ? Boolean(src.teamSharedSynergy ?? base.teamSharedSynergy ?? false)
+      : false,
+    teamEmergencyAid: Boolean(src.teamEmergencyAid ?? base.teamEmergencyAid ?? false),
+    teamAllyStation: Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false),
+    teamReviveOrGhost: Boolean(src.teamReviveOrGhost ?? base.teamReviveOrGhost ?? false),
     aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
     turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
   };
@@ -1463,6 +1578,38 @@ export const GAME_CONFIG_PRESETS: GameConfigPreset[] = [
       jailTurns: 3,
       startWithFreeAnimal: true,
       chanceCardMode: 'chaos',
+    },
+  },
+  {
+    id: 'timed_sprint',
+    label: '⏱️ 20轮积分冲刺',
+    desc: '限20轮综合积分定胜负+悬赏通缉+策略手牌+生态天气',
+    patch: {
+      startingCash: 3500,
+      maxRounds: 20,
+      bountyHunt: true,
+      ecosystemSynergy: true,
+      strategyCards: true,
+      ecoWeather: true,
+      redStarDuelDice: true,
+    },
+  },
+  {
+    id: 'team_tactics',
+    label: '🤝 2v2战术全开',
+    desc: '固定2v2全组队增强包（共享生态/紧急输血/补给站/幽灵复活）+悬赏',
+    patch: {
+      teamMode: 'fixed_2v2',
+      startingCash: 3500,
+      teamWinAnimalCount: 16,
+      ecosystemSynergy: true,
+      teamSharedSynergy: true,
+      teamEmergencyAid: true,
+      teamAllyStation: true,
+      teamReviveOrGhost: true,
+      bountyHunt: true,
+      redStarDuelDice: true,
+      strategyCards: true,
     },
   },
 ];
@@ -1791,6 +1938,10 @@ export interface GameState {
   winnerId: string | null;
   /** 固定组队 2v2 模式获胜队伍 ID */
   winnerTeamId?: TeamId | null;
+  /** 获胜结束原因：凑齐动物数 / 全员淘汰 / 限时回合积分赛到点 */
+  winReason?: 'animal_count' | 'elimination' | 'round_limit';
+  /** 悬赏通缉状态 */
+  bounty?: BountyState | null;
   ecoWeather?: EcoWeatherState;
   turnDeadlineAt?: number | null; // 当前真人回合行动截止时间戳（ms），0/null 表示无倒计时
 }
@@ -1861,7 +2012,11 @@ export type GameActionPayload =
   | { type: 'CHANCE_CHOOSE_TARGET'; targetPlayerId: string }
   | { type: 'DEBT_SELL_ANIMAL'; animalInstanceId: string }
   | { type: 'DEBT_SELL_ANIMALS'; animalInstanceIds: string[] }
-  | { type: 'DEBT_DECLARE_BANKRUPT' };
+  | { type: 'DEBT_DECLARE_BANKRUPT' }
+  | { type: 'TEAM_EMERGENCY_AID_DECISION'; amount: number }
+  | { type: 'TEAM_ALLY_STATION_DECISION'; choice: 'train' | 'transfer_mount' | 'supply' }
+  | { type: 'TEAM_GHOST_SUPPORT_DECISION'; choice: 'atk_boost' | 'cash_grant' | 'toll_shield' }
+  | { type: 'TEAM_REVIVE_ALLY' };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',
@@ -1996,6 +2151,15 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
   }
   if (game.phase === 'STAR_SCAN_FORK' && game.pendingAction?.type === 'STAR_SCAN_FORK') {
     return game.pendingAction.playerId;
+  }
+  if (game.phase === 'TEAM_EMERGENCY_AID' && game.pendingAction?.type === 'TEAM_EMERGENCY_AID') {
+    return game.pendingAction.helperId;
+  }
+  if (game.phase === 'TEAM_ALLY_STATION' && game.pendingAction?.type === 'TEAM_ALLY_STATION') {
+    return game.pendingAction.playerId;
+  }
+  if (game.phase === 'TEAM_GHOST_SUPPORT' && game.pendingAction?.type === 'TEAM_GHOST_SUPPORT') {
+    return game.pendingAction.ghostPlayerId;
   }
   if (game.phase === 'DEBT_SETTLE' && game.pendingAction?.type === 'DEBT_SETTLE') {
     return game.pendingAction.playerId;

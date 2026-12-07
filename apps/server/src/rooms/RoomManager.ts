@@ -933,7 +933,8 @@ export class RoomManager {
 
     const pendingActorId = getPendingActorId(room.game);
     const current = room.game.players.find((p) => p.id === pendingActorId);
-    if (!current || current.bankrupt) return;
+    const allowBankruptGhost = room.game.phase === 'TEAM_GHOST_SUPPORT';
+    if (!current || (current.bankrupt && !allowBankruptGhost)) return;
 
     const turnOwnerId = room.game.players[room.game.currentPlayerIndex]?.id;
     const prevActorId = this.lastScheduledActorByRoom.get(room.roomId);
@@ -941,6 +942,7 @@ export class RoomManager {
       room.game.phase === 'JAIL_PASS_OFFER' ||
       room.game.phase === 'WORD_COOP_OFFER' ||
       room.game.phase === 'COUNTER_OFFER' ||
+      room.game.phase === 'TEAM_EMERGENCY_AID' ||
       room.game.phase === 'STAR_RED_DUEL_ROLL' ||
       room.game.phase === 'STAR_RED_TEAM_PICK' ||
       room.game.phase === 'STAR_RED_TEAM_DUEL_ROLL' ||
@@ -1218,7 +1220,14 @@ export class RoomManager {
     const pendingActorId = getPendingActorId(room.game);
     const current = room.game.players.find((p) => p.id === pendingActorId);
     const timeoutSec = room.game.config.turnTimeoutSeconds ?? 0;
-    if (!current || current.isAI || current.autoManaged || current.bankrupt || timeoutSec <= 0) {
+    const allowBankruptGhost = room.game.phase === 'TEAM_GHOST_SUPPORT';
+    if (
+      !current ||
+      current.isAI ||
+      current.autoManaged ||
+      (current.bankrupt && !allowBankruptGhost) ||
+      timeoutSec <= 0
+    ) {
       room.game.turnDeadlineAt = null;
       return;
     }
@@ -1230,7 +1239,8 @@ export class RoomManager {
       const game = room.game;
       if (!game || game.phase === 'GAME_OVER') return;
       const actor = game.players.find((p) => p.id === getPendingActorId(game));
-      if (!actor || actor.id !== current.id || actor.isAI || actor.bankrupt) return;
+      const allowGhostTimeout = game.phase === 'TEAM_GHOST_SUPPORT';
+      if (!actor || actor.id !== current.id || actor.isAI || (actor.bankrupt && !allowGhostTimeout)) return;
 
       actor.autoManaged = true;
       game.turnDeadlineAt = null;

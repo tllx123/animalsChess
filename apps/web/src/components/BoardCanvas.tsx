@@ -21,7 +21,7 @@ import {
   calcEffectiveAnimalToll,
   calcWeatherTollAdjust,
   getAnimalDef,
-  getPlayerBiomeCounts,
+  getOwnerEffectiveBiomeCounts,
   getTerritoryColor,
   type AnimalDef,
   type BiomeType,
@@ -913,10 +913,10 @@ export function BoardCanvas({
     const m: Record<string, Record<BiomeType, number>> = {};
     if (!game.config.ecosystemSynergy) return m;
     for (const p of game.players) {
-      m[p.id] = getPlayerBiomeCounts(p.animals);
+      m[p.id] = getOwnerEffectiveBiomeCounts(p, game.players, game.config);
     }
     return m;
-  }, [game.players, game.config.ecosystemSynergy]);
+  }, [game.players, game.config]);
 
   const highlightPathSet = useMemo(() => {
     return new Set(game.lastStep?.pathTaken ?? []);
@@ -2774,6 +2774,14 @@ export function BoardCanvas({
           const teamMeta =
             game.config.teamMode === 'fixed_2v2' && p.teamId ? TEAM_META[p.teamId] : null;
           const pieceColor = teamMeta ? teamMeta.color : p.color;
+          const isBountyTarget = Boolean(
+            game.config.bountyHunt &&
+              game.bounty &&
+              game.bounty.reward > 0 &&
+              (game.config.teamMode === 'fixed_2v2'
+                ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
+                : game.bounty.targetPlayerId === p.id)
+          );
 
           return (
             <div
@@ -2857,6 +2865,14 @@ export function BoardCanvas({
                       className="absolute -top-2 -left-2 flex h-4 w-4 items-center justify-center rounded-md bg-slate-700 text-[9px] text-white shadow"
                     >
                       🤖
+                    </span>
+                  )}
+                  {isBountyTarget && (
+                    <span
+                      title={`👑 悬赏通缉目标：赏金 ${game.bounty?.reward} 金币`}
+                      className="absolute -top-2 -right-2 flex h-4 w-4 items-center justify-center rounded-full bg-rose-600 text-[9px] text-white shadow ring-1 ring-white"
+                    >
+                      🎯
                     </span>
                   )}
                   {!p.isAI && (

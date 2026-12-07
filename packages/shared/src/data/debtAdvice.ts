@@ -8,7 +8,7 @@ import {
 import {
   calcEffectiveAnimalToll,
   getAnimalDef,
-  getPlayerBiomeCounts,
+  getOwnerEffectiveBiomeCounts,
 } from './animals/index.js';
 import { calcWeatherTollAdjust } from './ecoWeather.js';
 import { MAP_NODES } from './mapGraph.js';
@@ -140,7 +140,7 @@ export function evaluateDebtSellOptions(
     (p) => p.id !== debtor.id && !p.bankrupt && p.jailTurnsLeft === 0
   );
   const biomeCounts = game.config.ecosystemSynergy
-    ? getPlayerBiomeCounts(debtor.animals)
+    ? getOwnerEffectiveBiomeCounts(debtor, game.players, game.config)
     : null;
 
   const list = debtor.animals.map((owned: OwnedAnimal): DebtAnimalSellAdvice => {

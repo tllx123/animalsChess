@@ -23,8 +23,8 @@ import {
   evaluateDebtSellOptions,
   evaluateTeamDuelSide,
   getAnimalDef,
+  getOwnerEffectiveBiomeCounts,
   getPendingActorId,
-  getPlayerBiomeCounts,
   getRankRewardList,
   getRankRewardScore,
   getTeamRankRewardList,
@@ -135,7 +135,7 @@ function resolveWheelSlotByCard(card: ChanceCardDef, slots: LotteryWheelSlot[]):
   return idx >= 0 ? idx : 0;
 }
 
-/** 计算指定动物在当前玩家狂暴状态与生态天气下的决斗实战总攻击力 */
+/** 计算指定动物在当前玩家狂暴状态、幽灵鼓舞与生态天气下的决斗实战总攻击力 */
 function calcMountCombatPower(
   owned: GameState['players'][number]['animals'][number],
   owner: GameState['players'][number] | undefined,
@@ -143,7 +143,8 @@ function calcMountCombatPower(
   activeWeatherId: NonNullable<GameState['ecoWeather']>['currentId'] | null
 ) {
   const def = getAnimalDef(owned.animalId);
-  const tempBoost = Math.max(0, owner?.tempAttackBoost ?? 0);
+  const tempBoost =
+    Math.max(0, owner?.tempAttackBoost ?? 0) + Math.max(0, owner?.ghostAttackBoost ?? 0);
   const weather = getWeatherDuelBonusBreakdown(def.tags, role, activeWeatherId);
   const totalPower = Math.max(0, def.attack + owned.bonusAttack + tempBoost + weather.totalBonus);
   return { def, tempBoost, weather, totalPower };
@@ -750,6 +751,7 @@ export function ActionModals({
   if (game.phase === 'GAME_OVER' && game.rankings && !suppressGameOver) {
     const winner = game.rankings[0];
     const isFixedTeamOver = game.config.teamMode === 'fixed_2v2';
+    const isRoundLimitOver = game.winReason === 'round_limit';
     const winnerTeamMeta =
       isFixedTeamOver && (game.winnerTeamId || winner?.teamId)
         ? TEAM_META[(game.winnerTeamId ?? winner?.teamId)!]
@@ -802,7 +804,13 @@ export function ActionModals({
                 <h2 className="flex items-center gap-1.5 text-[15px] font-black leading-tight sm:justify-center sm:text-2xl">
                   <Trophy className="h-4 w-4 shrink-0 sm:h-6 sm:w-6" />
                   <span className="truncate">
-                    {isFixedTeamOver ? '动物大富翁 · 2v2 组队终局结算' : '动物大富翁 · 终局结算'}
+                    {isRoundLimitOver
+                      ? isFixedTeamOver
+                        ? '⏱️ 限时积分赛 · 2v2 终局结算'
+                        : '⏱️ 限时回合积分赛 · 终局结算'
+                      : isFixedTeamOver
+                        ? '动物大富翁 · 2v2 组队终局结算'
+                        : '动物大富翁 · 终局结算'}
                   </span>
                 </h2>
                 {winnerTeamMeta ? (
@@ -820,7 +828,13 @@ export function ActionModals({
                         />
                       </span>
                     ))}
-                    ）以 {teamTotalAnimals} 只动物夺得冠军！
+                    ）
+                    {isRoundLimitOver
+                      ? `在满 ${game.config.maxRounds} 轮后以全队综合积分 ${winningEntries.reduce(
+                          (s, r) => s + (r.limitScore ?? r.totalAssets),
+                          0
+                        )} 分夺冠！`
+                      : `以 ${teamTotalAnimals} 只动物夺得冠军！`}
                   </p>
                 ) : (
                   <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-50 sm:text-sm">
@@ -832,7 +846,9 @@ export function ActionModals({
                       variant="dark"
                       className="font-black text-white"
                     />{' '}
-                    率先集齐 {winner?.animalCount} 只动物夺冠！
+                    {isRoundLimitOver
+                      ? `在满 ${game.config.maxRounds} 轮后以综合积分 ${winner?.limitScore ?? winner?.totalAssets} 分夺冠！`
+                      : `率先集齐 ${winner?.animalCount} 只动物夺冠！`}
                   </p>
                 )}
               </div>
@@ -842,9 +858,11 @@ export function ActionModals({
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5 sm:p-5">
             <div className="mb-2.5 space-y-1 text-[10.5px] font-semibold text-slate-500 sm:mb-3 sm:space-y-1.5 sm:text-xs">
               <p className="leading-snug">
-                {isFixedTeamOver
-                  ? `固定组队 2v2 除冠军队外按全队「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
-                  : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
+                {isRoundLimitOver
+                  ? `已达第 ${game.config.maxRounds} 轮上限，按综合积分（资产 + 生态套装×400 + 拼字×300 + 决斗胜场×200）排名`
+                  : isFixedTeamOver
+                    ? `固定组队 2v2 除冠军队外按全队「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
+                    : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
               </p>
               <div className="flex flex-wrap gap-1">
                 {(isFixedTeamOver
@@ -959,9 +977,13 @@ export function ActionModals({
                         </div>
 
                         <div className="shrink-0 text-right">
-                          <div className="text-[10px] font-semibold text-slate-400">全队总资产</div>
+                          <div className="text-[10px] font-semibold text-slate-400">
+                            {isRoundLimitOver ? '全队综合积分' : '全队总资产'}
+                          </div>
                           <div className="text-lg font-black leading-tight text-amber-700 sm:text-xl">
-                            {team.totalAssets}
+                            {isRoundLimitOver
+                              ? team.members.reduce((s, m) => s + (m.limitScore ?? 0), 0)
+                              : team.totalAssets}
                           </div>
                         </div>
                       </div>
@@ -1046,13 +1068,35 @@ export function ActionModals({
                                   </div>
                                   <div className="shrink-0 text-right">
                                     <span className="text-[10px] font-semibold text-slate-400">
-                                      个人资产{' '}
+                                      {isRoundLimitOver ? '综合积分 ' : '个人资产 '}
                                     </span>
                                     <span className="text-sm font-black text-amber-700">
-                                      {r.totalAssets}
+                                      {isRoundLimitOver ? (r.limitScore ?? r.totalAssets) : r.totalAssets}
                                     </span>
                                   </div>
                                 </div>
+                                {isRoundLimitOver && r.limitScoreBreakdown && !r.bankrupt && (
+                                  <div className="mt-1 flex flex-wrap gap-1 text-[9.5px] font-bold text-indigo-700">
+                                    <span className="rounded bg-indigo-50 px-1.5 py-0.2">
+                                      资产 {r.limitScoreBreakdown.assets}
+                                    </span>
+                                    {r.limitScoreBreakdown.ecoSetsBonus > 0 && (
+                                      <span className="rounded bg-teal-50 px-1.5 py-0.2 text-teal-700">
+                                        生态 +{r.limitScoreBreakdown.ecoSetsBonus}
+                                      </span>
+                                    )}
+                                    {r.limitScoreBreakdown.wordBonus > 0 && (
+                                      <span className="rounded bg-purple-50 px-1.5 py-0.2 text-purple-700">
+                                        拼字 +{r.limitScoreBreakdown.wordBonus}
+                                      </span>
+                                    )}
+                                    {r.limitScoreBreakdown.duelBonus > 0 && (
+                                      <span className="rounded bg-rose-50 px-1.5 py-0.2 text-rose-700">
+                                        决斗 +{r.limitScoreBreakdown.duelBonus}
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                                 <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
                                   <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
                                     🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
@@ -1143,12 +1187,37 @@ export function ActionModals({
                         </div>
 
                         <div className="shrink-0 text-right">
-                          <div className="text-[10px] font-semibold text-slate-400">总资产</div>
+                          <div className="text-[10px] font-semibold text-slate-400">
+                            {isRoundLimitOver ? '综合积分' : '总资产'}
+                          </div>
                           <div className="text-lg font-black leading-tight text-amber-700 sm:text-xl">
-                            {r.totalAssets}
+                            {isRoundLimitOver ? (r.limitScore ?? r.totalAssets) : r.totalAssets}
                           </div>
                         </div>
                       </div>
+
+                      {isRoundLimitOver && r.limitScoreBreakdown && !r.bankrupt && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-bold text-indigo-700">
+                          <span className="rounded bg-indigo-50 px-1.5 py-0.5">
+                            资产 {r.limitScoreBreakdown.assets}
+                          </span>
+                          {r.limitScoreBreakdown.ecoSetsBonus > 0 && (
+                            <span className="rounded bg-teal-50 px-1.5 py-0.5 text-teal-700">
+                              生态套装 +{r.limitScoreBreakdown.ecoSetsBonus}
+                            </span>
+                          )}
+                          {r.limitScoreBreakdown.wordBonus > 0 && (
+                            <span className="rounded bg-purple-50 px-1.5 py-0.5 text-purple-700">
+                              拼字 +{r.limitScoreBreakdown.wordBonus}
+                            </span>
+                          )}
+                          {r.limitScoreBreakdown.duelBonus > 0 && (
+                            <span className="rounded bg-rose-50 px-1.5 py-0.5 text-rose-700">
+                              决斗胜场 +{r.limitScoreBreakdown.duelBonus}
+                            </span>
+                          )}
+                        </div>
+                      )}
 
                       {(() => {
                         const earned =
@@ -3048,14 +3117,20 @@ export function ActionModals({
           const buyDef = getAnimalDef(pending.animalId);
           const synergyEnabled = Boolean(game.config.ecosystemSynergy);
           const myBiomeCount = synergyEnabled
-            ? getPlayerBiomeCounts(currentPlayer.animals)[buyDef.biome]
+            ? getOwnerEffectiveBiomeCounts(currentPlayer, game.players, game.config)[buyDef.biome]
             : 0;
           const rivalNearlyRipe = synergyEnabled
             ? game.players.filter(
                 (p) =>
                   p.id !== currentPlayer.id &&
                   !p.bankrupt &&
-                  getPlayerBiomeCounts(p.animals)[buyDef.biome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+                  !(
+                    game.config.teamMode === 'fixed_2v2' &&
+                    currentPlayer.teamId &&
+                    p.teamId === currentPlayer.teamId
+                  ) &&
+                  getOwnerEffectiveBiomeCounts(p, game.players, game.config)[buyDef.biome] ===
+                    ECOSYSTEM_SYNERGY_THRESHOLD - 1
               )
             : [];
           const afterBuyBiomeCount = synergyEnabled ? myBiomeCount + 1 : 0;
@@ -3296,6 +3371,11 @@ export function ActionModals({
                 {pending.polarDiscount && pending.polarDiscount > 0 ? (
                   <span className="ml-1 font-bold text-sky-700">
                     （含❄️极地破冰 -{pending.polarDiscount}）
+                  </span>
+                ) : null}
+                {pending.ghostDiscount && pending.ghostDiscount > 0 ? (
+                  <span className="ml-1 font-bold text-indigo-700">
+                    （含👻幽灵护盾 -{pending.ghostDiscount}）
                   </span>
                 ) : null}
                 {pending.fateBondHalf ? (
@@ -5323,6 +5403,268 @@ export function ActionModals({
           </div>
           );
         })()}
+
+        {/* 固定组队 2v2：队友紧急输血救急询问弹窗 */}
+        {pending?.type === 'TEAM_EMERGENCY_AID' && (() => {
+          const halfMax = pending.maxAidAmount;
+          const quarterAid = Math.min(pending.shortfall, Math.floor(halfMax * 0.5));
+          return (
+            <div className="max-h-[88dvh] overflow-y-auto p-4 sm:p-6">
+              <div className="flex items-center gap-3">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-rose-300 bg-rose-50 shadow-xs">
+                  <PlayerAvatar
+                    avatarEmoji={pending.debtorEmoji}
+                    avatarImage={pending.debtorAvatarImage}
+                    alt={pending.debtorName}
+                    className="h-full w-full"
+                    emojiClassName="text-2xl"
+                  />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-2.5 py-0.5 text-[11px] font-black text-rose-700">
+                    🆘 队友紧急输血救急
+                  </div>
+                  <h3 className="mt-1 text-base font-black text-slate-900 sm:text-lg">
+                    队友 {pending.debtorName} 即将卖兽抵债！
+                  </h3>
+                </div>
+              </div>
+
+              <div className="mt-3 rounded-2xl border border-rose-200 bg-rose-50/80 p-3 text-xs font-semibold text-rose-900">
+                <div>📄 欠款原因：{pending.reason}</div>
+                <div className="mt-1.5 flex flex-wrap gap-2 text-[11px] font-extrabold">
+                  <span>需还：{pending.amountOwed}</span>
+                  <span>· 队友现金：{pending.debtorCash}</span>
+                  <span className="text-rose-600">· 缺口：{pending.shortfall} 金币</span>
+                </div>
+                <div className="mt-1 text-[11px] font-bold text-emerald-700">
+                  💰 你当前现金 {pending.helperCash} 金币（本次最多可转出 50% 即 {halfMax} 金币）
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                {pending.suggestedAidAmount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playCoin();
+                      send({ type: 'TEAM_EMERGENCY_AID_DECISION', amount: pending.suggestedAidAmount });
+                    }}
+                    className="w-full rounded-2xl bg-gradient-to-r from-emerald-500 to-teal-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-110 active:scale-[0.99]"
+                  >
+                    {pending.suggestedAidAmount >= pending.shortfall
+                      ? `💸 补足缺口救队友（转出 ${pending.suggestedAidAmount} 金币）`
+                      : `💸 倾力相助（转出上限 ${pending.suggestedAidAmount} 金币）`}
+                  </button>
+                )}
+
+                {quarterAid > 0 && quarterAid < pending.suggestedAidAmount && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundService.playCoin();
+                      send({ type: 'TEAM_EMERGENCY_AID_DECISION', amount: quarterAid });
+                    }}
+                    className="w-full rounded-2xl border-2 border-emerald-300 bg-emerald-50 py-2.5 text-xs font-black text-emerald-800 transition hover:bg-emerald-100"
+                  >
+                    🤝 部分援助（转出 {quarterAid} 金币）
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => send({ type: 'TEAM_EMERGENCY_AID_DECISION', amount: 0 })}
+                  className="w-full rounded-2xl border border-slate-300 bg-white py-2.5 text-xs font-extrabold text-slate-600 transition hover:bg-slate-50"
+                >
+                  🙅 保留现金，暂不支援（队友自行变卖抵债）
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 固定组队 2v2：踩队友动物格触发「友军补给站」 */}
+        {pending?.type === 'TEAM_ALLY_STATION' && (() => {
+          const def = getAnimalDef(pending.animalId);
+          return (
+            <div className="max-h-[88dvh] overflow-y-auto p-4 sm:p-6">
+              <div className="flex items-center gap-3">
+                <AnimalAvatar
+                  animalId={pending.animalId}
+                  className="h-14 w-14 shrink-0 rounded-2xl border-2 border-emerald-300 bg-white p-1 shadow-xs"
+                  emojiClassName="text-3xl"
+                />
+                <div className="min-w-0 flex-1">
+                  <div className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
+                    🏕️ 队友领地 · 友军补给站
+                  </div>
+                  <h3 className="mt-1 text-base font-black text-slate-900 sm:text-lg">
+                    踏入 {pending.ownerEmoji} {pending.ownerName} 的【{def.name}】
+                  </h3>
+                  <div className="mt-0.5 text-xs font-bold text-slate-500">
+                    同队免缴过路费 · 该兽当前战力 {pending.animalPower}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2.5">
+                <button
+                  type="button"
+                  disabled={!pending.canAffordTrain}
+                  onClick={() => {
+                    soundService.playCoin();
+                    send({ type: 'TEAM_ALLY_STATION_DECISION', choice: 'train' });
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl border-2 border-amber-300 bg-gradient-to-r from-amber-50 to-orange-50 px-4 py-3 text-left transition hover:border-amber-500 hover:brightness-98 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:opacity-60"
+                >
+                  <div>
+                    <div className="text-sm font-black text-amber-900">
+                      💪 联合特训（-{pending.trainCost} 金币）
+                    </div>
+                    <div className="text-[11px] font-semibold text-amber-700">
+                      帮队友这只【{def.name}】永久 +{pending.trainAtkBonus} 攻击力
+                    </div>
+                  </div>
+                  <span className="rounded-xl bg-amber-500 px-2.5 py-1 text-xs font-black text-white">
+                    {pending.canAffordTrain ? `+${pending.trainAtkBonus}攻` : '现金不足'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!pending.canTransferMount}
+                  onClick={() => {
+                    soundService.playStar();
+                    send({ type: 'TEAM_ALLY_STATION_DECISION', choice: 'transfer_mount' });
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl border-2 border-indigo-300 bg-indigo-50/80 px-4 py-3 text-left transition hover:border-indigo-500 hover:bg-indigo-100/70 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:opacity-60"
+                >
+                  <div>
+                    <div className="text-sm font-black text-indigo-900">
+                      🐎 队内借调坐骑（0 金币）
+                    </div>
+                    <div className="text-[11px] font-semibold text-indigo-700">
+                      {pending.canTransferMount
+                        ? `将队友这只闲置【${def.name}】直接调归你并设为坐骑！`
+                        : '仅当你当前无坐骑、且队友拥有≥2只且非骑行主兽时可用'}
+                    </div>
+                  </div>
+                  <span className="shrink-0 rounded-xl bg-indigo-600 px-2.5 py-1 text-xs font-black text-white">
+                    {pending.canTransferMount ? '立即借调' : '暂不可借'}
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    soundService.playCoin();
+                    send({ type: 'TEAM_ALLY_STATION_DECISION', choice: 'supply' });
+                  }}
+                  className="flex w-full items-center justify-between rounded-2xl border-2 border-emerald-300 bg-emerald-50 px-4 py-3 text-left transition hover:border-emerald-500 hover:bg-emerald-100"
+                >
+                  <div>
+                    <div className="text-sm font-black text-emerald-900">
+                      🎒 友军补给（+{pending.supplyCashBonus} 金币）
+                    </div>
+                    <div className="text-[11px] font-semibold text-emerald-700">
+                      在队友营地整备休整，免费领取军费补给
+                    </div>
+                  </div>
+                  <span className="rounded-xl bg-emerald-600 px-2.5 py-1 text-xs font-black text-white">
+                    +{pending.supplyCashBonus}金
+                  </span>
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* 固定组队 2v2：破产队友「幽灵军师」支援弹窗 */}
+        {pending?.type === 'TEAM_GHOST_SUPPORT' && (
+          <div className="max-h-[88dvh] overflow-y-auto p-4 sm:p-6">
+            <div className="flex items-center gap-3">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-purple-300 bg-purple-100 shadow-xs">
+                <PlayerAvatar
+                  avatarEmoji={pending.allyEmoji}
+                  avatarImage={pending.allyAvatarImage}
+                  alt={pending.allyName}
+                  className="h-full w-full"
+                  emojiClassName="text-2xl"
+                />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="inline-flex items-center gap-1 rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-black text-purple-800">
+                  👻 幽灵军师 · 场外战术支援
+                </div>
+                <h3 className="mt-1 text-base font-black text-slate-900 sm:text-lg">
+                  选择一项力量支援队友 {pending.allyName}！
+                </h3>
+                <div className="text-[11px] font-semibold text-slate-500">
+                  即使破产淘汰也能持续辅佐队友，或等队友攒够 1500 金币复活你重返赛场！
+                </div>
+              </div>
+            </div>
+
+            <div className="mt-4 space-y-2.5">
+              <button
+                type="button"
+                onClick={() => send({ type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'atk_boost' })}
+                className="flex w-full items-center justify-between rounded-2xl border-2 border-violet-300 bg-violet-50 px-4 py-3 text-left transition hover:border-violet-500 hover:bg-violet-100"
+              >
+                <div>
+                  <div className="text-sm font-black text-violet-900">
+                    ⚡ 战意鼓舞（下场决斗 +{pending.atkBoost} 攻）
+                  </div>
+                  <div className="text-[11px] font-semibold text-violet-700">
+                    为队友附加一次红星/战帖决斗临时攻击力加成
+                  </div>
+                </div>
+                <span className="rounded-xl bg-violet-600 px-2.5 py-1 text-xs font-black text-white">
+                  +{pending.atkBoost}攻
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  soundService.playCoin();
+                  send({ type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'cash_grant' });
+                }}
+                className="flex w-full items-center justify-between rounded-2xl border-2 border-amber-300 bg-amber-50 px-4 py-3 text-left transition hover:border-amber-500 hover:bg-amber-100"
+              >
+                <div>
+                  <div className="text-sm font-black text-amber-900">
+                    💰 补给筹款（+{pending.cashGrant} 金币）
+                  </div>
+                  <div className="text-[11px] font-semibold text-amber-700">
+                    立即为存活队友输送军费，助其买兽或凑齐复活资金
+                  </div>
+                </div>
+                <span className="rounded-xl bg-amber-500 px-2.5 py-1 text-xs font-black text-white">
+                  +{pending.cashGrant}金
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => send({ type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'toll_shield' })}
+                className="flex w-full items-center justify-between rounded-2xl border-2 border-sky-300 bg-sky-50 px-4 py-3 text-left transition hover:border-sky-500 hover:bg-sky-100"
+              >
+                <div>
+                  <div className="text-sm font-black text-sky-900">
+                    🛡️ 护盾庇护（下次敌方过路费 -{pending.tollDiscountPercent}%）
+                  </div>
+                  <div className="text-[11px] font-semibold text-sky-700">
+                    为队友加护盾，下次踩到敌方动物格自动减免 {pending.tollDiscountPercent}% 路费
+                  </div>
+                </div>
+                <span className="rounded-xl bg-sky-600 px-2.5 py-1 text-xs font-black text-white">
+                  -{pending.tollDiscountPercent}%费
+                </span>
+              </button>
+            </div>
+          </div>
+        )}
           </>
         )}
       </div>

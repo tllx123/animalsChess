@@ -3,6 +3,7 @@ import {
   AI_PERSONALITY_META,
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
+  BOUNTY_TOLL_THRESHOLD,
   CHANCE_MODE_LABELS,
   ECO_WEATHER_LIST,
   ECO_WEATHER_META,
@@ -17,6 +18,8 @@ import {
   TAG_LABELS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
+  TEAM_REVIVE_COST,
+  TEAM_REVIVE_MAX_PER_PLAYER,
   WORD_SETS,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
@@ -26,8 +29,8 @@ import {
   calcWeatherTollAdjust,
   getAnimalDef,
   getAvailableWordCoopOptions,
+  getOwnerEffectiveBiomeCounts,
   getPendingActorId,
-  getPlayerBiomeCounts,
   getSequentialNextEcoWeatherId,
   getTerritoryColor,
   getTerritoryOwnerLabel,
@@ -1509,21 +1512,27 @@ export function GameView({
     );
   }, [currentPlayer, game.players]);
 
-  // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主）
+  // 当前客户端是否可以操作正在行动的玩家（自己 OR 本地热座玩家且自己是房主；TEAM_GHOST_SUPPORT 放行幽灵军师以便解除托管）
   const canOperateCurrent = useMemo(() => {
-    if (isSpectator || !currentPlayer || currentPlayer.isAI || currentPlayer.bankrupt) return false;
+    const allowBankruptGhost = game.phase === 'TEAM_GHOST_SUPPORT';
+    if (isSpectator || !currentPlayer || currentPlayer.isAI || (currentPlayer.bankrupt && !allowBankruptGhost)) {
+      return false;
+    }
     if (currentPlayer.id === mySlotId) return true;
     if (currentPlayer.isLocalHuman && isHost) return true;
     return false;
-  }, [isSpectator, currentPlayer, mySlotId, isHost]);
+  }, [isSpectator, currentPlayer, mySlotId, isHost, game.phase]);
 
-  // 当前客户端是否可以响应当前决策弹窗（如 JAIL_PASS_OFFER 阶段需由被请求的卖家回应）
+  // 当前客户端是否可以响应当前决策弹窗（如 JAIL_PASS_OFFER 阶段需由被请求的卖家回应，TEAM_GHOST_SUPPORT 放行已破产的幽灵军师）
   const canOperatePendingActor = useMemo(() => {
-    if (isSpectator || !pendingActor || pendingActor.isAI || pendingActor.bankrupt) return false;
+    const allowBankruptGhost = game.phase === 'TEAM_GHOST_SUPPORT';
+    if (isSpectator || !pendingActor || pendingActor.isAI || (pendingActor.bankrupt && !allowBankruptGhost)) {
+      return false;
+    }
     if (pendingActor.id === mySlotId) return true;
     if (pendingActor.isLocalHuman && isHost) return true;
     return false;
-  }, [isSpectator, pendingActor, mySlotId, isHost]);
+  }, [isSpectator, pendingActor, mySlotId, isHost, game.phase]);
 
   const visibleBroadcast = useMemo(() => {
     if (!activeBroadcast) return null;
@@ -1697,9 +1706,40 @@ export function GameView({
             <span className="truncate text-sm font-black whitespace-nowrap text-slate-900 sm:text-base">
               动物大富翁
             </span>
-            <span className="shrink-0 rounded-lg bg-amber-100 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-amber-800 sm:px-2 sm:text-xs">
-              {game.round === 0 ? '选角阶段' : `第${game.round}轮`}
-            </span>
+            {(() => {
+              const maxR = game.config.maxRounds ?? 0;
+              const isNearEnd = maxR > 0 && game.round > 0 && maxR - game.round <= 2;
+              return (
+                <span
+                  className={`shrink-0 rounded-lg px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap sm:px-2 sm:text-xs ${
+                    isNearEnd
+                      ? 'animate-pulse bg-rose-600 text-white'
+                      : 'bg-amber-100 text-amber-800'
+                  }`}
+                  title={maxR > 0 ? `限时回合积分赛：满 ${maxR} 轮按综合积分决出冠军` : undefined}
+                >
+                  {game.round === 0
+                    ? '选角阶段'
+                    : maxR > 0
+                      ? `⏱️ 第${game.round}/${maxR}轮`
+                      : `第${game.round}轮`}
+                </span>
+              );
+            })()}
+            {game.config.bountyHunt && game.bounty && game.bounty.reward > 0 && (
+              <span
+                className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-rose-300 bg-rose-50 px-1.5 py-0.5 text-[11px] font-black whitespace-nowrap text-rose-700 sm:px-2 sm:text-xs"
+                title={`悬赏通缉：决斗击败 / 断魂暗箭 / ≥${BOUNTY_TOLL_THRESHOLD}高额路费独吞全额 ${game.bounty.reward} 金币赏金，其他控制/狙击分走 40%！`}
+              >
+                <span>👑</span>
+                <span className="max-w-[96px] truncate sm:max-w-[140px]">
+                  通缉 {game.bounty.targetLabel}
+                </span>
+                <span className="rounded bg-rose-600 px-1 py-0.2 text-[10px] text-white">
+                  💰{game.bounty.reward}
+                </span>
+              </span>
+            )}
             {game.config.ecoWeather && game.ecoWeather && (() => {
               const meta = ECO_WEATHER_META[game.ecoWeather.currentId];
               const leftRounds = Math.max(1, game.ecoWeather.nextSwitchRound - Math.max(1, game.round));
@@ -1969,7 +2009,11 @@ export function GameView({
               <div className="flex items-center justify-between text-xs font-black text-slate-800">
                 <span>房间 #{room.roomId}</span>
                 <span className="rounded-md bg-amber-100 px-2 py-0.5 text-[11px] text-amber-800">
-                  {game.round === 0 ? '选角阶段' : `第 ${game.round} 轮`}
+                  {game.round === 0
+                    ? '选角阶段'
+                    : (game.config.maxRounds ?? 0) > 0
+                      ? `⏱️ 第 ${game.round}/${game.config.maxRounds} 轮`
+                      : `第 ${game.round} 轮`}
                 </span>
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
@@ -2378,7 +2422,9 @@ export function GameView({
                   const inspectDef = getAnimalDef(inspectTileInfo.tile.animalId);
                   const ownerBiomeCnt =
                     inspectTileInfo.owner && game.config.ecosystemSynergy
-                      ? getPlayerBiomeCounts(inspectTileInfo.owner.animals)[inspectDef.biome]
+                      ? getOwnerEffectiveBiomeCounts(inspectTileInfo.owner, game.players, game.config)[
+                          inspectDef.biome
+                        ]
                       : 0;
                   const activeWeatherId = game.config.ecoWeather
                     ? (game.ecoWeather?.currentId ?? null)
@@ -2426,7 +2472,10 @@ export function GameView({
                       <AnimalCard
                         animalId={inspectTileInfo.tile.animalId}
                         bonusAttack={inspectOwned?.bonusAttack ?? 0}
-                        tempAttackBoost={Math.max(0, inspectTileInfo.owner?.tempAttackBoost ?? 0)}
+                        tempAttackBoost={
+                          Math.max(0, inspectTileInfo.owner?.tempAttackBoost ?? 0) +
+                          Math.max(0, inspectTileInfo.owner?.ghostAttackBoost ?? 0)
+                        }
                         weatherAttackExtra={inspectWeatherAtk.totalBonus}
                         weatherAttackDefendExtra={inspectWeatherDef.climbDefendBonus}
                         effectiveDefense={inspectToll.totalToll}
@@ -2761,6 +2810,40 @@ export function GameView({
                       🧭 已定路线：{currentPlayer.pendingForkBranch.label}
                     </span>
                   )}
+                  {(() => {
+                    const revivableAlly =
+                      game.config.teamMode === 'fixed_2v2' &&
+                      game.config.teamReviveOrGhost &&
+                      currentPlayer.teamId
+                        ? game.players.find(
+                            (m) =>
+                              m.id !== currentPlayer.id &&
+                              m.teamId === currentPlayer.teamId &&
+                              m.bankrupt &&
+                              (m.revivedCount ?? 0) < TEAM_REVIVE_MAX_PER_PLAYER
+                          )
+                        : undefined;
+                    if (!revivableAlly) return null;
+                    const canAffordRevive = currentPlayer.cash >= TEAM_REVIVE_COST;
+                    return (
+                      <button
+                        type="button"
+                        disabled={isActionPending || !canAffordRevive}
+                        onClick={() => void dispatchAction(currentPlayer.id, { type: 'TEAM_REVIVE_ALLY' })}
+                        title={
+                          canAffordRevive
+                            ? `花费 ${TEAM_REVIVE_COST} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
+                            : `需要 ${TEAM_REVIVE_COST} 金币才可复活队友 ${revivableAlly.name}`
+                        }
+                        className="inline-flex items-center gap-1 rounded-xl border-2 border-rose-300 bg-gradient-to-r from-rose-500 to-pink-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                      >
+                        <span>❤️ 复活队友</span>
+                        <span className="rounded bg-black/15 px-1 py-0.2 text-[10px]">
+                          -{TEAM_REVIVE_COST}
+                        </span>
+                      </button>
+                    );
+                  })()}
                   {game.config.strategyCards && (() => {
                     const handCount = currentPlayer.strategyCards?.length ?? 0;
                     const usedTurn = Boolean(currentPlayer.usedStrategyCardThisTurn);
@@ -2845,6 +2928,19 @@ export function GameView({
                       return pendingActor?.isAI
                         ? `🤖 ${pendingActor.name} 考虑打出【无懈可击】`
                         : `🛡️ 等 ${pendingActor?.name} 回应无懈可击`;
+                    }
+                    if (game.phase === 'TEAM_EMERGENCY_AID') {
+                      return pendingActor?.isAI
+                        ? `🤖 ${pendingActor.name} 考虑紧急输血救援`
+                        : `🆘 等 ${pendingActor?.name} 决定是否输血`;
+                    }
+                    if (game.phase === 'TEAM_ALLY_STATION') {
+                      return `🏕️ ${actorLabel} 正在友军补给站选择支援`;
+                    }
+                    if (game.phase === 'TEAM_GHOST_SUPPORT') {
+                      return pendingActor?.isAI
+                        ? `👻 ${pendingActor.name}（幽灵军师）辅助队友中`
+                        : `👻 等 ${pendingActor?.name} 发动幽灵军师支援`;
                     }
                     if (game.phase === 'STAR_RED_DUEL_ROLL') {
                       return `🎲 拼点中：等 ${pendingActor?.name} 投骰`;
@@ -3325,7 +3421,7 @@ export function GameView({
                   const ridingDef = riding ? getAnimalDef(riding.animalId) : null;
                   const ridingPower = riding && ridingDef ? ridingDef.attack + riding.bonusAttack : 0;
                   const biomeCounts = game.config.ecosystemSynergy
-                    ? getPlayerBiomeCounts(p.animals)
+                    ? getOwnerEffectiveBiomeCounts(p, game.players, game.config)
                     : null;
                   const notableBiomes = biomeCounts
                     ? (Object.entries(biomeCounts) as Array<[BiomeType, number]>).filter(
@@ -3461,6 +3557,37 @@ export function GameView({
                                   🧪攻+{p.tempAttackBoost}
                                 </span>
                               )}
+                              {(p.ghostAttackBoost ?? 0) > 0 && (
+                                <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800" title="幽灵军师战意鼓舞（下场决斗战力加成）">
+                                  👻攻+{p.ghostAttackBoost}
+                                </span>
+                              )}
+                              {(p.ghostTollDiscountRate ?? 0) > 0 && (
+                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800" title="幽灵军师护盾庇护（下次踩敌方领地过路费减免）">
+                                  👻路费-{Math.round((p.ghostTollDiscountRate ?? 0) * 100)}%
+                                </span>
+                              )}
+                              {p.bankrupt &&
+                                game.config.teamMode === 'fixed_2v2' &&
+                                game.config.teamReviveOrGhost &&
+                                game.players.some(
+                                  (m) => m.id !== p.id && m.teamId === p.teamId && !m.bankrupt
+                                ) && (
+                                  <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800" title="破产期间每轮化为幽灵军师支援队友">
+                                    👻幽灵军师
+                                  </span>
+                                )}
+                              {!p.bankrupt &&
+                                game.config.bountyHunt &&
+                                game.bounty &&
+                                game.bounty.reward > 0 &&
+                                (game.config.teamMode === 'fixed_2v2'
+                                  ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
+                                  : game.bounty.targetPlayerId === p.id) && (
+                                  <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white" title="悬赏通缉目标">
+                                    🎯通缉 💰{game.bounty.reward}
+                                  </span>
+                                )}
                               {(p.tempTollBoostRate ?? 0) > 0 && (
                                 <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-700" title="领地暴击印生效中（下回合开始前过路费+50%）">
                                   💎路费+{Math.round((p.tempTollBoostRate ?? 0) * 100)}%
@@ -3865,7 +3992,11 @@ export function GameView({
                 )}
 
                 {game.config.ecosystemSynergy && (() => {
-                  const targetBiomes = getPlayerBiomeCounts(deckTargetPlayer.animals);
+                  const targetBiomes = getOwnerEffectiveBiomeCounts(
+                    deckTargetPlayer,
+                    game.players,
+                    game.config
+                  );
                   const biomeOrder: BiomeType[] = ['forest', 'savanna', 'ocean', 'polar', 'mountain', 'wetland'];
                   return (
                     <div className="rounded-2xl border border-teal-200 bg-teal-50/70 p-3">
@@ -3993,7 +4124,9 @@ export function GameView({
                   const weatherLabel = activeWeatherId
                     ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
                     : undefined;
-                  const tempAttackBoost = Math.max(0, deckTargetPlayer.tempAttackBoost ?? 0);
+                  const tempRageBoost = Math.max(0, deckTargetPlayer.tempAttackBoost ?? 0);
+                  const ghostAtkBoost = Math.max(0, deckTargetPlayer.ghostAttackBoost ?? 0);
+                  const tempAttackBoost = tempRageBoost + ghostAtkBoost;
                   const deckAttackBreakdowns = deckTargetPlayer.animals.map((a) => {
                     const def = getAnimalDef(a.animalId);
                     const weatherAtk = activeWeatherId
@@ -4077,12 +4210,20 @@ export function GameView({
                                 {weatherAtkRuleText}
                               </span>
                             )}
-                            {tempAttackBoost > 0 && (
+                            {tempRageBoost > 0 && (
                               <span
                                 title="使用狂暴药水带来的临时决斗攻击力加成，持续至下次回合开始前"
                                 className="inline-flex items-center rounded-md bg-rose-100 px-2 py-0.5 text-[10px] font-extrabold text-rose-800 ring-1 ring-rose-200"
                               >
-                                🧪 狂暴药水：全动物攻 +{tempAttackBoost}（下回合前有效）
+                                🧪 狂暴药水：全动物攻 +{tempRageBoost}（下回合前有效）
+                              </span>
+                            )}
+                            {ghostAtkBoost > 0 && (
+                              <span
+                                title="幽灵军师战意鼓舞：下场红星/2v2决斗临时加攻"
+                                className="inline-flex items-center rounded-md bg-violet-100 px-2 py-0.5 text-[10px] font-extrabold text-violet-800 ring-1 ring-violet-200"
+                              >
+                                👻 幽灵鼓舞：下场决斗攻 +{ghostAtkBoost}
                               </span>
                             )}
                             {permBoostCount > 0 && (
@@ -4105,7 +4246,9 @@ export function GameView({
                         <div className="space-y-2">
                           {deckAttackBreakdowns.map(({ a, def, weatherAtk, weatherDef }) => {
                             const ownerBiomeCnt = game.config.ecosystemSynergy
-                              ? getPlayerBiomeCounts(deckTargetPlayer.animals)[def.biome]
+                              ? getOwnerEffectiveBiomeCounts(deckTargetPlayer, game.players, game.config)[
+                                  def.biome
+                                ]
                               : 0;
                             const weatherAdj = activeWeatherId
                               ? calcWeatherTollAdjust(def.defense, def.tags, activeWeatherId)

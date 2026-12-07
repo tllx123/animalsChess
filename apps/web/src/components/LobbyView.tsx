@@ -191,6 +191,8 @@ export function LobbyView({
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
   const [scoreRuleModeTab, setScoreRuleModeTab] = useState<'ffa' | 'fixed_2v2'>('ffa');
+  const [configGuideOpen, setConfigGuideOpen] = useState(false);
+  const [configGuideTab, setConfigGuideTab] = useState<'all' | 'base' | 'modules' | 'team'>('all');
   const [confirmDisband, setConfirmDisband] = useState(false);
   const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -1554,7 +1556,17 @@ export function LobbyView({
             <div className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5 lg:col-span-4">
               <div>
                 <div className="flex items-center justify-between gap-2">
-                  <h2 className="text-base font-black text-slate-900 sm:text-lg">对局参数设置</h2>
+                  <div className="flex items-center gap-1.5">
+                    <h2 className="text-base font-black text-slate-900 sm:text-lg">对局参数设置</h2>
+                    <button
+                      type="button"
+                      onClick={() => setConfigGuideOpen(true)}
+                      title="查看所有对局参数与玩法选项详细说明"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-full border border-amber-200 bg-amber-50 text-amber-600 transition hover:border-amber-400 hover:bg-amber-100 hover:text-amber-800 active:scale-95"
+                    >
+                      <HelpCircle className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                   <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
                     {CHANCE_MODE_LABELS[room.config.chanceCardMode ?? 'classic'].badge}
                   </span>
@@ -1583,7 +1595,19 @@ export function LobbyView({
                         key={preset.id}
                         type="button"
                         disabled={!isHost}
-                        onClick={() => onUpdateConfig(preset.patch)}
+                        onClick={() =>
+                          onUpdateConfig({
+                            ...DEFAULT_GAME_CONFIG,
+                            randomStartCorner: room.config.randomStartCorner,
+                            randomTurnOrder: room.config.randomTurnOrder,
+                            dynamicMap: room.config.dynamicMap,
+                            crossStartLoop: room.config.crossStartLoop,
+                            aiSpeed: room.config.aiSpeed,
+                            turnTimeoutSeconds: room.config.turnTimeoutSeconds,
+                            enableCashEffectAnim: room.config.enableCashEffectAnim,
+                            ...preset.patch,
+                          })
+                        }
                         title={preset.desc}
                         className="rounded-xl border border-amber-200 bg-amber-50/60 px-2.5 py-1.5 text-left text-[11px] font-extrabold text-slate-800 transition hover:border-amber-400 hover:bg-amber-100 disabled:opacity-60"
                       >
@@ -1714,6 +1738,40 @@ export function LobbyView({
                     />
                     <div className="text-[10px] text-slate-400">
                       调低动物数会加速地图奇遇与争夺（未投放格自动变为奇遇/宝箱）
+                    </div>
+                  </div>
+
+                  {/* 限时回合积分赛切换 */}
+                  <div>
+                    <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-slate-600">
+                      <span>⏱️ 限时回合积分赛</span>
+                      <span className="text-[10px] font-semibold text-slate-400">
+                        {(room.config.maxRounds ?? 0) > 0
+                          ? `满 ${room.config.maxRounds} 轮按综合积分决胜`
+                          : '不限回合（凑齐动物即胜）'}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-0.5">
+                      {[
+                        { val: 0, label: '不限' },
+                        { val: 15, label: '15轮' },
+                        { val: 20, label: '20轮' },
+                        { val: 30, label: '30轮' },
+                      ].map((opt) => (
+                        <button
+                          key={opt.val}
+                          type="button"
+                          disabled={!isHost}
+                          onClick={() => onUpdateConfig({ maxRounds: opt.val })}
+                          className={`rounded-lg py-1 text-[10px] font-black transition ${
+                            (room.config.maxRounds ?? 0) === opt.val
+                              ? 'bg-indigo-600 text-white shadow-2xs'
+                              : 'text-slate-600 hover:text-slate-900'
+                          }`}
+                        >
+                          {opt.label}
+                        </button>
+                      ))}
                     </div>
                   </div>
 
@@ -1902,8 +1960,59 @@ export function LobbyView({
                     </label>
 
                     {room.config.teamMode === 'fixed_2v2' ? (
-                      <div className="rounded-xl border border-indigo-200 bg-indigo-50/70 px-3 py-2 text-[11px] font-bold text-indigo-800">
-                        🤝 固定组队红星规则：双方皆满 2 人有坐骑直接 2v2 对决（&gt;2 队时自选敌队）；若任一方不足 2 人，则自动按 1v1 主将单挑开打
+                      <div className="space-y-1.5 rounded-xl border border-indigo-200 bg-indigo-50/70 p-2.5 text-[11px] font-bold text-indigo-900">
+                        <div className="text-indigo-800">
+                          🤝 固定组队红星规则：双方皆满 2 人有坐骑直接 2v2 对决（&gt;2 队时自选敌队）；若任一方不足 2 人，则自动按 1v1 主将单挑开打
+                        </div>
+                        <div className="border-t border-indigo-200/70 pt-1.5 text-[10.5px] font-extrabold text-indigo-700">
+                          ✨ 组队专属趣味模组（可按需勾选）：
+                        </div>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>🌿 共享生态套装羁绊（两人合凑同生态3只路费+20%）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamSharedSynergy)}
+                            onChange={(e) =>
+                              onUpdateConfig(
+                                e.target.checked
+                                  ? { teamSharedSynergy: true, ecosystemSynergy: true }
+                                  : { teamSharedSynergy: false }
+                              )
+                            }
+                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>💸 队友紧急输血救急（缺钱抵债前可转半数现金救援）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamEmergencyAid)}
+                            onChange={(e) => onUpdateConfig({ teamEmergencyAid: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>🏕️ 踩队友地友军补给站（特训+100攻 / 借骑 / +80金）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamAllyStation)}
+                            onChange={(e) => onUpdateConfig({ teamAllyStation: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>👻 幽灵军师 &amp; 付金复活（破产助战 / 花1500复活1次）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamReviveOrGhost)}
+                            onChange={(e) => onUpdateConfig({ teamReviveOrGhost: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
                       </div>
                     ) : (
                       <>
@@ -1990,6 +2099,17 @@ export function LobbyView({
                         checked={Boolean(room.config.strategyCards)}
                         onChange={(e) => onUpdateConfig({ strategyCards: e.target.checked })}
                         className="h-4 w-4 accent-violet-600"
+                      />
+                    </label>
+
+                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-rose-200 bg-gradient-to-r from-rose-50/80 to-amber-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
+                      <span>👑 悬赏通缉模式（决斗/暗箭/≥800高租独吞，轻狙分40%，顶800/1000）</span>
+                      <input
+                        type="checkbox"
+                        disabled={!isHost}
+                        checked={Boolean(room.config.bountyHunt)}
+                        onChange={(e) => onUpdateConfig({ bountyHunt: e.target.checked })}
+                        className="h-4 w-4 accent-rose-600"
                       />
                     </label>
 
@@ -2261,6 +2381,294 @@ export function LobbyView({
           </div>
         </div>
       )}
+
+      {/* 对局参数与全玩法选项详细说明弹框 */}
+      {configGuideOpen && room && (() => {
+        const cfg = room.config;
+        const isTeam = cfg.teamMode === 'fixed_2v2';
+        const buybackCap = calcBankruptBuybackAnimalCap(cfg.winAnimalCount);
+        const guideSections: Array<{
+          key: 'base' | 'modules' | 'team';
+          heading: string;
+          items: Array<{
+            title: string;
+            status: string;
+            active: boolean;
+            desc: string;
+          }>;
+        }> = [
+          {
+            key: 'base',
+            heading: '⚙️ 基础数值与对战赛制',
+            items: [
+              {
+                title: '⚔️ 对战赛制（个人混战 / 固定组队 2v2）',
+                status: isTeam ? '固定 2v2' : '个人混战',
+                active: true,
+                desc: '个人混战支持 2~8 人各自为战；固定组队 2v2 仅支持 4/6/8 偶数局（2~4 支双人小队），同队踩地免租、共享字牌进度与奖金、支持代出【无懈可击】与 0 元保释出狱，但个人债务自负破产。',
+              },
+              {
+                title: '💰 初始资金与过路费倍率',
+                status: `${cfg.startingCash} 金 · ${cfg.tollMultiplier ?? 1}x`,
+                active: true,
+                desc: '开局每位玩家持有的现金（1000~15000）以及踩中他人动物时基础过路费的全局缩放倍率（0.5x ~ 2x）。高倍率会大幅放大雷区压迫感与抵债节奏。',
+              },
+              {
+                title: '🐾 获胜所需动物数 / 全队目标数',
+                status: isTeam
+                  ? `全队 ${cfg.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只`
+                  : `${cfg.winAnimalCount} 只`,
+                active: true,
+                desc: '个人模式中单人集齐指定数量动物即夺冠（或仅剩 1 人未破产）；固定组队模式下，全队未破产成员名下动物总数达到设定值即全队胜利（或仅剩 1 队幸存）。',
+              },
+              {
+                title: '🗺️ 棋盘投放动物个数',
+                status: `${cfg.boardAnimalCount ?? 90} 只`,
+                active: true,
+                desc: '场上投放的可购买动物格总数（30~90 只）。调低动物数后，空余格会自动转为奇遇卡或小宝箱格，抢地更激烈、奇遇触发更密集。',
+              },
+              {
+                title: '⏱️ 限时回合积分赛',
+                status: (cfg.maxRounds ?? 0) > 0 ? `限 ${cfg.maxRounds} 轮` : '不限回合',
+                active: (cfg.maxRounds ?? 0) > 0,
+                desc: '可选 15 / 20 / 30 轮上限。到点尚未决出胜负时，自动按「综合积分 = 总资产 + 达标生态套装×400 + 完成拼字×300 + 决斗胜场×200」排名决冠（最后 3 轮顶部脉冲提醒）。',
+              },
+              {
+                title: '⛓️ 坐牢回合 / 回合限时 / AI 倍速 / 抽奖卡模式',
+                status: `狱${cfg.jailTurns ?? 3}轮 · ${
+                  (cfg.turnTimeoutSeconds ?? 0) > 0 ? `${cfg.turnTimeoutSeconds}s超时` : '不限时'
+                } · AI ${cfg.aiSpeed ?? 1}x`,
+                active: true,
+                desc: '坐牢回合控制入狱默认停赛轮数；回合限时超时后自动切 AI 托管防止卡局；抽奖卡模式分为经典均衡 / 困难炼狱（高惩罚） / 混乱大乱斗（高能互动） / 淘金福利（几乎无恶性惩罚）。',
+              },
+            ],
+          },
+          {
+            key: 'modules',
+            heading: '✨ 通用玩法模组（混战 / 组队均可叠加）',
+            items: [
+              {
+                title: '👑 悬赏通缉模式',
+                status: cfg.bountyHunt ? '已开启' : '未开启',
+                active: Boolean(cfg.bountyHunt),
+                desc: '个人局（≥3人存活、领先≥3只且≥4只）挂 200 金赏金（封顶 800）；2v2（领先≥4只且全队≥6只）挂 300 金（封顶 1000），每轮 +100。通过红星决斗击败、断魂暗箭击杀或令其缴纳 ≥800 高额过路费可独吞 100% 赏金并进入 3 轮冷却；禁足/劫富/放逐/换骑等轻狙分走 40% 赏金。',
+              },
+              {
+                title: '🃏 策略手牌槽',
+                status: cfg.strategyCards ? '已开启' : '未开启',
+                active: Boolean(cfg.strategyCards),
+                desc: '踩奇遇有概率获得主动/被动策略卡（手牌上限 3 张，每回合投骰前限用 1 张），包含单双数骰、双骰狂飙、遥控命运骰、擂台战帖、无懈可击、断魂暗箭、劫富掠夺、移形换影等 16 种战术卡牌。',
+              },
+              {
+                title: '🌦️ 生态天气 / 季度事件',
+                status: cfg.ecoWeather
+                  ? cfg.ecoWeatherRandom !== false
+                    ? '已开启 (随机换季)'
+                    : '已开启 (顺序轮换)'
+                  : '未开启',
+                active: Boolean(cfg.ecoWeather),
+                desc: '每 5 轮换季一次，共【极地暴雪】【沙漠烈日】【金秋丰收】【狂风季风】【暗夜狩猎】5 个季节，联动 15 种生物标签产生加减步数、破冰减租、顺风赏金、暗夜血月红星/黑星棋盘异变等动态生态效果。',
+              },
+              {
+                title: '🌿 生态套装羁绊',
+                status: cfg.ecosystemSynergy ? '已开启' : '未开启',
+                active: Boolean(cfg.ecosystemSynergy),
+                desc: '同一生态区域（如森林、草原、深海等）集齐 3 只及以上动物时，该生态名下所有动物的过路费额外 +20%（基础加成封顶 +200）。',
+              },
+              {
+                title: '🎲 红星决斗拼点波动',
+                status: cfg.redStarDuelDice ? '已开启' : '未开启',
+                active: Boolean(cfg.redStarDuelDice),
+                desc: '红星与擂台战帖决斗时不再纯拼纸面攻击力，双方各投掷 1 颗 D6 骰子并附加「点数 × 50」战力，弱兽也能靠高点数完成逆袭翻盘。',
+              },
+              {
+                title: '🤝 红星双打组队擂台（仅个人混战 >4 人）',
+                status:
+                  !isTeam && room.slots.length > 4 && cfg.redStarTeamDuel
+                    ? cfg.redStarTeamMode === 'random'
+                      ? '已开启 (系统随机)'
+                      : '已开启 (玩家自选)'
+                    : isTeam
+                      ? '固定2v2自动替代'
+                      : '未开启',
+                active: Boolean(!isTeam && room.slots.length > 4 && cfg.redStarTeamDuel),
+                desc: '5~8 人个人混战局专属。红星决斗可蛇形点将临时组建 2v2 阵营（同生态/共标签触发 +100~+150 协同羁绊、小老鼠令非洲象战力减半、对子点数暴击 +300）；胜方主将夺兽，副将无损拿赏金并加 100 攻。',
+              },
+              {
+                title: '🔄 破产回购动物',
+                status: cfg.bankruptBuyback ? '已开启' : '未开启',
+                active: Boolean(cfg.bankruptBuyback),
+                desc: `抵债折价卖出的动物保留 8 轮优先回购权（120% 起每 2 轮 +5%，只要尚未被他人买走或夺走），每回合限赎 1 只，且最多通过回购持有 ${buybackCap}/${cfg.winAnimalCount} 只动物（防蹲坑赎回直接绝杀）。`,
+              },
+              {
+                title: '🐎 初始坐骑 / 🏠 自家补贴 / ➕ 十字起点 / 🗺️ 随机地图',
+                status: [
+                  cfg.startWithFreeAnimal ? '送初始骑' : null,
+                  cfg.homeTileBonus ? '自家+100/50攻' : null,
+                  cfg.crossStartLoop !== false ? '十字起点' : null,
+                  cfg.dynamicMap !== false ? '随机地形' : null,
+                ]
+                  .filter(Boolean)
+                  .join(' · ') || '默认基础',
+                active: Boolean(cfg.startWithFreeAnimal || cfg.homeTileBonus),
+                desc: '开局自带低阶坐骑可加快前期争夺；自家补贴使踩到自己动物格 +100 金且该兽永久 +50 攻；十字起点会在西南起点前接入 4 格安全小转盘；随机地形会在每局开始打乱生态与飞跃陷阱坐标；随机顺序与四角控制首回合排位与出生点。',
+              },
+            ],
+          },
+          {
+            key: 'team',
+            heading: '🤝 固定组队 2v2 专属趣味模组（仅固定 2v2 生效）',
+            items: [
+              {
+                title: '🌿 共享生态套装羁绊',
+                status:
+                  cfg.teamSharedSynergy && cfg.ecosystemSynergy
+                    ? '已开启'
+                    : cfg.teamSharedSynergy
+                      ? '需开启生态套装'
+                      : '未开启',
+                active: Boolean(cfg.teamSharedSynergy && cfg.ecosystemSynergy),
+                desc: '固定 2v2 下默认各自计算生态套装；开启后队友两人未破产的动物合并统计，例如你 2 只森林 + 队友 1 只森林即可点亮 +20% 生态过路费加成！',
+              },
+              {
+                title: '💸 队友紧急输血救急',
+                status: cfg.teamEmergencyAid ? '已开启' : '未开启',
+                active: Boolean(cfg.teamEmergencyAid),
+                desc: '当队友因过路费或事件现金不足、即将变卖动物或破产时，先向在场（未坐牢）且手头宽裕的存活队友弹窗求助，允许转出最多自身 50% 现金替其补齐缺口、保住核心神兽。',
+              },
+              {
+                title: '🏕️ 踩队友地友军补给站',
+                status: cfg.teamAllyStation ? '已开启' : '未开启',
+                active: Boolean(cfg.teamAllyStation),
+                desc: '踩到在场（未坐牢）队友的动物领地除免缴路费外，弹出三选一交互：① 花 150 金帮队友该兽永久 +100 攻；② 若自己光脚无坐骑且队友非主骑闲置兽≥1只，0 金币直接队内借调当坐骑；③ 免费领取 +80 金友军补给。',
+              },
+              {
+                title: '👻 幽灵军师 & ❤️ 付金复活',
+                status: cfg.teamReviveOrGhost ? '已开启' : '未开启',
+                active: Boolean(cfg.teamReviveOrGhost),
+                desc: '只要同队还有队友存活，破产后轮到你不再干等，而是化身为「幽灵军师」每轮三选一辅助队友（下场决斗 +120 攻 / +150 金筹款 / 下次敌方路费 -25% 护盾）；存活队友也可在自己回合花费 1500 金币将破产队友以 800 启动金拉回战场（每名队友单局限复活 1 次）。',
+              },
+            ],
+          },
+        ];
+
+        const visibleSections =
+          configGuideTab === 'all'
+            ? guideSections
+            : guideSections.filter((s) => s.key === configGuideTab);
+
+        return (
+          <div
+            onClick={() => setConfigGuideOpen(false)}
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs sm:p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-3xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl"
+            >
+              <div className="flex shrink-0 items-center justify-between border-b border-amber-200 bg-white px-4 py-3 sm:px-5 sm:py-4">
+                <div className="flex items-center gap-2">
+                  <SlidersHorizontal className="h-5 w-5 text-amber-600" />
+                  <div>
+                    <h3 className="text-base font-black text-slate-900 sm:text-lg">
+                      对局参数与全部玩法说明
+                    </h3>
+                    <p className="text-[11px] font-semibold text-slate-500">
+                      右侧标签实时反映当前房间启用状态与数值
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setConfigGuideOpen(false)}
+                  className="rounded-xl p-1.5 text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+
+              <div className="shrink-0 border-b border-amber-200/70 bg-amber-50/70 px-4 py-2 sm:px-5">
+                <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-amber-200 bg-white/80 p-1">
+                  {[
+                    { id: 'all' as const, label: '全部选项' },
+                    { id: 'base' as const, label: '⚙️ 基础赛制' },
+                    { id: 'modules' as const, label: '✨ 玩法模组' },
+                    { id: 'team' as const, label: '🤝 2v2专属' },
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setConfigGuideTab(tab.id)}
+                      className={`rounded-xl py-1.5 text-[11px] font-black transition sm:text-xs ${
+                        configGuideTab === tab.id
+                          ? 'bg-amber-500 text-white shadow-xs'
+                          : 'text-slate-600 hover:bg-amber-50 hover:text-slate-900'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
+                {visibleSections.map((sec) => (
+                  <div key={sec.key} className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-xs font-black text-slate-800 sm:text-sm">{sec.heading}</h4>
+                      {sec.key === 'team' && !isTeam && (
+                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                          切至「固定组队 2v2」赛制生效
+                        </span>
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      {sec.items.map((item) => (
+                        <div
+                          key={item.title}
+                          className={`rounded-2xl border bg-white p-3 shadow-2xs transition ${
+                            item.active
+                              ? 'border-amber-300/90'
+                              : 'border-slate-200/90 opacity-85'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-xs font-black text-slate-900 sm:text-[13px]">
+                              {item.title}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded-full px-2 py-0.5 text-[10px] font-black ${
+                                item.active
+                                  ? 'bg-emerald-100 text-emerald-800'
+                                  : 'bg-slate-100 text-slate-500'
+                              }`}
+                            >
+                              {item.status}
+                            </span>
+                          </div>
+                          <p className="mt-1.5 text-[11.5px] leading-relaxed text-slate-600">
+                            {item.desc}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <div className="shrink-0 border-t border-amber-200 bg-white px-4 py-3 sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => setConfigGuideOpen(false)}
+                  className="w-full rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-2.5 text-sm font-black text-white shadow-sm transition hover:brightness-105"
+                >
+                  我知道了
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

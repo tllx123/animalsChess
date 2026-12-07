@@ -9,6 +9,32 @@ export const BALANCE_DUEL_CASH_REWARD = 300;
 export const BALANCE_DUEL_ATK_BONUS = 100;
 export const TEAM_MODE_DEFAULT_WIN_ANIMALS = 16;
 
+// 组队增强包与悬赏通缉平衡常量
+export const TEAM_ALLY_TRAIN_COST = 150;
+export const TEAM_ALLY_TRAIN_ATK_BONUS = 100;
+export const TEAM_ALLY_SUPPLY_CASH = 80;
+export const TEAM_GHOST_ATK_BOOST = 120;
+export const TEAM_GHOST_CASH_GRANT = 150;
+export const TEAM_GHOST_TOLL_DISCOUNT_RATE = 0.25;
+export const TEAM_REVIVE_COST = 1500;
+export const TEAM_REVIVE_START_CASH = 800;
+export const TEAM_REVIVE_MAX_PER_PLAYER = 1;
+
+export const BOUNTY_MIN_LEAD_FFA = 3;
+export const BOUNTY_MIN_ANIMALS_FFA = 4;
+export const BOUNTY_BASE_FFA = 200;
+export const BOUNTY_STEP = 100;
+export const BOUNTY_CAP_FFA = 800;
+
+export const BOUNTY_MIN_LEAD_TEAM = 4;
+export const BOUNTY_MIN_ANIMALS_TEAM = 6;
+export const BOUNTY_BASE_TEAM = 300;
+export const BOUNTY_CAP_TEAM = 1000;
+export const BOUNTY_COOLDOWN_ROUNDS = 3;
+export const BOUNTY_TOLL_THRESHOLD = 800;
+export const BOUNTY_LIGHT_CLAIM_RATIO = 0.4;
+export const BOUNTY_MIN_REMAINING = 100;
+
 /** 根据总人数返回所需队伍数量（4人->2队，6人->3队，8人->4队） */
 export function getRequiredTeamCount(playerCount: number): number {
   if (playerCount <= 4) return 2;

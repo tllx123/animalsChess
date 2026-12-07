@@ -4,6 +4,8 @@ import {
   MAP_NODE_MAP,
   START_CORNERS,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
+  TEAM_REVIVE_COST,
+  TEAM_REVIVE_MAX_PER_PLAYER,
   calcBankruptBuybackAnimalCap,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
@@ -11,8 +13,8 @@ import {
   evaluateTeamDuelSide,
   getAnimalDef,
   getAvailableWordCoopOptions,
+  getOwnerEffectiveBiomeCounts,
   getPendingActorId,
-  getPlayerBiomeCounts,
   hasWeatherWindImmunity,
   type GameActionPayload,
   type GameState,
@@ -30,7 +32,12 @@ export class AIController {
 
     const actorId = getPendingActorId(state);
     const currentPlayer = state.players.find((p) => p.id === actorId);
-    if (!currentPlayer || (!currentPlayer.isAI && !currentPlayer.autoManaged) || currentPlayer.bankrupt) {
+    const allowBankruptGhost = state.phase === 'TEAM_GHOST_SUPPORT';
+    if (
+      !currentPlayer ||
+      (!currentPlayer.isAI && !currentPlayer.autoManaged) ||
+      (currentPlayer.bankrupt && !allowBankruptGhost)
+    ) {
       return null;
     }
 
@@ -52,6 +59,23 @@ export class AIController {
       }
 
       case 'WAIT_ROLL': {
+        if (
+          state.config.teamMode === 'fixed_2v2' &&
+          state.config.teamReviveOrGhost &&
+          currentPlayer.teamId &&
+          currentPlayer.cash >= TEAM_REVIVE_COST + 500
+        ) {
+          const revivableMate = state.players.find(
+            (p) =>
+              p.id !== currentPlayer.id &&
+              p.teamId === currentPlayer.teamId &&
+              p.bankrupt &&
+              (p.revivedCount ?? 0) < TEAM_REVIVE_MAX_PER_PLAYER
+          );
+          if (revivableMate) {
+            return { type: 'TEAM_REVIVE_ALLY' };
+          }
+        }
         const coopAction = this.maybeProposeWordCoop(state, currentPlayer);
         if (coopAction) return coopAction;
         const stratAction = this.maybeUseStrategyCard(state, currentPlayer);
@@ -189,7 +213,12 @@ export class AIController {
           const getPow = (pl: PlayerState | undefined) => {
             if (!pl?.ridingAnimalId) return 0;
             const m = pl.animals.find((a) => a.instanceId === pl.ridingAnimalId);
-            return m ? getAnimalDef(m.animalId).attack + m.bonusAttack + (pl.tempAttackBoost ?? 0) : 0;
+            return m
+              ? getAnimalDef(m.animalId).attack +
+                  m.bonusAttack +
+                  Math.max(0, pl.tempAttackBoost ?? 0) +
+                  Math.max(0, pl.ghostAttackBoost ?? 0)
+              : 0;
           };
           return {
             type: 'COUNTER_RESPONSE',
@@ -217,12 +246,22 @@ export class AIController {
         let synergyStrategic = false;
         if (state.config.ecosystemSynergy) {
           const animalBiome = getAnimalDef(pending.animalId).biome;
-          const myCount = getPlayerBiomeCounts(currentPlayer.animals)[animalBiome];
+          const myCount = getOwnerEffectiveBiomeCounts(
+            currentPlayer,
+            state.players,
+            state.config
+          )[animalBiome];
           const rivalNearlySet = state.players.some(
             (p) =>
               p.id !== currentPlayer.id &&
               !p.bankrupt &&
-              getPlayerBiomeCounts(p.animals)[animalBiome] === ECOSYSTEM_SYNERGY_THRESHOLD - 1
+              !(
+                state.config.teamMode === 'fixed_2v2' &&
+                currentPlayer.teamId &&
+                p.teamId === currentPlayer.teamId
+              ) &&
+              getOwnerEffectiveBiomeCounts(p, state.players, state.config)[animalBiome] ===
+                ECOSYSTEM_SYNERGY_THRESHOLD - 1
           );
           synergyStrategic = myCount >= ECOSYSTEM_SYNERGY_THRESHOLD - 1 || rivalNearlySet;
         }
@@ -573,7 +612,11 @@ export class AIController {
         }
 
         // 优先赎回高战力 / 即将凑齐生态羁绊 / 或临近过期高价值动物
-        const currentCounts = getPlayerBiomeCounts(currentPlayer.animals);
+        const currentCounts = getOwnerEffectiveBiomeCounts(
+          currentPlayer,
+          state.players,
+          state.config
+        );
         const scored = [...affordable].sort((a, b) => {
           const defA = getAnimalDef(a.animalId);
           const defB = getAnimalDef(b.animalId);
@@ -626,6 +669,71 @@ export class AIController {
         }
 
         return { type: 'BANKRUPT_BUYBACK_DECISION', tileIds: chosenTileIds };
+      }
+
+      case 'TEAM_EMERGENCY_AID': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TEAM_EMERGENCY_AID') return null;
+        const debtor = state.players.find((p) => p.id === pending.debtorId);
+        const maxSellRefund = debtor
+          ? debtor.animals.reduce(
+              (sum, a) =>
+                sum + Math.floor(getAnimalDef(a.animalId).attack * state.config.sellRefundRate),
+              0
+            )
+          : 0;
+        // 若输血上限加上变卖全部动物仍不足还债（必破产），不白白转钱资敌
+        if (!debtor || debtor.cash + pending.maxAidAmount + maxSellRefund < pending.amountOwed) {
+          return { type: 'TEAM_EMERGENCY_AID_DECISION', amount: 0 };
+        }
+        // 留足自身 400 缓冲后能直接补足缺口免卖兽则全力相救
+        if (
+          pending.maxAidAmount >= pending.shortfall &&
+          pending.helperCash - pending.shortfall >= 400 &&
+          pending.shortfall > 0
+        ) {
+          return { type: 'TEAM_EMERGENCY_AID_DECISION', amount: pending.shortfall };
+        }
+        // 仅当队友自己卖光也不够还债时，转出最小保命差额助其免于破产
+        if (debtor.cash + maxSellRefund < pending.amountOwed) {
+          const survivalNeed = Math.max(0, pending.amountOwed - debtor.cash - maxSellRefund);
+          if (
+            survivalNeed > 0 &&
+            survivalNeed <= pending.maxAidAmount &&
+            pending.helperCash - survivalNeed >= 400
+          ) {
+            return { type: 'TEAM_EMERGENCY_AID_DECISION', amount: survivalNeed };
+          }
+        }
+        return { type: 'TEAM_EMERGENCY_AID_DECISION', amount: 0 };
+      }
+
+      case 'TEAM_ALLY_STATION': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TEAM_ALLY_STATION') return null;
+        if (pending.canTransferMount) {
+          return { type: 'TEAM_ALLY_STATION_DECISION', choice: 'transfer_mount' };
+        }
+        if (pending.canAffordTrain && currentPlayer.cash >= 800) {
+          return { type: 'TEAM_ALLY_STATION_DECISION', choice: 'train' };
+        }
+        return { type: 'TEAM_ALLY_STATION_DECISION', choice: 'supply' };
+      }
+
+      case 'TEAM_GHOST_SUPPORT': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TEAM_GHOST_SUPPORT') return null;
+        const ally = state.players.find((p) => p.id === pending.allyPlayerId && !p.bankrupt);
+        if (!ally || ally.cash < 600) {
+          return { type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'cash_grant' };
+        }
+        if (ally.ridingAnimalId && (ally.ghostAttackBoost ?? 0) === 0) {
+          return { type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'atk_boost' };
+        }
+        if ((ally.ghostTollDiscountRate ?? 0) === 0) {
+          return { type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'toll_shield' };
+        }
+        return { type: 'TEAM_GHOST_SUPPORT_DECISION', choice: 'cash_grant' };
       }
 
       case 'DEBT_SETTLE': {
@@ -697,7 +805,12 @@ export class AIController {
       if (!p.ridingAnimalId) return 0;
       const m = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
       if (!m) return 0;
-      return getAnimalDef(m.animalId).attack + m.bonusAttack + (p.tempAttackBoost ?? 0);
+      return (
+        getAnimalDef(m.animalId).attack +
+        m.bonusAttack +
+        Math.max(0, p.tempAttackBoost ?? 0) +
+        Math.max(0, p.ghostAttackBoost ?? 0)
+      );
     };
 
     // 1. 断魂暗箭：锁定资产/动物数量领先且活跃的非队友对手，随机斩掉 1 只动物

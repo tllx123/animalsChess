@@ -5,6 +5,7 @@ import {
   type BiomeType,
   type GameConfig,
   type OwnedAnimal,
+  type PlayerState,
 } from '../../types.js';
 import { calcDefense } from './helper.js';
 import { MAMMALS } from './mammals.js';
@@ -52,6 +53,27 @@ export function getPlayerBiomeCounts(animals: OwnedAnimal[]): Record<BiomeType, 
     }
   }
   return counts;
+}
+
+/**
+ * 统计领地主人当前实际生效的各生态数量：
+ * 固定组队模式下若启用了「共享生态套装羁绊」，则合并同队未破产队友的动物一起计数。
+ */
+export function getOwnerEffectiveBiomeCounts(
+  owner: Pick<PlayerState, 'id' | 'teamId' | 'animals' | 'bankrupt'>,
+  players: Array<Pick<PlayerState, 'id' | 'teamId' | 'animals' | 'bankrupt'>>,
+  config?: Pick<GameConfig, 'teamMode' | 'teamSharedSynergy'>
+): Record<BiomeType, number> {
+  if (config?.teamMode === 'fixed_2v2' && config?.teamSharedSynergy && owner.teamId) {
+    const merged: OwnedAnimal[] = [];
+    for (const p of players) {
+      if (!p.bankrupt && p.teamId === owner.teamId) {
+        merged.push(...p.animals);
+      }
+    }
+    return getPlayerBiomeCounts(merged);
+  }
+  return getPlayerBiomeCounts(owner.animals);
 }
 
 /** 计算单只动物因同生态 3 只套装带来的额外基础过路费（+20%，封顶 +200，跨标签不叠加） */
