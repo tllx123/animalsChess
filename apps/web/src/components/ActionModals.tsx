@@ -271,6 +271,7 @@ interface ActionModalsProps {
   mySlotId?: string | null;
   canControlCurrent: boolean;
   suppressModal?: boolean;
+  suppressGameOver?: boolean;
   duelOutro?: DuelOutroState | null;
   onAction: (actorId: string, action: GameActionPayload) => void;
   onRestartToLobby?: () => void;
@@ -282,6 +283,7 @@ export function ActionModals({
   mySlotId = null,
   canControlCurrent,
   suppressModal = false,
+  suppressGameOver = false,
   duelOutro = null,
   onAction,
   onRestartToLobby,
@@ -742,8 +744,8 @@ export function ActionModals({
     });
   };
 
-  // 终局结算弹窗
-  if (game.phase === 'GAME_OVER' && game.rankings) {
+  // 终局结算弹窗（等待拼点、3D决斗/掠夺舞台、走步/飞行及资金提示动画全部播完后再弹出）
+  if (game.phase === 'GAME_OVER' && game.rankings && !suppressGameOver) {
     const winner = game.rankings[0];
     const isFixedTeamOver = game.config.teamMode === 'fixed_2v2';
     const winnerTeamMeta =
@@ -1205,7 +1207,7 @@ export function ActionModals({
     !suppressModal && (pending?.type === 'CHANCE_DRAW' || pending?.type === 'CHANCE_DISPLAY');
   const isSharedLiveModal = hasActiveDuelModal || hasActiveChanceModal;
 
-  if (!hasActiveDuelModal && (suppressModal || !pending || !currentPlayer)) return null;
+  if (!hasActiveDuelModal && (suppressModal || game.phase === 'GAME_OVER' || !pending || !currentPlayer)) return null;
 
   // 开局掷骰选角直接通过底部主按钮操作，不遮挡棋盘
   if (!hasActiveDuelModal && pending?.type === 'START_CORNER_ROLL') return null;

@@ -1469,6 +1469,24 @@ export function GameView({
   isBigStagePlayingRef.current = isBigStagePlaying;
   const effectiveIsAnimating =
     isStepAnimating || weatherCinematicLabel !== null || isBigStagePlaying;
+  const hasPendingBroadcast = Boolean(
+    game.publicBroadcast?.seq && game.publicBroadcast.seq !== lastBroadcastSeqRef.current
+  );
+  const hasPendingCash = Boolean(
+    game.recentCashChanges?.seq && game.recentCashChanges.seq !== lastCashSeqRef.current
+  );
+  const hasActiveFeedbackOverlay =
+    Boolean(activeBroadcast) ||
+    Boolean(activeTollEvent) ||
+    lossOverlayItems.length > 0 ||
+    cashBannerItems.length > 0;
+  const suppressGameOverModal =
+    effectiveIsAnimating ||
+    hasPendingBroadcast ||
+    hasPendingCash ||
+    hasActiveFeedbackOverlay ||
+    Boolean(deferredBroadcastRef.current) ||
+    deferredCashRef.current.length > 0;
 
   const visibleLogs = frozenLogs ?? (hasPendingStep ? lastVisibleLogsRef.current : game.logs);
 
@@ -2890,6 +2908,9 @@ export function GameView({
                     if (game.phase === 'CHANCE_DRAW') {
                       return `${actorLabel} 抽奇遇卡中`;
                     }
+                    if (game.phase === 'GAME_OVER') {
+                      return '🏆 胜负已分，终局结算马上揭晓...';
+                    }
                     if (game.phase === 'WAIT_ROLL') {
                       return currentPlayer?.isAI ? `${actorLabel} 准备投骰` : `等 ${actorLabel} 投骰`;
                     }
@@ -3885,6 +3906,7 @@ export function GameView({
         mySlotId={mySlotId}
         canControlCurrent={canOperatePendingActor}
         suppressModal={effectiveIsAnimating}
+        suppressGameOver={suppressGameOverModal}
         duelOutro={duelOutro}
         onAction={dispatchAction}
         isHost={isHost}
