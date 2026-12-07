@@ -54,6 +54,7 @@ import { RankCrownBadge } from './RankCrownBadge';
 import { PlayerStatsModal } from './PlayerStatsModal';
 import { PlayerAvatar } from './PlayerAvatar';
 import { compressStaticAvatarFile } from '../utils/avatarImage';
+import { getRoomSession, pruneRoomSessions } from '../utils/roomSession';
 
 interface PublicRoomSummary {
   roomId: string;
@@ -62,6 +63,7 @@ interface PublicRoomSummary {
   status: RoomState['status'];
   hostName: string;
   disconnectedNames?: string[];
+  humanSlotIds?: string[];
 }
 
 interface LobbyViewProps {
@@ -105,9 +107,69 @@ export function LobbyView({
   onOpenDex,
   onPlayerNameSync,
 }: LobbyViewProps) {
-  const [playerName, setPlayerName] = useState('森林探险家');
-  const [avatar, setAvatar] = useState(PLAYER_AVATARS[0]);
-  const [avatarImage, setAvatarImage] = useState<string | null>(null);
+  interface LocalProfileSnapshot {
+    nickname: string;
+    avatarEmoji: string;
+    avatarImage: string | null;
+  }
+  const LOCAL_PROFILE_STORAGE_KEY = 'animal_monopoly_profile_v1';
+  const DEFAULT_NICKNAME = '森林探险家';
+
+  const readLocalProfileSnapshot = (): LocalProfileSnapshot | null => {
+    try {
+      const raw = window.localStorage.getItem(LOCAL_PROFILE_STORAGE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw) as Partial<LocalProfileSnapshot> | null;
+      const nickname =
+        typeof parsed?.nickname === 'string' ? parsed.nickname.trim().slice(0, 14) : '';
+      if (!nickname) return null;
+      const avatarEmoji =
+        typeof parsed?.avatarEmoji === 'string' && parsed.avatarEmoji
+          ? parsed.avatarEmoji
+          : PLAYER_AVATARS[0];
+      const avatarImage =
+        typeof parsed?.avatarImage === 'string' && parsed.avatarImage
+          ? parsed.avatarImage
+          : null;
+      return { nickname, avatarEmoji, avatarImage };
+    } catch {
+      return null;
+    }
+  };
+
+  const writeLocalProfileSnapshot = (snapshot: LocalProfileSnapshot) => {
+    const nickname = snapshot.nickname.trim().slice(0, 14);
+    if (!nickname) return;
+    const avatarEmoji = snapshot.avatarEmoji || PLAYER_AVATARS[0];
+    const avatarImage = snapshot.avatarImage ?? null;
+    try {
+      window.localStorage.setItem(
+        LOCAL_PROFILE_STORAGE_KEY,
+        JSON.stringify({ nickname, avatarEmoji, avatarImage })
+      );
+    } catch {
+      // 若自定义头像体积触发本地存储配额上限，降级至少保留昵称和预设头像
+      try {
+        window.localStorage.setItem(
+          LOCAL_PROFILE_STORAGE_KEY,
+          JSON.stringify({ nickname, avatarEmoji, avatarImage: null })
+        );
+      } catch {
+        // 隐私模式等禁止写入 localStorage 时忽略
+      }
+    }
+  };
+
+  const [localProfileSeed] = useState<LocalProfileSnapshot | null>(() => readLocalProfileSnapshot());
+  const [playerName, setPlayerName] = useState(
+    () => localProfileSeed?.nickname || DEFAULT_NICKNAME
+  );
+  const [avatar, setAvatar] = useState(
+    () => localProfileSeed?.avatarEmoji || PLAYER_AVATARS[0]
+  );
+  const [avatarImage, setAvatarImage] = useState<string | null>(
+    () => localProfileSeed?.avatarImage ?? null
+  );
   const [avatarUploadError, setAvatarUploadError] = useState<string | null>(null);
   const [avatarUploading, setAvatarUploading] = useState(false);
   const [syncedProfileHint, setSyncedProfileHint] = useState<string | null>(null);
@@ -132,7 +194,7 @@ export function LobbyView({
   const [confirmDisband, setConfirmDisband] = useState(false);
   const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
-  const profileLoadedRef = useRef(false);
+  const userEditedRef = useRef(false);
   const saveTimerRef = useRef<number | null>(null);
 
   const fetchRooms = async () => {
@@ -140,11 +202,33 @@ export function LobbyView({
       const res = await fetch('/api/rooms');
       if (res.ok) {
         const data = (await res.json()) as { rooms: PublicRoomSummary[] };
+        pruneRoomSessions(data.rooms);
         setPublicRooms(data.rooms);
       }
     } catch {
       // ignore
     }
+  };
+
+  /** 判断当前浏览器是否为房间内活跃或离线参战玩家，防止刷新瞬时旧连接未超时误显为“观战” */
+  const resolveReconnectInfo = (r: PublicRoomSummary) => {
+    const cleanName = playerName.trim();
+    const byName = Boolean(cleanName && r.disconnectedNames?.includes(cleanName));
+    const saved = getRoomSession(r.roomId);
+    const sameIdentity = Boolean(
+      saved && (!cleanName || cleanName === DEFAULT_NICKNAME || saved.playerName === cleanName)
+    );
+    const bySession = Boolean(
+      sameIdentity &&
+        saved &&
+        (Array.isArray(r.humanSlotIds)
+          ? r.humanSlotIds.includes(saved.slotId)
+          : r.disconnectedNames?.includes(saved.playerName))
+    );
+    return {
+      canReconnect: byName || bySession,
+      reconnectName: bySession && saved ? saved.playerName : playerName,
+    };
   };
 
   const fetchLeaderboard = async (
@@ -180,48 +264,26 @@ export function LobbyView({
     }
   };
 
-  const fetchIpProfile = async () => {
-    try {
-      const res = await fetch('/api/profile');
-      if (!res.ok) return;
-      const data = (await res.json()) as { profile?: PlayerProfileInfo };
-      if (data.profile) {
-        setRecognizedIp(data.profile.ip);
-        if (data.profile.nickname && !profileLoadedRef.current) {
-          setPlayerName(data.profile.nickname);
-          onPlayerNameSync?.(data.profile.nickname);
-        }
-        if (data.profile.avatarEmoji && !profileLoadedRef.current) {
-          setAvatar(data.profile.avatarEmoji);
-        }
-        if (data.profile.avatarImage !== undefined && !profileLoadedRef.current) {
-          setAvatarImage(data.profile.avatarImage ?? null);
-        }
-        if (data.profile.dex) {
-          setMyDex(data.profile.dex);
-        }
-      }
-    } catch {
-      // ignore
-    } finally {
-      profileLoadedRef.current = true;
-    }
-  };
-
   const persistProfileNow = (
     nextName: string,
     nextAvatar: string,
     nextAvatarImage?: string | null,
     syncNameProfile = true
   ) => {
-    if (!nextName.trim()) return;
+    const trimmed = nextName.trim().slice(0, 14);
+    if (!trimmed) return;
+    writeLocalProfileSnapshot({
+      nickname: trimmed,
+      avatarEmoji: nextAvatar,
+      avatarImage: nextAvatarImage === undefined ? avatarImage : nextAvatarImage,
+    });
     const payload: {
       nickname: string;
       avatarEmoji: string;
       avatarImage?: string | null;
       syncNameProfile?: boolean;
     } = {
-      nickname: nextName.trim(),
+      nickname: trimmed,
       avatarEmoji: nextAvatar,
       syncNameProfile,
     };
@@ -241,6 +303,117 @@ export function LobbyView({
       .catch(() => {
         // ignore
       });
+  };
+
+  /** 建房、入房或离焦前立刻冲刷未触发防抖的身份保存，避免因跳转卸载丢掉改名 */
+  const flushPendingProfileSave = () => {
+    if (saveTimerRef.current) {
+      window.clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+    }
+    const trimmed = playerName.trim().slice(0, 14);
+    if (!trimmed) return;
+    persistProfileNow(trimmed, avatar, avatarImage, avatarTouchedRef.current);
+  };
+
+  const fetchIpProfile = async () => {
+    try {
+      const res = await fetch('/api/profile');
+      if (!res.ok) return;
+      const data = (await res.json()) as { profile?: PlayerProfileInfo };
+      if (!data.profile) return;
+
+      setRecognizedIp(data.profile.ip);
+      // 若用户在本页已动手改名或换头像，绝不让在途的拉取请求覆盖当前输入
+      if (userEditedRef.current) return;
+
+      const localSaved = readLocalProfileSnapshot();
+      if (localSaved?.nickname) {
+        if (data.profile.nickname === localSaved.nickname) {
+          if (data.profile.dex) setMyDex(data.profile.dex);
+          if (!avatarTouchedRef.current) {
+            const nextEmoji = data.profile.avatarEmoji || localSaved.avatarEmoji;
+            const nextImage =
+              data.profile.avatarImage !== undefined
+                ? (data.profile.avatarImage ?? null)
+                : localSaved.avatarImage;
+            if (nextEmoji !== avatar) setAvatar(nextEmoji);
+            if (nextImage !== avatarImage) setAvatarImage(nextImage);
+            writeLocalProfileSnapshot({
+              nickname: localSaved.nickname,
+              avatarEmoji: nextEmoji,
+              avatarImage: nextImage,
+            });
+          }
+          return;
+        }
+
+        // 本机已记住身份但公网动态 IP 切换或被同出口其他人覆写：以本机为准并静默同步该昵称的图鉴与当前 IP 绑定
+        let nextEmoji = localSaved.avatarEmoji;
+        let nextImage = localSaved.avatarImage;
+        try {
+          const [namedRes, dexRes] = await Promise.all([
+            fetch(`/api/players/${encodeURIComponent(localSaved.nickname)}/profile`),
+            fetch(`/api/players/${encodeURIComponent(localSaved.nickname)}/dex`),
+          ]);
+          if (userEditedRef.current) return;
+          if (namedRes.ok) {
+            const namedData = (await namedRes.json()) as {
+              profile?: {
+                nickname: string;
+                avatarEmoji: string | null;
+                avatarImage: string | null;
+              } | null;
+            };
+            const named = namedData.profile;
+            if (named && !avatarTouchedRef.current) {
+              if (named.avatarEmoji) {
+                nextEmoji = named.avatarEmoji;
+                setAvatar(named.avatarEmoji);
+              }
+              if (named.avatarImage !== undefined) {
+                nextImage = named.avatarImage ?? null;
+                setAvatarImage(nextImage);
+              }
+            }
+          }
+          if (dexRes.ok) {
+            const dexData = (await dexRes.json()) as { dex?: PlayerProfileInfo['dex'] };
+            if (dexData.dex) setMyDex(dexData.dex);
+          }
+        } catch {
+          // 离线或接口失败时仍保留本地记忆
+        }
+        if (userEditedRef.current) return;
+        persistProfileNow(localSaved.nickname, nextEmoji, nextImage, false);
+        return;
+      }
+
+      // 首次访问或本地缓存为空时，使用服务端按 IP 记住的档案并写回 localStorage
+      if (data.profile.nickname) {
+        const nextEmoji = data.profile.avatarEmoji || avatar;
+        const nextImage =
+          data.profile.avatarImage !== undefined ? (data.profile.avatarImage ?? null) : avatarImage;
+        setPlayerName(data.profile.nickname);
+        onPlayerNameSync?.(data.profile.nickname);
+        if (data.profile.avatarEmoji) {
+          setAvatar(data.profile.avatarEmoji);
+        }
+        if (data.profile.avatarImage !== undefined) {
+          setAvatarImage(data.profile.avatarImage ?? null);
+        }
+        writeLocalProfileSnapshot({
+          nickname: data.profile.nickname,
+          avatarEmoji: nextEmoji,
+          avatarImage: nextImage,
+        });
+      }
+      if (data.profile.dex) {
+        setMyDex(data.profile.dex);
+      }
+    } catch {
+      // ignore
+    }
   };
 
   /** 方案 A：输入昵称后自动按昵称拉取跨设备头像档案，未在本页手动上传新图前绝不覆写同名已有头像 */
@@ -290,9 +463,18 @@ export function LobbyView({
   };
 
   const handleNameChange = (val: string) => {
+    userEditedRef.current = true;
     setPlayerName(val);
     onPlayerNameSync?.(val);
     setSyncedProfileHint(null);
+    const trimmed = val.trim().slice(0, 14);
+    if (trimmed) {
+      writeLocalProfileSnapshot({
+        nickname: trimmed,
+        avatarEmoji: avatar,
+        avatarImage,
+      });
+    }
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     saveTimerRef.current = window.setTimeout(() => {
       saveTimerRef.current = null;
@@ -309,6 +491,7 @@ export function LobbyView({
   };
 
   const handleAvatarChange = (em: string) => {
+    userEditedRef.current = true;
     avatarTouchedRef.current = true;
     setSyncedProfileHint(null);
     setAvatar(em);
@@ -327,6 +510,7 @@ export function LobbyView({
     setAvatarUploading(true);
     try {
       const dataUrl = await compressStaticAvatarFile(file);
+      userEditedRef.current = true;
       avatarTouchedRef.current = true;
       setSyncedProfileHint(null);
       setAvatarImage(dataUrl);
@@ -339,6 +523,7 @@ export function LobbyView({
   };
 
   const handleClearAvatarImage = () => {
+    userEditedRef.current = true;
     avatarTouchedRef.current = true;
     setSyncedProfileHint(null);
     setAvatarImage(null);
@@ -346,6 +531,14 @@ export function LobbyView({
     if (avatarFileInputRef.current) avatarFileInputRef.current.value = '';
     persistProfileNow(playerName, avatar, null, true);
   };
+
+  useEffect(() => {
+    if (localProfileSeed?.nickname) {
+      onPlayerNameSync?.(localProfileSeed.nickname);
+    }
+    // 仅在首次挂载时把本地缓存昵称同步至父级状态
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
     setConfirmDisband(false);
@@ -567,7 +760,10 @@ export function LobbyView({
                 <div className="mt-3 grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <button
                     disabled={!connected}
-                    onClick={() => onCreateRoom(playerName, avatar, avatarImage)}
+                    onClick={() => {
+                      flushPendingProfileSave();
+                      onCreateRoom(playerName, avatar, avatarImage);
+                    }}
                     className="flex flex-col items-start justify-between rounded-2xl bg-gradient-to-br from-amber-500 to-orange-500 p-4 text-left text-white shadow-md transition hover:brightness-105 disabled:opacity-50"
                   >
                     <div className="flex items-center gap-2 text-base font-black">
@@ -590,7 +786,10 @@ export function LobbyView({
                       />
                       <button
                         disabled={!connected || !joinCode.trim()}
-                        onClick={() => onJoinRoom(joinCode, playerName, avatar, avatarImage)}
+                        onClick={() => {
+                          flushPendingProfileSave();
+                          onJoinRoom(joinCode, playerName, avatar, avatarImage);
+                        }}
                         className="shrink-0 rounded-xl bg-slate-900 px-4 py-2 text-xs font-extrabold text-white hover:bg-slate-800 disabled:opacity-40"
                       >
                         加入
@@ -619,14 +818,12 @@ export function LobbyView({
                   <div className="mt-2 space-y-2">
                     {[...publicRooms]
                       .sort((a, b) => {
-                        const aMine = a.disconnectedNames?.includes(playerName.trim()) ? 1 : 0;
-                        const bMine = b.disconnectedNames?.includes(playerName.trim()) ? 1 : 0;
+                        const aMine = resolveReconnectInfo(a).canReconnect ? 1 : 0;
+                        const bMine = resolveReconnectInfo(b).canReconnect ? 1 : 0;
                         return bMine - aMine;
                       })
                       .map((r) => {
-                        const canReconnect = Boolean(
-                          r.disconnectedNames?.includes(playerName.trim())
-                        );
+                        const { canReconnect, reconnectName } = resolveReconnectInfo(r);
                         const canSpectate = r.status !== 'lobby' && !canReconnect && Boolean(onSpectateRoom);
                         return (
                           <div
@@ -661,10 +858,11 @@ export function LobbyView({
                             <button
                               disabled={!canReconnect && r.status !== 'lobby' && !canSpectate}
                               onClick={() => {
+                                flushPendingProfileSave();
                                 if (canSpectate && onSpectateRoom) {
                                   onSpectateRoom(r.roomId, playerName, avatar, avatarImage);
                                 } else {
-                                  onJoinRoom(r.roomId, playerName, avatar, avatarImage);
+                                  onJoinRoom(r.roomId, reconnectName, avatar, avatarImage);
                                 }
                               }}
                               className={`inline-flex shrink-0 items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold whitespace-nowrap text-white transition ${

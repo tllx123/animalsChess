@@ -142,21 +142,54 @@ interface LegacyJsonData {
 
 export const DEFAULT_DB_PATH = path.resolve(import.meta.dirname, '../../data/animals-chess.db');
 
-/** 规范化客户端 IP，确保本地 IPv4 / IPv6 loopback 及反代地址一致映射 */
+/** 规范化客户端 IP，确保本地 IPv4 / IPv6 loopback、带端口地址及反代地址一致映射 */
 export function normalizeClientIp(raw?: string | string[] | null): string {
-  const first = Array.isArray(raw) ? raw[0] : raw;
-  if (!first || typeof first !== 'string') return 'unknown';
-
-  const single = first.split(',')[0].trim();
+  const candidates = Array.isArray(raw) ? raw : [raw];
+  let single = '';
+  for (const item of candidates) {
+    if (!item || typeof item !== 'string') continue;
+    for (const part of item.split(',')) {
+      const trimmed = part.trim();
+      if (trimmed && trimmed.toLowerCase() !== 'unknown') {
+        single = trimmed;
+        break;
+      }
+    }
+    if (single) break;
+  }
   if (!single) return 'unknown';
 
-  if (single === '::1' || single === '0:0:0:0:0:0:0:1') {
+  // 剥离 [IPv6]:port 或 [IPv6] 格式的方括号与端口
+  if (single.startsWith('[')) {
+    const closeIdx = single.indexOf(']');
+    if (closeIdx > 1) {
+      single = single.slice(1, closeIdx);
+    }
+  }
+
+  // 剥离 IPv6 链路本地地址可能携带的 zone id（如 fe80::1%eth0）
+  const zoneIdx = single.indexOf('%');
+  if (zoneIdx > 0) {
+    single = single.slice(0, zoneIdx);
+  }
+
+  // 剥离 IPv4-mapped IPv6 前缀（不区分大小写）
+  if (single.toLowerCase().startsWith('::ffff:')) {
+    single = single.slice('::ffff:'.length);
+  }
+
+  // 剥离 IPv4:port 中的源端口
+  if (/^\d{1,3}(?:\.\d{1,3}){3}:\d+$/.test(single)) {
+    single = single.slice(0, single.lastIndexOf(':'));
+  }
+
+  const lower = single.toLowerCase();
+  if (lower === '::1' || lower === '0:0:0:0:0:0:0:1') {
     return '127.0.0.1';
   }
-  if (single.startsWith('::ffff:')) {
-    return single.slice('::ffff:'.length);
-  }
-  return single;
+
+  // IPv6 统一转为小写避免大小写差异产生两条档案
+  return single.includes(':') ? lower : single;
 }
 
 function rowToHistoryRecord(row: LeaderboardRow): PlayerHistoryRecord {

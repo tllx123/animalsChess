@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import {
   DEFAULT_GAME_CONFIG,
   PLAYER_AVATARS,
@@ -90,18 +91,123 @@ export class RoomManager {
   private recordedFinishedRooms = new Set<string>();
   private engine = new GameEngine();
   private aiController = new AIController();
+  private slotReconnectTokens = new Map<string, string>();
   private profileStore: ProfileStore;
   private onRoomUpdated: (room: RoomState) => void;
   private onRoomEmote?: (roomId: string, ev: RoomEmoteEvent) => void;
+  private onSocketReplaced?: (oldSocketId: string, roomId: string) => void;
 
   constructor(
     onRoomUpdated: (room: RoomState) => void,
     profileStore?: ProfileStore,
-    onRoomEmote?: (roomId: string, ev: RoomEmoteEvent) => void
+    onRoomEmote?: (roomId: string, ev: RoomEmoteEvent) => void,
+    onSocketReplaced?: (oldSocketId: string, roomId: string) => void
   ) {
     this.onRoomUpdated = onRoomUpdated;
     this.profileStore = profileStore ?? new ProfileStore();
     this.onRoomEmote = onRoomEmote;
+    this.onSocketReplaced = onSocketReplaced;
+  }
+
+  private tokenKey(roomId: string, slotId: string): string {
+    return `${roomId}:${slotId}`;
+  }
+
+  private issueReconnectToken(roomId: string, slotId: string): string {
+    const key = this.tokenKey(roomId, slotId);
+    const existing = this.slotReconnectTokens.get(key);
+    if (existing) return existing;
+    const token = randomUUID();
+    this.slotReconnectTokens.set(key, token);
+    return token;
+  }
+
+  private deleteRoomTokens(roomId: string): void {
+    const prefix = `${roomId}:`;
+    for (const key of this.slotReconnectTokens.keys()) {
+      if (key.startsWith(prefix)) {
+        this.slotReconnectTokens.delete(key);
+      }
+    }
+  }
+
+  /** 按会话令牌（支持未断开的僵尸连接无缝接管）或离线同名槽位查找可重连席位 */
+  private findReconnectSlot(
+    room: RoomState,
+    cleanName: string,
+    reconnectToken?: string
+  ): LobbyPlayerSlot | undefined {
+    const token = typeof reconnectToken === 'string' ? reconnectToken.trim() : '';
+    if (token) {
+      const tokenMatch = room.slots.find(
+        (s) =>
+          !s.isAI &&
+          !s.isLocalHuman &&
+          this.slotReconnectTokens.get(this.tokenKey(room.roomId, s.id)) === token
+      );
+      if (tokenMatch) return tokenMatch;
+    }
+    return room.slots.find(
+      (s) => !s.isAI && !s.isLocalHuman && !s.connected && s.name === cleanName
+    );
+  }
+
+  /** 将玩家槽位绑定到新连接，如原旧连接尚未超时断开则安全解除其绑定防止误判离线 */
+  private reattachPlayerSlot(
+    room: RoomState,
+    targetSlot: LobbyPlayerSlot,
+    socketId: string,
+    avatarImage?: string | null
+  ): { room: RoomState; mySlotId: string; reconnectToken: string } {
+    const currentRef = this.socketToRoom.get(socketId);
+    if (currentRef && (currentRef.roomId !== room.roomId || currentRef.slotId !== targetSlot.id || currentRef.isSpectator)) {
+      this.leaveCurrentRoom(socketId);
+    }
+
+    if (targetSlot.socketId && targetSlot.socketId !== socketId) {
+      const oldSocketId = targetSlot.socketId;
+      const oldRef = this.socketToRoom.get(oldSocketId);
+      if (oldRef && oldRef.roomId === room.roomId && oldRef.slotId === targetSlot.id) {
+        this.socketToRoom.delete(oldSocketId);
+      }
+      this.onSocketReplaced?.(oldSocketId, room.roomId);
+    }
+
+    const safeAvatarImage = sanitizeAvatarImage(avatarImage);
+    targetSlot.socketId = socketId;
+    targetSlot.connected = true;
+    if (avatarImage === null || avatarImage === '') {
+      delete targetSlot.avatarImage;
+    } else if (safeAvatarImage) {
+      targetSlot.avatarImage = safeAvatarImage;
+    }
+    if (room.game) {
+      const gp = room.game.players.find((p) => p.id === targetSlot.id);
+      if (gp) {
+        gp.ownerSocketId = socketId;
+        gp.connected = true;
+        if (avatarImage === null || avatarImage === '') {
+          delete gp.avatarImage;
+        } else if (safeAvatarImage) {
+          gp.avatarImage = safeAvatarImage;
+        }
+      }
+    }
+    // 若房主重连恢复身份，同步刷新本地同屏玩家的归属 socketId
+    if (targetSlot.id === room.hostSlotId) {
+      for (const s of room.slots) {
+        if (s.isLocalHuman) s.socketId = socketId;
+      }
+      if (room.game) {
+        for (const gp of room.game.players) {
+          if (gp.isLocalHuman) gp.ownerSocketId = socketId;
+        }
+      }
+    }
+    this.socketToRoom.set(socketId, { roomId: room.roomId, slotId: targetSlot.id });
+    const reconnectToken = this.issueReconnectToken(room.roomId, targetSlot.id);
+    this.onRoomUpdated(room);
+    return { room, mySlotId: targetSlot.id, reconnectToken };
   }
 
   public getRoom(roomId: string): RoomState | undefined {
@@ -129,6 +235,7 @@ export class RoomManager {
     status: RoomState['status'];
     hostName: string;
     disconnectedNames: string[];
+    humanSlotIds: string[];
   }> {
     return Array.from(this.rooms.values()).map((r) => ({
       roomId: r.roomId,
@@ -139,6 +246,9 @@ export class RoomManager {
       disconnectedNames: r.slots
         .filter((s) => !s.isAI && !s.isLocalHuman && !s.connected)
         .map((s) => s.name),
+      humanSlotIds: r.slots
+        .filter((s) => !s.isAI && !s.isLocalHuman)
+        .map((s) => s.id),
     }));
   }
 
@@ -147,7 +257,7 @@ export class RoomManager {
     playerName: string,
     avatarEmoji?: string,
     avatarImage?: string | null
-  ): { room: RoomState; mySlotId: string } {
+  ): { room: RoomState; mySlotId: string; reconnectToken: string } {
     this.leaveCurrentRoom(socketId);
 
     let roomId = generateRoomCode();
@@ -186,7 +296,8 @@ export class RoomManager {
 
     this.rooms.set(roomId, room);
     this.socketToRoom.set(socketId, { roomId, slotId: hostSlot.id });
-    return { room, mySlotId: hostSlot.id };
+    const reconnectToken = this.issueReconnectToken(roomId, hostSlot.id);
+    return { room, mySlotId: hostSlot.id, reconnectToken };
   }
 
   public joinRoom(
@@ -194,8 +305,9 @@ export class RoomManager {
     roomIdRaw: string,
     playerName: string,
     avatarEmoji?: string,
-    avatarImage?: string | null
-  ): { room: RoomState; mySlotId: string } {
+    avatarImage?: string | null,
+    reconnectToken?: string
+  ): { room: RoomState; mySlotId: string; reconnectToken: string } {
     const roomId = roomIdRaw.trim().toUpperCase();
     const room = this.rooms.get(roomId);
     if (!room) {
@@ -203,46 +315,11 @@ export class RoomManager {
     }
 
     const safeAvatarImage = sanitizeAvatarImage(avatarImage);
-    // 支持断线重连恢复同槽位
+    // 支持断线重连及同浏览器会话令牌接管恢复原槽位
     const cleanName = playerName.trim() || `玩家${room.slots.length + 1}`;
-    const disconnectedMatch = room.slots.find(
-      (s) => !s.isAI && !s.isLocalHuman && !s.connected && s.name === cleanName
-    );
-    if (disconnectedMatch) {
-      this.leaveCurrentRoom(socketId);
-      disconnectedMatch.socketId = socketId;
-      disconnectedMatch.connected = true;
-      if (avatarImage === null || avatarImage === '') {
-        delete disconnectedMatch.avatarImage;
-      } else if (safeAvatarImage) {
-        disconnectedMatch.avatarImage = safeAvatarImage;
-      }
-      if (room.game) {
-        const gp = room.game.players.find((p) => p.id === disconnectedMatch.id);
-        if (gp) {
-          gp.ownerSocketId = socketId;
-          gp.connected = true;
-          if (avatarImage === null || avatarImage === '') {
-            delete gp.avatarImage;
-          } else if (safeAvatarImage) {
-            gp.avatarImage = safeAvatarImage;
-          }
-        }
-      }
-      // 若房主重连恢复身份，同步刷新本地同屏玩家的归属 socketId
-      if (disconnectedMatch.id === room.hostSlotId) {
-        for (const s of room.slots) {
-          if (s.isLocalHuman) s.socketId = socketId;
-        }
-        if (room.game) {
-          for (const gp of room.game.players) {
-            if (gp.isLocalHuman) gp.ownerSocketId = socketId;
-          }
-        }
-      }
-      this.socketToRoom.set(socketId, { roomId, slotId: disconnectedMatch.id });
-      this.onRoomUpdated(room);
-      return { room, mySlotId: disconnectedMatch.id };
+    const matchedSlot = this.findReconnectSlot(room, cleanName, reconnectToken);
+    if (matchedSlot) {
+      return this.reattachPlayerSlot(room, matchedSlot, socketId, avatarImage);
     }
 
     if (room.status !== 'lobby') {
@@ -271,8 +348,9 @@ export class RoomManager {
     room.slots.push(slot);
     this.rebalanceTeamsIfNeeded(room);
     this.socketToRoom.set(socketId, { roomId, slotId: slot.id });
+    const issuedToken = this.issueReconnectToken(roomId, slot.id);
     this.onRoomUpdated(room);
-    return { room, mySlotId: slot.id };
+    return { room, mySlotId: slot.id, reconnectToken: issuedToken };
   }
 
   /** 允许好友凭房间号以观战席身份进入已开局（或等待中）的房间旁观并发送互动弹幕 */
@@ -281,8 +359,15 @@ export class RoomManager {
     roomIdRaw: string,
     playerName: string,
     avatarEmoji?: string,
-    avatarImage?: string | null
-  ): { room: RoomState; mySlotId: string | null; isSpectator: boolean; spectatorId: string } {
+    avatarImage?: string | null,
+    reconnectToken?: string
+  ): {
+    room: RoomState;
+    mySlotId: string | null;
+    isSpectator: boolean;
+    spectatorId: string;
+    reconnectToken?: string;
+  } {
     const roomId = roomIdRaw.trim().toUpperCase();
     const room = this.rooms.get(roomId);
     if (!room) {
@@ -290,18 +375,17 @@ export class RoomManager {
     }
 
     const safeAvatarImage = sanitizeAvatarImage(avatarImage);
-    // 若是原玩家断线重连，优先恢复其原本的参战身份
+    // 若是原玩家断线重连或持有同会话令牌，优先恢复其原本的参战身份，避免误进观战席
     const cleanName = playerName.trim() || '观战好友';
-    const disconnectedMatch = room.slots.find(
-      (s) => !s.isAI && !s.isLocalHuman && !s.connected && s.name === cleanName
-    );
-    if (disconnectedMatch) {
-      const rejoined = this.joinRoom(socketId, roomId, cleanName, avatarEmoji, avatarImage);
+    const matchedSlot = this.findReconnectSlot(room, cleanName, reconnectToken);
+    if (matchedSlot) {
+      const rejoined = this.reattachPlayerSlot(room, matchedSlot, socketId, avatarImage);
       return {
         room: rejoined.room,
         mySlotId: rejoined.mySlotId,
         isSpectator: false,
         spectatorId: rejoined.mySlotId,
+        reconnectToken: rejoined.reconnectToken,
       };
     }
 
@@ -499,6 +583,7 @@ export class RoomManager {
     if (target && target.socketId && !target.isLocalHuman) {
       this.socketToRoom.delete(target.socketId);
     }
+    this.slotReconnectTokens.delete(this.tokenKey(room.roomId, targetSlotId));
     room.slots = room.slots.filter((s) => s.id !== targetSlotId);
     if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
       room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
@@ -726,6 +811,7 @@ export class RoomManager {
     if (!hasOnlineHuman && room.status === 'lobby' && room.slots.length <= 1) {
       this.clearAITimer(room.roomId);
       this.clearTurnTimeoutTimer(room.roomId);
+      this.deleteRoomTokens(room.roomId);
       this.rooms.delete(room.roomId);
       return;
     }
@@ -754,6 +840,9 @@ export class RoomManager {
       );
       if (otherHumans.length > 0) {
         // 还有其他真人在线/在房：正常退位并顺延房主
+        if (ref.slotId) {
+          this.slotReconnectTokens.delete(this.tokenKey(room.roomId, ref.slotId));
+        }
         room.slots = room.slots.filter(
           (s) => s.id !== ref.slotId && !(s.isLocalHuman && s.socketId === socketId)
         );
@@ -766,6 +855,7 @@ export class RoomManager {
         // 仅房主一人空房（无 AI 也无同屏玩家）退出时直接清理
         this.clearAITimer(room.roomId);
         this.clearTurnTimeoutTimer(room.roomId);
+        this.deleteRoomTokens(room.roomId);
         this.rooms.delete(room.roomId);
       } else {
         // 仅剩最后一位房主但房间已配置了 AI 或本地同屏玩家：保留房主离线席位以便回到大厅后一键重返（彻底清理请使用「解散房间」）
@@ -785,6 +875,7 @@ export class RoomManager {
       if (!hasOnlineHuman && room.status === 'finished') {
         this.clearAITimer(room.roomId);
         this.clearTurnTimeoutTimer(room.roomId);
+        this.deleteRoomTokens(room.roomId);
         this.rooms.delete(room.roomId);
         return;
       }
@@ -822,6 +913,7 @@ export class RoomManager {
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
+    this.deleteRoomTokens(room.roomId);
     this.rooms.delete(room.roomId);
 
     return {

@@ -36,6 +36,14 @@ class SocketService {
     };
   }
 
+  public onRoomReplaced(cb: (payload: { roomId: string; reason: string }) => void): () => void {
+    const s = this.connect();
+    s.on('room:replaced', cb);
+    return () => {
+      s.off('room:replaced', cb);
+    };
+  }
+
   public onEmote(cb: (ev: RoomEmoteEvent) => void): () => void {
     const s = this.connect();
     s.on('room:emote', cb);
@@ -84,7 +92,7 @@ class SocketService {
   }
 
   public createRoom(playerName: string, avatarEmoji?: string, avatarImage?: string | null) {
-    return this.emitAck<{ room: RoomState; mySlotId: string }>('room:create', {
+    return this.emitAck<{ room: RoomState; mySlotId: string; reconnectToken: string }>('room:create', {
       playerName,
       avatarEmoji,
       avatarImage,
@@ -95,13 +103,15 @@ class SocketService {
     roomId: string,
     playerName: string,
     avatarEmoji?: string,
-    avatarImage?: string | null
+    avatarImage?: string | null,
+    reconnectToken?: string
   ) {
-    return this.emitAck<{ room: RoomState; mySlotId: string }>('room:join', {
+    return this.emitAck<{ room: RoomState; mySlotId: string; reconnectToken: string }>('room:join', {
       roomId,
       playerName,
       avatarEmoji,
       avatarImage,
+      reconnectToken,
     });
   }
 
@@ -109,18 +119,21 @@ class SocketService {
     roomId: string,
     playerName: string,
     avatarEmoji?: string,
-    avatarImage?: string | null
+    avatarImage?: string | null,
+    reconnectToken?: string
   ) {
     return this.emitAck<{
       room: RoomState;
       mySlotId: string | null;
       isSpectator: boolean;
       spectatorId: string;
+      reconnectToken?: string;
     }>('room:spectate', {
       roomId,
       playerName,
       avatarEmoji,
       avatarImage,
+      reconnectToken,
     });
   }
 

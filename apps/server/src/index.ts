@@ -48,17 +48,46 @@ const roomManager = new RoomManager(
   profileStore,
   (roomId, ev) => {
     io.to(roomId).emit('room:emote', ev);
+  },
+  (oldSocketId, roomId) => {
+    const oldSocket = io.sockets.sockets.get(oldSocketId);
+    if (oldSocket) {
+      oldSocket.leave(roomId);
+      oldSocket.emit('room:replaced', {
+        roomId,
+        reason: '已在新的窗口或刷新后的页面重连该对局',
+      });
+    }
   }
 );
 
+function extractHeaderIp(
+  headers: Record<string, unknown>,
+  fallback?: string | null,
+): string {
+  const headerOrder = [
+    'cf-connecting-ip',
+    'true-client-ip',
+    'x-real-ip',
+    'x-forwarded-for',
+  ] as const;
+
+  for (const key of headerOrder) {
+    const raw = headers[key];
+    if (typeof raw === 'string' || Array.isArray(raw)) {
+      const parsed = normalizeClientIp(raw as string | string[]);
+      if (parsed !== 'unknown') return parsed;
+    }
+  }
+  return normalizeClientIp(fallback);
+}
+
 function extractReqIp(req: express.Request): string {
-  const fwd = req.headers['x-forwarded-for'];
-  return normalizeClientIp(fwd ?? req.ip ?? req.socket.remoteAddress);
+  return extractHeaderIp(req.headers as Record<string, unknown>, req.ip ?? req.socket.remoteAddress);
 }
 
 function extractSocketIp(socket: { handshake: { headers: Record<string, unknown>; address: string } }): string {
-  const fwd = socket.handshake.headers['x-forwarded-for'] as string | string[] | undefined;
-  return normalizeClientIp(fwd ?? socket.handshake.address);
+  return extractHeaderIp(socket.handshake.headers, socket.handshake.address);
 }
 
 app.get('/api/health', (_req, res) => {
@@ -230,7 +259,7 @@ io.on('connection', (socket) => {
           payload.avatarEmoji,
           payload.avatarImage
         );
-        const { room, mySlotId } = roomManager.createRoom(
+        const { room, mySlotId, reconnectToken } = roomManager.createRoom(
           socket.id,
           payload.playerName,
           payload.avatarEmoji,
@@ -238,14 +267,23 @@ io.on('connection', (socket) => {
         );
         socket.join(room.roomId);
         io.to(room.roomId).emit('room:state', room);
-        return { room, mySlotId };
+        return { room, mySlotId, reconnectToken };
       });
     }
   );
 
   socket.on(
     'room:join',
-    (payload: { roomId: string; playerName: string; avatarEmoji?: string; avatarImage?: string | null }, cb) => {
+    (
+      payload: {
+        roomId: string;
+        playerName: string;
+        avatarEmoji?: string;
+        avatarImage?: string | null;
+        reconnectToken?: string;
+      },
+      cb
+    ) => {
       safeAck(cb, () => {
         leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
@@ -255,22 +293,32 @@ io.on('connection', (socket) => {
           payload.avatarEmoji,
           payload.avatarImage
         );
-        const { room, mySlotId } = roomManager.joinRoom(
+        const { room, mySlotId, reconnectToken } = roomManager.joinRoom(
           socket.id,
           payload.roomId,
           payload.playerName,
           payload.avatarEmoji,
-          payload.avatarImage
+          payload.avatarImage,
+          payload.reconnectToken
         );
         socket.join(room.roomId);
-        return { room, mySlotId };
+        return { room, mySlotId, reconnectToken };
       });
     }
   );
 
   socket.on(
     'room:spectate',
-    (payload: { roomId: string; playerName: string; avatarEmoji?: string; avatarImage?: string | null }, cb) => {
+    (
+      payload: {
+        roomId: string;
+        playerName: string;
+        avatarEmoji?: string;
+        avatarImage?: string | null;
+        reconnectToken?: string;
+      },
+      cb
+    ) => {
       safeAck(cb, () => {
         leaveAllSocketRooms();
         const clientIp = extractSocketIp(socket);
@@ -285,7 +333,8 @@ io.on('connection', (socket) => {
           payload.roomId,
           payload.playerName,
           payload.avatarEmoji,
-          payload.avatarImage
+          payload.avatarImage,
+          payload.reconnectToken
         );
         socket.join(res.room.roomId);
         return res;

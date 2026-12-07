@@ -262,6 +262,7 @@ export function GameView({
   const [strategyModalOpen, setStrategyModalOpen] = useState(false);
   const [wordCoopModalOpen, setWordCoopModalOpen] = useState(false);
   const [weatherModalOpen, setWeatherModalOpen] = useState(false);
+  const [expandedSummaryTeams, setExpandedSummaryTeams] = useState<Record<string, boolean>>({});
   const [enableCashEffectAnim, setEnableCashEffectAnim] = useState<boolean>(() =>
     Boolean(game.config.enableCashEffectAnim)
   );
@@ -2999,52 +3000,318 @@ export function GameView({
           <div ref={panelScrollRef} className="flex-1 overflow-y-auto p-3">
             {rightTab === 'players' && (
               <div className="space-y-2.5">
-                {game.config.teamMode === 'fixed_2v2' && (() => {
-                  const goal = game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
-                  const teamOrder: TeamId[] = [];
-                  for (const pl of game.players) {
-                    if (pl.teamId && !teamOrder.includes(pl.teamId)) teamOrder.push(pl.teamId);
+                {(() => {
+                  const isTeamMode = game.config.teamMode === 'fixed_2v2';
+                  const goal = isTeamMode
+                    ? (game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS)
+                    : game.config.winAnimalCount;
+
+                  interface SummaryMemberRow {
+                    id: string;
+                    name: string;
+                    avatarEmoji: string;
+                    avatarImage?: string | null;
+                    cash: number;
+                    animals: number;
+                    bankrupt: boolean;
+                    isSelf: boolean;
                   }
+
+                  interface SummaryRow {
+                    key: string;
+                    label: string;
+                    subLabel?: string;
+                    labelColor?: string;
+                    accentColor: string;
+                    borderColor?: string;
+                    cash: number;
+                    animals: number;
+                    eliminated: boolean;
+                    eliminatedLabel: string;
+                    isSelf?: boolean;
+                    tooltip?: string;
+                    members?: SummaryMemberRow[];
+                    onClick?: () => void;
+                  }
+
+                  let rows: SummaryRow[] = [];
+                  if (isTeamMode) {
+                    const teamOrder: TeamId[] = [];
+                    for (const pl of game.players) {
+                      if (pl.teamId && !teamOrder.includes(pl.teamId)) teamOrder.push(pl.teamId);
+                    }
+                    rows = teamOrder
+                      .map((tid) => {
+                        const meta = TEAM_META[tid];
+                        const members = game.players.filter((pl) => pl.teamId === tid);
+                        const activeAnimals = members.reduce(
+                          (s, m) => s + (m.bankrupt ? 0 : m.animals.length),
+                          0
+                        );
+                        const teamCash = members.reduce(
+                          (s, m) => s + (visualCashMap[m.id] ?? m.cash),
+                          0
+                        );
+                        const allEliminated = members.every((m) => m.bankrupt);
+                        const isSelfTeam = Boolean(
+                          mySlotId && members.some((m) => m.id === mySlotId)
+                        );
+                        const detailTip = members
+                          .map(
+                            (m) =>
+                              `${m.name}: 💰${visualCashMap[m.id] ?? m.cash} · 🐾${m.bankrupt ? '破产' : `${m.animals.length}只`}`
+                          )
+                          .join(' | ');
+                        const memberRows: SummaryMemberRow[] = members.map((m) => ({
+                          id: m.id,
+                          name: m.name,
+                          avatarEmoji: m.avatarEmoji,
+                          avatarImage: m.avatarImage,
+                          cash: visualCashMap[m.id] ?? m.cash,
+                          animals: m.bankrupt ? 0 : m.animals.length,
+                          bankrupt: Boolean(m.bankrupt),
+                          isSelf: m.id === mySlotId,
+                        }));
+                        return {
+                          key: tid,
+                          label: `${meta.emoji} ${meta.name}`,
+                          subLabel: `(${members.map((m) => m.name).join(' & ')})`,
+                          labelColor: meta.textColor,
+                          accentColor: meta.color,
+                          borderColor: meta.borderTint,
+                          cash: teamCash,
+                          animals: activeAnimals,
+                          eliminated: allEliminated,
+                          eliminatedLabel: '全灭',
+                          isSelf: isSelfTeam,
+                          members: memberRows,
+                          tooltip: `点击展开/收起：${meta.name}队员明细（${detailTip}）`,
+                          onClick: () =>
+                            setExpandedSummaryTeams((prev) => ({
+                              ...prev,
+                              [tid]: !prev[tid],
+                            })),
+                        };
+                      })
+                      .sort((a, b) => {
+                        if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+                        if (b.animals !== a.animals) return b.animals - a.animals;
+                        return b.cash - a.cash;
+                      });
+                  } else {
+                    rows = game.players
+                      .map((pl, idx) => {
+                        const cash = visualCashMap[pl.id] ?? pl.cash;
+                        const animals = pl.bankrupt ? 0 : pl.animals.length;
+                        return {
+                          key: pl.id,
+                          idx,
+                          label: pl.name,
+                          accentColor: pl.color,
+                          borderColor: pl.id === mySlotId ? '#93c5fd' : '#e2e8f0',
+                          cash,
+                          animals,
+                          eliminated: Boolean(pl.bankrupt),
+                          eliminatedLabel: '破产',
+                          isSelf: pl.id === mySlotId,
+                          tooltip: `点击查看【${pl.name}】完整卡组（资金 ${cash} · 动物 ${pl.animals.length}/${goal} 只）`,
+                          onClick: () => {
+                            setInspectPlayerId(pl.id);
+                            setRightTab('deck');
+                            setMobilePanelMode('expanded');
+                          },
+                        };
+                      })
+                      .sort((a, b) => {
+                        if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
+                        if (b.animals !== a.animals) return b.animals - a.animals;
+                        if (b.cash !== a.cash) return b.cash - a.cash;
+                        return a.idx - b.idx;
+                      });
+                  }
+
+                  const aliveCount = game.players.filter((pl) => !pl.bankrupt).length;
+                  const allTeamsExpanded =
+                    isTeamMode &&
+                    rows.length > 0 &&
+                    rows.every((r) => Boolean(expandedSummaryTeams[r.key]));
+
                   return (
-                    <div className="rounded-2xl border border-indigo-200 bg-indigo-50/75 p-2.5">
-                      <div className="mb-1.5 flex items-center justify-between text-[11px] font-black text-indigo-900">
-                        <span>🤝 固定组队 2v2 · 目标合计 {goal} 只动物</span>
+                    <div
+                      className={`rounded-2xl border p-2.5 ${
+                        isTeamMode
+                          ? 'border-indigo-200 bg-indigo-50/75'
+                          : 'border-amber-200/90 bg-amber-50/70'
+                      }`}
+                    >
+                      <div
+                        className={`mb-1.5 flex items-center justify-between gap-2 text-[11px] font-black ${
+                          isTeamMode ? 'text-indigo-900' : 'text-amber-900'
+                        }`}
+                      >
+                        <span>
+                          {isTeamMode
+                            ? `🤝 固定组队 2v2 · 目标合计 ${goal} 只动物`
+                            : `🏆 个人混战 · 目标 ${goal} 只动物`}
+                        </span>
+                        {isTeamMode ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const nextState = !allTeamsExpanded;
+                              const nextMap: Record<string, boolean> = {};
+                              for (const r of rows) {
+                                nextMap[r.key] = nextState;
+                              }
+                              setExpandedSummaryTeams(nextMap);
+                            }}
+                            title={allTeamsExpanded ? '全部收起队员明细' : '全部展开查看各队队员动物数与资金'}
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-indigo-200 bg-white/85 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 transition hover:bg-white"
+                          >
+                            {allTeamsExpanded ? (
+                              <>
+                                <span>收起明细</span>
+                                <ChevronUp className="h-3 w-3" />
+                              </>
+                            ) : (
+                              <>
+                                <span>队员明细</span>
+                                <ChevronDown className="h-3 w-3" />
+                              </>
+                            )}
+                          </button>
+                        ) : (
+                          <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                            存活 {aliveCount}/{game.players.length}
+                          </span>
+                        )}
                       </div>
                       <div className="space-y-1.5">
-                        {teamOrder.map((tid) => {
-                          const meta = TEAM_META[tid];
-                          const members = game.players.filter((pl) => pl.teamId === tid);
-                          const activeAnimals = members.reduce(
-                            (s, m) => s + (m.bankrupt ? 0 : m.animals.length),
-                            0
+                        {rows.map((row) => {
+                          const pct = row.eliminated
+                            ? 0
+                            : Math.min(100, Math.round((row.animals / Math.max(1, goal)) * 100));
+                          const isTeamExpanded = Boolean(
+                            isTeamMode && expandedSummaryTeams[row.key]
                           );
-                          const allEliminated = members.every((m) => m.bankrupt);
-                          const pct = Math.min(100, Math.round((activeAnimals / goal) * 100));
                           return (
                             <div
-                              key={tid}
-                              className={`rounded-xl border bg-white/90 px-2.5 py-1.5 ${
-                                allEliminated ? 'opacity-50' : ''
+                              key={row.key}
+                              onClick={row.onClick}
+                              title={row.tooltip}
+                              className={`rounded-xl border bg-white/95 px-2.5 py-1.5 transition ${
+                                row.onClick ? 'cursor-pointer hover:brightness-[0.99] hover:shadow-xs' : ''
+                              } ${row.eliminated ? 'opacity-55' : ''} ${
+                                row.isSelf ? 'ring-1 ring-blue-300/80' : ''
                               }`}
-                              style={{ borderColor: meta.borderTint }}
+                              style={{ borderColor: row.borderColor }}
                             >
-                              <div className="flex items-center justify-between text-[11px] font-extrabold">
-                                <span style={{ color: meta.textColor }}>
-                                  {meta.emoji} {meta.name}
-                                  <span className="ml-1 font-bold text-slate-500">
-                                    ({members.map((m) => m.name).join(' & ')})
+                              <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold">
+                                <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                  {!isTeamMode && (
+                                    <span
+                                      className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
+                                      style={{ backgroundColor: row.accentColor }}
+                                    />
+                                  )}
+                                  <span
+                                    className="truncate"
+                                    style={row.labelColor ? { color: row.labelColor } : undefined}
+                                  >
+                                    <span className={row.labelColor ? '' : 'text-slate-800'}>
+                                      {row.label}
+                                    </span>
+                                    {row.subLabel && (
+                                      <span className="ml-1 font-bold text-slate-500">
+                                        {row.subLabel}
+                                      </span>
+                                    )}
                                   </span>
-                                </span>
-                                <span className="font-black text-slate-800">
-                                  {allEliminated ? '全灭' : `${activeAnimals}/${goal} 只`}
-                                </span>
+                                  {row.isSelf && !isTeamMode && (
+                                    <span className="shrink-0 rounded bg-blue-100 px-1 py-0 text-[9px] font-black text-blue-700">
+                                      我
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex shrink-0 items-center gap-1.5">
+                                  <span className="inline-flex items-center gap-0.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700">
+                                    <Coins className="h-2.5 w-2.5" />
+                                    {row.cash}
+                                  </span>
+                                  <span className="min-w-[42px] text-right font-black text-slate-800">
+                                    {row.eliminated ? row.eliminatedLabel : `${row.animals}/${goal} 只`}
+                                  </span>
+                                  {isTeamMode && row.members && (
+                                    <span
+                                      aria-label={isTeamExpanded ? '收起队员明细' : '展开队员明细'}
+                                      className="inline-flex h-4 w-4 items-center justify-center rounded text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
+                                    >
+                                      {isTeamExpanded ? (
+                                        <ChevronUp className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <ChevronDown className="h-3.5 w-3.5" />
+                                      )}
+                                    </span>
+                                  )}
+                                </div>
                               </div>
                               <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
                                 <div
                                   className="h-full rounded-full transition-all"
-                                  style={{ width: `${pct}%`, backgroundColor: meta.color }}
+                                  style={{ width: `${pct}%`, backgroundColor: row.accentColor }}
                                 />
                               </div>
+                              {isTeamExpanded && row.members && (
+                                <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
+                                  {row.members.map((m) => (
+                                    <div
+                                      key={m.id}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        setInspectPlayerId(m.id);
+                                        setRightTab('deck');
+                                        setMobilePanelMode('expanded');
+                                      }}
+                                      title={`点击查看【${m.name}】完整卡组`}
+                                      className={`flex cursor-pointer items-center justify-between gap-2 rounded-lg px-2 py-1 text-[10px] font-bold transition hover:bg-slate-50 ${
+                                        m.bankrupt ? 'bg-slate-50/70 opacity-60' : 'bg-slate-50/40'
+                                      }`}
+                                    >
+                                      <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                                        <div className="h-4 w-4 shrink-0 overflow-hidden rounded-full border border-slate-200 bg-white">
+                                          <PlayerAvatar
+                                            avatarEmoji={m.avatarEmoji}
+                                            avatarImage={m.avatarImage}
+                                            alt={m.name}
+                                            className="h-full w-full"
+                                            emojiClassName="text-[10px]"
+                                          />
+                                        </div>
+                                        <span className="truncate text-slate-700">{m.name}</span>
+                                        {m.isSelf && (
+                                          <span className="shrink-0 rounded bg-blue-100 px-1 py-0 text-[9px] font-black text-blue-700">
+                                            我
+                                          </span>
+                                        )}
+                                        {m.bankrupt && (
+                                          <span className="shrink-0 rounded bg-slate-600 px-1 py-0 text-[9px] font-bold text-white">
+                                            破产
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex shrink-0 items-center gap-2">
+                                        <span className="inline-flex items-center gap-0.5 text-amber-700">
+                                          <Coins className="h-2.5 w-2.5" />
+                                          {m.cash}
+                                        </span>
+                                        <span className="min-w-[34px] text-right text-emerald-700">
+                                          🐾 {m.animals} 只
+                                        </span>
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              )}
                             </div>
                           );
                         })}

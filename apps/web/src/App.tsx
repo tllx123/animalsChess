@@ -4,6 +4,7 @@ import { socketService } from './services/socket';
 import { startRoomKeepAlive } from './services/keepAlive';
 import { soundService } from './services/sound';
 import { LobbyView } from './components/LobbyView';
+import { getRoomSession, removeRoomSession, saveRoomSession } from './utils/roomSession';
 
 // 对局主舞台与百科图鉴采用按需懒加载，减轻首屏大厅加载体积
 const GameView = lazy(() =>
@@ -34,6 +35,7 @@ export function App() {
     name: string;
     avatar: string;
     avatarImage?: string | null;
+    reconnectToken?: string;
   } | null>(null);
   const hadDisconnectedRef = useRef(false);
   const actionPendingRef = useRef(false);
@@ -63,12 +65,26 @@ export function App() {
       // Socket 断线重连后若此前仍在房间内，自动重新绑定槽位恢复连接
       if (hadDisconnectedRef.current && activeRoomIdRef.current && sessionIdentityRef.current) {
         hadDisconnectedRef.current = false;
-        const { name, avatar, avatarImage } = sessionIdentityRef.current;
+        const { name, avatar, avatarImage, reconnectToken } = sessionIdentityRef.current;
         const rid = activeRoomIdRef.current;
         socketService
-          .joinRoom(rid, name, avatar, avatarImage)
+          .joinRoom(rid, name, avatar, avatarImage, reconnectToken)
           .then((res) => {
             if (activeRoomIdRef.current === res.room.roomId) {
+              if (res.reconnectToken) {
+                sessionIdentityRef.current = {
+                  ...sessionIdentityRef.current!,
+                  reconnectToken: res.reconnectToken,
+                };
+                const slotName =
+                  res.room.slots.find((s) => s.id === res.mySlotId)?.name ?? name;
+                saveRoomSession({
+                  roomId: res.room.roomId,
+                  slotId: res.mySlotId,
+                  playerName: slotName,
+                  reconnectToken: res.reconnectToken,
+                });
+              }
               setRoom(res.room);
               setMySlotId(res.mySlotId);
               showErrorMsg(null);
@@ -98,15 +114,29 @@ export function App() {
     });
     const offDisband = socketService.onRoomDisbanded((payload) => {
       if (activeRoomIdRef.current !== payload.roomId) return;
+      removeRoomSession(payload.roomId);
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
+      setIsSpectator(false);
+      setSpectatorIdentity(null);
       showErrorMsg(payload.reason || '房主已解散房间');
+    });
+    const offReplaced = socketService.onRoomReplaced((payload) => {
+      if (activeRoomIdRef.current !== payload.roomId) return;
+      // 被新标签/刷新页面接管座位后，只退出当前旧页视图，不清除本地最新的 roomSession
+      activeRoomIdRef.current = null;
+      setRoom(null);
+      setMySlotId(null);
+      setIsSpectator(false);
+      setSpectatorIdentity(null);
+      showErrorMsg(payload.reason || '已在新的页面重连该对局');
     });
     return () => {
       offConn();
       offRoom();
       offDisband();
+      offReplaced();
       if (errorTimerRef.current !== null) {
         window.clearTimeout(errorTimerRef.current);
       }
@@ -136,17 +166,50 @@ export function App() {
     }
   };
 
+  const resolveReconnectToken = (roomId: string, name: string): string | undefined => {
+    const saved = getRoomSession(roomId);
+    if (!saved) return undefined;
+    const clean = name.trim();
+    if (!clean || clean === '森林探险家' || saved.playerName === clean) {
+      return saved.reconnectToken;
+    }
+    return undefined;
+  };
+
+  const applyPlayerJoinResult = (
+    res: { room: RoomState; mySlotId: string; reconnectToken?: string },
+    name: string,
+    avatar: string,
+    avatarImage?: string | null
+  ) => {
+    const slotName = res.room.slots.find((s) => s.id === res.mySlotId)?.name ?? name;
+    activeRoomIdRef.current = res.room.roomId;
+    sessionIdentityRef.current = {
+      name: slotName,
+      avatar,
+      avatarImage,
+      reconnectToken: res.reconnectToken,
+    };
+    hadDisconnectedRef.current = false;
+    if (res.reconnectToken) {
+      saveRoomSession({
+        roomId: res.room.roomId,
+        slotId: res.mySlotId,
+        playerName: slotName,
+        reconnectToken: res.reconnectToken,
+      });
+    }
+    setActivePlayerName(slotName);
+    setIsSpectator(false);
+    setSpectatorIdentity(null);
+    setRoom(res.room);
+    setMySlotId(res.mySlotId);
+  };
+
   const handleCreateRoom = async (name: string, avatar: string, avatarImage?: string | null) => {
     const res = await runSafe(() => socketService.createRoom(name, avatar, avatarImage));
     if (res) {
-      activeRoomIdRef.current = res.room.roomId;
-      sessionIdentityRef.current = { name, avatar, avatarImage };
-      hadDisconnectedRef.current = false;
-      setActivePlayerName(name);
-      setIsSpectator(false);
-      setSpectatorIdentity(null);
-      setRoom(res.room);
-      setMySlotId(res.mySlotId);
+      applyPlayerJoinResult(res, name, avatar, avatarImage);
     }
   };
 
@@ -158,23 +221,31 @@ export function App() {
   ) => {
     setActivePlayerName(name);
     showErrorMsg(null);
+    const reconnectToken = resolveReconnectToken(roomId, name);
     try {
-      const res = await socketService.joinRoom(roomId, name, avatar, avatarImage);
-      activeRoomIdRef.current = res.room.roomId;
-      sessionIdentityRef.current = { name, avatar, avatarImage };
-      hadDisconnectedRef.current = false;
-      setIsSpectator(false);
-      setSpectatorIdentity(null);
-      setRoom(res.room);
-      setMySlotId(res.mySlotId);
+      const res = await socketService.joinRoom(roomId, name, avatar, avatarImage, reconnectToken);
+      applyPlayerJoinResult(res, name, avatar, avatarImage);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '操作失败';
       // 若该房间已开局，无缝自动切换为「观战模式」进入
       if (msg.includes('已经开始对局')) {
         const specRes = await runSafe(() =>
-          socketService.spectateRoom(roomId, name, avatar, avatarImage)
+          socketService.spectateRoom(roomId, name, avatar, avatarImage, reconnectToken)
         );
         if (specRes) {
+          if (!specRes.isSpectator && specRes.mySlotId) {
+            applyPlayerJoinResult(
+              {
+                room: specRes.room,
+                mySlotId: specRes.mySlotId,
+                reconnectToken: specRes.reconnectToken,
+              },
+              name,
+              avatar,
+              avatarImage
+            );
+            return;
+          }
           activeRoomIdRef.current = specRes.room.roomId;
           sessionIdentityRef.current = { name, avatar, avatarImage };
           hadDisconnectedRef.current = false;
@@ -200,10 +271,24 @@ export function App() {
     avatarImage?: string | null
   ) => {
     setActivePlayerName(name);
+    const reconnectToken = resolveReconnectToken(roomId, name);
     const res = await runSafe(() =>
-      socketService.spectateRoom(roomId, name, avatar, avatarImage)
+      socketService.spectateRoom(roomId, name, avatar, avatarImage, reconnectToken)
     );
     if (res) {
+      if (!res.isSpectator && res.mySlotId) {
+        applyPlayerJoinResult(
+          {
+            room: res.room,
+            mySlotId: res.mySlotId,
+            reconnectToken: res.reconnectToken,
+          },
+          name,
+          avatar,
+          avatarImage
+        );
+        return;
+      }
       activeRoomIdRef.current = res.room.roomId;
       sessionIdentityRef.current = { name, avatar, avatarImage };
       hadDisconnectedRef.current = false;
@@ -257,8 +342,14 @@ export function App() {
   };
 
   const handleLeaveRoom = async () => {
+    const leavingRoomId = room?.roomId;
+    const leavingFromLobby = !isSpectator && room?.status === 'lobby';
     activeRoomIdRef.current = null;
     await runSafe(() => socketService.leaveRoom());
+    // 大厅阶段主动退出会移除席位，清理对应会话；对局中退出则保留凭证方便回大厅重连
+    if (leavingRoomId && (leavingFromLobby || isSpectator)) {
+      removeRoomSession(leavingRoomId);
+    }
     setRoom(null);
     setMySlotId(null);
     setIsSpectator(false);
@@ -266,9 +357,11 @@ export function App() {
   };
 
   const handleDisbandRoom = async () => {
+    const disbandingRoomId = room?.roomId;
     showErrorMsg(null);
     try {
       await socketService.disbandRoom();
+      if (disbandingRoomId) removeRoomSession(disbandingRoomId);
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
@@ -277,6 +370,7 @@ export function App() {
     } catch (err) {
       const msg = err instanceof Error ? err.message : '操作失败';
       if (msg.includes('不在任何房间') || msg.includes('房间已关闭')) {
+        if (disbandingRoomId) removeRoomSession(disbandingRoomId);
         activeRoomIdRef.current = null;
         setRoom(null);
         setMySlotId(null);

@@ -138,16 +138,28 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     let storeAfter: ProfileStore | null = null;
     try {
       expect(normalizeClientIp('::ffff:192.168.1.88')).toBe('192.168.1.88');
+      expect(normalizeClientIp('::ffff:192.168.1.88:54321')).toBe('192.168.1.88');
+      expect(normalizeClientIp('192.168.1.88:54321')).toBe('192.168.1.88');
       expect(normalizeClientIp('::1')).toBe('127.0.0.1');
+      expect(normalizeClientIp('[::1]:54321')).toBe('127.0.0.1');
+      expect(normalizeClientIp('[2001:DB8::A1]:443')).toBe('2001:db8::a1');
+      expect(normalizeClientIp('fe80::1%eth0')).toBe('fe80::1');
+      expect(normalizeClientIp('unknown, 203.0.113.9:32001, 10.0.0.1')).toBe('203.0.113.9');
 
-      // 同一 IP 首次改名 -> 再改名 -> 重启加载仍记住最后一次改的名字
-      tmp.store.saveNicknameForIp('::ffff:192.168.1.88', '初代探险家', '🦊');
-      tmp.store.saveNicknameForIp('192.168.1.88', '霸气虎王', '🐯');
+      // 同一 IP 首次改名 -> 源端口或格式变化后再改名 -> 重启加载仍记住最后一次改的名字
+      tmp.store.saveNicknameForIp('::ffff:192.168.1.88:51001', '初代探险家', '🦊');
+      tmp.store.saveNicknameForIp('192.168.1.88:52999', '霸气虎王', '🐯');
 
       reloaded = new ProfileStore(tmp.filePath);
-      const profile = reloaded.getProfileByIp('192.168.1.88');
+      const profile = reloaded.getProfileByIp('::ffff:192.168.1.88');
       expect(profile.nickname).toBe('霸气虎王');
       expect(profile.avatarEmoji).toBe('🐯');
+
+      // IPv6 端口/大小写变动下同样应命中同一个档案
+      reloaded.saveNicknameForIp('[2001:DB8::A1]:60001', '冰原企鹅', '🐧');
+      const ipv6Profile = reloaded.getProfileByIp('2001:db8::a1');
+      expect(ipv6Profile.nickname).toBe('冰原企鹅');
+      expect(ipv6Profile.avatarEmoji).toBe('🐧');
 
       // 模拟 5 人对局（4名真人 + 1名AI）：5 人局第1名+6, 第2名+3(AI也累计总榜), 第3名+1, 第4名0, 第5名0
       const mockGame = {
@@ -369,6 +381,71 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       const rejoinedGame = manager.joinRoom('sock_h_back', room.roomId, '探险队长');
       expect(rejoinedGame.mySlotId).toBe(hostId);
       expect(rejoinedGame.room.game?.players.find((p) => p.id === hostId)?.connected).toBe(true);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('刷新页面时旧连接尚未断开，凭 reconnectToken 可安全接管原参战席位而不误入观战席', () => {
+    const tmp = createTempStore();
+    try {
+      const replacedEvents: Array<{ oldSocketId: string; roomId: string }> = [];
+      const manager = new RoomManager(
+        () => {},
+        tmp.store,
+        undefined,
+        (oldSocketId, roomId) => replacedEvents.push({ oldSocketId, roomId })
+      );
+
+      const {
+        room,
+        mySlotId: hostId,
+        reconnectToken: hostToken,
+      } = manager.createRoom('sock_host_old', '小D', '🦊');
+      const { mySlotId: guestId } = manager.joinRoom('sock_guest', room.roomId, '好友B', '🐼');
+      manager.startGame('sock_host_old');
+
+      // 此时旧连接未断开（connected=true），公开列表中 disconnectedNames 为空，但 humanSlotIds 包含参战槽位
+      const summary = manager.listPublicRooms()[0];
+      expect(summary.disconnectedNames).toEqual([]);
+      expect(summary.humanSlotIds).toEqual(expect.arrayContaining([hostId, guestId]));
+
+      // 未持有效令牌的同名路人不可在在线期间顶号，spectateRoom 只能作为观战者进入
+      expect(() => manager.joinRoom('sock_intruder', room.roomId, '小D')).toThrow('已经开始对局');
+      const intruderSpec = manager.spectateRoom('sock_intruder', room.roomId, '小D', '🐶');
+      expect(intruderSpec.isSpectator).toBe(true);
+      expect(intruderSpec.mySlotId).toBeNull();
+
+      // 持有本机 reconnectToken 刷新后，无论是 joinRoom 还是 spectateRoom 都会直接无缝恢复为玩家而非观战者
+      const reattachedViaSpectate = manager.spectateRoom(
+        'sock_host_new1',
+        room.roomId,
+        '小D',
+        '🦊',
+        null,
+        hostToken
+      );
+      expect(reattachedViaSpectate.isSpectator).toBe(false);
+      expect(reattachedViaSpectate.mySlotId).toBe(hostId);
+      expect(replacedEvents).toContainEqual({ oldSocketId: 'sock_host_old', roomId: room.roomId });
+
+      // 旧连接延迟触发 disconnect 不得把已接管的新连接标为离线
+      manager.handleDisconnect('sock_host_old');
+      expect(room.slots.find((s) => s.id === hostId)?.connected).toBe(true);
+      expect(room.game?.players.find((p) => p.id === hostId)?.connected).toBe(true);
+
+      // 再次通过 joinRoom + reconnectToken 接管同样保持在位且踢掉前一连接
+      const reattachedViaJoin = manager.joinRoom(
+        'sock_host_new2',
+        room.roomId,
+        '森林探险家',
+        '🦊',
+        null,
+        hostToken
+      );
+      expect(reattachedViaJoin.mySlotId).toBe(hostId);
+      expect(replacedEvents).toContainEqual({ oldSocketId: 'sock_host_new1', roomId: room.roomId });
+      expect(room.spectators?.length).toBe(1); // 只有刚才那名未持令牌的观战者，没有多余观战记录
     } finally {
       tmp.cleanup();
     }
