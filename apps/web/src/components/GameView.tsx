@@ -47,6 +47,7 @@ import {
   type GameActionPayload,
   type GameLogEntry,
   type GameState,
+  type PassiveTriggerItem,
   type PublicBroadcast,
   type RoomEmoteEvent,
   type RoomState,
@@ -87,6 +88,10 @@ import { StrategyCardModal } from './StrategyCardModal';
 import { WordCoopModal } from './WordCoopModal';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
 import { TollEffectOverlay } from './TollEffectOverlay';
+import {
+  PassiveTriggerToastStack,
+  type ActivePassiveToast,
+} from './PassiveTriggerToastStack';
 import { PublicBroadcastOverlay } from './PublicBroadcastOverlay';
 import { BountyWantedOverlay } from './BountyWantedOverlay';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -272,6 +277,10 @@ export function GameView({
   const [cashBannerItems, setCashBannerItems] = useState<CashChangeItem[]>([]);
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
   const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
+  const [activePassiveToasts, setActivePassiveToasts] = useState<ActivePassiveToast[]>([]);
+  const [highlightedPassivePlayers, setHighlightedPassivePlayers] = useState<
+    Record<string, { sourceKind: PassiveTriggerItem['sourceKind']; sourceId: PassiveTriggerItem['sourceId'] }>
+  >({});
   const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
   const [activeBountyReveal, setActiveBountyReveal] = useState<BountyState | null>(null);
   const [bountySpotlight, setBountySpotlight] = useState<{
@@ -307,6 +316,7 @@ export function GameView({
   const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
   const lastSeqRef = useRef<number>(game.lastStep?.actionSeq ?? 0);
   const lastCashSeqRef = useRef<number>(game.recentCashChanges?.seq ?? 0);
+  const lastPassiveSeqRef = useRef<number>(game.recentPassiveTriggers?.seq ?? 0);
   const lastBroadcastSeqRef = useRef<number>(game.publicBroadcast?.seq ?? 0);
   const lastBountyIssuedSeqRef = useRef<number>(game.bounty?.issuedSeq ?? 0);
   const pendingBountyRef = useRef<BountyState | null>(null);
@@ -324,6 +334,8 @@ export function GameView({
   const lossOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const passiveToastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  const passiveBadgeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const isPlayingRef = useRef<boolean>(false);
   const isBigStagePlayingRef = useRef<boolean>(false);
   const phaseRef = useRef(game.phase);
@@ -421,15 +433,22 @@ export function GameView({
         showCashFeedback(pendingItems);
       }
     }
+    if (deferredPassiveTriggersRef.current.length > 0) {
+      const pendingPassives = deferredPassiveTriggersRef.current;
+      deferredPassiveTriggersRef.current = [];
+      emitPassiveTriggers(pendingPassives);
+    }
   };
   const currentPlayingRef = useRef<{
     seq: number;
     cashItems?: CashChangeItem[];
+    passiveTriggers?: PassiveTriggerItem[];
     tollEvent?: TollEvent;
     broadcast?: PublicBroadcast;
     pendingLogs?: GameLogEntry[];
   } | null>(null);
   const deferredCashRef = useRef<CashChangeItem[]>([]);
+  const deferredPassiveTriggersRef = useRef<PassiveTriggerItem[]>([]);
   const deferredExtraGainRef = useRef<CashChangeItem[]>([]);
   const deferredBroadcastRef = useRef<PublicBroadcast | null>(null);
   const animQueueRef = useRef<
@@ -449,11 +468,62 @@ export function GameView({
       specialMoves?: SpecialMoveVisual[];
       starScan?: StarScanPlan;
       cashItems?: CashChangeItem[];
+      passiveTriggers?: PassiveTriggerItem[];
       tollEvent?: TollEvent;
       broadcast?: PublicBroadcast;
       pendingLogs?: GameLogEntry[];
     }>
   >([]);
+
+  const emitPassiveTriggers = (items: PassiveTriggerItem[]) => {
+    if (!items || items.length === 0) return;
+    const badgeOwners = new Map<
+      string,
+      { sourceKind: PassiveTriggerItem['sourceKind']; sourceId: PassiveTriggerItem['sourceId'] }
+    >();
+    for (const it of items) {
+      badgeOwners.set(it.playerId, { sourceKind: it.sourceKind, sourceId: it.sourceId });
+    }
+    if (badgeOwners.size > 0) {
+      setHighlightedPassivePlayers((prev) => {
+        const next = { ...prev };
+        for (const [pid, meta] of badgeOwners.entries()) {
+          next[pid] = meta;
+        }
+        return next;
+      });
+      for (const pid of badgeOwners.keys()) {
+        const oldTimer = passiveBadgeTimersRef.current[pid];
+        if (oldTimer) clearTimeout(oldTimer);
+        passiveBadgeTimersRef.current[pid] = setTimeout(() => {
+          delete passiveBadgeTimersRef.current[pid];
+          setHighlightedPassivePlayers((prev) => {
+            if (!(pid in prev)) return prev;
+            const copy = { ...prev };
+            delete copy[pid];
+            return copy;
+          });
+        }, 1600);
+      }
+    }
+
+    const toastItems = items.filter((it) => it.displayMode === 'toast');
+    if (toastItems.length === 0) return;
+
+    const prepared: ActivePassiveToast[] = toastItems.map((it) => ({
+      ...it,
+      instanceId: `${it.id}_${Math.random().toString(36).slice(2, 6)}`,
+    }));
+    setActivePassiveToasts((prev) => [...prev, ...prepared].slice(-3));
+
+    for (const p of prepared) {
+      const t = setTimeout(() => {
+        passiveToastTimersRef.current.delete(t);
+        setActivePassiveToasts((prev) => prev.filter((x) => x.instanceId !== p.instanceId));
+      }, 2600);
+      passiveToastTimersRef.current.add(t);
+    }
+  };
 
   const clearAnimTimers = () => {
     animTimersRef.current.forEach((t) => clearTimeout(t));
@@ -670,16 +740,21 @@ export function GameView({
         defenderAnimalId: bs.defenderAnimalId,
         defenderBasePower: bs.defenderBasePower,
         defenderDice: bs.defenderDice,
+        attackerDiceRerollFrom: bs.attackerDiceRerollFrom,
+        defenderDiceRerollFrom: bs.defenderDiceRerollFrom,
         attackerPower: bs.attackerPower,
         defenderPower: bs.defenderPower,
         teamBattle: bs.teamBattle,
       });
-      // 先在拼点台播完守方真骰子翻滚 + 定格对比，再拉起 3D 决斗结果大舞台
+      // 先在拼点台播完守方真骰子翻滚 + 定格对比（若最后投骰者触发了赌神重掷则延长演出时间），再拉起 3D 决斗结果大舞台
+      const lastRolledHasReroll = bs.teamBattle?.defenderAllyAnimalId
+        ? bs.teamBattle.defenderAllyDiceRerollFrom !== undefined
+        : bs.defenderDiceRerollFrom !== undefined;
       duelOutroTimerRef.current = setTimeout(() => {
         setDuelOutro(null);
         duelOutroTimerRef.current = null;
         presentBroadcastNow(b);
-      }, 1480);
+      }, lastRolledHasReroll ? 2250 : 1480);
       return;
     }
     presentBroadcastNow(b);
@@ -697,9 +772,14 @@ export function GameView({
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       if (bountyRevealTimerRef.current) clearTimeout(bountyRevealTimerRef.current);
       if (bountySpotlightTimerRef.current) clearTimeout(bountySpotlightTimerRef.current);
+      for (const pt of passiveToastTimersRef.current) clearTimeout(pt);
+      passiveToastTimersRef.current.clear();
+      for (const bt of Object.values(passiveBadgeTimersRef.current)) clearTimeout(bt);
+      passiveBadgeTimersRef.current = {};
       pendingBountyRef.current = null;
       animQueueRef.current = [];
       deferredCashRef.current = [];
+      deferredPassiveTriggersRef.current = [];
       deferredBroadcastRef.current = null;
       deferredLogsRef.current = [];
       frozenLogsRef.current = null;
@@ -757,6 +837,7 @@ export function GameView({
 
     const finishCurrentItem = () => {
       const finishedCash = item.cashItems ?? currentPlayingRef.current?.cashItems;
+      const finishedPassives = item.passiveTriggers ?? currentPlayingRef.current?.passiveTriggers;
       const finishedToll = item.tollEvent ?? currentPlayingRef.current?.tollEvent;
       const finishedBroadcast = item.broadcast ?? currentPlayingRef.current?.broadcast;
       const finishedLogs = item.pendingLogs ?? currentPlayingRef.current?.pendingLogs;
@@ -818,6 +899,10 @@ export function GameView({
           });
           showCashFeedback(finishedCash, Boolean(finishedToll));
         }
+      }
+
+      if (finishedPassives && finishedPassives.length > 0) {
+        emitPassiveTriggers(finishedPassives);
       }
 
       const involvedIds = new Set<string>([item.actorId]);
@@ -1196,6 +1281,7 @@ export function GameView({
   // 监听后端每次新的骰子/移动动作、资金变动与全局战斗/大事播报（使用 useLayoutEffect 确保首帧绘制前已锁定起点，不闪到目标点）
   const currentActionSeq = game.lastStep?.actionSeq ?? 0;
   const currentCashSeq = game.recentCashChanges?.seq ?? 0;
+  const currentPassiveSeq = game.recentPassiveTriggers?.seq ?? 0;
   const currentBroadcastSeq = game.publicBroadcast?.seq ?? 0;
   useLayoutEffect(() => {
     const lock = submittedStateLockRef.current;
@@ -1368,6 +1454,27 @@ export function GameView({
       }
     }
 
+    const passiveTriggers = game.recentPassiveTriggers;
+    if (passiveTriggers && currentPassiveSeq && currentPassiveSeq !== lastPassiveSeqRef.current) {
+      lastPassiveSeqRef.current = currentPassiveSeq;
+      const passiveItems = passiveTriggers.items;
+      if (passiveItems.length > 0) {
+        const linkedSeq = passiveTriggers.linkedActionSeq;
+        const targetAnim =
+          (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
+          (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
+          (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
+
+        if (targetAnim) {
+          targetAnim.passiveTriggers = passiveItems;
+        } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
+          deferredPassiveTriggersRef.current.push(...passiveItems);
+        } else {
+          emitPassiveTriggers(passiveItems);
+        }
+      }
+    }
+
     // 捕获悬赏通缉首次挂单序号，交由下方排期 effect 在走步与 3D 播报舞台之后登场
     const curBounty = game.bounty;
     const curBountySeq =
@@ -1447,6 +1554,7 @@ export function GameView({
     ) {
       if (
         deferredCashRef.current.length > 0 ||
+        deferredPassiveTriggersRef.current.length > 0 ||
         deferredBroadcastRef.current ||
         deferredLogsRef.current.length > 0 ||
         frozenLogsRef.current !== null
@@ -1458,6 +1566,7 @@ export function GameView({
   }, [
     currentActionSeq,
     currentCashSeq,
+    currentPassiveSeq,
     currentBroadcastSeq,
     game.phase,
     game.currentPlayerIndex,
@@ -2504,6 +2613,11 @@ export function GameView({
               mySlotId={mySlotId}
               teamMode={game.config.teamMode}
               onDismiss={dismissBountyReveal}
+            />
+            <PassiveTriggerToastStack
+              items={activePassiveToasts}
+              mySlotId={mySlotId}
+              liftOnMobile={Boolean(inspectTileId)}
             />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}
@@ -3851,7 +3965,12 @@ export function GameView({
                               )}
                               {p.teamRole && TEAM_ROLE_META[p.teamRole] && (
                                 <span
-                                  className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800"
+                                  className={`rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800 transition-transform ${
+                                    highlightedPassivePlayers[p.id]?.sourceKind === 'team_role' &&
+                                    highlightedPassivePlayers[p.id]?.sourceId === p.teamRole
+                                      ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
+                                      : ''
+                                  }`}
                                   title={`队内职业【${TEAM_ROLE_META[p.teamRole].name}】：${TEAM_ROLE_META[p.teamRole].description}`}
                                 >
                                   {TEAM_ROLE_META[p.teamRole].emoji}
@@ -3860,7 +3979,12 @@ export function GameView({
                               )}
                               {p.lordTalent && LORD_TALENT_META[p.lordTalent] && (
                                 <span
-                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900"
+                                  className={`rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900 transition-transform ${
+                                    highlightedPassivePlayers[p.id]?.sourceKind === 'lord_talent' &&
+                                    highlightedPassivePlayers[p.id]?.sourceId === p.lordTalent
+                                      ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
+                                      : ''
+                                  }`}
                                   title={`领主天赋【${LORD_TALENT_META[p.lordTalent].name}】：${LORD_TALENT_META[p.lordTalent].description}`}
                                 >
                                   {LORD_TALENT_META[p.lordTalent].emoji}

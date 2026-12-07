@@ -103,6 +103,10 @@ export function calcEffectiveAnimalToll(
   synergyActive: boolean;
   tollBoostExtra: number;
   tollBoostActive: boolean;
+  /** 仅由临时策略卡暴击印带来的加价 */
+  tempTollBoostExtra: number;
+  /** 仅由地产中介/领地大亨等常驻被动带来的加价 */
+  passiveTollExtra: number;
   weatherExtra: number;
 } {
   const synergyBaseExtra = calcEcosystemExtraToll(
@@ -118,6 +122,7 @@ export function calcEffectiveAnimalToll(
     0,
     Math.round((baseDefense + synergyBaseExtra) * mult * boostFactor)
   );
+  const tempTollBoostExtra = Math.max(0, tempScaled - baseScaled);
   const passiveExtra =
     passiveTollBoostRate > 0 && passiveTollMaxExtra > 0
       ? Math.min(passiveTollMaxExtra, Math.round(baseScaled * passiveTollBoostRate))
@@ -140,6 +145,8 @@ export function calcEffectiveAnimalToll(
     synergyActive: synergyBaseExtra > 0,
     tollBoostExtra,
     tollBoostActive: tollBoostExtra > 0,
+    tempTollBoostExtra,
+    passiveTollExtra: passiveExtra,
     weatherExtra,
   };
 }

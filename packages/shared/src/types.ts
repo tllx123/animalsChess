@@ -609,6 +609,12 @@ export interface PendingTollChoice {
   toll: number;
   synergyExtra?: number;
   tollBoostExtra?: number;
+  /** 仅由临时策略卡暴击印带来的加价 */
+  tempTollBoostExtra?: number;
+  /** 仅由地产中介/领地大亨常驻被动带来的加价 */
+  passiveTollExtra?: number;
+  /** 过路费主动选择面板展示用的被动来源标签（如 💼 地产中介） */
+  passiveTollLabel?: string;
   weatherExtra?: number;
   /** 极地暴雪季骑行【极地】动物破冰减免的过路费金额 */
   polarDiscount?: number;
@@ -753,8 +759,11 @@ export interface PendingStarRedTeamDuelRoll {
   defenderMousePenalty: number;
   turnRole: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly';
   attackerDice?: number;
+  attackerDiceRerollFrom?: number;
   attackerAllyDice?: number;
+  attackerAllyDiceRerollFrom?: number;
   defenderDice?: number;
+  defenderDiceRerollFrom?: number;
   resumeWaitRollAfterDuel?: boolean;
   /** 强弱平衡混双表演赛标记：胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱 */
   isBalanceExhibition?: boolean;
@@ -785,6 +794,7 @@ export interface PendingStarRedDuelRoll {
   /** 当前轮到哪一方投掷拼点骰子（先攻方，后守方） */
   turnRole: 'attacker' | 'defender';
   attackerDice?: number;
+  attackerDiceRerollFrom?: number;
   /** 若由主动策略卡「擂台战帖」发起，决斗完是否返回当前玩家 WAIT_ROLL 继续投骰 */
   resumeWaitRollAfterDuel?: boolean;
 }
@@ -1789,6 +1799,13 @@ export const ROOM_QUICK_CHATS: string[] = [
   '下轮一定赢回来',
 ];
 
+export interface TollPassiveTag {
+  emoji: string;
+  label: string;
+  accentColor: string;
+  tone: 'boost' | 'discount';
+}
+
 export interface TollEvent {
   payerId: string;
   payerName: string;
@@ -1804,6 +1821,8 @@ export interface TollEvent {
   animalName: string;
   tileName: string;
   amount: number;
+  /** 触发的天赋/团队职业过路费修正标签 */
+  passiveTags?: TollPassiveTag[];
 }
 
 export type SpecialMoveKind =
@@ -1850,7 +1869,10 @@ export interface LastStepResult {
     attackerBasePower?: number;
     defenderBasePower?: number;
     attackerDice?: number;
+    attackerDiceRerollFrom?: number;
     defenderDice?: number;
+    defenderDiceRerollFrom?: number;
+    passiveRewards?: BattlePassiveReward[];
     teamBattle?: {
       attackerAllyId?: string;
       attackerAllyName?: string;
@@ -1860,6 +1882,7 @@ export interface LastStepResult {
       attackerAllyAnimalId?: string;
       attackerAllyBasePower?: number;
       attackerAllyDice?: number;
+      attackerAllyDiceRerollFrom?: number;
       defenderAllyId?: string;
       defenderAllyName?: string;
       defenderAllyEmoji?: string;
@@ -1868,6 +1891,7 @@ export interface LastStepResult {
       defenderAllyAnimalId?: string;
       defenderAllyBasePower?: number;
       defenderAllyDice?: number;
+      defenderAllyDiceRerollFrom?: number;
       attackerSynergyBonus: number;
       attackerSynergyLabels: string[];
       defenderSynergyBonus: number;
@@ -1914,6 +1938,42 @@ export interface RecentCashChanges {
   seq: number;
   linkedActionSeq?: number; // 若由投骰/位移步骤同时产生，关联对应的 actionSeq 以便前端走完再扣钱
   items: CashChangeItem[];
+}
+
+export type PassiveTriggerSourceKind = 'lord_talent' | 'team_role';
+
+export interface PassiveTriggerItem {
+  id: string;
+  sourceKind: PassiveTriggerSourceKind;
+  sourceId: LordTalentId | TeamRoleId;
+  playerId: string;
+  playerName: string;
+  playerEmoji: string;
+  playerAvatarImage?: string;
+  playerColor: string;
+  targetPlayerId?: string;
+  targetPlayerName?: string;
+  badgeEmoji: string;
+  badgeName: string;
+  accentColor: string;
+  effectText: string;
+  /** toast：显示在非阻塞微横幅流并点亮徽章；inline_only：已在主弹窗原位展示，仅点亮玩家栏徽章 */
+  displayMode: 'toast' | 'inline_only';
+}
+
+export interface RecentPassiveTriggers {
+  seq: number;
+  linkedActionSeq?: number;
+  items: PassiveTriggerItem[];
+}
+
+export interface BattlePassiveReward {
+  playerId: string;
+  playerName: string;
+  emoji: string;
+  badgeName: string;
+  accentColor: string;
+  text: string;
 }
 
 export interface PowerUpSummary {
@@ -2055,6 +2115,7 @@ export interface GameState {
   pendingDebtQueue?: PendingDebt[];
   lastStep: LastStepResult | null;
   recentCashChanges?: RecentCashChanges | null;
+  recentPassiveTriggers?: RecentPassiveTriggers | null;
   publicBroadcast?: PublicBroadcast | null;
   logs: GameLogEntry[];
   rankings: RankingEntry[] | null;

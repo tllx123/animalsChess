@@ -161,6 +161,23 @@ export function TollEffectOverlay({
               </div>
             </div>
           </div>
+
+          {event.passiveTags && event.passiveTags.length > 0 && (
+            <div className="relative mt-2.5 flex flex-wrap items-center justify-center gap-1.5 border-t border-slate-200/70 pt-2">
+              {event.passiveTags.map((tag, idx) => (
+                <span
+                  key={`${tag.label}_${idx}`}
+                  style={{ borderColor: tag.accentColor, color: tag.accentColor }}
+                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-black shadow-2xs ${
+                    tag.tone === 'boost' ? 'bg-amber-50/90' : 'bg-sky-50/90'
+                  }`}
+                >
+                  <span>{tag.emoji}</span>
+                  <span>{tag.label}</span>
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
     );

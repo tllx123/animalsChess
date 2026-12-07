@@ -1274,6 +1274,7 @@ function BattleStage3D({
             <div className="relative z-10 mt-2.5 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-[11px] font-extrabold text-amber-100 backdrop-blur-xs sm:mt-3 sm:text-xs">
               <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
             </div>
+            <BattlePassiveRewardsBar rewards={battle.passiveRewards} mySlotId={mySlotId} />
           </div>
         </div>
       </div>
@@ -1379,8 +1380,41 @@ function BattleStage3D({
           <div className="relative z-10 mt-4 rounded-xl border border-white/15 bg-white/10 px-3 py-1.5 text-center text-xs font-extrabold text-amber-100 backdrop-blur-xs">
             <HighlightSelfText text={broadcast.detail} players={players} mySlotId={mySlotId} dark />
           </div>
+          <BattlePassiveRewardsBar rewards={battle.passiveRewards} mySlotId={mySlotId} />
         </div>
       </div>
+    </div>
+  );
+}
+
+function BattlePassiveRewardsBar({
+  rewards,
+  mySlotId,
+}: {
+  rewards?: NonNullable<LastStepResult['battleSummary']>['passiveRewards'];
+  mySlotId: string | null;
+}) {
+  if (!rewards || rewards.length === 0) return null;
+  return (
+    <div className="relative z-10 mt-2 flex flex-wrap items-center justify-center gap-1.5">
+      {rewards.map((rw, idx) => (
+        <span
+          key={`${rw.playerId}_${rw.badgeName}_${idx}`}
+          style={{ borderColor: rw.accentColor }}
+          className="inline-flex items-center gap-1 rounded-full border bg-slate-900/85 px-2.5 py-0.5 text-[10.5px] font-black text-amber-100 shadow-sm"
+        >
+          <span>{rw.emoji}</span>
+          <span style={{ color: '#FDE68A' }}>{rw.badgeName}</span>
+          <span className="text-slate-400">·</span>
+          <PlayerNameTag
+            playerId={rw.playerId}
+            playerName={rw.playerName}
+            mySlotId={mySlotId}
+            variant="dark"
+          />
+          <span className="text-emerald-300">{rw.text}</span>
+        </span>
+      ))}
     </div>
   );
 }

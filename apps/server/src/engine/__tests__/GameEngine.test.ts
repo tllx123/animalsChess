@@ -6687,4 +6687,242 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(state.players.every((p) => Boolean(p.teamRole) && !p.lordTalent)).toBe(true);
     expect(state.rankings && state.rankings.length).toBe(6);
   });
+
+  it('方案A被动提示：全部6个领主天赋触发写入 recentPassiveTriggers、TollEvent.passiveTags 与决斗结算（且不泄露策略卡与不误标暴击印）', () => {
+    // 1) eco_tycoon 买兽触发 toast；estate_broker 过路费写入 passiveTags 且不误标“暴击印”
+    const engine = new GameEngine(() => 0.0); // D6=1
+    const state = engine.createInitialGameState('r_talent_notice_1', makeSlots(2), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      crossStartLoop: false,
+      dynamicMap: false,
+      startingCash: 5000,
+      strategyCards: true,
+      redStarDuelDice: true,
+      lordTalents: true,
+    });
+    const [p1, p2] = state.players;
+    p1.lordTalent = 'eco_tycoon';
+    p2.lordTalent = 'estate_broker';
+    state.round = 1;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+
+    const animalNodes = MAP_NODES.filter((n) => n.type === 'animal' && n.prev.length > 0);
+    const tile1 = animalNodes[0];
+    const tile2 = animalNodes[1];
+
+    state.board[tile1.id].animalId = 'm_cat';
+    state.board[tile1.id].ownerId = null;
+    p1.position = tile1.prev[0];
+    state.currentPlayerIndex = 0;
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    engine.applyAction(state, 'p1', { type: 'BUY_DECISION', buy: true });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'eco_tycoon' && i.displayMode === 'toast')).toBe(true);
+
+    // 2) estate_broker 拥有 m_elephant，p1 踩入 -> TollEvent.passiveTags 存在地产中介，日志不误标暴击印
+    state.board[tile2.id].animalId = 'm_elephant';
+    state.board[tile2.id].ownerId = 'p2';
+    p2.animals.push({ instanceId: 'eb_ele', animalId: 'm_elephant', tileId: tile2.id, bonusAttack: 0, acquiredRound: 1 });
+    p1.position = tile2.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.lastStep?.tollEvent?.passiveTags?.some((t) => t.label.includes('地产中介'))).toBe(true);
+    expect(state.logs[0].message).toContain('地产中介+');
+    expect(state.logs[0].message).not.toContain('暴击印+');
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'estate_broker' && i.displayMode === 'inline_only')).toBe(true);
+
+    // 3) fortune_traveler 经过起点触发 toast + 陷阱扣款减伤触发 toast
+    p1.lordTalent = 'fortune_traveler';
+    p1.homeCornerId = 'n_start';
+    p1.position = 'seg_return_6';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'fortune_traveler' && i.effectText.includes('+200'))).toBe(true);
+
+    const taxNode = MAP_NODES.find((n) => n.type === 'tax' && (n.cashDelta ?? 0) < 0)!;
+    p1.position = taxNode.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'fortune_traveler' && i.effectText.includes('减伤20%'))).toBe(true);
+
+    // 4) jail_breaker 滑倒减1 + 出狱顺走策略卡脱敏不泄露卡名
+    p1.lordTalent = 'jail_breaker';
+    const slipNode = MAP_NODES.find((n) => n.type === 'slip' && (n.stepDelta ?? -2) <= -2)!;
+    p1.position = slipNode.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'jail_breaker' && i.displayMode === 'toast')).toBe(true);
+
+    p1.jailTurnsLeft = 1;
+    p1.strategyCards = [];
+    state.currentPlayerIndex = 0;
+    state.phase = 'JAIL_TURN';
+    state.pendingAction = { type: 'JAIL_TURN', playerId: 'p1', jailTurnsLeft: 1, hasOwnCard: false, canAffordBuy: false, cardPrice: 500, sellers: [] };
+    engine.applyAction(state, 'p1', { type: 'JAIL_DECISION', choice: 'wait' });
+    const jailBonusTrigger = state.recentPassiveTriggers?.items.find((i) => i.sourceId === 'jail_breaker');
+    expect(jailBonusTrigger?.displayMode).toBe('toast');
+    expect(jailBonusTrigger?.effectText).toBe('出狱顺走 1张策略卡');
+    expect(jailBonusTrigger?.effectText).not.toContain('【');
+
+    // 5) duel_gambler 重掷 rerolledFrom + hunter_instinct 决斗胜出 battleSummary.passiveRewards
+    const seqVals = [0.0, 0.99, 0.5]; // p1 先掷出1触发重掷->6，p2 掷出4
+    let seqIdx = 0;
+    const duelEngine = new GameEngine(() => seqVals[seqIdx++] ?? 0.5);
+    p1.lordTalent = 'duel_gambler';
+    p1.animals = [{ instanceId: 'a_p1', animalId: 'm_elephant', tileId: 'seg_savanna_1', bonusAttack: 0, acquiredRound: 1 }];
+    p1.ridingAnimalId = 'a_p1';
+    p2.lordTalent = 'hunter_instinct';
+    p2.animals = [{ instanceId: 'a_p2', animalId: 'm_lion', tileId: 'seg_savanna_3', bonusAttack: 0, acquiredRound: 1 }];
+    p2.ridingAnimalId = 'a_p2';
+    state.phase = 'STAR_RED_DUEL_ROLL';
+    state.pendingAction = {
+      type: 'STAR_RED_DUEL_ROLL',
+      attackerId: 'p1',
+      attackerName: p1.name,
+      attackerEmoji: p1.avatarEmoji,
+      attackerColor: p1.color,
+      attackerAnimal: p1.animals[0],
+      attackerBasePower: 900,
+      defenderId: 'p2',
+      defenderName: p2.name,
+      defenderEmoji: p2.avatarEmoji,
+      defenderColor: p2.color,
+      defenderAnimal: p2.animals[0],
+      defenderBasePower: 1500,
+      turnRole: 'attacker',
+    };
+    duelEngine.applyAction(state, 'p1', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(state.pendingAction?.type === 'STAR_RED_DUEL_ROLL' && state.pendingAction.attackerDiceRerollFrom).toBe(1);
+    expect(state.pendingAction?.type === 'STAR_RED_DUEL_ROLL' && state.pendingAction.attackerDice).toBe(6);
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'duel_gambler' && i.displayMode === 'inline_only')).toBe(true);
+
+    duelEngine.applyAction(state, 'p2', { type: 'STAR_RED_DUEL_ROLL' });
+    expect(state.lastStep?.battleSummary?.attackerDiceRerollFrom).toBe(1);
+    expect(state.lastStep?.battleSummary?.passiveRewards?.some((r) => r.badgeName === '狩猎本能')).toBe(true);
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'hunter_instinct' && i.displayMode === 'inline_only')).toBe(true);
+  });
+
+  it('方案A被动提示：固定2v2全部6个团队职业被动正确写入 recentPassiveTriggers、TollEvent.passiveTags 与决斗结算', () => {
+    const slots: LobbyPlayerSlot[] = [
+      { id: 'r1', name: '红1', avatarEmoji: '🦊', color: '#DC2626', teamId: 'red', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'r2', name: '红2', avatarEmoji: '🐼', color: '#DC2626', teamId: 'red', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'b1', name: '蓝1', avatarEmoji: '🦁', color: '#2563EB', teamId: 'blue', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+      { id: 'b2', name: '蓝2', avatarEmoji: '🐸', color: '#2563EB', teamId: 'blue', isAI: false, isLocalHuman: true, socketId: null, ready: true, connected: true },
+    ];
+    const engine = new GameEngine(() => 0.0); // 1点
+    const state = engine.createInitialGameState('r_role_notice', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      teamMode: 'fixed_2v2',
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      startingCash: 5000,
+      strategyCards: true,
+      teamRoles: true,
+      redStarDuelDice: false,
+    });
+    const [r1, r2, b1, b2] = state.players;
+    state.round = 1;
+    r1.teamRole = 'vanguard';
+    r2.teamRole = 'tycoon';
+    b1.teamRole = 'guardian';
+    b2.teamRole = 'tamer';
+
+    const animalNodes = MAP_NODES.filter((n) => n.type === 'animal' && n.prev.length > 0);
+    const tile1 = animalNodes[0];
+    const tile2 = animalNodes[1];
+    const tile3 = animalNodes[2];
+
+    // 1) vanguard 购兽溢价 toast
+    state.board[tile1.id].animalId = 'm_cat';
+    state.board[tile1.id].ownerId = null;
+    r1.position = tile1.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    engine.applyAction(state, 'r1', { type: 'BUY_DECISION', buy: true });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'vanguard' && i.effectText.includes('溢价'))).toBe(true);
+
+    // 2) tycoon 领地补给队友 +100 toast；b1(guardian) 踩 tycoon 领地触发 TollEvent.passiveTags（大亨+卫士）及保险补贴
+    state.board[tile2.id].animalId = 'm_elephant';
+    state.board[tile2.id].ownerId = 'r2';
+    r2.animals.push({ instanceId: 'ty_ele', animalId: 'm_elephant', tileId: tile2.id, bonusAttack: 0, acquiredRound: 1 });
+    r1.position = tile2.prev[0];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'tycoon' && i.effectText.includes('领地补给队友'))).toBe(true);
+
+    b1.position = tile2.prev[0];
+    b2.teamRole = 'guardian';
+    b1.teamRole = 'guardian';
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'b1', { type: 'ROLL_DICE' });
+    const tags = state.lastStep?.tollEvent?.passiveTags ?? [];
+    expect(tags.some((t) => t.label.includes('领地大亨'))).toBe(true);
+    expect(tags.some((t) => t.label.includes('铁壁减免'))).toBe(true);
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'guardian' && i.effectText.includes('铁壁保险'))).toBe(true);
+
+    // 3) scout 疾风神行生效 toast；tamer 绿星联动 toast
+    r1.teamRole = 'scout';
+    r1.scoutDiceBoost = true;
+    r1.position = tile1.prev[0];
+    state.board[tile1.id].ownerId = 'r1';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'r1', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'scout' && i.effectText.includes('疾风神行'))).toBe(true);
+
+    b2.teamRole = 'tamer';
+    b2.animals = [{ instanceId: 'tm_b2', animalId: 'm_lion', tileId: tile3.id, bonusAttack: 0, acquiredRound: 1 }];
+    b2.ridingAnimalId = 'tm_b2';
+    b1.animals = [{ instanceId: 'tm_b1', animalId: 'm_cat', tileId: tile1.id, bonusAttack: 0, acquiredRound: 1 }];
+    b1.ridingAnimalId = 'tm_b1';
+    const greenStar = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'green' && n.prev.length > 0)!;
+    b2.position = greenStar.prev[0];
+    state.currentPlayerIndex = 3;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'b2', { type: 'ROLL_DICE' });
+    expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'tamer' && i.effectText.includes('绿星联动'))).toBe(true);
+
+    // 4) strategist 挡刀反抽不泄露卡名
+    r2.teamRole = 'strategist';
+    r2.strategyCards = ['nullify'];
+    r1.strategyCards = [];
+    r1.position = 'seg_forest_1';
+    b1.strategyCards = ['freeze_turn'];
+    b1.position = 'seg_forest_2';
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'b1', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: 'r1',
+    });
+    expect(state.phase).toBe('COUNTER_OFFER');
+    engine.applyAction(state, 'r2', { type: 'COUNTER_RESPONSE', nullify: true });
+    const stratTrigger = state.recentPassiveTriggers?.items.find((i) => i.sourceId === 'strategist');
+    expect(stratTrigger?.displayMode).toBe('toast');
+    expect(stratTrigger?.effectText).toBe('挡刀反抽 1张策略卡');
+  });
 });

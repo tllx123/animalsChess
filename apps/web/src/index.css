@@ -1302,6 +1302,40 @@
   animation: bountyPiecePulse 1.7s ease-in-out infinite;
 }
 
+@keyframes passiveToastEnter {
+  0% {
+    opacity: 0;
+    transform: translateY(8px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes passiveBadgePulse {
+  0%, 100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+  30% {
+    transform: scale(1.12);
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.45);
+  }
+  65% {
+    transform: scale(1.06);
+    box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.3);
+  }
+}
+
+.animate-passive-toast-enter {
+  animation: passiveToastEnter 0.24s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.animate-passive-badge-pulse {
+  animation: passiveBadgePulse 0.9s ease-in-out infinite;
+}
+
 /* 自定义细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

@@ -227,6 +227,7 @@ export interface DuelOutroState {
   attackerAnimalId: string;
   attackerBasePower: number;
   attackerDice: number;
+  attackerDiceRerollFrom?: number;
   defenderId: string;
   defenderName: string;
   defenderEmoji: string;
@@ -236,6 +237,7 @@ export interface DuelOutroState {
   defenderAnimalId: string;
   defenderBasePower: number;
   defenderDice: number;
+  defenderDiceRerollFrom?: number;
   attackerPower?: number;
   defenderPower?: number;
   teamBattle?: NonNullable<LastStepResult['battleSummary']>['teamBattle'];
@@ -321,11 +323,12 @@ export function ActionModals({
   const drawSpinningRef = useRef(false);
   drawSpinningRef.current = drawSpinning;
 
-  // 红星决斗（1v1 / 2v2）轮流拼点：内嵌立体骰子翻滚 -> 定格出点数动画状态
+  // 红星决斗（1v1 / 2v2）轮流拼点：内嵌立体骰子翻滚 ->（若触发赌神附体则重掷闪烁）-> 定格出点数动画状态
   const [duelRollAnim, setDuelRollAnim] = useState<{
     role: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly';
-    stage: 'rolling' | 'result';
+    stage: 'rolling' | 'reroll_flash' | 'rerolling' | 'result';
     finalDice: number;
+    rerolledFrom?: number;
   } | null>(null);
   const [duelRollingFace, setDuelRollingFace] = useState(1);
   const duelTimersRef = useRef<number[]>([]);
@@ -384,15 +387,62 @@ export function ActionModals({
   }, []);
 
   useEffect(() => {
-    if (duelRollAnim?.stage !== 'rolling') return;
+    if (duelRollAnim?.stage !== 'rolling' && duelRollAnim?.stage !== 'rerolling') return;
     const timer = window.setInterval(() => {
       setDuelRollingFace((prev) => ((prev + Math.floor(Math.random() * 5)) % 6) + 1);
     }, 70);
     return () => window.clearInterval(timer);
   }, [duelRollAnim?.stage, duelRollAnim?.role]);
 
+  const startDuelRollSequence = (
+    role: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly',
+    finalDice: number,
+    rerolledFrom?: number,
+    clearAfterMs?: number
+  ) => {
+    clearDuelTimers();
+    setDuelRollAnim({ role, stage: 'rolling', finalDice, rerolledFrom });
+    soundService.playDice();
+    if (rerolledFrom !== undefined) {
+      const tFlash = window.setTimeout(() => {
+        setDuelRollAnim({ role, stage: 'reroll_flash', finalDice, rerolledFrom });
+        soundService.playStar();
+      }, 460);
+      const tReroll = window.setTimeout(() => {
+        setDuelRollAnim({ role, stage: 'rerolling', finalDice, rerolledFrom });
+        soundService.playDice();
+      }, 960);
+      const tResult = window.setTimeout(() => {
+        setDuelRollAnim({ role, stage: 'result', finalDice, rerolledFrom });
+        soundService.playCoin();
+      }, 1460);
+      duelTimersRef.current.push(tFlash, tReroll, tResult);
+      if (clearAfterMs !== undefined) {
+        const tClear = window.setTimeout(() => {
+          setDuelRollAnim(null);
+        }, clearAfterMs + 850);
+        duelTimersRef.current.push(tClear);
+      }
+      return;
+    }
+
+    const t1 = window.setTimeout(() => {
+      setDuelRollAnim({ role, stage: 'result', finalDice });
+      soundService.playCoin();
+    }, 560);
+    duelTimersRef.current.push(t1);
+    if (clearAfterMs !== undefined) {
+      const t2 = window.setTimeout(() => {
+        setDuelRollAnim(null);
+      }, clearAfterMs);
+      duelTimersRef.current.push(t2);
+    }
+  };
+
   const duelPendingAtkDice =
     pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerDice : undefined;
+  const duelPendingAtkRerollFrom =
+    pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerDiceRerollFrom : undefined;
   const duelPendingAtkId =
     pending?.type === 'STAR_RED_DUEL_ROLL' ? pending.attackerId : undefined;
   const duelPendingDefId =
@@ -403,10 +453,16 @@ export function ActionModals({
       : null;
   const teamDuelAtkDice =
     pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerDice : undefined;
+  const teamDuelAtkRerollFrom =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerDiceRerollFrom : undefined;
   const teamDuelAtkAllyDice =
     pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerAllyDice : undefined;
+  const teamDuelAtkAllyRerollFrom =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.attackerAllyDiceRerollFrom : undefined;
   const teamDuelDefDice =
     pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.defenderDice : undefined;
+  const teamDuelDefRerollFrom =
+    pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' ? pending.defenderDiceRerollFrom : undefined;
 
   useEffect(() => {
     if (pending?.type === 'STAR_RED_SELECT') {
@@ -428,7 +484,6 @@ export function ActionModals({
       lastPlayedTeamRollKeysRef.current.clear();
       if (lastPlayedDefDuelSeqRef.current !== duelOutro.seq) {
         lastPlayedDefDuelSeqRef.current = duelOutro.seq;
-        clearDuelTimers();
         const tb = duelOutro.teamBattle;
         const lastRole: 'defender' | 'defenderAlly' =
           tb?.defenderAllyAnimalId && tb.defenderAllyDice !== undefined
@@ -438,21 +493,11 @@ export function ActionModals({
           lastRole === 'defenderAlly'
             ? (tb?.defenderAllyDice ?? duelOutro.defenderDice)
             : duelOutro.defenderDice;
-        setDuelRollAnim({
-          role: lastRole,
-          stage: 'rolling',
-          finalDice: lastDice,
-        });
-        soundService.playDice();
-        const t1 = window.setTimeout(() => {
-          setDuelRollAnim({
-            role: lastRole,
-            stage: 'result',
-            finalDice: lastDice,
-          });
-          soundService.playCoin();
-        }, 620);
-        duelTimersRef.current.push(t1);
+        const lastRerollFrom =
+          lastRole === 'defenderAlly'
+            ? tb?.defenderAllyDiceRerollFrom
+            : duelOutro.defenderDiceRerollFrom;
+        startDuelRollSequence(lastRole, lastDice, lastRerollFrom);
       }
       return;
     }
@@ -473,13 +518,14 @@ export function ActionModals({
       const rollSteps: Array<{
         role: 'attacker' | 'attackerAlly' | 'defender';
         dice: number | undefined;
+        rerolledFrom?: number;
       }> = [
-        { role: 'attacker', dice: teamDuelAtkDice },
-        { role: 'attackerAlly', dice: teamDuelAtkAllyDice },
-        { role: 'defender', dice: teamDuelDefDice },
+        { role: 'attacker', dice: teamDuelAtkDice, rerolledFrom: teamDuelAtkRerollFrom },
+        { role: 'attackerAlly', dice: teamDuelAtkAllyDice, rerolledFrom: teamDuelAtkAllyRerollFrom },
+        { role: 'defender', dice: teamDuelDefDice, rerolledFrom: teamDuelDefRerollFrom },
       ];
       const newRolls = rollSteps.filter(
-        (s): s is { role: 'attacker' | 'attackerAlly' | 'defender'; dice: number } =>
+        (s): s is { role: 'attacker' | 'attackerAlly' | 'defender'; dice: number; rerolledFrom?: number } =>
           s.dice !== undefined && !lastPlayedTeamRollKeysRef.current.has(s.role)
       );
       if (newRolls.length > 0) {
@@ -487,25 +533,7 @@ export function ActionModals({
         for (const r of newRolls) {
           lastPlayedTeamRollKeysRef.current.add(r.role);
         }
-        clearDuelTimers();
-        setDuelRollAnim({
-          role: latest.role,
-          stage: 'rolling',
-          finalDice: latest.dice,
-        });
-        soundService.playDice();
-        const t1 = window.setTimeout(() => {
-          setDuelRollAnim({
-            role: latest.role,
-            stage: 'result',
-            finalDice: latest.dice,
-          });
-          soundService.playCoin();
-        }, 560);
-        const t2 = window.setTimeout(() => {
-          setDuelRollAnim(null);
-        }, 1080);
-        duelTimersRef.current.push(t1, t2);
+        startDuelRollSequence(latest.role, latest.dice, latest.rerolledFrom, 1080);
       }
       return;
     }
@@ -518,25 +546,7 @@ export function ActionModals({
         const key = `${game.round}_${duelPendingAtkId}_${duelPendingDefId}_${duelPendingAtkDice}`;
         if (lastPlayedAtkDuelKeyRef.current !== key) {
           lastPlayedAtkDuelKeyRef.current = key;
-          clearDuelTimers();
-          setDuelRollAnim({
-            role: 'attacker',
-            stage: 'rolling',
-            finalDice: duelPendingAtkDice,
-          });
-          soundService.playDice();
-          const t1 = window.setTimeout(() => {
-            setDuelRollAnim({
-              role: 'attacker',
-              stage: 'result',
-              finalDice: duelPendingAtkDice,
-            });
-            soundService.playCoin();
-          }, 580);
-          const t2 = window.setTimeout(() => {
-            setDuelRollAnim(null);
-          }, 1220);
-          duelTimersRef.current.push(t1, t2);
+          startDuelRollSequence('attacker', duelPendingAtkDice, duelPendingAtkRerollFrom, 1220);
         }
       } else {
         lastPlayedAtkDuelKeyRef.current = null;
@@ -554,12 +564,16 @@ export function ActionModals({
     suppressModal,
     pending?.type,
     duelPendingAtkDice,
+    duelPendingAtkRerollFrom,
     duelPendingAtkId,
     duelPendingDefId,
     teamDuelPendingKey,
     teamDuelAtkDice,
+    teamDuelAtkRerollFrom,
     teamDuelAtkAllyDice,
+    teamDuelAtkAllyRerollFrom,
     teamDuelDefDice,
+    teamDuelDefRerollFrom,
     game.round,
   ]);
 
@@ -1329,6 +1343,7 @@ export function ActionModals({
                   animalId: duelOutro.attackerAnimalId,
                   basePower: duelOutro.attackerBasePower,
                   dice: duelOutro.attackerDice as number | undefined,
+                  rerolledFrom: duelOutro.attackerDiceRerollFrom,
                 },
                 attackerAlly: duelOutro.teamBattle.attackerAllyId && duelOutro.teamBattle.attackerAllyAnimalId
                   ? {
@@ -1340,6 +1355,7 @@ export function ActionModals({
                       animalId: duelOutro.teamBattle.attackerAllyAnimalId,
                       basePower: duelOutro.teamBattle.attackerAllyBasePower ?? 0,
                       dice: duelOutro.teamBattle.attackerAllyDice,
+                      rerolledFrom: duelOutro.teamBattle.attackerAllyDiceRerollFrom,
                     }
                   : null,
                 defender: {
@@ -1351,6 +1367,7 @@ export function ActionModals({
                   animalId: duelOutro.defenderAnimalId,
                   basePower: duelOutro.defenderBasePower,
                   dice: duelOutro.defenderDice as number | undefined,
+                  rerolledFrom: duelOutro.defenderDiceRerollFrom,
                 },
                 defenderAlly: duelOutro.teamBattle.defenderAllyId && duelOutro.teamBattle.defenderAllyAnimalId
                   ? {
@@ -1362,6 +1379,7 @@ export function ActionModals({
                       animalId: duelOutro.teamBattle.defenderAllyAnimalId,
                       basePower: duelOutro.teamBattle.defenderAllyBasePower ?? 0,
                       dice: duelOutro.teamBattle.defenderAllyDice,
+                      rerolledFrom: duelOutro.teamBattle.defenderAllyDiceRerollFrom,
                     }
                   : null,
                 attackerSynergyBonus: duelOutro.teamBattle.attackerSynergyBonus,
@@ -1392,24 +1410,28 @@ export function ActionModals({
                     ...pending.attacker,
                     animalId: pending.attacker.ridingAnimal.animalId,
                     dice: pending.attackerDice,
+                    rerolledFrom: pending.attackerDiceRerollFrom,
                   },
                   attackerAlly: pending.attackerAlly
                     ? {
                         ...pending.attackerAlly,
                         animalId: pending.attackerAlly.ridingAnimal.animalId,
                         dice: pending.attackerAllyDice,
+                        rerolledFrom: pending.attackerAllyDiceRerollFrom,
                       }
                     : null,
                   defender: {
                     ...pending.defender,
                     animalId: pending.defender.ridingAnimal.animalId,
                     dice: pending.defenderDice,
+                    rerolledFrom: pending.defenderDiceRerollFrom,
                   },
                   defenderAlly: pending.defenderAlly
                     ? {
                         ...pending.defenderAlly,
                         animalId: pending.defenderAlly.ridingAnimal.animalId,
                         dice: undefined as number | undefined,
+                        rerolledFrom: undefined as number | undefined,
                       }
                     : null,
                   attackerSynergyBonus: pending.attackerSynergyBonus,
@@ -1439,7 +1461,7 @@ export function ActionModals({
             roleKey: 'attacker' | 'attackerAlly' | 'defender' | 'defenderAlly',
             rawDice: number | undefined
           ) =>
-            duelRollAnim?.role === roleKey && duelRollAnim.stage === 'rolling'
+            duelRollAnim?.role === roleKey && duelRollAnim.stage !== 'result'
               ? undefined
               : rawDice;
 
@@ -1691,7 +1713,8 @@ export function ActionModals({
                       {side.members.map((m) => {
                         const aDef = getAnimalDef(m.animalId);
                         const isAnimRollingThis =
-                          duelRollAnim?.role === m.roleKey && duelRollAnim.stage === 'rolling';
+                          duelRollAnim?.role === m.roleKey &&
+                          duelRollAnim.stage !== 'result';
                         const isAnimResultThis =
                           duelRollAnim?.role === m.roleKey && duelRollAnim.stage === 'result';
                         const isRollingTurn =
@@ -1762,24 +1785,43 @@ export function ActionModals({
                               </div>
                             </div>
 
-                            <div className="mt-1 flex justify-center">
+                            <div className="mt-1 flex flex-col items-center gap-0.5">
                               {m.visibleDice !== undefined ? (
+                                <>
+                                  <div
+                                    style={
+                                      sidePalette
+                                        ? { backgroundColor: sidePalette.solidBg, color: sidePalette.text }
+                                        : undefined
+                                    }
+                                    className={`w-full rounded-md py-0.5 text-center text-[10px] font-black text-white sm:rounded-lg ${
+                                      sidePalette ? '' : side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
+                                    }`}
+                                  >
+                                    🎲 {m.visibleDice} (+{m.visibleDice * 50})
+                                  </div>
+                                  {m.rerolledFrom !== undefined && (
+                                    <span className="rounded bg-violet-100 px-1 py-0.2 text-[8.5px] font-black text-violet-700">
+                                      🎲重掷({m.rerolledFrom}→{m.visibleDice})
+                                    </span>
+                                  )}
+                                </>
+                              ) : isAnimRollingThis ? (
                                 <div
-                                  style={
-                                    sidePalette
-                                      ? { backgroundColor: sidePalette.solidBg, color: sidePalette.text }
-                                      : undefined
-                                  }
-                                  className={`w-full rounded-md py-0.5 text-center text-[10px] font-black text-white sm:rounded-lg ${
-                                    sidePalette ? '' : side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
+                                  className={`flex w-full animate-pulse items-center justify-center gap-1 rounded-md py-0.5 text-center text-[9.5px] font-black sm:rounded-lg sm:text-[10px] ${
+                                    duelRollAnim?.stage === 'reroll_flash' || duelRollAnim?.stage === 'rerolling'
+                                      ? 'bg-violet-200 text-violet-900'
+                                      : 'bg-amber-200 text-amber-900'
                                   }`}
                                 >
-                                  🎲 {m.visibleDice} (+{m.visibleDice * 50})
-                                </div>
-                              ) : isAnimRollingThis ? (
-                                <div className="flex w-full animate-pulse items-center justify-center gap-1 rounded-md bg-amber-200 py-0.5 text-center text-[9.5px] font-black text-amber-900 sm:rounded-lg sm:text-[10px]">
                                   <Dices className="h-3 w-3 animate-spin" />
-                                  <span>扔骰中...</span>
+                                  <span>
+                                    {duelRollAnim?.stage === 'reroll_flash'
+                                      ? '赌神重掷!'
+                                      : duelRollAnim?.stage === 'rerolling'
+                                        ? '重掷中...'
+                                        : '扔骰中...'}
+                                  </span>
                                 </div>
                               ) : isRollingTurn ? (
                                 <div
@@ -1852,19 +1894,29 @@ export function ActionModals({
                   <DiceFace
                     value={
                       duelRollAnim
-                        ? duelRollAnim.stage === 'rolling'
+                        ? duelRollAnim.stage === 'rolling' || duelRollAnim.stage === 'rerolling'
                           ? duelRollingFace
-                          : duelRollAnim.finalDice
+                          : duelRollAnim.stage === 'reroll_flash'
+                            ? (duelRollAnim.rerolledFrom ?? 1)
+                            : duelRollAnim.finalDice
                         : (lastRolledDice ?? 6)
                     }
-                    rolling={duelRollAnim?.stage === 'rolling'}
+                    rolling={duelRollAnim?.stage === 'rolling' || duelRollAnim?.stage === 'rerolling'}
                     size="sm"
-                    accentColor={diceTrayTeamMeta?.color}
+                    accentColor={
+                      duelRollAnim?.stage === 'reroll_flash' || duelRollAnim?.stage === 'rerolling'
+                        ? '#7C3AED'
+                        : diceTrayTeamMeta?.color
+                    }
                   />
                 </div>
                 <div className="min-w-0 flex-1 text-[11px] font-extrabold leading-snug text-slate-700 sm:text-xs">
                   {duelRollAnim ? (
-                    duelRollAnim.stage === 'rolling' ? (
+                    duelRollAnim.stage === 'reroll_flash' ? (
+                      <div className="flex flex-wrap items-center gap-1 rounded-lg bg-violet-100 px-2 py-1 font-black text-violet-800 animate-pulse">
+                        <span>🎲 赌神附体！{animActor?.playerName} 掷出 {duelRollAnim.rerolledFrom} 点，触发免费重掷！</span>
+                      </div>
+                    ) : duelRollAnim.stage === 'rolling' || duelRollAnim.stage === 'rerolling' ? (
                       <div className="flex flex-wrap items-center gap-1 text-slate-700">
                         <span>🎲</span>
                         {diceTrayTeamMeta && (
@@ -1879,7 +1931,11 @@ export function ActionModals({
                           </span>
                         )}
                         <b className="text-slate-900">{animActor?.playerName}</b>
-                        <span>正在投掷拼点骰子...</span>
+                        <span>
+                          {duelRollAnim.stage === 'rerolling'
+                            ? '赌神附体免费重掷中...'
+                            : '正在投掷拼点骰子...'}
+                        </span>
                       </div>
                     ) : (
                       <div
@@ -1902,6 +1958,11 @@ export function ActionModals({
                         <span>
                           {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
                         </span>
+                        {duelRollAnim.rerolledFrom !== undefined && (
+                          <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black text-violet-800">
+                            🎲重掷({duelRollAnim.rerolledFrom}→{duelRollAnim.finalDice})
+                          </span>
+                        )}
                       </div>
                     )
                   ) : duelOutro ? (
@@ -1961,8 +2022,10 @@ export function ActionModals({
                   </div>
                 ) : duelRollAnim !== null ? (
                   <div className="flex w-full items-center justify-center gap-2 rounded-xl border border-amber-200 bg-amber-50/80 py-2.5 text-[11px] font-extrabold text-amber-900 sm:rounded-2xl sm:py-3 sm:text-xs">
-                    {duelRollAnim.stage === 'rolling'
-                      ? `🎲 ${diceTrayTeamMeta ? `[${diceTrayTeamMeta.shortName}] ` : ''}${animActor?.playerName ?? ''} 拼点骰子滚动中...`
+                    {duelRollAnim.stage !== 'result'
+                      ? duelRollAnim.stage === 'reroll_flash' || duelRollAnim.stage === 'rerolling'
+                        ? `🎲 ${animActor?.playerName ?? ''} 触发赌神附体免费重掷！`
+                        : `🎲 ${diceTrayTeamMeta ? `[${diceTrayTeamMeta.shortName}] ` : ''}${animActor?.playerName ?? ''} 拼点骰子滚动中...`
                       : `✨ ${diceTrayTeamMeta ? `[${diceTrayTeamMeta.shortName}] ` : ''}${animActor?.playerName ?? ''} 投出 ${duelRollAnim.finalDice} 点，即将轮到下一位...`}
                   </div>
                 ) : canControlCurrent ? (
@@ -2016,6 +2079,7 @@ export function ActionModals({
                 attackerAnimalId: duelOutro.attackerAnimalId,
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
+                attackerDiceRerollFrom: duelOutro.attackerDiceRerollFrom,
                 defenderId: duelOutro.defenderId,
                 defenderName: duelOutro.defenderName,
                 defenderEmoji: duelOutro.defenderEmoji,
@@ -2028,6 +2092,7 @@ export function ActionModals({
                 defenderAnimalId: duelOutro.defenderAnimalId,
                 defenderBasePower: duelOutro.defenderBasePower,
                 defenderDice: duelOutro.defenderDice as number | undefined,
+                defenderDiceRerollFrom: duelOutro.defenderDiceRerollFrom,
                 turnRole: 'defender' as const,
               }
             : pending?.type === 'STAR_RED_DUEL_ROLL'
@@ -2044,6 +2109,7 @@ export function ActionModals({
                   attackerAnimalId: pending.attackerAnimal.animalId,
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
+                  attackerDiceRerollFrom: pending.attackerDiceRerollFrom,
                   defenderId: pending.defenderId,
                   defenderName: pending.defenderName,
                   defenderEmoji: pending.defenderEmoji,
@@ -2056,6 +2122,7 @@ export function ActionModals({
                   defenderAnimalId: pending.defenderAnimal.animalId,
                   defenderBasePower: pending.defenderBasePower,
                   defenderDice: undefined,
+                  defenderDiceRerollFrom: undefined as number | undefined,
                   turnRole: pending.turnRole,
                 }
               : null;
@@ -2081,11 +2148,11 @@ export function ActionModals({
           const atkAnimalDef = getAnimalDef(d.attackerAnimalId);
           const defAnimalDef = getAnimalDef(d.defenderAnimalId);
           const atkDiceVisible =
-            duelRollAnim?.role === 'attacker' && duelRollAnim.stage === 'rolling'
+            duelRollAnim?.role === 'attacker' && duelRollAnim.stage !== 'result'
               ? undefined
               : d.attackerDice;
           const defDiceVisible =
-            duelRollAnim?.role === 'defender' && duelRollAnim.stage === 'rolling'
+            duelRollAnim?.role === 'defender' && duelRollAnim.stage !== 'result'
               ? undefined
               : d.defenderDice;
           const atkTotal = d.attackerBasePower + (atkDiceVisible ? atkDiceVisible * 50 : 0);
@@ -2229,17 +2296,34 @@ export function ActionModals({
                     基础攻 {d.attackerBasePower}
                   </div>
                   {atkDiceVisible !== undefined ? (
-                    <div
-                      style={atkPalette ? { backgroundColor: atkPalette.solidBg, color: atkPalette.text } : undefined}
-                      className={`mt-2 rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
-                        atkPalette ? '' : 'bg-rose-600'
-                      }`}
-                    >
-                      🎲 {atkDiceVisible} (+{atkDiceVisible * 50}) → {atkTotal}
+                    <div className="mt-2 flex flex-col items-center gap-1">
+                      <div
+                        style={atkPalette ? { backgroundColor: atkPalette.solidBg, color: atkPalette.text } : undefined}
+                        className={`rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
+                          atkPalette ? '' : 'bg-rose-600'
+                        }`}
+                      >
+                        🎲 {atkDiceVisible} (+{atkDiceVisible * 50}) → {atkTotal}
+                      </div>
+                      {d.attackerDiceRerollFrom !== undefined && (
+                        <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9.5px] font-black text-violet-800">
+                          🎲重掷({d.attackerDiceRerollFrom}→{atkDiceVisible})
+                        </span>
+                      )}
                     </div>
                   ) : duelRollAnim?.role === 'attacker' ? (
-                    <div className="mt-2 animate-pulse rounded-xl bg-amber-200 px-2.5 py-1 text-[11px] font-black text-amber-900">
-                      🎲 扔骰中...
+                    <div
+                      className={`mt-2 animate-pulse rounded-xl px-2.5 py-1 text-[11px] font-black ${
+                        duelRollAnim.stage === 'reroll_flash' || duelRollAnim.stage === 'rerolling'
+                          ? 'bg-violet-200 text-violet-900'
+                          : 'bg-amber-200 text-amber-900'
+                      }`}
+                    >
+                      {duelRollAnim.stage === 'reroll_flash'
+                        ? '🎲 赌神重掷！'
+                        : duelRollAnim.stage === 'rerolling'
+                          ? '🎲 重掷中...'
+                          : '🎲 扔骰中...'}
                     </div>
                   ) : (
                     <div className="mt-2 animate-pulse rounded-xl bg-amber-100 px-2.5 py-1 text-[11px] font-extrabold text-amber-800">
@@ -2344,17 +2428,34 @@ export function ActionModals({
                     基础攻 {d.defenderBasePower}
                   </div>
                   {defDiceVisible !== undefined ? (
-                    <div
-                      style={defPalette ? { backgroundColor: defPalette.solidBg, color: defPalette.text } : undefined}
-                      className={`mt-2 rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
-                        defPalette ? '' : 'bg-sky-600'
-                      }`}
-                    >
-                      🎲 {defDiceVisible} (+{defDiceVisible * 50}) → {defTotal}
+                    <div className="mt-2 flex flex-col items-center gap-1">
+                      <div
+                        style={defPalette ? { backgroundColor: defPalette.solidBg, color: defPalette.text } : undefined}
+                        className={`rounded-xl px-2.5 py-1 text-xs font-black text-white shadow-sm ${
+                          defPalette ? '' : 'bg-sky-600'
+                        }`}
+                      >
+                        🎲 {defDiceVisible} (+{defDiceVisible * 50}) → {defTotal}
+                      </div>
+                      {d.defenderDiceRerollFrom !== undefined && (
+                        <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9.5px] font-black text-violet-800">
+                          🎲重掷({d.defenderDiceRerollFrom}→{defDiceVisible})
+                        </span>
+                      )}
                     </div>
                   ) : duelRollAnim?.role === 'defender' ? (
-                    <div className="mt-2 animate-pulse rounded-xl bg-sky-200 px-2.5 py-1 text-[11px] font-black text-sky-900">
-                      🎲 扔骰中...
+                    <div
+                      className={`mt-2 animate-pulse rounded-xl px-2.5 py-1 text-[11px] font-black ${
+                        duelRollAnim.stage === 'reroll_flash' || duelRollAnim.stage === 'rerolling'
+                          ? 'bg-violet-200 text-violet-900'
+                          : 'bg-sky-200 text-sky-900'
+                      }`}
+                    >
+                      {duelRollAnim.stage === 'reroll_flash'
+                        ? '🎲 赌神重掷！'
+                        : duelRollAnim.stage === 'rerolling'
+                          ? '🎲 重掷中...'
+                          : '🎲 扔骰中...'}
                     </div>
                   ) : !isAtkTurn && duelRollAnim === null ? (
                     <div className="mt-2 animate-pulse rounded-xl bg-sky-100 px-2.5 py-1 text-[11px] font-extrabold text-sky-800">
@@ -2384,14 +2485,26 @@ export function ActionModals({
                   <>
                     <DiceFace
                       value={
-                        duelRollAnim.stage === 'rolling' ? duelRollingFace : duelRollAnim.finalDice
+                        duelRollAnim.stage === 'rolling' || duelRollAnim.stage === 'rerolling'
+                          ? duelRollingFace
+                          : duelRollAnim.stage === 'reroll_flash'
+                            ? (duelRollAnim.rerolledFrom ?? 1)
+                            : duelRollAnim.finalDice
                       }
-                      rolling={duelRollAnim.stage === 'rolling'}
+                      rolling={duelRollAnim.stage === 'rolling' || duelRollAnim.stage === 'rerolling'}
                       size="md"
-                      accentColor={animActorTeamMeta?.color}
+                      accentColor={
+                        duelRollAnim.stage === 'reroll_flash' || duelRollAnim.stage === 'rerolling'
+                          ? '#7C3AED'
+                          : animActorTeamMeta?.color
+                      }
                     />
                     <div className="mt-3 text-center">
-                      {duelRollAnim.stage === 'rolling' ? (
+                      {duelRollAnim.stage === 'reroll_flash' ? (
+                        <div className="inline-flex items-center gap-1 rounded-full bg-violet-100 px-3 py-1 text-xs font-black text-violet-800 animate-pulse">
+                          <span>🎲 赌神附体！{animActorName} 投出 {duelRollAnim.rerolledFrom} 点，触发免费重掷！</span>
+                        </div>
+                      ) : duelRollAnim.stage === 'rolling' || duelRollAnim.stage === 'rerolling' ? (
                         <div className="flex flex-wrap items-center justify-center gap-1 text-xs font-black text-slate-600">
                           {animActorTeamMeta && (
                             <span
@@ -2404,7 +2517,11 @@ export function ActionModals({
                               {animActorTeamMeta.emoji} {animActorTeamMeta.shortName}
                             </span>
                           )}
-                          <span>🎲 {animActorName} 正在投掷拼点骰子...</span>
+                          <span>
+                            {duelRollAnim.stage === 'rerolling'
+                              ? `🎲 ${animActorName} 赌神附体免费重掷中...`
+                              : `🎲 ${animActorName} 正在投掷拼点骰子...`}
+                          </span>
                         </div>
                       ) : (
                         <div
@@ -2425,6 +2542,11 @@ export function ActionModals({
                           <span>
                             🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
                           </span>
+                          {duelRollAnim.rerolledFrom !== undefined && (
+                            <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10.5px] font-black text-violet-800">
+                              🎲重掷({duelRollAnim.rerolledFrom}→{duelRollAnim.finalDice})
+                            </span>
+                          )}
                         </div>
                       )}
                     </div>
@@ -2498,8 +2620,10 @@ export function ActionModals({
                   </div>
                 ) : duelRollAnim !== null ? (
                   <div className="flex w-full items-center justify-center gap-2 rounded-2xl border border-amber-200 bg-amber-50/80 py-3 text-xs font-extrabold text-amber-900">
-                    {duelRollAnim.stage === 'rolling'
-                      ? `🎲 ${d.attackerName} 拼点骰子滚动中...`
+                    {duelRollAnim.stage !== 'result'
+                      ? duelRollAnim.stage === 'reroll_flash' || duelRollAnim.stage === 'rerolling'
+                        ? `🎲 ${d.attackerName} 触发赌神附体免费重掷！`
+                        : `🎲 ${d.attackerName} 拼点骰子滚动中...`
                       : `✨ ${d.attackerName} 投出 ${d.attackerDice} 点，即将轮到 ${d.defenderName}...`}
                   </div>
                 ) : canControlCurrent ? (
@@ -3391,11 +3515,25 @@ export function ActionModals({
                     （含生态套装加成 +{pending.synergyExtra}）
                   </span>
                 ) : null}
-                {pending.tollBoostExtra && pending.tollBoostExtra > 0 ? (
-                  <span className="ml-1 font-bold text-amber-700">
-                    （含暴击印 +{pending.tollBoostExtra}）
-                  </span>
-                ) : null}
+                {(() => {
+                  const tempBoost =
+                    pending.tempTollBoostExtra ??
+                    (pending.passiveTollExtra ? 0 : (pending.tollBoostExtra ?? 0));
+                  return (
+                    <>
+                      {tempBoost > 0 && (
+                        <span className="ml-1 font-bold text-amber-700">
+                          （含暴击印 +{tempBoost}）
+                        </span>
+                      )}
+                      {pending.passiveTollExtra && pending.passiveTollExtra > 0 ? (
+                        <span className="ml-1 font-bold text-amber-700">
+                          （含{pending.passiveTollLabel ?? '✨ 被动收租'} +{pending.passiveTollExtra}）
+                        </span>
+                      ) : null}
+                    </>
+                  );
+                })()}
                 {pending.weatherExtra && pending.weatherExtra !== 0 ? (
                   <span
                     className={`ml-1 font-bold ${

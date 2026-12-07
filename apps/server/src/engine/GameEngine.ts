@@ -72,6 +72,7 @@ import {
   TEAM_SCOUT_SKILL_COOLDOWN,
   TEAM_TYCOON_ALLY_SUPPLY,
   VANGUARD_WIN_CASH_BONUS,
+  VANGUARD_BUY_MARKUP,
   WORD_SETS,
   WORD_SET_MAP,
   buildMapNodes,
@@ -114,6 +115,7 @@ import {
   type AnimalTag,
   type BankruptBuybackOffer,
   type BankruptBuybackPromptItem,
+  type BattlePassiveReward,
   type BoardTileState,
   type BountyState,
   type CashChangeItem,
@@ -130,6 +132,8 @@ import {
   type LordTalentId,
   type MapNode,
   type OwnedAnimal,
+  type PassiveTriggerItem,
+  type PassiveTriggerSourceKind,
   type PendingChance,
   type PendingDebt,
   type PlayerState,
@@ -143,6 +147,7 @@ import {
   type TeamDuelTeamCandidate,
   type TeamId,
   type TeamRoleId,
+  type TollPassiveTag,
   type SpecialMoveVisual,
   type StrategyCardKind,
   type WeatherTileMutation,
@@ -167,10 +172,41 @@ export class GameEngine {
   private rng: () => number;
   private seqCounter = 1;
   private turnCashItems: CashChangeItem[] = [];
+  private turnPassiveTriggers: PassiveTriggerItem[] = [];
   private turnBroadcast: Omit<PublicBroadcast, 'seq' | 'linkedActionSeq'> | null = null;
 
   constructor(rng: () => number = Math.random) {
     this.rng = rng;
+  }
+
+  private recordPassiveTrigger(
+    player: PlayerState,
+    sourceKind: PassiveTriggerSourceKind,
+    sourceId: LordTalentId | TeamRoleId,
+    effectText: string,
+    displayMode: 'toast' | 'inline_only' = 'toast',
+    target?: PlayerState
+  ): void {
+    const meta =
+      sourceKind === 'lord_talent'
+        ? LORD_TALENT_META[sourceId as LordTalentId]
+        : TEAM_ROLE_META[sourceId as TeamRoleId];
+    this.turnPassiveTriggers.push({
+      id: uid('pt'),
+      sourceKind,
+      sourceId,
+      playerId: player.id,
+      playerName: player.name,
+      playerEmoji: player.avatarEmoji,
+      playerAvatarImage: player.avatarImage,
+      playerColor: player.color,
+      ...(target ? { targetPlayerId: target.id, targetPlayerName: target.name } : {}),
+      badgeEmoji: meta?.emoji ?? '✨',
+      badgeName: meta?.name ?? sourceId,
+      accentColor: meta?.accentColor ?? '#F59E0B',
+      effectText,
+      displayMode,
+    });
   }
 
   private nextSeq(): number {
@@ -753,6 +789,7 @@ export class GameEngine {
         : null,
       lastStep: null,
       recentCashChanges: null,
+      recentPassiveTriggers: null,
       publicBroadcast: null,
       logs: [],
       rankings: null,
@@ -837,9 +874,10 @@ export class GameEngine {
       throw new Error('当前不是你的回合');
     }
 
-    // 清除上一手瞬时战斗摘要与本回合资金/播报池
+    // 清除上一手瞬时战斗摘要与本回合资金/被动触发/播报池
     state.lastStep = null;
     this.turnCashItems = [];
+    this.turnPassiveTriggers = [];
     this.turnBroadcast = null;
 
     const resultState = this.dispatchAction(state, activeActor, action);
@@ -848,6 +886,13 @@ export class GameEngine {
         seq: this.nextSeq(),
         linkedActionSeq: resultState.lastStep?.actionSeq,
         items: [...this.turnCashItems],
+      };
+    }
+    if (this.turnPassiveTriggers.length > 0) {
+      resultState.recentPassiveTriggers = {
+        seq: this.nextSeq(),
+        linkedActionSeq: resultState.lastStep?.actionSeq,
+        items: [...this.turnPassiveTriggers],
       };
     }
     const broadcastPayload = this.turnBroadcast as Omit<PublicBroadcast, 'seq' | 'linkedActionSeq'> | null;
@@ -859,6 +904,7 @@ export class GameEngine {
       };
     }
     this.turnCashItems = [];
+    this.turnPassiveTriggers = [];
     this.turnBroadcast = null;
     return resultState;
   }
@@ -1710,6 +1756,8 @@ export class GameEngine {
             `🃏 军师策士触发！${player.avatarEmoji} ${player.name} 替队友挡刀后顺势反抽 1 张策略卡【${drawnMeta.emoji} ${drawnMeta.name}】（${curHand.length}/${limit}）！`,
             player.id
           );
+          // 对外提示严禁泄露具体抽到的卡名，仅告知反抽 1 张策略卡
+          this.recordPassiveTrigger(player, 'team_role', 'strategist', '挡刀反抽 1张策略卡', 'toast', victim);
         }
       }
 
@@ -1860,6 +1908,7 @@ export class GameEngine {
         'move',
         `🏃 疾风神行生效！${player.avatarEmoji} ${player.name} 投出 ${d1} 与 ${d2} 点，择优 ${best} + 1 = 前进 ${steps} 步！`
       );
+      this.recordPassiveTrigger(player, 'team_role', 'scout', `疾风神行 ${d1}/${d2}取${best}+1=${steps}步`, 'toast');
     } else {
       const raw = this.rollD6();
       diceValues = [raw];
@@ -2116,9 +2165,18 @@ export class GameEngine {
           player.lordTalent === 'fortune_traveler' ? FORTUNE_TRAVELER_START_BONUS : 0;
         const scoutStartBonus = player.teamRole === 'scout' ? SCOUT_START_BONUS : 0;
         const guardianStartPenalty = player.teamRole === 'guardian' ? GUARDIAN_START_PENALTY : 0;
-        if (talentStartBonus > 0) extraTags.push(`🧭顺风旅人+${talentStartBonus}`);
-        if (scoutStartBonus > 0) extraTags.push(`🏃疾风斥候+${scoutStartBonus}`);
-        if (guardianStartPenalty > 0) extraTags.push(`🛡️铁壁卫士-${guardianStartPenalty}`);
+        if (talentStartBonus > 0) {
+          extraTags.push(`🧭顺风旅人+${talentStartBonus}`);
+          this.recordPassiveTrigger(player, 'lord_talent', 'fortune_traveler', `起点额外 +${talentStartBonus}金`, 'toast');
+        }
+        if (scoutStartBonus > 0) {
+          extraTags.push(`🏃疾风斥候+${scoutStartBonus}`);
+          this.recordPassiveTrigger(player, 'team_role', 'scout', `起点额外 +${scoutStartBonus}金`, 'toast');
+        }
+        if (guardianStartPenalty > 0) {
+          extraTags.push(`🛡️铁壁卫士-${guardianStartPenalty}`);
+          this.recordPassiveTrigger(player, 'team_role', 'guardian', `重装守备 起点-${guardianStartPenalty}金`, 'toast');
+        }
         const harvestTag = extraTags.length > 0 ? `（含${extraTags.join('·')}）` : '';
         const weatherBonus =
           harvestBonus +
@@ -2262,6 +2320,7 @@ export class GameEngine {
           ? '（🗝️ 越狱惯犯少退 1 格）'
           : '';
       if (backSteps === 0) {
+        this.recordPassiveTrigger(player, 'lord_talent', 'jail_breaker', '滑倒免退（少退1格）', 'toast');
         this.addLog(
           state,
           'move',
@@ -2275,6 +2334,9 @@ export class GameEngine {
           `${player.name} 凭越狱惯犯稳住脚步`
         );
         return this.endTurn(state);
+      }
+      if (player.lordTalent === 'jail_breaker' && backSteps < rawBackSteps) {
+        this.recordPassiveTrigger(player, 'lord_talent', 'jail_breaker', '滑倒少退 1格', 'toast');
       }
       this.addLog(state, 'move', `🕳️ ${player.avatarEmoji} ${player.name} 误入【${node.name}】，滑倒后退 ${backSteps} 格${slipReduceNote}！`);
       this.setActorFloatingNotice(state, player, `${node.name} -${backSteps}格！`, 'bad', `${player.name} 触发${node.name} -${backSteps}格`);
@@ -2462,6 +2524,15 @@ export class GameEngine {
         owe < rawOwe
           ? `（🧭 顺风旅人减免 ${Math.round(FORTUNE_TRAVELER_PENALTY_REDUCTION * 100)}%，实扣 ${owe}）`
           : '';
+      if (owe < rawOwe) {
+        this.recordPassiveTrigger(
+          player,
+          'lord_talent',
+          'fortune_traveler',
+          `陷阱减伤20% 省${rawOwe - owe}金`,
+          'toast'
+        );
+      }
       if (player.cash >= owe) {
         this.changeCash(player, -owe, `踩中【${node.name}】`);
         this.addLog(state, 'toll', `💸 ${player.avatarEmoji} ${player.name} 踩中【${node.name}】，失去 ${owe} 金币${reducedNote}。`);
@@ -2570,6 +2641,14 @@ export class GameEngine {
             'toll',
             `💰 领地大亨补给！${player.avatarEmoji} ${player.name} 踏入队友 ${owner.avatarEmoji} ${owner.name} 的领地，银行额外发放 +${TEAM_TYCOON_ALLY_SUPPLY} 金币！`
           );
+          this.recordPassiveTrigger(
+            owner,
+            'team_role',
+            'tycoon',
+            `领地补给队友 +${TEAM_TYCOON_ALLY_SUPPLY}金`,
+            'toast',
+            player
+          );
         }
         if (state.config.teamAllyStation && !owner.bankrupt && owner.jailTurnsLeft === 0) {
           const owned = owner.animals.find((a) => a.tileId === node.id);
@@ -2643,7 +2722,14 @@ export class GameEngine {
         ? calcWeatherTollAdjust(animal.defense, animal.tags, activeWeatherId)
         : 0;
       const passiveToll = getOwnerPassiveTollConfig(owner);
-      const { totalToll: rawToll, synergyExtra, tollBoostExtra, weatherExtra } = calcEffectiveAnimalToll(
+      const {
+        totalToll: rawToll,
+        synergyExtra,
+        tollBoostExtra,
+        tempTollBoostExtra,
+        passiveTollExtra,
+        weatherExtra,
+      } = calcEffectiveAnimalToll(
         animal.defense,
         ownerBiomeCount,
         state.config,
@@ -2652,6 +2738,14 @@ export class GameEngine {
         passiveToll.rate,
         passiveToll.maxExtra
       );
+      const passiveTollLabel =
+        passiveTollExtra > 0
+          ? owner.lordTalent === 'estate_broker'
+            ? '💼 地产中介'
+            : owner.teamRole === 'tycoon'
+              ? '💰 领地大亨'
+              : '✨ 被动收租'
+          : undefined;
       const payerRidingInfo = this.getPlayerRidingInfo(player);
       const polarDiscount = activeWeatherId
         ? calcWeatherPayerTollDiscount(rawToll, payerRidingInfo.tags, activeWeatherId)
@@ -2685,6 +2779,9 @@ export class GameEngine {
           toll,
           synergyExtra: synergyExtra > 0 ? synergyExtra : undefined,
           tollBoostExtra: tollBoostExtra > 0 ? tollBoostExtra : undefined,
+          tempTollBoostExtra: tempTollBoostExtra > 0 ? tempTollBoostExtra : undefined,
+          passiveTollExtra: passiveTollExtra > 0 ? passiveTollExtra : undefined,
+          passiveTollLabel,
           weatherExtra: weatherExtra !== 0 ? weatherExtra : undefined,
           polarDiscount: polarDiscount > 0 ? polarDiscount : undefined,
           ghostDiscount: ghostDiscount > 0 ? ghostDiscount : undefined,
@@ -2711,7 +2808,9 @@ export class GameEngine {
         polarDiscount,
         fateBondHalf,
         ghostDiscount,
-        guardianDiscount
+        guardianDiscount,
+        tempTollBoostExtra,
+        passiveTollExtra
       );
     }
 
@@ -2734,6 +2833,86 @@ export class GameEngine {
     return this.endTurn(state);
   }
 
+  /** 构造过路费弹窗内展示的天赋/团队职业标签 */
+  private buildTollPassiveTags(
+    owner: PlayerState,
+    payer: PlayerState,
+    passiveTollExtra: number,
+    guardianDiscount: number
+  ): TollPassiveTag[] {
+    const tags: TollPassiveTag[] = [];
+    if (passiveTollExtra > 0) {
+      if (owner.lordTalent === 'estate_broker') {
+        const meta = LORD_TALENT_META.estate_broker;
+        tags.push({
+          emoji: meta.emoji,
+          label: `${meta.name} +${passiveTollExtra}`,
+          accentColor: meta.accentColor,
+          tone: 'boost',
+        });
+      } else if (owner.teamRole === 'tycoon') {
+        const meta = TEAM_ROLE_META.tycoon;
+        tags.push({
+          emoji: meta.emoji,
+          label: `${meta.name} +${passiveTollExtra}`,
+          accentColor: meta.accentColor,
+          tone: 'boost',
+        });
+      }
+    }
+    if (guardianDiscount > 0 && payer.teamRole === 'guardian') {
+      const meta = TEAM_ROLE_META.guardian;
+      tags.push({
+        emoji: meta.emoji,
+        label: `铁壁减免 -${guardianDiscount}`,
+        accentColor: meta.accentColor,
+        tone: 'discount',
+      });
+    }
+    return tags;
+  }
+
+  /** 记录过路费结算时触发的主人收租增幅与踩坑方减免 */
+  private recordTollPassiveTriggers(
+    owner: PlayerState,
+    payer: PlayerState,
+    passiveTollExtra: number,
+    guardianDiscount: number,
+    displayMode: 'toast' | 'inline_only'
+  ): void {
+    if (passiveTollExtra > 0) {
+      if (owner.lordTalent === 'estate_broker') {
+        this.recordPassiveTrigger(
+          owner,
+          'lord_talent',
+          'estate_broker',
+          `收租+10% 额外+${passiveTollExtra}金`,
+          displayMode,
+          payer
+        );
+      } else if (owner.teamRole === 'tycoon') {
+        this.recordPassiveTrigger(
+          owner,
+          'team_role',
+          'tycoon',
+          `收租+10% 额外+${passiveTollExtra}金`,
+          displayMode,
+          payer
+        );
+      }
+    }
+    if (guardianDiscount > 0 && payer.teamRole === 'guardian') {
+      this.recordPassiveTrigger(
+        payer,
+        'team_role',
+        'guardian',
+        `铁壁减免15% 省${guardianDiscount}金`,
+        displayMode,
+        owner
+      );
+    }
+  }
+
   /** 统一结算踩中他人动物格的过路费（付现或进入抵债） */
   private settleAnimalToll(
     state: GameState,
@@ -2748,11 +2927,27 @@ export class GameEngine {
     polarDiscount = 0,
     fateBondSelfHalf = false,
     ghostDiscount = 0,
-    guardianDiscount = 0
+    guardianDiscount = 0,
+    tempTollBoostExtra?: number,
+    passiveTollExtra = 0
   ): GameState {
+    const actualTempBoost =
+      tempTollBoostExtra !== undefined
+        ? tempTollBoostExtra
+        : Math.max(0, tollBoostExtra - passiveTollExtra);
+    const passiveTags = this.buildTollPassiveTags(owner, player, passiveTollExtra, guardianDiscount);
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
-    if (tollBoostExtra > 0) extraParts.push(`暴击印+${tollBoostExtra}`);
+    if (actualTempBoost > 0) extraParts.push(`暴击印+${actualTempBoost}`);
+    if (passiveTollExtra > 0) {
+      if (owner.lordTalent === 'estate_broker') {
+        extraParts.push(`💼地产中介+${passiveTollExtra}`);
+      } else if (owner.teamRole === 'tycoon') {
+        extraParts.push(`💰领地大亨+${passiveTollExtra}`);
+      } else {
+        extraParts.push(`收租增益+${passiveTollExtra}`);
+      }
+    }
     if (weatherExtra > 0) extraParts.push(`天气+${weatherExtra}`);
     else if (weatherExtra < 0) extraParts.push(`天气${weatherExtra}`);
     if (polarDiscount > 0) extraParts.push(`极地破冰-${polarDiscount}`);
@@ -2845,9 +3040,17 @@ export class GameEngine {
             animalName: animal.name,
             tileName: node.name,
             amount: toll,
+            ...(passiveTags.length > 0 ? { passiveTags } : {}),
           },
         };
       }
+      this.recordTollPassiveTriggers(
+        owner,
+        player,
+        passiveTollExtra,
+        guardianDiscount,
+        debts.length === 0 ? 'inline_only' : 'toast'
+      );
 
       const subsidyNote = ownerHarvestSubsidy > 0 && debts.length === 0 ? `（银行另补主人🌾+${ownerHarvestSubsidy}）` : '';
       this.addLog(
@@ -2890,9 +3093,17 @@ export class GameEngine {
             animalName: animal.name,
             tileName: node.name,
             amount: toll,
+            ...(passiveTags.length > 0 ? { passiveTags } : {}),
           },
         };
       }
+      this.recordTollPassiveTriggers(
+        owner,
+        player,
+        passiveTollExtra,
+        guardianDiscount,
+        toll > 0 ? 'inline_only' : 'toast'
+      );
       const subsidyNote = ownerHarvestSubsidy > 0 ? `（银行另补主人🌾+${ownerHarvestSubsidy}）` : '';
       this.addLog(
         state,
@@ -2906,6 +3117,7 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
+    this.recordTollPassiveTriggers(owner, player, passiveTollExtra, guardianDiscount, 'toast');
     this.addLog(
       state,
       'debt',
@@ -2975,7 +3187,9 @@ export class GameEngine {
       pending.polarDiscount ?? 0,
       Boolean(pending.fateBondHalf),
       pending.ghostDiscount ?? 0,
-      pending.guardianDiscount ?? 0
+      pending.guardianDiscount ?? 0,
+      pending.tempTollBoostExtra,
+      pending.passiveTollExtra ?? 0
     );
   }
 
@@ -3050,6 +3264,43 @@ export class GameEngine {
     // 付费购买时已有 changeCash 扣款卡片完整展示玩家名、金额与“收服【动物】”，仅在 0 元免单时补充飘字
     if (actualPrice === 0) {
       this.setActorFloatingNotice(state, player, `免费购得 ${animal.name}`, 'good', `${player.name} 免费购得 ${animal.name}`);
+    }
+
+    if (!willUseCoupon && pending.originalPrice) {
+      const onlySingleLabel = (pending.discountLabels?.length ?? 0) === 1;
+      if (player.lordTalent === 'eco_tycoon' && actualPrice < pending.originalPrice) {
+        const saved = pending.originalPrice - actualPrice;
+        this.recordPassiveTrigger(
+          player,
+          'lord_talent',
+          'eco_tycoon',
+          onlySingleLabel ? `购兽9折 省${saved}金` : `购兽9折 折后${actualPrice}金`,
+          'toast'
+        );
+      } else if (player.teamRole === 'tycoon' && actualPrice < pending.originalPrice) {
+        const saved = pending.originalPrice - actualPrice;
+        this.recordPassiveTrigger(
+          player,
+          'team_role',
+          'tycoon',
+          onlySingleLabel ? `购兽9折 省${saved}金` : `购兽9折 折后${actualPrice}金`,
+          'toast'
+        );
+      }
+      if (player.teamRole === 'vanguard') {
+        const markup = hasMarkupOnly
+          ? actualPrice - pending.originalPrice
+          : Math.max(0, actualPrice - Math.round(actualPrice / VANGUARD_BUY_MARKUP));
+        if (markup > 0) {
+          this.recordPassiveTrigger(
+            player,
+            'team_role',
+            'vanguard',
+            `购兽溢价 +${markup}金`,
+            'toast'
+          );
+        }
+      }
     }
 
     if (this.checkWinAndFinish(state)) {
@@ -4028,8 +4279,12 @@ export class GameEngine {
       if (actor.id !== pending.attackerId) {
         throw new Error('当前轮到进攻方投掷拼点骰');
       }
-      const attackerDice = this.rollDuelDiceWithTalent(state, actor);
+      const atkRoll = this.rollDuelDiceWithTalent(state, actor);
+      const attackerDice = atkRoll.dice;
       pending.attackerDice = attackerDice;
+      if (atkRoll.rerolledFrom !== undefined) {
+        pending.attackerDiceRerollFrom = atkRoll.rerolledFrom;
+      }
       pending.turnRole = 'defender';
       const curPower = pending.attackerBasePower + attackerDice * 50;
       this.addLog(
@@ -4049,9 +4304,12 @@ export class GameEngine {
     if (actor.id !== pending.defenderId) {
       throw new Error('当前轮到防守方投掷拼点骰');
     }
-    const defenderDice = this.rollDuelDiceWithTalent(state, actor);
+    const defRoll = this.rollDuelDiceWithTalent(state, actor);
+    const defenderDice = defRoll.dice;
     const attacker = this.getPlayer(state, pending.attackerId);
     const attackerDice = pending.attackerDice ?? this.rollD6();
+    const attackerDiceRerollFrom = pending.attackerDiceRerollFrom;
+    const defenderDiceRerollFrom = defRoll.rerolledFrom;
     const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
     state.pendingAction = null;
 
@@ -4065,7 +4323,8 @@ export class GameEngine {
       pending.defenderBasePower,
       attackerDice,
       defenderDice,
-      resumeWaitRoll
+      resumeWaitRoll,
+      { attackerDiceRerollFrom, defenderDiceRerollFrom }
     );
   }
 
@@ -4080,7 +4339,11 @@ export class GameEngine {
     targetBasePower: number,
     attackerDice?: number,
     defenderDice?: number,
-    resumeWaitRollAfterDuel = false
+    resumeWaitRollAfterDuel = false,
+    rerollMeta?: {
+      attackerDiceRerollFrom?: number;
+      defenderDiceRerollFrom?: number;
+    }
   ): GameState {
     const myDef = getAnimalDef(myAnimal.animalId);
     const targetDef = getAnimalDef(targetAnimal.animalId);
@@ -4114,7 +4377,13 @@ export class GameEngine {
         attackerBasePower: useDuelDice ? myBasePower : undefined,
         defenderBasePower: useDuelDice ? targetBasePower : undefined,
         attackerDice,
+        ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+          ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+          : {}),
         defenderDice,
+        ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+          ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+          : {}),
       };
       state.lastStep = {
         ...state.lastStep,
@@ -4147,7 +4416,7 @@ export class GameEngine {
 
     this.claimBountyIfApplicable(state, loser, [winner], '红星决斗击败');
     this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
-    this.applyDuelWinTalentAndRoleRewards(state, [winner]);
+    const passiveRewards = this.applyDuelWinTalentAndRoleRewards(state, [winner]);
 
     const summary = {
       attackerId: player.id,
@@ -4161,7 +4430,14 @@ export class GameEngine {
       attackerBasePower: useDuelDice ? myBasePower : undefined,
       defenderBasePower: useDuelDice ? targetBasePower : undefined,
       attackerDice,
+      ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+        ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+        : {}),
       defenderDice,
+      ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+        ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+        : {}),
+      ...(passiveRewards.length > 0 ? { passiveRewards } : {}),
     };
     state.lastStep = {
       ...state.lastStep,
@@ -4239,8 +4515,12 @@ export class GameEngine {
       if (actor.id !== pending.attacker.playerId) {
         throw new Error('当前轮到进攻主将投掷拼点骰');
       }
-      const dice = this.rollDuelDiceWithTalent(state, actor);
+      const roll = this.rollDuelDiceWithTalent(state, actor);
+      const dice = roll.dice;
       pending.attackerDice = dice;
+      if (roll.rerolledFrom !== undefined) {
+        pending.attackerDiceRerollFrom = roll.rerolledFrom;
+      }
       if (pending.attackerAlly) {
         pending.turnRole = 'attackerAlly';
         this.addLog(
@@ -4263,8 +4543,12 @@ export class GameEngine {
       if (!pending.attackerAlly || actor.id !== pending.attackerAlly.playerId) {
         throw new Error('当前轮到进攻副将投掷拼点骰');
       }
-      const dice = this.rollDuelDiceWithTalent(state, actor);
+      const roll = this.rollDuelDiceWithTalent(state, actor);
+      const dice = roll.dice;
       pending.attackerAllyDice = dice;
+      if (roll.rerolledFrom !== undefined) {
+        pending.attackerAllyDiceRerollFrom = roll.rerolledFrom;
+      }
       pending.turnRole = 'defender';
       const pairHit = pending.attackerDice === dice;
       this.addLog(
@@ -4281,8 +4565,12 @@ export class GameEngine {
       if (actor.id !== pending.defender.playerId) {
         throw new Error('当前轮到防守主将投掷拼点骰');
       }
-      const dice = this.rollDuelDiceWithTalent(state, actor);
+      const roll = this.rollDuelDiceWithTalent(state, actor);
+      const dice = roll.dice;
       pending.defenderDice = dice;
+      if (roll.rerolledFrom !== undefined) {
+        pending.defenderDiceRerollFrom = roll.rerolledFrom;
+      }
       if (pending.defenderAlly) {
         pending.turnRole = 'defenderAlly';
         this.addLog(
@@ -4300,6 +4588,11 @@ export class GameEngine {
         : undefined;
       const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
       const isBalanceExhibition = Boolean(pending.isBalanceExhibition);
+      const rerollMeta = {
+        attackerDiceRerollFrom: pending.attackerDiceRerollFrom,
+        attackerAllyDiceRerollFrom: pending.attackerAllyDiceRerollFrom,
+        defenderDiceRerollFrom: pending.defenderDiceRerollFrom,
+      };
       state.pendingAction = null;
 
       return this.resolveTeamRedBattleOutcome(
@@ -4320,14 +4613,16 @@ export class GameEngine {
         undefined,
         resumeWaitRoll,
         isBalanceExhibition,
-        fixedMeta
+        fixedMeta,
+        rerollMeta
       );
     }
 
     if (!pending.defenderAlly || actor.id !== pending.defenderAlly.playerId) {
       throw new Error('当前轮到防守副将投掷拼点骰');
     }
-    const defenderAllyDice = this.rollDuelDiceWithTalent(state, actor);
+    const defAllyRoll = this.rollDuelDiceWithTalent(state, actor);
+    const defenderAllyDice = defAllyRoll.dice;
     const attackerDice = pending.attackerDice ?? this.rollD6();
     const attackerAllyDice = pending.attackerAlly
       ? (pending.attackerAllyDice ?? this.rollD6())
@@ -4335,6 +4630,12 @@ export class GameEngine {
     const defenderDice = pending.defenderDice ?? this.rollD6();
     const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
     const isBalanceExhibition = Boolean(pending.isBalanceExhibition);
+    const rerollMeta = {
+      attackerDiceRerollFrom: pending.attackerDiceRerollFrom,
+      attackerAllyDiceRerollFrom: pending.attackerAllyDiceRerollFrom,
+      defenderDiceRerollFrom: pending.defenderDiceRerollFrom,
+      defenderAllyDiceRerollFrom: defAllyRoll.rerolledFrom,
+    };
     state.pendingAction = null;
 
     return this.resolveTeamRedBattleOutcome(
@@ -4355,7 +4656,8 @@ export class GameEngine {
       defenderAllyDice,
       resumeWaitRoll,
       isBalanceExhibition,
-      fixedMeta
+      fixedMeta,
+      rerollMeta
     );
   }
 
@@ -4381,6 +4683,12 @@ export class GameEngine {
       isFixedTeamDuel?: boolean;
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
+    },
+    rerollMeta?: {
+      attackerDiceRerollFrom?: number;
+      attackerAllyDiceRerollFrom?: number;
+      defenderDiceRerollFrom?: number;
+      defenderAllyDiceRerollFrom?: number;
     }
   ): GameState {
     const atkPlayer = this.getPlayer(state, attackerFighter.playerId);
@@ -4455,6 +4763,9 @@ export class GameEngine {
             attackerAllyAnimalId: attackerAllyFighter.ridingAnimal.animalId,
             attackerAllyBasePower: attackerAllyFighter.basePower,
             attackerAllyDice,
+            ...(rerollMeta?.attackerAllyDiceRerollFrom !== undefined
+              ? { attackerAllyDiceRerollFrom: rerollMeta.attackerAllyDiceRerollFrom }
+              : {}),
           }
         : {}),
       ...(defenderAllyFighter
@@ -4467,6 +4778,9 @@ export class GameEngine {
             defenderAllyAnimalId: defenderAllyFighter.ridingAnimal.animalId,
             defenderAllyBasePower: defenderAllyFighter.basePower,
             defenderAllyDice,
+            ...(rerollMeta?.defenderAllyDiceRerollFrom !== undefined
+              ? { defenderAllyDiceRerollFrom: rerollMeta.defenderAllyDiceRerollFrom }
+              : {}),
           }
         : {}),
       attackerSynergyBonus,
@@ -4520,7 +4834,13 @@ export class GameEngine {
         attackerBasePower: attackerFighter.basePower,
         defenderBasePower: defenderFighter.basePower,
         attackerDice,
+        ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+          ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+          : {}),
         defenderDice,
+        ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+          ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+          : {}),
         teamBattle: teamBattlePayload,
       };
       state.lastStep = {
@@ -4579,7 +4899,13 @@ export class GameEngine {
         attackerBasePower: attackerFighter.basePower,
         defenderBasePower: defenderFighter.basePower,
         attackerDice,
+        ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+          ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+          : {}),
         defenderDice,
+        ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+          ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+          : {}),
         teamBattle: teamBattlePayload,
       };
       state.lastStep = {
@@ -4627,7 +4953,7 @@ export class GameEngine {
         winAllyMount.bonusAttack += TEAM_DUEL_ALLY_ATK_BONUS;
       }
     }
-    this.applyDuelWinTalentAndRoleRewards(state, hunters);
+    const passiveRewards = this.applyDuelWinTalentAndRoleRewards(state, hunters);
 
     const finalTeamBattlePayload = {
       ...teamBattlePayload,
@@ -4645,7 +4971,14 @@ export class GameEngine {
       attackerBasePower: attackerFighter.basePower,
       defenderBasePower: defenderFighter.basePower,
       attackerDice,
+      ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+        ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+        : {}),
       defenderDice,
+      ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+        ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+        : {}),
+      ...(passiveRewards.length > 0 ? { passiveRewards } : {}),
       teamBattle: finalTeamBattlePayload,
     };
     state.lastStep = {
@@ -6246,6 +6579,13 @@ export class GameEngine {
         cashDelta += STRATEGIST_NO_CARD_CHANCE_BONUS;
       }
       outcomeText += ` 🃏 军师策士奇遇补给 +${STRATEGIST_NO_CARD_CHANCE_BONUS} 金币！`;
+      this.recordPassiveTrigger(
+        player,
+        'team_role',
+        'strategist',
+        `奇遇洞察 +${STRATEGIST_NO_CARD_CHANCE_BONUS}金`,
+        'toast'
+      );
     }
 
     if (fateBondNotes.length > 0) {
@@ -6263,6 +6603,13 @@ export class GameEngine {
       if (owe < rawOwe) {
         cashDelta = -owe;
         outcomeText += `（🧭 顺风旅人减免 ${Math.round(FORTUNE_TRAVELER_PENALTY_REDUCTION * 100)}%，实扣 ${owe}）`;
+        this.recordPassiveTrigger(
+          player,
+          'lord_talent',
+          'fortune_traveler',
+          `奇遇减伤20% 省${rawOwe - owe}金`,
+          'toast'
+        );
       }
       const bond = this.getFateBondPartner(state, player);
       if (bond) {
@@ -7042,7 +7389,8 @@ export class GameEngine {
     }
 
     const sellRate = getPlayerSellRefundRate(player, state.config);
-    const soldList: Array<{ ownedIndex: number; def: AnimalDef; refund: number }> = [];
+    const baseSellRate = state.config.sellRefundRate;
+    const soldList: Array<{ ownedIndex: number; def: AnimalDef; refund: number; baseRefund: number }> = [];
     for (const id of uniqueIds) {
       const idx = player.animals.findIndex((a) => a.instanceId === id);
       if (idx === -1) {
@@ -7051,10 +7399,12 @@ export class GameEngine {
       const owned = player.animals[idx];
       const def = getAnimalDef(owned.animalId);
       const refund = Math.floor(def.attack * sellRate);
-      soldList.push({ ownedIndex: idx, def, refund });
+      const baseRefund = Math.floor(def.attack * baseSellRate);
+      soldList.push({ ownedIndex: idx, def, refund, baseRefund });
     }
 
     let totalRefund = 0;
+    const totalBaseRefund = soldList.reduce((sum, s) => sum + s.baseRefund, 0);
     const soldNames: string[] = [];
     let lastAnimalId = soldList[soldList.length - 1].def.id;
     for (const id of uniqueIds) {
@@ -7099,6 +7449,20 @@ export class GameEngine {
       'debt',
       `💸 ${player.avatarEmoji} ${player.name} 折价变卖了${soldSummaryText}，收回 ${totalRefund} 金币（当前现金 ${player.cash}）。`
     );
+    if (player.lordTalent === 'estate_broker' && sellRate > baseSellRate) {
+      const extraRefund = totalRefund - totalBaseRefund;
+      if (extraRefund > 0) {
+        this.recordPassiveTrigger(
+          player,
+          'lord_talent',
+          'estate_broker',
+          `80%折现多卖 +${extraRefund}金`,
+          'toast'
+        );
+      }
+    } else if (player.teamRole === 'tamer' && sellRate < baseSellRate) {
+      this.recordPassiveTrigger(player, 'team_role', 'tamer', '惜兽折现 -10%', 'toast');
+    }
 
     const pending = state.pendingAction;
     if (player.cash >= pending.amountOwed) {
@@ -8228,6 +8592,10 @@ export class GameEngine {
     const rawTurns = state.config.jailTurns ?? 3;
     const turns =
       player.lordTalent === 'jail_breaker' ? Math.max(1, rawTurns - 1) : rawTurns;
+    const reduceNote =
+      player.lordTalent === 'jail_breaker' && turns < rawTurns
+        ? '（🗝️ 越狱惯犯减刑 1 轮）'
+        : '';
     const prevPos = player.position;
     player.position = JAIL_NODE_ID;
     player.jailTurnsLeft = turns;
@@ -8247,9 +8615,18 @@ export class GameEngine {
     this.addLog(
       state,
       'chance',
-      `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合！`
+      `🚔 ${player.avatarEmoji} ${player.name} 因${reason}被送入【生态监狱】，需停赛 ${turns} 回合${reduceNote}！`
     );
-    this.setBroadcast(player, '🚔 抓入生态监狱！', `你因${reason}被关押，停赛 ${turns} 回合！`, 'bad');
+    this.setBroadcast(player, '🚔 抓入生态监狱！', `你因${reason}被关押，停赛 ${turns} 回合${reduceNote}！`, 'bad');
+    if (player.lordTalent === 'jail_breaker' && turns < rawTurns) {
+      this.recordPassiveTrigger(
+        player,
+        'lord_talent',
+        'jail_breaker',
+        `减刑 1轮 · 仅停${turns}回合`,
+        'toast'
+      );
+    }
   }
 
   private handleJailDecision(
@@ -9512,7 +9889,10 @@ export class GameEngine {
     return weighted[Math.floor(this.rng() * weighted.length)] ?? 'odd_dice';
   }
 
-  private rollDuelDiceWithTalent(state: GameState, player: PlayerState): number {
+  private rollDuelDiceWithTalent(
+    state: GameState,
+    player: PlayerState
+  ): { dice: number; rerolledFrom?: number } {
     const first = this.rollD6();
     if (player.lordTalent === 'duel_gambler' && first <= 2) {
       const second = this.rollD6();
@@ -9521,9 +9901,16 @@ export class GameEngine {
         'battle',
         `🎲 赌神附体触发！${player.avatarEmoji} ${player.name} 拼点投出 ${first} 点，自动免费重掷 → ${second} 点！`
       );
-      return second;
+      this.recordPassiveTrigger(
+        player,
+        'lord_talent',
+        'duel_gambler',
+        `拼点重掷 ${first}→${second}点`,
+        'inline_only'
+      );
+      return { dice: second, rerolledFrom: first };
     }
-    return first;
+    return { dice: first };
   }
 
   private grantJailBreakerReleaseBonus(state: GameState, player: PlayerState): void {
@@ -9542,6 +9929,8 @@ export class GameEngine {
           `🗝️ 越狱惯犯触发！${player.avatarEmoji} ${player.name} 出狱顺走 1 张策略卡【${meta.emoji} ${meta.name}】（${hand.length}/${limit}）！`,
           player.id
         );
+        // 对外提示严禁泄露具体顺走的策略卡名
+        this.recordPassiveTrigger(player, 'lord_talent', 'jail_breaker', '出狱顺走 1张策略卡', 'toast');
         return;
       }
     }
@@ -9552,9 +9941,20 @@ export class GameEngine {
       `🗝️ 越狱惯犯触发！${player.avatarEmoji} ${player.name} 出狱额外领取 +${JAIL_BREAKER_FALLBACK_CASH} 金币！`,
       player.id
     );
+    this.recordPassiveTrigger(
+      player,
+      'lord_talent',
+      'jail_breaker',
+      `出狱赏金 +${JAIL_BREAKER_FALLBACK_CASH}金`,
+      'toast'
+    );
   }
 
-  private applyDuelWinTalentAndRoleRewards(state: GameState, winners: PlayerState[]): void {
+  private applyDuelWinTalentAndRoleRewards(
+    state: GameState,
+    winners: PlayerState[]
+  ): BattlePassiveReward[] {
+    const rewards: BattlePassiveReward[] = [];
     for (const p of winners) {
       if (p.lordTalent === 'hunter_instinct') {
         this.changeCash(p, HUNTER_INSTINCT_REWARD_CASH, '🏹 狩猎本能决斗胜出赏金');
@@ -9571,6 +9971,19 @@ export class GameEngine {
             mount ? `且骑行【${getAnimalDef(mount.animalId).name}】永久 +${HUNTER_INSTINCT_ATK_BONUS} 攻` : ''
           }！`
         );
+        const text = mount
+          ? `+${HUNTER_INSTINCT_REWARD_CASH}金 · 坐骑+${HUNTER_INSTINCT_ATK_BONUS}攻`
+          : `+${HUNTER_INSTINCT_REWARD_CASH}金`;
+        const meta = LORD_TALENT_META.hunter_instinct;
+        rewards.push({
+          playerId: p.id,
+          playerName: p.name,
+          emoji: meta.emoji,
+          badgeName: meta.name,
+          accentColor: meta.accentColor,
+          text,
+        });
+        this.recordPassiveTrigger(p, 'lord_talent', 'hunter_instinct', text, 'inline_only');
       }
       if (p.teamRole === 'vanguard') {
         this.changeCash(p, VANGUARD_WIN_CASH_BONUS, '⚔️ 破阵先锋决斗掠夺赏金');
@@ -9579,11 +9992,26 @@ export class GameEngine {
           'battle',
           `⚔️ 破阵先锋！${p.avatarEmoji} ${p.name} 胜出额外掠夺 +${VANGUARD_WIN_CASH_BONUS} 金币！`
         );
+        const meta = TEAM_ROLE_META.vanguard;
+        const text = `决斗胜出 +${VANGUARD_WIN_CASH_BONUS}金`;
+        rewards.push({
+          playerId: p.id,
+          playerName: p.name,
+          emoji: meta.emoji,
+          badgeName: meta.name,
+          accentColor: meta.accentColor,
+          text,
+        });
+        this.recordPassiveTrigger(p, 'team_role', 'vanguard', text, 'inline_only');
       }
       if (p.teamRole === 'tamer') {
-        this.grantTamerAllyBonus(state, p, '决斗胜出');
+        const tamerReward = this.grantTamerAllyBonus(state, p, '决斗胜出');
+        if (tamerReward) {
+          rewards.push(tamerReward);
+        }
       }
     }
+    return rewards;
   }
 
   /** 铁壁卫士被动：队友踩敌方动物格实付过路费达阈值时，每大轮触发 1 次银行保险补贴 */
@@ -9622,6 +10050,14 @@ export class GameEngine {
       'toll',
       `🛡️ 铁壁卫士保险生效！${guardianMate.avatarEmoji} ${guardianMate.name} 为刚付 ${paidAmount} 金过路费的队友 ${payer.avatarEmoji} ${payer.name} 触发银行补贴 +${GUARDIAN_ALLY_INSURANCE_CASH} 金币（本轮已用）！`
     );
+    this.recordPassiveTrigger(
+      guardianMate,
+      'team_role',
+      'guardian',
+      `铁壁保险 补队友 +${GUARDIAN_ALLY_INSURANCE_CASH}金`,
+      'toast',
+      payer
+    );
   }
 
   /** 驯兽导师联动：绿星强化或决斗胜出时，顺带强化同队存活未坐牢队友的骑行坐骑（无坐骑则补金币） */
@@ -9629,14 +10065,16 @@ export class GameEngine {
     state: GameState,
     actor: PlayerState,
     sourceLabel: string
-  ): void {
+  ): BattlePassiveReward | null {
     if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'tamer') {
-      return;
+      return null;
     }
     const ally = state.players.find(
       (p) => p.id !== actor.id && this.isTeammate(state, actor, p) && this.isActiveOnBoard(p)
     );
-    if (!ally) return;
+    if (!ally) return null;
+    const isDuel = sourceLabel === '决斗胜出';
+    const meta = TEAM_ROLE_META.tamer;
     const allyMount = ally.ridingAnimalId
       ? ally.animals.find((a) => a.instanceId === ally.ridingAnimalId)
       : undefined;
@@ -9647,7 +10085,27 @@ export class GameEngine {
         sourceLabel === '绿星强化' ? 'star' : 'battle',
         `🐾 驯兽导师联动（${sourceLabel}）！${actor.avatarEmoji} ${actor.name} 顺带为队友 ${ally.avatarEmoji} ${ally.name} 骑行的【${getAnimalDef(allyMount.animalId).name}】永久 +${TAMER_ALLY_ATK_BONUS} 攻！`
       );
-      return;
+      const effectText = isDuel
+        ? `队友坐骑+${TAMER_ALLY_ATK_BONUS}攻`
+        : `绿星联动 队友+${TAMER_ALLY_ATK_BONUS}攻`;
+      this.recordPassiveTrigger(
+        actor,
+        'team_role',
+        'tamer',
+        effectText,
+        isDuel ? 'inline_only' : 'toast',
+        ally
+      );
+      return isDuel
+        ? {
+            playerId: actor.id,
+            playerName: actor.name,
+            emoji: meta.emoji,
+            badgeName: meta.name,
+            accentColor: meta.accentColor,
+            text: `联动 ${ally.name} 坐骑+${TAMER_ALLY_ATK_BONUS}攻`,
+          }
+        : null;
     }
     this.changeCash(ally, TAMER_ALLY_FALLBACK_CASH, `🐾 驯兽导师（${sourceLabel}）补贴`);
     this.addLog(
@@ -9655,6 +10113,27 @@ export class GameEngine {
       sourceLabel === '绿星强化' ? 'star' : 'battle',
       `🐾 驯兽导师联动（${sourceLabel}）！队友 ${ally.avatarEmoji} ${ally.name} 暂无坐骑，改为银行补贴 +${TAMER_ALLY_FALLBACK_CASH} 金币！`
     );
+    const effectText = isDuel
+      ? `补贴队友 +${TAMER_ALLY_FALLBACK_CASH}金`
+      : `绿星补贴队友 +${TAMER_ALLY_FALLBACK_CASH}金`;
+    this.recordPassiveTrigger(
+      actor,
+      'team_role',
+      'tamer',
+      effectText,
+      isDuel ? 'inline_only' : 'toast',
+      ally
+    );
+    return isDuel
+      ? {
+          playerId: actor.id,
+          playerName: actor.name,
+          emoji: meta.emoji,
+          badgeName: meta.name,
+          accentColor: meta.accentColor,
+          text: `联动补贴 ${ally.name} +${TAMER_ALLY_FALLBACK_CASH}金`,
+        }
+      : null;
   }
 
   private enterPostCornerOpeningOrStart(state: GameState): GameState {
@@ -9840,6 +10319,14 @@ export class GameEngine {
         ? '你激活了【疾风神行】，本次掷骰将投 2 颗取大再 +1 步！'
         : `你为队友 ${target.name} 赋予了【疾风神行】（下次普通掷骰双骰择优 +1 步）！`,
       'good'
+    );
+    this.recordPassiveTrigger(
+      actor,
+      'team_role',
+      'scout',
+      isSelf ? '疾风神行已就绪' : `赋予${target.name}疾风神行`,
+      'inline_only',
+      isSelf ? undefined : target
     );
     return state;
   }
