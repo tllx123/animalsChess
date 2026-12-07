@@ -794,7 +794,7 @@ describe('GameEngine 核心规则引擎', () => {
     engine.applyAction(state, 'p1', { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'p1_ani_1' });
     expect(state.phase).toBe('WAIT_ROLL');
 
-    // 测试抽中稀有蓝星卡，确认后进入 STAR_BLUE_CONFIRM
+    // 测试抽中稀有蓝星卡，确认后若途中遇到分岔路口需投骰选路，随后进入 STAR_BLUE_CONFIRM
     const blueIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_star_blue_1');
     const engineBlue = new GameEngine(fixedRng([0.01, (blueIdx + 0.5) / CHANCE_CARDS.length]));
     state.currentPlayerIndex = 0;
@@ -804,8 +804,13 @@ describe('GameEngine 核心规则引擎', () => {
     expect(state.phase).toBe('CHANCE_DRAW');
     engineBlue.applyAction(state, 'p1', { type: 'CHANCE_DRAW' });
     expect(state.phase).toBe('CHANCE_DISPLAY');
-    engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
-    expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+    let stStar = engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    let guard = 0;
+    while (stStar.phase === 'STAR_SCAN_FORK' && guard < 5) {
+      stStar = engineBlue.applyAction(stStar, 'p1', { type: 'ROLL_STAR_SCAN_FORK' });
+      guard += 1;
+    }
+    expect(stStar.phase).toBe('STAR_BLUE_CONFIRM');
   });
 
   it('生肖剔除巨蜥、集字转化抽奖卡池、且扩展地图全图连通无碰撞', () => {
@@ -4153,8 +4158,8 @@ describe('GameEngine 核心规则引擎', () => {
     });
     expect(st.publicBroadcast?.title).toContain('传说神兽');
 
-    // 2) 选择跳过不换骑（null）：不改变骑行动物且不触发新的 3D 换乘舞台
-    const seqBeforeSkip = st.publicBroadcast?.seq;
+    // 2) 选择跳过不换骑（null）：不改变骑行动物且不触发 3D 换乘舞台，但发送保持原坐骑的提示播报
+    const seqBeforeSkip = st.publicBroadcast?.seq ?? 0;
     st.currentPlayerIndex = 0;
     st.phase = 'STAR_BLACK_SELECT';
     st.pendingAction = {
@@ -4165,9 +4170,12 @@ describe('GameEngine 核心规则引擎', () => {
     };
     engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: null });
     expect(p1.ridingAnimalId).toBe('a_whale');
-    expect(st.publicBroadcast?.seq).toBe(seqBeforeSkip);
+    expect(st.publicBroadcast?.seq).toBeGreaterThan(seqBeforeSkip);
+    expect(st.publicBroadcast?.mountSwitchSummary).toBeUndefined();
+    expect(st.publicBroadcast?.title).toContain('保持原坐骑');
 
-    // 3) 传入当前已骑行动物 ID：同样视为保持原坐骑，不触发自换乘 3D 播报
+    // 3) 传入当前已骑行动物 ID：同样视为保持原坐骑，不触发自换乘 3D 播报，发送提示播报
+    const seqBeforeSame = st.publicBroadcast?.seq ?? 0;
     st.currentPlayerIndex = 0;
     st.phase = 'STAR_BLACK_SELECT';
     st.pendingAction = {
@@ -4178,7 +4186,9 @@ describe('GameEngine 核心规则引擎', () => {
     };
     engine.applyAction(st, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a_whale' });
     expect(p1.ridingAnimalId).toBe('a_whale');
-    expect(st.publicBroadcast?.seq).toBe(seqBeforeSkip);
+    expect(st.publicBroadcast?.seq).toBeGreaterThan(seqBeforeSame);
+    expect(st.publicBroadcast?.mountSwitchSummary).toBeUndefined();
+    expect(st.publicBroadcast?.title).toContain('保持原坐骑');
   });
 
   it('狂风季风季：策略卡出率升至约35%、5格顺风异变及复原、飞翔/疾速免阻与+80赏金（含未开策略卡兜底）', () => {
@@ -5362,5 +5372,210 @@ describe('GameEngine 核心规则引擎', () => {
     }
     expect(teamHits).toBeGreaterThan(ffaHits * 1.3);
     expect(teamHits).toBeLessThan(ffaHits * 1.8);
+  });
+
+  it('刚好停在分叉路口时，第一次投骰先选前进方向（不走步数），第二次投骰再沿选定方向前进', () => {
+    const setupEngine = new GameEngine();
+    let state = setupEngine.createInitialGameState('FORK_PRE', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+    });
+
+    // p1 从 seg_forest_14 投 1 点停在 n_fork_a，轮转到 p2 后再轮回 p1
+    state.players[0].position = 'seg_forest_14';
+    state.players[1].position = 'seg_forest_1';
+    const engine = new GameEngine(fixedRng([0.01, 0.01, 0.75, 0.4]));
+    state = engine.applyAction(state, 'p1', { type: 'ROLL_DICE' }); // p1 走 1 步停在 n_fork_a，结束回合
+    expect(state.players[0].position).toBe('n_fork_a');
+    expect(state.currentPlayerIndex).toBe(1);
+
+    // p2 走 1 步购买或跳过，结束回合轮回 p1
+    state = engine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    if (state.phase === 'BUY_PROMPT') {
+      state = engine.applyAction(state, 'p2', { type: 'BUY_DECISION', buy: false });
+    }
+    expect(state.currentPlayerIndex).toBe(0);
+
+    // p1 此时刚好站在 n_fork_a：应直接进入 FORK_CHOICE（第一次投骰选方向，remainingSteps=0）
+    expect(state.phase).toBe('FORK_CHOICE');
+    expect(state.pendingAction?.type).toBe('FORK_CHOICE');
+    if (state.pendingAction?.type === 'FORK_CHOICE') {
+      expect(state.pendingAction.remainingSteps).toBe(0);
+      expect(state.pendingAction.isPreMoveDirection).toBe(true);
+    }
+
+    // 第一次投骰（0.75 -> 5点）：选定方向【热带雨林秘径】(branch_a2_1)，仍在原地并进入 WAIT_ROLL
+    state = engine.applyAction(state, 'p1', { type: 'ROLL_FORK_DICE' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.players[0].position).toBe('n_fork_a');
+    expect(state.players[0].pendingForkBranch?.targetNodeId).toBe('branch_a2_1');
+    expect(state.lastStep?.forkDiceValue).toBe(5);
+
+    // 第二次投骰（0.4 -> 3点）：真正沿 branch_a2 走 3 步到达 branch_a2_3
+    state = engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('branch_a2_3');
+    expect(state.players[0].pendingForkBranch).toBeUndefined();
+
+    // 验证 WAIT_ROLL 兜底：若站在 n_fork_c 且在 WAIT_ROLL 携带双骰卡直接 ROLL_DICE，第一次不消耗卡也不移动，仅选方向
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    state.players[0].position = 'n_fork_c';
+    state.players[0].pendingForkBranch = undefined;
+    state.players[0].pendingRollModifier = { kind: 'odd_dice' };
+    const engineDirect = new GameEngine(fixedRng([0.1, 0.01])); // 1点(进branch_c1_1) + 步数1点
+    state = engineDirect.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(state.players[0].position).toBe('n_fork_c');
+    expect(state.players[0].pendingForkBranch?.targetNodeId).toBe('branch_c1_1');
+    expect(state.players[0].pendingRollModifier?.kind).toBe('odd_dice');
+    state = engineDirect.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.players[0].position).toBe('branch_c1_1');
+    expect(state.players[0].pendingRollModifier).toBeUndefined();
+  });
+
+  it('蓝星与黄星遇分岔路需投骰决定路线，且命中己方动物格不跳过并清晰提示', () => {
+    const setupEngine = new GameEngine();
+    let state = setupEngine.createInitialGameState('STAR_FORK', makeSlots(2), {
+      ...FIXED_START_CFG,
+      dynamicMap: false,
+    });
+
+    // 1) 黄星：p1 站在 branch_c1_5(黄星) 前1格，p2 站在 n_hub_bc，p2 向后就是分岔汇流口(branch_b1_15 vs branch_b2_15)
+    // 设置 branch_b1_15 为 p1 自己的动物，确保若骰子选到 branch_b1_15 不会跳过自己去买下一格
+    state.board['branch_b1_15'].ownerId = 'p1';
+    state.players[0].animals.push({
+      instanceId: 'p1_own_b15',
+      animalId: state.board['branch_b1_15'].animalId!,
+      tileId: 'branch_b1_15',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    state.players[0].position = 'branch_c1_4';
+    state.players[1].position = 'n_hub_bc';
+
+    // 步数投 1 踩 branch_c1_5(黄星)，随后在 n_hub_bc 投 1 点进入 branch_b1_15（对应 [1,2,3]）
+    const engineYellow = new GameEngine(fixedRng([0.01, 0.01]));
+    state = engineYellow.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_SCAN_FORK');
+    if (state.pendingAction?.type === 'STAR_SCAN_FORK') {
+      expect(state.pendingAction.starColor).toBe('yellow');
+      expect(state.pendingAction.stage).toBe('find_animal');
+      expect(state.pendingAction.forkNodeId).toBe('n_hub_bc');
+      expect(state.pendingAction.branches.length).toBe(2);
+    }
+
+    state = engineYellow.applyAction(state, 'p1', { type: 'ROLL_STAR_SCAN_FORK' });
+    expect(state.phase).toBe('STAR_YELLOW_CONFIRM');
+    expect(state.pendingAction?.type === 'STAR_YELLOW_CONFIRM' && state.pendingAction.targetTileId).toBe('branch_b1_15');
+    expect(state.pendingAction?.type === 'STAR_YELLOW_CONFIRM' && state.pendingAction.isOwnAnimal).toBe(true);
+    expect(state.lastStep?.starScan?.forkChoices).toHaveLength(1);
+
+    state = engineYellow.applyAction(state, 'p1', { type: 'STAR_YELLOW_CONFIRM', accept: false });
+    expect(state.publicBroadcast?.title).toContain('已是己方领地');
+    expect(state.publicBroadcast?.detail).toContain('未跳过继续购买');
+
+    // 2) 蓝星：p1 站在 n_trap_arrow，前方 p2 站在 n_fork_b，触发蓝星卡后从 n_fork_b 向前找动物立刻在 n_fork_b 遇到分岔
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].position = 'n_trap_arrow';
+    state.players[1].position = 'n_fork_b';
+    const blueCard = CHANCE_CARDS.find((c) => c.id === 'c_star_blue_1')!;
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: blueCard,
+      outcomeText: blueCard.description,
+      cashDelta: 0,
+      pendingStarColor: 'blue',
+    };
+    const engineBlue = new GameEngine(fixedRng([0.75])); // 投 5 点 -> branch_b2_1（投出 3-6 点）
+    state = engineBlue.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('STAR_SCAN_FORK');
+    if (state.pendingAction?.type === 'STAR_SCAN_FORK') {
+      expect(state.pendingAction.starColor).toBe('blue');
+      expect(state.pendingAction.forkNodeId).toBe('n_fork_b');
+    }
+    state = engineBlue.applyAction(state, 'p1', { type: 'ROLL_STAR_SCAN_FORK' });
+    expect(state.phase).toBe('STAR_BLUE_CONFIRM');
+    if (state.pendingAction?.type === 'STAR_BLUE_CONFIRM') {
+      expect(state.pendingAction.targetTileId).toBe('branch_b2_1');
+    }
+  });
+
+  it('卡牌里的红星与黑星在 AI 操作且不满足条件或不换坐骑时，必须给出清晰的提示播报', () => {
+    const engine = new GameEngine(fixedRng([0.01]));
+    const slots = makeSlots(2).map((s, idx) => ({ ...s, isAI: idx === 0 }));
+    const state = engine.createInitialGameState('AI_CARD_NOTICE', slots, FIXED_START_CFG);
+    const ai = new AIController();
+
+    const redCard = CHANCE_CARDS.find((c) => c.id === 'c_star_red_1')!;
+    const blackCard = CHANCE_CARDS.find((c) => c.id === 'c_star_black_1')!;
+
+    // 1) AI 抽中红星卡但未骑行任何动物 -> CHANCE_CONFIRM 后进入下回合，且 publicBroadcast 清晰提示不满足战斗条件
+    state.currentPlayerIndex = 0;
+    state.players[0].ridingAnimalId = null;
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: redCard,
+      outcomeText: redCard.description,
+      cashDelta: 0,
+      pendingStarColor: 'red',
+    };
+    const act1 = ai.decideAction(state);
+    expect(act1).toEqual({ type: 'CHANCE_CONFIRM' });
+    engine.applyAction(state, 'p1', act1!);
+    expect(state.currentPlayerIndex).toBe(1);
+    expect(state.publicBroadcast?.title).toContain('未骑行无法战斗');
+    expect(state.publicBroadcast?.detail).toContain('不满足战斗条件');
+
+    // 2) AI 抽中黑星卡但名下没有任何动物 -> CHANCE_CONFIRM 后清晰提示暂无坐骑
+    state.currentPlayerIndex = 0;
+    state.players[0].animals = [];
+    state.players[0].ridingAnimalId = null;
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: blackCard,
+      outcomeText: blackCard.description,
+      cashDelta: 0,
+      pendingStarColor: 'black',
+    };
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.currentPlayerIndex).toBe(1);
+    expect(state.publicBroadcast?.title).toContain('暂无坐骑');
+
+    // 3) AI 抽中黑星卡且已骑行最强坐骑，AI 决定不换 -> STAR_BLACK_CHOOSE 后清晰提示保持原坐骑
+    state.currentPlayerIndex = 0;
+    state.board['seg_forest_1'].animalId = 'm_lion';
+    state.board['seg_forest_1'].ownerId = 'p1';
+    state.board['seg_forest_2'].animalId = 'm_cat';
+    state.board['seg_forest_2'].ownerId = 'p1';
+    state.players[0].animals = [
+      { instanceId: 'ai_lion', animalId: 'm_lion', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'ai_cat', animalId: 'm_cat', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[0].ridingAnimalId = 'ai_lion';
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: 'p1',
+      card: blackCard,
+      outcomeText: blackCard.description,
+      cashDelta: 0,
+      pendingStarColor: 'black',
+    };
+    engine.applyAction(state, 'p1', { type: 'CHANCE_CONFIRM' });
+    expect(state.phase).toBe('STAR_BLACK_SELECT');
+    const blackDecision = ai.decideAction(state);
+    expect(blackDecision).toEqual({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'ai_lion' });
+    engine.applyAction(state, 'p1', blackDecision!);
+    expect(state.publicBroadcast?.title).toContain('保持原坐骑');
+    expect(state.publicBroadcast?.detail).toContain('狮子');
+    expect(state.publicBroadcast?.mountSwitchSummary).toBeUndefined();
   });
 });

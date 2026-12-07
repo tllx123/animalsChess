@@ -11,11 +11,13 @@
   "dependencies": {
     "@animal-monopoly/shared": "workspace:*",
     "@aws-sdk/client-s3": "^3.1184.0",
+    "compression": "^1.8.2",
     "cors": "^2.8.5",
     "express": "^4.21.2",
     "socket.io": "^4.8.1"
   },
   "devDependencies": {
+    "@types/compression": "^1.8.1",
     "@types/cors": "^2.8.17",
     "@types/express": "^5.0.0",
     "@types/node": "^22.10.5",

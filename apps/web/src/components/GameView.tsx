@@ -1609,6 +1609,9 @@ export function GameView({
       } else if (game.phase === 'FORK_CHOICE') {
         e.preventDefault();
         void dispatchAction(currentPlayer.id, { type: 'ROLL_FORK_DICE' });
+      } else if (game.phase === 'STAR_SCAN_FORK') {
+        e.preventDefault();
+        void dispatchAction(currentPlayer.id, { type: 'ROLL_STAR_SCAN_FORK' });
       } else if (game.phase === 'STAR_BLUE_CONFIRM') {
         e.preventDefault();
         void dispatchAction(currentPlayer.id, { type: 'STAR_BLUE_CONFIRM' });
@@ -2734,6 +2737,11 @@ export function GameView({
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
                 <div className="flex w-full items-center gap-2 sm:w-auto sm:justify-end">
+                  {currentPlayer.pendingForkBranch?.forkNodeId === currentPlayer.position && (
+                    <span className="hidden rounded-lg border border-amber-300 bg-amber-100 px-2.5 py-1 text-[11px] font-black text-amber-900 sm:inline">
+                      🧭 已定路线：{currentPlayer.pendingForkBranch.label}
+                    </span>
+                  )}
                   {game.config.strategyCards && (() => {
                     const handCount = currentPlayer.strategyCards?.length ?? 0;
                     const usedTurn = Boolean(currentPlayer.usedStrategyCardThisTurn);
@@ -2843,10 +2851,17 @@ export function GameView({
                       return `${actorLabel} 挑选红星决斗对手`;
                     }
                     if (pending?.type === 'STAR_BLUE_CONFIRM') {
-                      return `${actorLabel} 蓝星收服【${getAnimalDef(pending.animalId).name}】`;
+                      return pending.isOwnAnimal
+                        ? `${actorLabel} 蓝星命中己方【${getAnimalDef(pending.animalId).name}】`
+                        : `${actorLabel} 蓝星收服【${getAnimalDef(pending.animalId).name}】`;
                     }
                     if (pending?.type === 'STAR_YELLOW_CONFIRM') {
-                      return `${actorLabel} 考虑黄星【${getAnimalDef(pending.animalId).name}】`;
+                      return pending.isOwnAnimal
+                        ? `${actorLabel} 黄星命中己方【${getAnimalDef(pending.animalId).name}】`
+                        : `${actorLabel} 考虑黄星【${getAnimalDef(pending.animalId).name}】`;
+                    }
+                    if (pending?.type === 'STAR_SCAN_FORK' || game.phase === 'STAR_SCAN_FORK') {
+                      return `等 ${actorLabel} 投星辰岔路骰`;
                     }
                     if (pending?.type === 'STAR_BLACK_SELECT') {
                       return `${actorLabel} 黑星换乘坐骑`;

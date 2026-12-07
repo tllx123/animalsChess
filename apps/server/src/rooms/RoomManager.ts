@@ -936,7 +936,10 @@ export class RoomManager {
     const isFreshStageSeq = broadcastSeq > lastStageSeq && !inChanceStage;
     const hasFreshNonBattle3D = hasNonBattle3DStage && isFreshStageSeq;
     const hasFreshBattle3D = hasBattleBroadcast && isFreshStageSeq;
-    if ((hasFreshNonBattle3D || hasFreshBattle3D) && broadcastSeq > 0) {
+    const hasFreshPlainBroadcast = Boolean(
+      pb && !hasNonBattle3DStage && !hasBattleBroadcast && isFreshStageSeq
+    );
+    if ((hasFreshNonBattle3D || hasFreshBattle3D || hasFreshPlainBroadcast) && broadcastSeq > 0) {
       this.lastPowerUpSeqByRoom.set(room.roomId, broadcastSeq);
     }
 
@@ -944,7 +947,13 @@ export class RoomManager {
     const effectiveBattle = stepBattle ?? (hasFreshBattle3D ? pb?.battleSummary : undefined);
     const hasBattle = Boolean(effectiveBattle);
     const hasDuelOutro = Boolean(effectiveBattle?.defenderDice !== undefined);
-    const stageTimeoutPadMs = hasDuelOutro ? 5100 : hasFreshNonBattle3D || hasFreshBattle3D ? 3800 : 0;
+    const stageTimeoutPadMs = hasDuelOutro
+      ? 5100
+      : hasFreshNonBattle3D || hasFreshBattle3D
+        ? 3800
+        : hasFreshPlainBroadcast
+          ? 2400
+          : 0;
 
     if (!current.isAI && !current.autoManaged) {
       this.scheduleTurnTimeoutIfNeeded(room, huntCinematicMs + stageTimeoutPadMs);
@@ -994,8 +1003,14 @@ export class RoomManager {
     const specialMoveFloorMs = isNewStep
       ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
       : 0;
-    const powerUpExtraMs = hasFreshNonBattle3D ? 3600 : 0;
-    const stageFloorMs = hasDuelOutro ? 5280 : hasFreshNonBattle3D || hasBattle ? 2900 : 0;
+    const powerUpExtraMs = hasFreshNonBattle3D ? 3600 : hasFreshPlainBroadcast ? 1450 : 0;
+    const stageFloorMs = hasDuelOutro
+      ? 5280
+      : hasFreshNonBattle3D || hasBattle
+        ? 2900
+        : hasFreshPlainBroadcast
+          ? 1100
+          : 0;
     const effectExtraMs =
       (hasBattle ? (hasDuelOutro ? 5000 : 3600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +

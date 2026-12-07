@@ -1,4 +1,14 @@
-import type { BiomeType, BoardTileState, ForkBranch, MapNode, PlayerState, StarColor, StarScanPlan, TileType } from '../types.js';
+import type {
+  BiomeType,
+  BoardTileState,
+  ForkBranch,
+  MapNode,
+  PlayerState,
+  StarColor,
+  StarScanCursor,
+  StarScanPlan,
+  TileType,
+} from '../types.js';
 import { ANIMALS } from './animals/index.js';
 
 export const JAIL_NODE_ID = 'n_hub_ab';
@@ -1932,4 +1942,329 @@ export function findStarTargetFromNeighborPlayer(
     animalId: tileState.animalId,
     ownerId: tileState.ownerId,
   };
+}
+
+/**
+ * 为蓝星/黄星在分岔路口（正向 next 或逆向 prev）构建骰子路线分支选项。
+ */
+export function buildStarScanBranches(
+  forkNode: MapNode,
+  neighborIds: string[],
+  direction: 'forward' | 'backward',
+  mapNodes?: MapNode[]
+): ForkBranch[] {
+  // 正向分岔优先沿用地图节点本身的 forkBranches 配置（含精确文案与点数分配）
+  if (direction === 'forward' && forkNode.forkBranches && forkNode.forkBranches.length > 0) {
+    const matched = forkNode.forkBranches.filter((b) => neighborIds.includes(b.targetNodeId));
+    if (matched.length === neighborIds.length) {
+      return matched;
+    }
+  }
+
+  const diceBuckets: number[][] =
+    neighborIds.length === 2
+      ? [
+          [1, 2, 3],
+          [4, 5, 6],
+        ]
+      : neighborIds.length === 3
+        ? [
+            [1, 2],
+            [3, 4],
+            [5, 6],
+          ]
+        : neighborIds.map((_, idx) => [Math.min(6, idx + 1)]);
+
+  const describeBranch = (targetId: string, dice: number[]): { label: string; description: string } => {
+    const diceText = dice.length > 1 ? `${dice[0]}-${dice[dice.length - 1]} 点` : `${dice[0]} 点`;
+    const targetNode = getMapNode(targetId, mapNodes);
+    if (direction === 'backward') {
+      if (targetId.startsWith('branch_a1_')) {
+        return {
+          label: '辽阔草原大道（逆向）',
+          description: `投出 ${diceText}：逆向回溯北侧草原大道`,
+        };
+      }
+      if (targetId.startsWith('branch_a2_')) {
+        return {
+          label: '热带雨林秘径（逆向）',
+          description: `投出 ${diceText}：逆向回溯内环热带雨林秘径`,
+        };
+      }
+      if (targetId.startsWith('branch_b1_')) {
+        return {
+          label: '深海宝库捷径（逆向）',
+          description: `投出 ${diceText}：逆向回溯深海宝库中庭支线`,
+        };
+      }
+      if (targetId.startsWith('branch_b2_') || targetId.startsWith('ext_b2a_') || targetId === 'n_diamond_east') {
+        return {
+          label: '黄金海岸大道（逆向）',
+          description: `投出 ${diceText}：逆向回溯东侧黄金海岸大环`,
+        };
+      }
+      if (targetId.startsWith('branch_c2_')) {
+        return {
+          label: '南境魔鬼转盘（转盘内）',
+          description: `投出 ${diceText}：继续沿魔鬼转盘内部逆向搜寻`,
+        };
+      }
+      if (targetId.startsWith('cross_loop_')) {
+        return {
+          label: '十字起点小转盘',
+          description: `投出 ${diceText}：沿十字起点内部逆向搜寻`,
+        };
+      }
+      if (targetId === 'n_fork_c') {
+        return {
+          label: '离开转盘（极光港湾方向）',
+          description: `投出 ${diceText}：退出转盘并往极光港湾方向逆向搜寻`,
+        };
+      }
+      if (targetId.startsWith('seg_return_')) {
+        return {
+          label: '归途大道方向',
+          description: `投出 ${diceText}：退出十字起点并往归途大道逆向搜寻`,
+        };
+      }
+    }
+    return {
+      label: `前往【${targetNode.name}】方向`,
+      description: `投出 ${diceText}：沿【${targetNode.name}】所在路线继续搜寻`,
+    };
+  };
+
+  return neighborIds.map((targetId, idx) => {
+    const diceValues = diceBuckets[idx] ?? [Math.min(6, idx + 1)];
+    const { label, description } = describeBranch(targetId, diceValues);
+    return {
+      label,
+      diceValues,
+      targetNodeId: targetId,
+      description,
+    };
+  });
+}
+
+export type StarScanStepResult =
+  | { status: 'none' }
+  | {
+      status: 'need_fork';
+      stage: 'find_player' | 'find_animal';
+      forkNodeId: string;
+      branches: ForkBranch[];
+      refPlayer?: PlayerState;
+      playerSearchPath?: string[];
+      animalSearchPathSoFar?: string[];
+      cursor: StarScanCursor;
+    }
+  | {
+      status: 'done';
+      plan: StarScanPlan;
+    };
+
+/**
+ * 蓝星/黄星两阶段分步雷达扫描（支持中途遇到任何分岔路口时暂停并交由玩家投骰决定路线）：
+ * - 阶段 1（find_player）：从触发者位置沿 direction 找最近的一名活跃非坐牢对手；
+ * - 阶段 2（find_animal）：从该对手位置沿 direction 一格格找最近动物格（不跳过己方动物，仅排除狱中玩家动物）。
+ */
+export function stepStarScan(params: {
+  board: Record<string, BoardTileState>;
+  players: PlayerState[];
+  actorPlayerId: string;
+  direction: 'forward' | 'backward';
+  starColor: 'blue' | 'yellow';
+  mapNodes?: MapNode[];
+  cursor?: StarScanCursor;
+  chosenTargetNodeId?: string;
+}): StarScanStepResult {
+  const { board, players, actorPlayerId, direction, starColor, mapNodes, chosenTargetNodeId } = params;
+  const actor = players.find((p) => p.id === actorPlayerId);
+  if (!actor) return { status: 'none' };
+
+  const opponents = players.filter(
+    (p) => p.id !== actorPlayerId && !p.bankrupt && p.jailTurnsLeft === 0
+  );
+  const jailedOwnerIds = new Set(players.filter((p) => p.jailTurnsLeft > 0).map((p) => p.id));
+
+  let stage: 'find_player' | 'find_animal';
+  let currentNodeId: string;
+  let path: string[];
+  let visited: Set<string>;
+  let backtrackStack: Array<{ forkNodeId: string; remainingTargets: string[]; pathLen: number }>;
+  let playerSearchPath: string[] | undefined;
+  let refPlayer: PlayerState | undefined;
+
+  if (params.cursor) {
+    stage = params.cursor.stage;
+    currentNodeId = params.cursor.currentNodeId;
+    path = [...params.cursor.path];
+    visited = new Set(params.cursor.visited);
+    backtrackStack = params.cursor.backtrackStack.map((b) => ({
+      forkNodeId: b.forkNodeId,
+      remainingTargets: [...b.remainingTargets],
+      pathLen: b.pathLen,
+    }));
+    playerSearchPath = params.cursor.playerSearchPath ? [...params.cursor.playerSearchPath] : undefined;
+    refPlayer = params.cursor.refPlayerId
+      ? players.find((p) => p.id === params.cursor!.refPlayerId)
+      : undefined;
+  } else if (opponents.length > 0) {
+    stage = 'find_player';
+    currentNodeId = actor.position;
+    path = [actor.position];
+    visited = new Set([actor.position]);
+    backtrackStack = [];
+  } else {
+    refPlayer = actor;
+    playerSearchPath = [actor.position];
+    stage = 'find_animal';
+    currentNodeId = actor.position;
+    path = [actor.position];
+    visited = new Set([actor.position]);
+    backtrackStack = [];
+  }
+
+  const switchToFindAnimal = (matchedPlayer: PlayerState, foundPath: string[]) => {
+    refPlayer = matchedPlayer;
+    playerSearchPath = [...foundPath];
+    stage = 'find_animal';
+    currentNodeId = matchedPlayer.position;
+    path = [matchedPlayer.position];
+    visited = new Set([matchedPlayer.position]);
+    backtrackStack = [];
+  };
+
+  const checkNodeHit = (nodeId: string): StarScanStepResult | null => {
+    if (stage === 'find_player') {
+      const matched = opponents.find((op) => op.position === nodeId);
+      if (matched) {
+        switchToFindAnimal(matched, path);
+      }
+      return null;
+    }
+
+    const tileState = board[nodeId];
+    const node = getMapNode(nodeId, mapNodes);
+    const isExcludedOwner = Boolean(
+      tileState?.ownerId && jailedOwnerIds.has(tileState.ownerId)
+    );
+    if (node.type === 'animal' && tileState?.animalId && !isExcludedOwner && refPlayer) {
+      return {
+        status: 'done',
+        plan: {
+          starColor,
+          refPlayerId: refPlayer.id,
+          refPlayerName: refPlayer.name,
+          refPlayerEmoji: refPlayer.avatarEmoji,
+          refPlayerAvatarImage: refPlayer.avatarImage,
+          refPlayerColor: refPlayer.color,
+          refPlayerPos: refPlayer.position,
+          playerSearchPath: playerSearchPath ?? [actor.position],
+          animalSearchPath: path,
+          targetTileId: nodeId,
+          animalId: tileState.animalId,
+          ownerId: tileState.ownerId,
+        },
+      };
+    }
+    return null;
+  };
+
+  // 若是玩家刚在分岔路口投骰选好下一步，先保留未选分支作安全兜底并迈出该步
+  if (chosenTargetNodeId) {
+    const forkNode = getMapNode(currentNodeId, mapNodes);
+    const rawNeighbors = direction === 'forward' ? forkNode.next : forkNode.prev;
+    const otherTargets = rawNeighbors.filter(
+      (id) => id !== chosenTargetNodeId && !visited.has(id)
+    );
+    if (otherTargets.length > 0) {
+      backtrackStack.push({
+        forkNodeId: currentNodeId,
+        remainingTargets: otherTargets,
+        pathLen: path.length,
+      });
+    }
+    currentNodeId = chosenTargetNodeId;
+    path.push(chosenTargetNodeId);
+    visited.add(chosenTargetNodeId);
+    const hit = checkNodeHit(chosenTargetNodeId);
+    if (hit) return hit;
+  }
+
+  // 安全上限防止异常拓扑无限循环
+  const maxIterations = (mapNodes?.length ?? MAP_NODES.length) * 4 + 20;
+  for (let iter = 0; iter < maxIterations; iter++) {
+    const currNode = getMapNode(currentNodeId, mapNodes);
+    const rawNeighbors = direction === 'forward' ? currNode.next : currNode.prev;
+    const unvisitedNeighbors = rawNeighbors.filter((id) => !visited.has(id));
+
+    if (unvisitedNeighbors.length === 0) {
+      // 当前路线走完闭环仍未命中目标：从最近的分岔栈回退尝试其余分支
+      let recovered = false;
+      while (backtrackStack.length > 0) {
+        const bt = backtrackStack[backtrackStack.length - 1];
+        const nextCandidate = bt.remainingTargets.shift();
+        if (bt.remainingTargets.length === 0) {
+          backtrackStack.pop();
+        }
+        if (nextCandidate && !visited.has(nextCandidate)) {
+          path = path.slice(0, bt.pathLen);
+          currentNodeId = nextCandidate;
+          path.push(nextCandidate);
+          visited.add(nextCandidate);
+          recovered = true;
+          const hit = checkNodeHit(nextCandidate);
+          if (hit) return hit;
+          break;
+        }
+      }
+      if (recovered) {
+        continue;
+      }
+
+      if (stage === 'find_player') {
+        // 若所有对手均与触发者同处一格，直接选用同格第一个对手转入找动物阶段
+        const fallbackOp = opponents[0] ?? actor;
+        switchToFindAnimal(fallbackOp, [actor.position]);
+        continue;
+      }
+      return { status: 'none' };
+    }
+
+    if (unvisitedNeighbors.length > 1) {
+      const branches = buildStarScanBranches(currNode, unvisitedNeighbors, direction, mapNodes);
+      return {
+        status: 'need_fork',
+        stage,
+        forkNodeId: currNode.id,
+        branches,
+        ...(refPlayer
+          ? {
+              refPlayer,
+              playerSearchPath,
+              animalSearchPathSoFar: path,
+            }
+          : {}),
+        cursor: {
+          stage,
+          currentNodeId: currNode.id,
+          path,
+          visited: Array.from(visited),
+          backtrackStack,
+          ...(playerSearchPath ? { playerSearchPath } : {}),
+          ...(refPlayer ? { refPlayerId: refPlayer.id } : {}),
+        },
+      };
+    }
+
+    const nextId = unvisitedNeighbors[0];
+    currentNodeId = nextId;
+    path.push(nextId);
+    visited.add(nextId);
+    const hit = checkNodeHit(nextId);
+    if (hit) return hit;
+  }
+
+  return { status: 'none' };
 }

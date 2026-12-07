@@ -376,6 +376,13 @@ export interface PlayerState {
   strategyCards?: StrategyCardKind[]; // 策略手牌列表（上限 3 张）
   usedStrategyCardThisTurn?: boolean; // 本回合投骰前是否已使用过主动策略卡
   pendingRollModifier?: { kind: 'odd_dice' } | { kind: 'even_dice' } | { kind: 'double_dice' };
+  /** 刚好停在岔路口时，第一次投骰子选定的前进分支（第二次投步数骰子按此方向前进） */
+  pendingForkBranch?: {
+    forkNodeId: string;
+    targetNodeId: string;
+    label: string;
+    diceValue: number;
+  };
   tempAttackBoost?: number;     // 临时狂暴战力加成（持续到自己下回合开始）
   tempTollBoostRate?: number;   // 临时过路费增幅倍率（如 0.5 表示 +50%，持续到自己下回合开始）
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
@@ -480,6 +487,7 @@ export type TurnPhase =
   | 'BUYBACK_PROMPT'     // 回合开始前：破产抵债卖出动物回购决策
   | 'WAIT_ROLL'          // 等待投骰子
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
+  | 'STAR_SCAN_FORK'     // 蓝星/黄星搜寻途中遇到分岔路口，等待投骰决定路线
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
   | 'TOLL_CHOICE'        // 踩到他人动物且持有免路费券，自选免交或原价付钱留券
   | 'STAR_RED_SELECT'    // 红星：选择战斗对手
@@ -539,6 +547,51 @@ export interface PendingFork {
   forkNodeId: string;
   remainingSteps: number;
   branches: ForkBranch[];
+  /** 是否为刚好站在岔路口时先投骰选方向（不消耗步数） */
+  isPreMoveDirection?: boolean;
+}
+
+export interface StarScanForkChoice {
+  forkNodeId: string;
+  stage: 'find_player' | 'find_animal';
+  diceValue: number;
+  chosenLabel: string;
+  targetNodeId: string;
+}
+
+export interface StarScanCursor {
+  stage: 'find_player' | 'find_animal';
+  currentNodeId: string;
+  path: string[];
+  visited: string[];
+  backtrackStack: Array<{
+    forkNodeId: string;
+    remainingTargets: string[];
+    pathLen: number;
+  }>;
+  playerSearchPath?: string[];
+  refPlayerId?: string;
+}
+
+export interface PendingStarScanFork {
+  type: 'STAR_SCAN_FORK';
+  playerId: string;
+  starColor: 'blue' | 'yellow';
+  direction: 'forward' | 'backward';
+  stage: 'find_player' | 'find_animal';
+  forkNodeId: string;
+  branches: ForkBranch[];
+  refPlayerId?: string;
+  refPlayerName?: string;
+  refPlayerEmoji?: string;
+  refPlayerAvatarImage?: string;
+  refPlayerColor?: string;
+  refPlayerPos?: string;
+  playerSearchPath?: string[];
+  animalSearchPathSoFar?: string[];
+  cursor: StarScanCursor;
+  forkHistory?: StarScanForkChoice[];
+  fromChanceCard?: boolean;
 }
 
 export interface TeamDuelTeamCandidate {
@@ -666,6 +719,8 @@ export interface StarScanPlan {
   targetTileId: string;
   animalId: string;
   ownerId: string | null;
+  /** 蓝星/黄星搜寻过程中在分岔路口掷骰决定的路线记录 */
+  forkChoices?: StarScanForkChoice[];
 }
 
 export interface PendingStarBlue {
@@ -893,6 +948,7 @@ export type PendingAction =
   | PendingBuy
   | PendingTollChoice
   | PendingFork
+  | PendingStarScanFork
   | PendingStarRed
   | PendingStarRedDuelRoll
   | PendingStarRedTeamPick
@@ -1767,6 +1823,7 @@ export type GameActionPayload =
       duelFormat?: '1v1' | '2v2';
     }
   | { type: 'ROLL_FORK_DICE' }
+  | { type: 'ROLL_STAR_SCAN_FORK' }
   | { type: 'BUY_DECISION'; buy: boolean; useHalfCoupon?: boolean }
   | { type: 'TOLL_DECISION'; useFreeToll: boolean }
   | { type: 'STAR_RED_CHOOSE'; targetPlayerId: string; duelFormat?: '1v1' | '2v2'; targetTeamId?: TeamId }
@@ -1909,6 +1966,12 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
       case 'defenderAlly':
         return game.pendingAction.defenderAlly?.playerId ?? game.pendingAction.defender.playerId;
     }
+  }
+  if (game.phase === 'FORK_CHOICE' && game.pendingAction?.type === 'FORK_CHOICE') {
+    return game.pendingAction.playerId;
+  }
+  if (game.phase === 'STAR_SCAN_FORK' && game.pendingAction?.type === 'STAR_SCAN_FORK') {
+    return game.pendingAction.playerId;
   }
   if (game.phase === 'DEBT_SETTLE' && game.pendingAction?.type === 'DEBT_SETTLE') {
     return game.pendingAction.playerId;

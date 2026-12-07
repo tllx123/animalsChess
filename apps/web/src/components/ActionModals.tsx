@@ -3330,10 +3330,22 @@ export function ActionModals({
           <div className="p-6">
             <div className="flex items-center gap-2.5 text-amber-700">
               <GitFork className="h-6 w-6" />
-              <h3 className="text-xl font-black">命运岔路口！投骰决定路线</h3>
+              <h3 className="text-xl font-black">
+                {pending.isPreMoveDirection || pending.remainingSteps <= 0
+                  ? '命运岔路口！先投骰选方向'
+                  : '命运岔路口！投骰决定路线'}
+              </h3>
             </div>
             <p className="mt-1.5 text-xs font-semibold text-slate-600">
-              你还有 <b className="text-amber-700">{pending.remainingSteps} 步</b> 待走，请投出命运岔路骰子：
+              {pending.isPreMoveDirection || pending.remainingSteps <= 0 ? (
+                <>
+                  你当前刚好位于岔路口，请先投掷<b className="text-amber-700">方向骰</b>决定前进路线（选定方向后再投步数骰子）：
+                </>
+              ) : (
+                <>
+                  你还有 <b className="text-amber-700">{pending.remainingSteps} 步</b> 待走，请投出命运岔路骰子：
+                </>
+              )}
             </p>
 
             <div className="mt-4 space-y-2.5">
@@ -3357,10 +3369,106 @@ export function ActionModals({
               onClick={() => send({ type: 'ROLL_FORK_DICE' })}
               className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 py-3.5 text-base font-black text-white shadow-lg hover:brightness-105"
             >
-              <Dices className="h-5 w-5" /> 投出岔路命运骰！
+              <Dices className="h-5 w-5" />{' '}
+              {pending.isPreMoveDirection || pending.remainingSteps <= 0
+                ? '投骰选定前进方向！'
+                : '投出岔路命运骰！'}
+              <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                空格
+              </kbd>
             </button>
           </div>
         )}
+
+        {/* 2.5 蓝星/黄星雷达搜寻遇分岔路：投骰决定往哪条路找 */}
+        {pending.type === 'STAR_SCAN_FORK' && (() => {
+          const isBlue = pending.starColor === 'blue';
+          const dirLabel = isBlue ? '向前' : '向后';
+          const playerDirLabel = isBlue ? '前方' : '后方';
+          return (
+            <div className="p-6">
+              <div className={`flex items-center gap-2.5 ${isBlue ? 'text-blue-600' : 'text-amber-600'}`}>
+                <GitFork className="h-6 w-6" />
+                <h3 className="text-xl font-black">
+                  {isBlue ? '🔵 蓝星雷达遇岔路 · 投骰选路' : '🟡 黄星雷达遇岔路 · 投骰选路'}
+                </h3>
+              </div>
+
+              <div
+                className={`mt-2.5 rounded-2xl border px-3.5 py-2.5 text-xs font-bold ${
+                  isBlue
+                    ? 'border-blue-200 bg-blue-50/90 text-blue-950'
+                    : 'border-amber-200 bg-amber-50/90 text-amber-950'
+                }`}
+              >
+                {pending.stage === 'find_player' ? (
+                  <span>
+                    🔍 正在搜寻你{playerDirLabel}的最近玩家时遇到分岔路口，请投骰决定往哪条路线继续搜寻：
+                  </span>
+                ) : (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <span>① 已锁定{playerDirLabel}玩家：</span>
+                    {pending.refPlayerName && (
+                      <span className="inline-flex items-center gap-1 rounded-lg bg-white px-2 py-0.5 shadow-2xs">
+                        <PlayerAvatar
+                          avatarEmoji={pending.refPlayerEmoji ?? '👤'}
+                          avatarImage={pending.refPlayerAvatarImage}
+                          alt={pending.refPlayerName}
+                          className="h-4 w-4 border bg-white"
+                          emojiClassName="text-[11px]"
+                        />
+                        <PlayerNameTag
+                          playerId={pending.refPlayerId ?? ''}
+                          playerName={pending.refPlayerName}
+                          mySlotId={mySlotId}
+                        />
+                      </span>
+                    )}
+                    <span>② 从其位置{dirLabel}搜寻最近动物时遇到分岔，请投骰决定路线：</span>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-4 space-y-2.5">
+                {pending.branches.map((b) => (
+                  <div
+                    key={b.targetNodeId}
+                    className={`rounded-2xl border-2 bg-white p-3.5 ${
+                      isBlue ? 'border-blue-200' : 'border-amber-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-extrabold text-slate-900">{b.label}</span>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-0.5 text-xs font-black text-white ${
+                          isBlue ? 'bg-blue-600' : 'bg-amber-500'
+                        }`}
+                      >
+                        投出 {b.diceValues.join(' / ')}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-xs text-slate-600">{b.description}</p>
+                  </div>
+                ))}
+              </div>
+
+              <button
+                onClick={() => {
+                  soundService.playDice();
+                  send({ type: 'ROLL_STAR_SCAN_FORK' });
+                }}
+                className={`mt-5 flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 ${
+                  isBlue ? 'from-blue-600 to-indigo-600' : 'from-amber-500 to-orange-500'
+                }`}
+              >
+                <Dices className="h-5 w-5" /> 投骰决定搜寻路线！
+                <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">
+                  空格
+                </kbd>
+              </button>
+            </div>
+          );
+        })()}
 
         {/* 3. 红星战斗选对手 */}
         {pending.type === 'STAR_RED_SELECT' && (() => {
@@ -3861,7 +3969,9 @@ export function ActionModals({
           <div className="p-6">
             <div className="flex items-center gap-2 text-blue-600">
               <Sparkles className="h-6 w-6" />
-              <h3 className="text-xl font-black">🔵 蓝星 · 疾风免费掠夺</h3>
+              <h3 className="text-xl font-black">
+                {pending.isOwnAnimal ? '🔵 蓝星 · 已是己方领地' : '🔵 蓝星 · 疾风免费掠夺'}
+              </h3>
             </div>
             {pending.starScan && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-blue-200 bg-blue-50/90 px-3 py-2 text-xs font-bold text-blue-900">
@@ -3884,19 +3994,34 @@ export function ActionModals({
                 <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
                   ② 向前搜寻 {Math.max(1, pending.starScan.animalSearchPath.length - 1)} 格
                 </span>
+                {pending.starScan.forkChoices?.map((fc, idx) => (
+                  <span
+                    key={`${fc.forkNodeId}_${idx}`}
+                    className="rounded-lg bg-indigo-100 px-2 py-0.5 text-[11px] font-black text-indigo-800 shadow-2xs"
+                  >
+                    🎲 岔路{fc.diceValue}点→{fc.chosenLabel}
+                  </span>
+                ))}
                 <span>➔</span>
                 <span className="rounded-lg bg-blue-600 px-2 py-0.5 text-white shadow-sm">
                   ③ 锁定【{getAnimalDef(pending.animalId).name}】
                 </span>
               </div>
             )}
-            <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
-              {pending.isOwnAnimal
-                ? '目标格上的动物已经是你的领地了，本次无事发生。'
-                : pending.ownerId
+            {pending.isOwnAnimal ? (
+              <div className="mt-3 mb-3 rounded-2xl border-2 border-blue-300 bg-blue-50 px-3.5 py-2.5 text-xs leading-relaxed font-bold text-blue-950">
+                <div className="font-black text-blue-700">🏠 该动物格子已归你所有！</div>
+                <div className="mt-0.5 text-slate-700">
+                  搜寻到的最近动物【{getAnimalDef(pending.animalId).name}】已经是你的领地了，规则不会跳过自己的格子再去寻找下一个动物，本次无事发生。
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
+                {pending.ownerId
                   ? `该动物目前归属于对手，点击下方按钮即可霸气免费夺为己有！`
                   : '该格是无主动物，点击下方按钮直接 0 元免费收服上车！'}
-            </p>
+              </p>
+            )}
             <AnimalCard
               animalId={pending.animalId}
               ownerBadge={
@@ -3938,7 +4063,9 @@ export function ActionModals({
           <div className="p-6">
             <div className="flex items-center gap-2 text-amber-600">
               <Coins className="h-6 w-6" />
-              <h3 className="text-xl font-black">🟡 黄星 · 半价黄金契约</h3>
+              <h3 className="text-xl font-black">
+                {pending.isOwnAnimal ? '🟡 黄星 · 已是己方领地' : '🟡 黄星 · 半价黄金契约'}
+              </h3>
             </div>
             {pending.starScan && (
               <div className="mt-2.5 flex flex-wrap items-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/90 px-3 py-2 text-xs font-bold text-amber-950">
@@ -3961,19 +4088,34 @@ export function ActionModals({
                 <span className="rounded-lg bg-white px-2 py-0.5 shadow-sm">
                   ② 向后搜寻 {Math.max(1, pending.starScan.animalSearchPath.length - 1)} 格
                 </span>
+                {pending.starScan.forkChoices?.map((fc, idx) => (
+                  <span
+                    key={`${fc.forkNodeId}_${idx}`}
+                    className="rounded-lg bg-amber-200/80 px-2 py-0.5 text-[11px] font-black text-amber-950 shadow-2xs"
+                  >
+                    🎲 岔路{fc.diceValue}点→{fc.chosenLabel}
+                  </span>
+                ))}
                 <span>➔</span>
                 <span className="rounded-lg bg-amber-500 px-2 py-0.5 text-white shadow-sm">
                   ③ 锁定【{getAnimalDef(pending.animalId).name}】
                 </span>
               </div>
             )}
-            <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
-              {pending.isOwnAnimal
-                ? '目标格上的动物已归你所有，本次无事发生。'
-                : pending.ownerId
+            {pending.isOwnAnimal ? (
+              <div className="mt-3 mb-3 rounded-2xl border-2 border-amber-300 bg-amber-50 px-3.5 py-2.5 text-xs leading-relaxed font-bold text-amber-950">
+                <div className="font-black text-amber-700">🏠 该动物格子已归你所有！</div>
+                <div className="mt-0.5 text-slate-700">
+                  搜寻到的最近动物【{getAnimalDef(pending.animalId).name}】已经是你的领地了，规则不会跳过自己的格子再去购买下一个动物，本次无事发生。
+                </div>
+              </div>
+            ) : (
+              <p className="mt-2.5 mb-3 text-xs font-medium text-slate-600">
+                {pending.ownerId
                   ? `只需支付半价 ${pending.halfPrice} 金币给原主人，即可强制夺走该动物！`
                   : `只需支付半价 ${pending.halfPrice} 金币即可收服这只无主动物！`}
-            </p>
+              </p>
+            )}
             <AnimalCard
               animalId={pending.animalId}
               ownerBadge={

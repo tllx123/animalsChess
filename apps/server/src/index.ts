@@ -1,5 +1,6 @@
 import express from 'express';
 import cors from 'cors';
+import compression from 'compression';
 import { createServer } from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
@@ -16,6 +17,8 @@ const app = express();
 app.set('trust proxy', true);
 app.use(cors());
 app.use(express.json({ limit: '200kb' }));
+// 文本资源（JS/CSS/JSON）压缩后体积可降 60%~75%，跨境链路上收益尤其明显
+app.use(compression({ threshold: 1024 }));
 
 const httpServer = createServer(app);
 const io = new Server(httpServer, {
@@ -171,8 +174,27 @@ app.get('/api/matches/:matchId', (req, res) => {
 // 生产环境若前端已打包，自动托管静态文件
 const webDistPath = path.resolve(import.meta.dirname, '../../web/dist');
 if (fs.existsSync(webDistPath)) {
-  app.use(express.static(webDistPath));
+  app.use(
+    express.static(webDistPath, {
+      setHeaders: (res, filePath) => {
+        const normalized = filePath.replace(/\\/g, '/');
+        if (normalized.includes('/assets/')) {
+          // Vite 产物文件名带内容哈希，可放心长期强缓存，回访零请求
+          res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        } else if (
+          normalized.includes('/animals/') ||
+          /\.(png|ico|webp|jpe?g|svg|woff2?)$/i.test(normalized)
+        ) {
+          // 图片/图标文件名不含哈希，给 7 天并保留 ETag 校验
+          res.setHeader('Cache-Control', 'public, max-age=604800');
+        } else {
+          res.setHeader('Cache-Control', 'no-cache');
+        }
+      },
+    })
+  );
   app.get('*', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache');
     res.sendFile(path.join(webDistPath, 'index.html'));
   });
 }

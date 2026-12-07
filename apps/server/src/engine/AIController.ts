@@ -202,6 +202,9 @@ export class AIController {
       case 'FORK_CHOICE':
         return { type: 'ROLL_FORK_DICE' };
 
+      case 'STAR_SCAN_FORK':
+        return { type: 'ROLL_STAR_SCAN_FORK' };
+
       case 'BUY_PROMPT': {
         const pending = state.pendingAction;
         if (pending?.type !== 'BUY_PROMPT') return null;
@@ -659,7 +662,10 @@ export class AIController {
       let curId = player.position;
       for (let i = 0; i < steps; i++) {
         const node = nodeMap.get(curId);
-        const nxt = node?.next[0];
+        const nxt =
+          i === 0 && player.pendingForkBranch?.forkNodeId === curId
+            ? player.pendingForkBranch.targetNodeId
+            : node?.next[0];
         if (!nxt) return -500;
         curId = nxt;
       }

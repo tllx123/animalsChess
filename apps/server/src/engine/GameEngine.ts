@@ -54,6 +54,7 @@ import {
   pickNextEcoWeatherId,
   splitFateBondGain,
   splitFateBondPay,
+  stepStarScan,
   type AnimalDef,
   type AnimalTag,
   type BankruptBuybackOffer,
@@ -77,6 +78,10 @@ import {
   type PlayerState,
   type PublicBroadcast,
   type RankingEntry,
+  type StarScanCursor,
+  type StarScanForkChoice,
+  type StarScanPlan,
+  type StarScanStepResult,
   type TeamDuelFighter,
   type TeamDuelTeamCandidate,
   type TeamId,
@@ -787,6 +792,8 @@ export class GameEngine {
         return this.handleBankruptBuybackDecision(state, currentPlayer, action.tileIds);
       case 'ROLL_FORK_DICE':
         return this.handleRollForkDice(state, currentPlayer);
+      case 'ROLL_STAR_SCAN_FORK':
+        return this.handleRollStarScanFork(state, currentPlayer);
       case 'BUY_DECISION':
         return this.handleBuyDecision(state, currentPlayer, action.buy, action.useHalfCoupon);
       case 'TOLL_DECISION':
@@ -1324,7 +1331,8 @@ export class GameEngine {
           },
         }
       );
-      return state;
+      player.pendingForkBranch = undefined;
+      return this.enterWaitRollOrFork(state, player);
     }
 
     if (cardKind === 'duel_challenge' || cardKind === 'team_duel_challenge') {
@@ -1618,9 +1626,70 @@ export class GameEngine {
     return state;
   }
 
+  /** 进入等待投骰阶段：若当前刚好站在分叉路口且尚未选定方向，则先进入 FORK_CHOICE 投骰选方向 */
+  private enterWaitRollOrFork(state: GameState, player: PlayerState): GameState {
+    const currNode = this.getStateNode(state, player.position);
+    if (
+      currNode.type === 'fork' &&
+      currNode.forkBranches &&
+      currNode.forkBranches.length > 0 &&
+      player.pendingForkBranch?.forkNodeId !== currNode.id
+    ) {
+      player.pendingForkBranch = undefined;
+      state.phase = 'FORK_CHOICE';
+      state.pendingAction = {
+        type: 'FORK_CHOICE',
+        playerId: player.id,
+        forkNodeId: currNode.id,
+        remainingSteps: 0,
+        branches: currNode.forkBranches,
+        isPreMoveDirection: true,
+      };
+      return state;
+    }
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    return state;
+  }
+
   private handleRollDice(state: GameState, player: PlayerState): GameState {
     if (state.phase !== 'WAIT_ROLL') {
       throw new Error('当前阶段不可投骰子');
+    }
+
+    // 刚好站在分叉路口且尚未选定方向时，第一次扔骰子只投方向骰（不消耗步数及步数策略卡）
+    const standingNode = this.getStateNode(state, player.position);
+    if (
+      standingNode.type === 'fork' &&
+      standingNode.forkBranches &&
+      standingNode.forkBranches.length > 0 &&
+      player.pendingForkBranch?.forkNodeId !== standingNode.id
+    ) {
+      const forkDice = this.rollD6();
+      const chosenBranch =
+        standingNode.forkBranches.find((b) => b.diceValues.includes(forkDice)) ??
+        standingNode.forkBranches[0];
+      player.pendingForkBranch = {
+        forkNodeId: standingNode.id,
+        targetNodeId: chosenBranch.targetNodeId,
+        label: chosenBranch.label,
+        diceValue: forkDice,
+      };
+      this.addLog(
+        state,
+        'move',
+        `🧭 ${player.avatarEmoji} ${player.name} 站在岔路口首次投骰出 ${forkDice} 点，先选定方向【${chosenBranch.label}】，接下来可投掷步数骰子！`
+      );
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        forkDiceValue: forkDice,
+        diceSubtitle: `选定方向：【${chosenBranch.label}】`,
+        pathTaken: [standingNode.id],
+      };
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      return state;
     }
 
     const mod = player.pendingRollModifier;
@@ -1715,8 +1784,19 @@ export class GameEngine {
     diceSubtitle?: string
   ): GameState {
     const currentNode = this.getStateNode(state, player.position);
-    if (currentNode.type === 'fork' && currentNode.forkBranches && currentNode.forkBranches.length > 0) {
-      // 刚好停在岔路口起步时，先投命运岔路骰
+    const chosenForkTarget =
+      player.pendingForkBranch?.forkNodeId === currentNode.id
+        ? player.pendingForkBranch.targetNodeId
+        : undefined;
+    player.pendingForkBranch = undefined;
+
+    if (
+      !chosenForkTarget &&
+      currentNode.type === 'fork' &&
+      currentNode.forkBranches &&
+      currentNode.forkBranches.length > 0
+    ) {
+      // 兜底：若直接触发移动时停在岔路口且未选方向，先投命运岔路骰
       state.phase = 'FORK_CHOICE';
       state.pendingAction = {
         type: 'FORK_CHOICE',
@@ -1745,7 +1825,8 @@ export class GameEngine {
       undefined,
       0,
       diceValues,
-      diceSubtitle
+      diceSubtitle,
+      chosenForkTarget
     );
   }
 
@@ -1758,6 +1839,30 @@ export class GameEngine {
     const forkDice = this.rollD6();
     const chosenBranch =
       pending.branches.find((b) => b.diceValues.includes(forkDice)) ?? pending.branches[0];
+
+    if (pending.isPreMoveDirection || pending.remainingSteps <= 0) {
+      player.pendingForkBranch = {
+        forkNodeId: pending.forkNodeId,
+        targetNodeId: chosenBranch.targetNodeId,
+        label: chosenBranch.label,
+        diceValue: forkDice,
+      };
+      state.pendingAction = null;
+      state.phase = 'WAIT_ROLL';
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        forkDiceValue: forkDice,
+        diceSubtitle: `选定前进方向：【${chosenBranch.label}】`,
+        pathTaken: [pending.forkNodeId],
+      };
+      this.addLog(
+        state,
+        'move',
+        `🧭 ${player.avatarEmoji} ${player.name} 站在岔路口首次投骰出 ${forkDice} 点，选定前进方向【${chosenBranch.label}】，请继续投掷步数骰子！`
+      );
+      return state;
+    }
 
     this.addLog(
       state,
@@ -1795,40 +1900,48 @@ export class GameEngine {
     forkDiceValue?: number,
     trapDepth = 0,
     diceValues?: number[],
-    diceSubtitle?: string
+    diceSubtitle?: string,
+    forcedFirstNextId?: string
   ): GameState {
     let remaining = steps;
     const pathTaken = [...initialPath];
     let enteredDevilLoopThisMove = false;
+    let nextForced = forcedFirstNextId;
 
     while (remaining > 0) {
       const currNode = this.getStateNode(state, player.position);
-      if (currNode.type === 'fork' && currNode.forkBranches && currNode.forkBranches.length > 0) {
-        // 途中遇到岔路口，暂停并请求玩家投岔路骰子
-        state.phase = 'FORK_CHOICE';
-        state.pendingAction = {
-          type: 'FORK_CHOICE',
-          playerId: player.id,
-          forkNodeId: currNode.id,
-          remainingSteps: remaining,
-          branches: currNode.forkBranches,
-        };
-        state.lastStep = {
-          actionSeq: this.nextSeq(),
-          dicePlayerId: player.id,
-          diceValue,
-          diceValues,
-          diceSubtitle,
-          forkDiceValue,
-          pathTaken,
-        };
-        if (enteredDevilLoopThisMove) {
-          this.pullFateBondPartnerToDevilLoop(state, player, '走入南境魔鬼转盘');
+      let nextNodeId: string | undefined;
+      if (nextForced) {
+        nextNodeId = nextForced;
+        nextForced = undefined;
+      } else {
+        if (currNode.type === 'fork' && currNode.forkBranches && currNode.forkBranches.length > 0) {
+          // 途中遇到岔路口，暂停并请求玩家投岔路骰子
+          state.phase = 'FORK_CHOICE';
+          state.pendingAction = {
+            type: 'FORK_CHOICE',
+            playerId: player.id,
+            forkNodeId: currNode.id,
+            remainingSteps: remaining,
+            branches: currNode.forkBranches,
+          };
+          state.lastStep = {
+            actionSeq: this.nextSeq(),
+            dicePlayerId: player.id,
+            diceValue,
+            diceValues,
+            diceSubtitle,
+            forkDiceValue,
+            pathTaken,
+          };
+          if (enteredDevilLoopThisMove) {
+            this.pullFateBondPartnerToDevilLoop(state, player, '走入南境魔鬼转盘');
+          }
+          return state;
         }
-        return state;
+        nextNodeId = currNode.next[0];
       }
 
-      const nextNodeId = currNode.next[0];
       if (!nextNodeId) {
         throw new Error(`Node ${currNode.id} has no next node`);
       }
@@ -2659,13 +2772,35 @@ export class GameEngine {
     switch (color) {
       case 'green': {
         if (!player.ridingAnimalId) {
-          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到绿星，但当前未骑行任何动物，强化无效。`);
-          this.setActorFloatingNotice(state, player, '绿星：未骑行动物', 'neutral', `${player.name} 踏入绿星（未骑行）`);
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发绿星卡' : '踩到绿星'}，但当前未骑行任何动物，强化无效。`
+          );
+          this.setBroadcast(
+            player,
+            '🟢 绿星祝福 · 未骑行无效',
+            fromChanceCard
+              ? '你触发了绿星卡，但当前未骑行任何动物，无法进行 +200 攻击力强化。'
+              : '你踏入绿星，但当前未骑行任何动物，本次强化无效。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
         const riding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
         if (!riding) {
           player.ridingAnimalId = null;
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发绿星卡' : '踩到绿星'}，但当前未骑行有效动物，强化无效。`
+          );
+          this.setBroadcast(
+            player,
+            '🟢 绿星祝福 · 未骑行无效',
+            '你当前未骑行任何动物，本次绿星强化无效。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
         const def = getAnimalDef(riding.animalId);
@@ -2699,8 +2834,19 @@ export class GameEngine {
 
       case 'black': {
         if (player.animals.length === 0) {
-          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到黑星，但名下暂无动物可骑行。`);
-          this.setActorFloatingNotice(state, player, '黑星：暂无动物', 'neutral', `${player.name} 踏入黑星（暂无动物）`);
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发黑星卡' : '踩到黑星'}，但名下暂无动物可骑行。`
+          );
+          this.setBroadcast(
+            player,
+            '⚫ 黑星换乘 · 暂无坐骑',
+            fromChanceCard
+              ? '你触发了黑星换乘卡，但名下暂无动物可骑行，本次跳过换乘。'
+              : '你踏入黑星，但名下暂无动物可骑行，本次跳过换乘。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
         state.phase = 'STAR_BLACK_SELECT';
@@ -2715,13 +2861,35 @@ export class GameEngine {
 
       case 'red': {
         if (!player.ridingAnimalId) {
-          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但当前未骑行动物，无法发起战斗！`);
-          this.setActorFloatingNotice(state, player, '红星：未骑行无法战斗', 'neutral', `${player.name} 踏入红星（未骑行）`);
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发红星卡' : '踩到红星'}，但当前未骑行动物，不满足战斗条件，无法发起决斗！`
+          );
+          this.setBroadcast(
+            player,
+            '🔴 红星决斗 · 未骑行无法战斗',
+            fromChanceCard
+              ? '你触发了红星卡，但当前未骑行任何动物，不满足战斗条件，跳过决斗。'
+              : '你踏入红星，但当前未骑行任何动物，不满足战斗条件，跳过决斗。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
         const myRiding = player.animals.find((a) => a.instanceId === player.ridingAnimalId);
         if (!myRiding) {
           player.ridingAnimalId = null;
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发红星卡' : '踩到红星'}，但当前未骑行有效动物，无法发起决斗！`
+          );
+          this.setBroadcast(
+            player,
+            '🔴 红星决斗 · 未骑行无法战斗',
+            '你当前未骑行任何动物，不满足战斗条件，跳过决斗。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
 
@@ -2736,14 +2904,15 @@ export class GameEngine {
             this.addLog(
               state,
               'star',
-              `${player.avatarEmoji} ${player.name} 踩到红星，但所有敌方队伍均暂无可出战的骑行动物，跳过战斗。`
+              `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发红星卡' : '踩到红星'}，但所有敌方队伍均暂无可出战的骑行动物，跳过战斗。`
             );
-            this.setActorFloatingNotice(
-              state,
+            this.setBroadcast(
               player,
-              '红星：暂无可挑战敌队',
-              'neutral',
-              `${player.name} 踏入红星（敌队暂无坐骑）`
+              '🔴 红星决斗 · 暂无可战敌队',
+              fromChanceCard
+                ? '你触发了红星卡，但所有敌方队伍均暂无骑行动物，不满足战斗条件，跳过决斗。'
+                : '你踏入红星，但所有敌方队伍均暂无骑行动物，跳过决斗。',
+              'neutral'
             );
             return this.endTurn(state);
           }
@@ -2792,8 +2961,19 @@ export class GameEngine {
           });
 
         if (candidates.length === 0) {
-          this.addLog(state, 'star', `${player.avatarEmoji} ${player.name} 踩到红星，但其他玩家均无骑行动物，跳过战斗。`);
-          this.setActorFloatingNotice(state, player, '红星：暂无可挑战对手', 'neutral', `${player.name} 踏入红星（暂无对手）`);
+          this.addLog(
+            state,
+            'star',
+            `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发红星卡' : '踩到红星'}，但其他玩家均无骑行动物，不满足战斗条件，跳过战斗。`
+          );
+          this.setBroadcast(
+            player,
+            '🔴 红星决斗 · 暂无可战对手',
+            fromChanceCard
+              ? '你触发了红星卡，但其他在场对手均未骑行动物，不满足战斗条件，跳过决斗。'
+              : '你踏入红星，但其他在场对手均未骑行动物，跳过决斗。',
+            'neutral'
+          );
           return this.endTurn(state);
         }
 
@@ -2835,100 +3015,234 @@ export class GameEngine {
         return state;
       }
 
-      case 'blue': {
-        const scanPlan = findStarTargetFromNeighborPlayer(
-          state.board,
-          state.players,
-          player.id,
-          'forward',
-          'blue',
-          state.mapNodes
-        );
-        if (!scanPlan) {
-          return this.endTurn(state);
-        }
-        const tile = state.board[scanPlan.targetTileId];
-        const animal = getAnimalDef(tile.animalId!);
-        state.lastStep = fromChanceCard
-          ? {
-              actionSeq: this.nextSeq(),
-              dicePlayerId: player.id,
-              starScan: scanPlan,
-            }
-          : {
-              ...(state.lastStep ?? {}),
-              actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
-              dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
-              starScan: scanPlan,
-            };
-        this.addLog(
-          state,
-          'star',
-          `🔵 ${player.avatarEmoji} ${player.name} 触发蓝星：先锁定前方玩家【${scanPlan.refPlayerName}】，从其位置向前第 ${Math.max(1, scanPlan.animalSearchPath.length - 1)} 格发现【${animal.name}】！`
-        );
-        state.phase = 'STAR_BLUE_CONFIRM';
-        state.pendingAction = {
-          type: 'STAR_BLUE_CONFIRM',
-          playerId: player.id,
-          targetTileId: scanPlan.targetTileId,
-          animalId: tile.animalId!,
-          ownerId: tile.ownerId,
-          isOwnAnimal: tile.ownerId === player.id,
-          starScan: scanPlan,
-        };
-        return state;
-      }
-
+      case 'blue':
       case 'yellow': {
-        const scanPlan = findStarTargetFromNeighborPlayer(
-          state.board,
-          state.players,
-          player.id,
-          'backward',
-          'yellow',
-          state.mapNodes
-        );
-        if (!scanPlan) {
-          return this.endTurn(state);
-        }
-        const tile = state.board[scanPlan.targetTileId];
-        const animal = getAnimalDef(tile.animalId!);
-        const halfPrice = Math.floor(animal.attack / 2);
-        state.lastStep = fromChanceCard
-          ? {
-              actionSeq: this.nextSeq(),
-              dicePlayerId: player.id,
-              starScan: scanPlan,
-            }
-          : {
-              ...(state.lastStep ?? {}),
-              actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
-              dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
-              starScan: scanPlan,
-            };
-        this.addLog(
+        const starColor = color;
+        const direction = starColor === 'blue' ? 'forward' : 'backward';
+        const scanResult = stepStarScan({
+          board: state.board,
+          players: state.players,
+          actorPlayerId: player.id,
+          direction,
+          starColor,
+          mapNodes: state.mapNodes,
+        });
+        return this.applyStarScanStepResult(
           state,
-          'star',
-          `🟡 ${player.avatarEmoji} ${player.name} 触发黄星：先锁定后方玩家【${scanPlan.refPlayerName}】，从其位置向后第 ${Math.max(1, scanPlan.animalSearchPath.length - 1)} 格发现【${animal.name}】！`
+          player,
+          starColor,
+          direction,
+          scanResult,
+          fromChanceCard
         );
-        state.phase = 'STAR_YELLOW_CONFIRM';
-        state.pendingAction = {
-          type: 'STAR_YELLOW_CONFIRM',
-          playerId: player.id,
-          targetTileId: scanPlan.targetTileId,
-          animalId: animal.id,
-          ownerId: tile.ownerId,
-          halfPrice,
-          isOwnAnimal: tile.ownerId === player.id,
-          canAfford: player.cash >= halfPrice,
-          starScan: scanPlan,
-        };
-        return state;
       }
 
       default:
         return this.endTurn(state);
     }
+  }
+
+  /** 处理蓝星/黄星分步搜寻结果：遇到分岔暂停投骰，锁定动物后进入确认弹窗 */
+  private applyStarScanStepResult(
+    state: GameState,
+    player: PlayerState,
+    starColor: 'blue' | 'yellow',
+    direction: 'forward' | 'backward',
+    scanResult: StarScanStepResult,
+    fromChanceCard: boolean,
+    forkHistory: StarScanForkChoice[] = [],
+    lastForkDiceValue?: number,
+    lastForkNote?: string
+  ): GameState {
+    const starEmoji = starColor === 'blue' ? '🔵' : '🟡';
+    const starLabel = starColor === 'blue' ? '蓝星' : '黄星';
+    const dirLabel = direction === 'forward' ? '向前' : '向后';
+    const playerDirLabel = direction === 'forward' ? '前方' : '后方';
+
+    if (scanResult.status === 'none') {
+      this.addLog(
+        state,
+        'star',
+        `${starEmoji} ${player.avatarEmoji} ${player.name} 触发${starLabel}，但棋盘上暂无可锁定的有效动物格，本次跳过。`
+      );
+      this.setBroadcast(
+        player,
+        `${starEmoji} ${starLabel} · 暂无可锁定动物`,
+        `你触发了${starLabel}，但当前场上暂无可锁定的有效动物格。`,
+        'neutral'
+      );
+      return this.endTurn(state);
+    }
+
+    if (scanResult.status === 'need_fork') {
+      if (lastForkDiceValue !== undefined) {
+        state.lastStep = {
+          actionSeq: this.nextSeq(),
+          dicePlayerId: player.id,
+          forkDiceValue: lastForkDiceValue,
+          diceSubtitle: lastForkNote,
+          pathTaken: [player.position],
+        };
+      }
+      const forkNode = this.getStateNode(state, scanResult.forkNodeId);
+      const stageDesc =
+        scanResult.stage === 'find_player'
+          ? `正在搜寻${playerDirLabel}玩家`
+          : `已锁定【${scanResult.refPlayer?.name ?? ''}】，正在${dirLabel}找动物`;
+      this.addLog(
+        state,
+        'star',
+        `${starEmoji} ${player.avatarEmoji} ${player.name} ${starLabel}搜寻（${stageDesc}）遇到分岔路口【${forkNode.name}】，等待投骰决定路线！`
+      );
+      state.phase = 'STAR_SCAN_FORK';
+      state.pendingAction = {
+        type: 'STAR_SCAN_FORK',
+        playerId: player.id,
+        starColor,
+        direction,
+        stage: scanResult.stage,
+        forkNodeId: scanResult.forkNodeId,
+        branches: scanResult.branches,
+        ...(scanResult.refPlayer
+          ? {
+              refPlayerId: scanResult.refPlayer.id,
+              refPlayerName: scanResult.refPlayer.name,
+              refPlayerEmoji: scanResult.refPlayer.avatarEmoji,
+              refPlayerAvatarImage: scanResult.refPlayer.avatarImage,
+              refPlayerColor: scanResult.refPlayer.color,
+              refPlayerPos: scanResult.refPlayer.position,
+            }
+          : {}),
+        playerSearchPath: scanResult.playerSearchPath,
+        animalSearchPathSoFar: scanResult.animalSearchPathSoFar,
+        cursor: scanResult.cursor,
+        forkHistory: forkHistory.length > 0 ? forkHistory : undefined,
+        fromChanceCard: fromChanceCard || undefined,
+      };
+      return state;
+    }
+
+    const scanPlan: StarScanPlan = {
+      ...scanResult.plan,
+      ...(forkHistory.length > 0 ? { forkChoices: forkHistory } : {}),
+    };
+    const tile = state.board[scanPlan.targetTileId];
+    const animal = getAnimalDef(tile.animalId!);
+    const isOwnAnimal = tile.ownerId === player.id;
+
+    if (lastForkDiceValue !== undefined) {
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        forkDiceValue: lastForkDiceValue,
+        diceSubtitle: lastForkNote,
+        pathTaken: [player.position],
+        starScan: scanPlan,
+      };
+    } else if (fromChanceCard) {
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        starScan: scanPlan,
+      };
+    } else {
+      state.lastStep = {
+        ...(state.lastStep ?? {}),
+        actionSeq: state.lastStep?.actionSeq ?? this.nextSeq(),
+        dicePlayerId: state.lastStep?.dicePlayerId ?? player.id,
+        starScan: scanPlan,
+      };
+    }
+
+    const ownNote = isOwnAnimal ? '（该动物已归自己所有，提示跳过不继续寻找）' : '';
+    this.addLog(
+      state,
+      'star',
+      `${starEmoji} ${player.avatarEmoji} ${player.name} 触发${starLabel}：先锁定${playerDirLabel}玩家【${scanPlan.refPlayerName}】，从其位置${dirLabel}第 ${Math.max(1, scanPlan.animalSearchPath.length - 1)} 格发现【${animal.name}】${ownNote}！`
+    );
+
+    if (starColor === 'blue') {
+      state.phase = 'STAR_BLUE_CONFIRM';
+      state.pendingAction = {
+        type: 'STAR_BLUE_CONFIRM',
+        playerId: player.id,
+        targetTileId: scanPlan.targetTileId,
+        animalId: animal.id,
+        ownerId: tile.ownerId,
+        isOwnAnimal,
+        starScan: scanPlan,
+      };
+      return state;
+    }
+
+    const halfPrice = Math.floor(animal.attack / 2);
+    state.phase = 'STAR_YELLOW_CONFIRM';
+    state.pendingAction = {
+      type: 'STAR_YELLOW_CONFIRM',
+      playerId: player.id,
+      targetTileId: scanPlan.targetTileId,
+      animalId: animal.id,
+      ownerId: tile.ownerId,
+      halfPrice,
+      isOwnAnimal,
+      canAfford: player.cash >= halfPrice,
+      starScan: scanPlan,
+    };
+    return state;
+  }
+
+  private handleRollStarScanFork(state: GameState, player: PlayerState): GameState {
+    if (state.phase !== 'STAR_SCAN_FORK' || state.pendingAction?.type !== 'STAR_SCAN_FORK') {
+      throw new Error('当前不在星辰搜寻岔路口投骰阶段');
+    }
+
+    const pending = state.pendingAction;
+    const forkDice = this.rollD6();
+    const chosenBranch =
+      pending.branches.find((b) => b.diceValues.includes(forkDice)) ?? pending.branches[0];
+
+    const starEmoji = pending.starColor === 'blue' ? '🔵' : '🟡';
+    const starLabel = pending.starColor === 'blue' ? '蓝星' : '黄星';
+    this.addLog(
+      state,
+      'star',
+      `${starEmoji} ${player.avatarEmoji} ${player.name} ${starLabel}搜寻岔路骰投出 ${forkDice} 点，决定沿【${chosenBranch.label}】继续寻找！`
+    );
+
+    const nextHistory: StarScanForkChoice[] = [
+      ...(pending.forkHistory ?? []),
+      {
+        forkNodeId: pending.forkNodeId,
+        stage: pending.stage,
+        diceValue: forkDice,
+        chosenLabel: chosenBranch.label,
+        targetNodeId: chosenBranch.targetNodeId,
+      },
+    ];
+
+    state.pendingAction = null;
+    const scanResult = stepStarScan({
+      board: state.board,
+      players: state.players,
+      actorPlayerId: player.id,
+      direction: pending.direction,
+      starColor: pending.starColor,
+      mapNodes: state.mapNodes,
+      cursor: pending.cursor,
+      chosenTargetNodeId: chosenBranch.targetNodeId,
+    });
+
+    return this.applyStarScanStepResult(
+      state,
+      player,
+      pending.starColor,
+      pending.direction,
+      scanResult,
+      Boolean(pending.fromChanceCard),
+      nextHistory,
+      forkDice,
+      `${starEmoji} ${starLabel}搜寻选路：【${chosenBranch.label}】`
+    );
   }
 
   /** 统计固定组队中某支队伍当前在场且拥有骑行动物的人数 */
@@ -4068,9 +4382,15 @@ export class GameEngine {
       this.addLog(
         state,
         'star',
-        `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星，但前方最近动物【${animal.name}】已归自己所有，无事发生。`
+        `🔷 ${player.avatarEmoji} ${player.name} 触发蓝星，但前方最近动物【${animal.name}】已归自己所有，不跳过继续强夺，本次无事发生。`
       );
-      this.setActorFloatingNotice(state, player, `蓝星：${animal.name} 已归己有`, 'neutral', `${player.name} 蓝星：${animal.name} 已归其所有`);
+      this.setBroadcast(
+        player,
+        '🔵 蓝星 · 已是己方领地',
+        `你触发蓝星搜寻到的最近动物【${animal.name}】已归自己所有，未跳过继续抢夺，本次无事发生。`,
+        'neutral',
+        { animalId: animal.id }
+      );
       return this.endTurn(state);
     }
 
@@ -4137,9 +4457,15 @@ export class GameEngine {
       this.addLog(
         state,
         'star',
-        `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但后方最近动物【${animal.name}】已归自己所有，无事发生。`
+        `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但后方最近动物【${animal.name}】已归自己所有，不跳过继续购买，本次无事发生。`
       );
-      this.setActorFloatingNotice(state, player, `黄星：${animal.name} 已归己有`, 'neutral', `${player.name} 黄星：${animal.name} 已归其所有`);
+      this.setBroadcast(
+        player,
+        '🟡 黄星 · 已是己方领地',
+        `你触发黄星搜寻到的最近动物【${animal.name}】已归自己所有，未跳过继续购买，本次无事发生。`,
+        'neutral',
+        { animalId: animal.id }
+      );
       return this.endTurn(state);
     }
 
@@ -4239,8 +4565,30 @@ export class GameEngine {
       }
     }
     if (!chosen || chosen.instanceId === player.ridingAnimalId) {
-      this.addLog(state, 'star', `⚫ ${player.avatarEmoji} ${player.name} 保持当前骑行状态。`);
-      this.setActorFloatingNotice(state, player, '黑星：保持当前坐骑', 'neutral', `${player.name} 黑星保持原坐骑`);
+      const weatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
+      const currRiding = player.ridingAnimalId
+        ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
+        : undefined;
+      const currDef = currRiding ? getAnimalDef(currRiding.animalId) : null;
+      const currPower = currRiding
+        ? this.getEffectiveAnimalPower(currRiding, player, weatherId, 'attacker')
+        : 0;
+      this.addLog(
+        state,
+        'star',
+        currDef
+          ? `⚫ ${player.avatarEmoji} ${player.name} 黑星未更换坐骑，继续保持骑行【${currDef.name}】（攻 ${currPower}）。`
+          : `⚫ ${player.avatarEmoji} ${player.name} 放弃黑星换乘，当前保持未骑行状态。`
+      );
+      this.setBroadcast(
+        player,
+        currDef ? '⚫ 黑星换乘 · 保持原坐骑' : '⚫ 黑星换乘 · 未换坐骑',
+        currDef
+          ? `你决定不更换坐骑，继续骑行【${currDef.name}】（实战攻 ${currPower}）。`
+          : '你放弃本次黑星换乘机会，当前仍保持未骑行状态。',
+        'neutral',
+        currRiding ? { animalId: currRiding.animalId } : undefined
+      );
       return this.endTurn(state);
     }
     const prevRiding = player.ridingAnimalId
@@ -7255,6 +7603,7 @@ export class GameEngine {
       // 新回合开始：恢复本回合手牌使用额度，并结算上一轮开启的 1 轮制临时增益与福祸相依契约
       candidate.usedStrategyCardThisTurn = false;
       candidate.pendingRollModifier = undefined;
+      candidate.pendingForkBranch = undefined;
       candidate.tempAttackBoost = 0;
       candidate.tempTollBoostRate = 0;
       candidate.declinedWordCoopTargets = undefined;
@@ -7322,9 +7671,7 @@ export class GameEngine {
       if (!state.config.bankruptBuyback && player.bankruptBuybacks) {
         player.bankruptBuybacks = undefined;
       }
-      state.phase = 'WAIT_ROLL';
-      state.pendingAction = null;
-      return state;
+      return this.enterWaitRollOrFork(state, player);
     }
 
     const keptOffers: BankruptBuybackOffer[] = [];
@@ -7371,9 +7718,7 @@ export class GameEngine {
     // 防止玩家通过蹲坑攒钱原地赎回直接凑齐胜利：达到赎回动物数上限时静默跳过，不触发弹窗（但保留未过期权益）
     const buybackCap = calcBankruptBuybackAnimalCap(state.config.winAnimalCount);
     if (player.animals.length >= buybackCap) {
-      state.phase = 'WAIT_ROLL';
-      state.pendingAction = null;
-      return state;
+      return this.enterWaitRollOrFork(state, player);
     }
 
     if (promptItems.length > 0 && promptItems.some((item) => item.canAfford)) {
@@ -7387,9 +7732,7 @@ export class GameEngine {
       return state;
     }
 
-    state.phase = 'WAIT_ROLL';
-    state.pendingAction = null;
-    return state;
+    return this.enterWaitRollOrFork(state, player);
   }
 
   private handleBankruptBuybackDecision(
@@ -7405,9 +7748,7 @@ export class GameEngine {
     const uniqueTileIds = Array.from(new Set(tileIds));
 
     if (uniqueTileIds.length === 0) {
-      state.phase = 'WAIT_ROLL';
-      state.pendingAction = null;
-      return state;
+      return this.enterWaitRollOrFork(state, player);
     }
 
     if (uniqueTileIds.length > BANKRUPT_BUYBACK_MAX_PER_TURN) {
@@ -7478,9 +7819,7 @@ export class GameEngine {
       return state;
     }
 
-    state.phase = 'WAIT_ROLL';
-    state.pendingAction = null;
-    return state;
+    return this.enterWaitRollOrFork(state, player);
   }
 
   private sendPlayerToJail(
