@@ -161,12 +161,16 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(ipv6Profile.nickname).toBe('冰原企鹅');
       expect(ipv6Profile.avatarEmoji).toBe('🐧');
 
+      const mockStartedAt = 1_700_000_000_000;
+      const mockFinishedAt = 1_700_000_754_000;
       // 模拟 5 人对局（4名真人 + 1名AI）：5 人局第1名+6, 第2名+3(AI也累计总榜), 第3名+1, 第4名0, 第5名0
       const mockGame = {
         roomId: 'RANK1',
         round: 5,
         currentPlayerIndex: 0,
         phase: 'GAME_OVER',
+        startedAt: mockStartedAt,
+        finishedAt: mockFinishedAt,
         config: { winAnimalCount: 10 } as GameState['config'],
         players: [
           {
@@ -206,10 +210,12 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(mockGame.rankings![3].scoreEarned).toBe(0);
       expect(mockGame.rankings![4].scoreEarned).toBe(0);
 
-      // 霸气虎王在 5 人局再赢第 2 名 (+3)，总分累计为 9
+      // 霸气虎王在 5 人局再赢第 2 名 (+3)，总分累计为 9；模拟无 startedAt 的旧格式记录
       const mockGame2 = {
         ...mockGame,
         roomId: 'RANK2',
+        startedAt: undefined,
+        finishedAt: undefined,
         rankings: [
           { rank: 2, playerId: 'p1', playerName: '霸气虎王', avatarEmoji: '🐯', color: '#E11D48', animalCount: 5, cash: 900, animalValue: 1500, totalAssets: 2400, isWinner: false, bankrupt: false },
         ],
@@ -240,18 +246,43 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       expect(lbHuman.find((x) => x.name === '雪域狼王')?.totalScore).toBe(1);
       expect(lbHuman.find((x) => x.name === '闪电兔')?.totalScore).toBe(0);
       expect(lbHuman.find((x) => x.name === '迟到龟')?.totalScore).toBe(0);
-      expect(storeAfter.getMatchHistory()).toHaveLength(2);
+      const matchHistory = storeAfter.getMatchHistory();
+      expect(matchHistory).toHaveLength(2);
+      const rank1Summary = matchHistory.find((m) => m.roomId === 'RANK1');
+      const rank2Summary = matchHistory.find((m) => m.roomId === 'RANK2');
+      expect(rank1Summary).toEqual(
+        expect.objectContaining({
+          startedAt: mockStartedAt,
+          finishedAt: mockFinishedAt,
+          durationMs: 754_000,
+        })
+      );
+      expect(rank2Summary).toEqual(
+        expect.objectContaining({
+          startedAt: null,
+          durationMs: null,
+        })
+      );
+      expect(rank2Summary?.finishedAt).toBeGreaterThan(0);
 
       // 校验单玩家每局历史与单局详情查询
       const tigerMatches = storeAfter.getPlayerMatches('霸气虎王');
       expect(tigerMatches.history?.totalScore).toBe(9);
       expect(tigerMatches.matches).toHaveLength(2);
       expect(tigerMatches.matches.map((m) => m.roomId)).toEqual(['RANK2', 'RANK1']);
+      expect(tigerMatches.matches[0].startedAt).toBeNull();
+      expect(tigerMatches.matches[0].durationMs).toBeNull();
+      expect(tigerMatches.matches[1].startedAt).toBe(mockStartedAt);
+      expect(tigerMatches.matches[1].finishedAt).toBe(mockFinishedAt);
+      expect(tigerMatches.matches[1].durationMs).toBe(754_000);
 
       const rank1MatchId = tigerMatches.matches[1].matchId;
       const detail = storeAfter.getMatchDetail(rank1MatchId);
       expect(detail).not.toBeNull();
       expect(detail?.roomId).toBe('RANK1');
+      expect(detail?.startedAt).toBe(mockStartedAt);
+      expect(detail?.finishedAt).toBe(mockFinishedAt);
+      expect(detail?.durationMs).toBe(754_000);
       expect(detail?.players).toHaveLength(5);
       expect(detail?.players[0].animals?.[0]).toEqual(
         expect.objectContaining({ animalId: 'm_tiger', bonusAttack: 200 })

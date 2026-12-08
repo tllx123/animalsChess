@@ -49,6 +49,7 @@ import {
   type TeamId,
 } from '@animal-monopoly/shared';
 import {
+  CalendarClock,
   ChevronDown,
   ChevronUp,
   Coins,
@@ -59,8 +60,10 @@ import {
   Skull,
   Sparkles,
   Swords,
+  Timer,
   Trophy,
 } from 'lucide-react';
+import { formatMatchDateTime, formatMatchDuration, resolveMatchDurationMs } from '../utils/matchTime';
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DiceFace } from './DiceOverlay';
@@ -793,6 +796,11 @@ export function ActionModals({
     const rewardScopeCount = isFixedTeamOver
       ? groupedTeams.length || 2
       : game.players.length;
+    const matchStartedAt = game.startedAt ?? null;
+    const matchFinishedAt = game.finishedAt ?? null;
+    const matchDurationText = formatMatchDuration(
+      resolveMatchDurationMs(matchStartedAt, matchFinishedAt)
+    );
     // 名次徽章配色：金 / 银 / 铜 / 普通
     const rankStyle = (rank: number) =>
       rank === 1
@@ -880,6 +888,33 @@ export function ActionModals({
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5 sm:p-5">
+            {(matchStartedAt || matchFinishedAt || matchDurationText) && (
+              <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-amber-200/80 bg-white/90 px-2.5 py-1.5 text-[10.5px] font-semibold text-slate-600 shadow-2xs sm:mb-3 sm:px-3 sm:py-2 sm:text-xs">
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                  {matchStartedAt && (
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="h-3.5 w-3.5 text-slate-400" />
+                      开始 {formatMatchDateTime(matchStartedAt)}
+                    </span>
+                  )}
+                  {matchFinishedAt && (
+                    <span className="inline-flex items-center gap-1">
+                      {!matchStartedAt && <CalendarClock className="h-3.5 w-3.5 text-slate-400" />}
+                      结束 {formatMatchDateTime(matchFinishedAt)}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span>共 {game.round} 轮</span>
+                  {matchDurationText && (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 font-extrabold text-amber-800">
+                      <Timer className="h-3 w-3" />
+                      时长 {matchDurationText}
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
             <div className="mb-2.5 space-y-1 text-[10.5px] font-semibold text-slate-500 sm:mb-3 sm:space-y-1.5 sm:text-xs">
               <p className="leading-snug">
                 {isRoundLimitOver

@@ -333,6 +333,7 @@ export function GameView({
   const [flightFocusNodeId, setFlightFocusNodeId] = useState<string | null>(null);
   const [isAnimating, setIsAnimating] = useState(false);
   const [weatherCinematicLabel, setWeatherCinematicLabel] = useState<string | null>(null);
+  const [completedWeatherCycle, setCompletedWeatherCycle] = useState<number>(0);
   const [frozenLogs, setFrozenLogs] = useState<GameLogEntry[] | null>(null);
   const lastSeqRef = useRef<number>(game.lastStep?.actionSeq ?? 0);
   const lastCashSeqRef = useRef<number>(game.recentCashChanges?.seq ?? 0);
@@ -1701,9 +1702,14 @@ export function GameView({
         isBigStageBroadcast(activeBroadcast)
     );
   isBigStagePlayingRef.current = isBigStagePlaying;
+  const activeWeatherCycle =
+    game.config.ecoWeather && game.ecoWeather ? game.ecoWeather.cycleIndex : 0;
+  const isWeatherCinematicPending =
+    activeWeatherCycle > 0 && completedWeatherCycle !== activeWeatherCycle;
   const effectiveIsAnimating =
     isStepAnimating ||
     weatherCinematicLabel !== null ||
+    isWeatherCinematicPending ||
     isBigStagePlaying ||
     Boolean(activeBountyReveal);
   const hasPendingBroadcast = Boolean(
@@ -2597,6 +2603,7 @@ export function GameView({
               isAnimBlocking={effectiveIsAnimating || Boolean(duelOutro)}
               isStepAnimBlocking={isStepAnimating || Boolean(duelOutro)}
               onWeatherCinematicChange={setWeatherCinematicLabel}
+              onWeatherCinematicFinish={setCompletedWeatherCycle}
               suppressNotice={
                 effectiveIsAnimating ||
                 Boolean(duelOutro) ||
@@ -2710,6 +2717,7 @@ export function GameView({
               items={activePassiveToasts}
               mySlotId={mySlotId}
               liftOnMobile={Boolean(inspectTileId)}
+              hasWeatherPill={Boolean(game.config.ecoWeather && game.ecoWeather)}
             />
 
             {/* 棋子落脚后展示清晰金币进账明细 */}
@@ -3182,7 +3190,9 @@ export function GameView({
                             : activeBroadcast?.title
                               ? `${activeBroadcast.title} 展示中...`
                               : '3D 特效展示中...'
-                          : '动画演出中...'}
+                          : isWeatherCinematicPending && game.ecoWeather
+                            ? `${ECO_WEATHER_META[game.ecoWeather.currentId].emoji} ${ECO_WEATHER_META[game.ecoWeather.currentId].name}降临中...`
+                            : '动画演出中...'}
                 </div>
               ) : currentPlayer?.autoManaged && canOperateCurrent && onToggleAuto ? (
                 <button

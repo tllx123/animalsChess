@@ -9,31 +9,37 @@ export interface ActivePassiveToast extends PassiveTriggerItem {
 interface PassiveTriggerToastStackProps {
   items: ActivePassiveToast[];
   mySlotId: string | null;
-  /** 移动端底部展开了棋盘格子详情卡时适当上移避让 */
+  /** 棋盘左下角展开了格子详情卡时自动避让 */
   liftOnMobile?: boolean;
+  /** 左下角存在生态天气迷你铭牌时自动上移避让 */
+  hasWeatherPill?: boolean;
 }
 
 /**
  * 非阻塞被动触发微横幅队列：
- * - 桌面端固定于棋盘右上角（最多 3 条）
- * - 移动端位于棋盘底部安全区（最多 2 条单行紧凑药丸，不使用重度 backdrop-blur）
+ * - 统一固定于棋盘左下角左对齐展示（最多 3 条，移动端最多 2 条单行紧凑药丸）
+ * - 自动避让左下角生态天气铭牌与格子详情浮窗，且高于中央遮罩与播报浮层避免被挡住
  */
 export function PassiveTriggerToastStack({
   items,
   mySlotId,
   liftOnMobile = false,
+  hasWeatherPill = false,
 }: PassiveTriggerToastStackProps) {
   if (items.length === 0) return null;
 
   // 桌面端最多展示最新 3 条，移动端通过 hidden/flex 控制只显示最新 2 条
   const visibleDesktop = items.slice(-3);
   const mobileMinIndex = Math.max(0, visibleDesktop.length - 2);
+  const posClass = liftOnMobile
+    ? 'bottom-44 left-2.5 right-2.5 sm:bottom-4 sm:left-[344px] sm:right-auto'
+    : hasWeatherPill
+      ? 'bottom-16 left-2.5 right-2.5 sm:bottom-[4.5rem] sm:left-3 sm:right-auto'
+      : 'bottom-3 left-2.5 right-2.5 sm:bottom-3 sm:left-3 sm:right-auto';
 
   return (
     <div
-      className={`pointer-events-none absolute z-[35] flex flex-col gap-1.5 transition-[bottom] duration-200 ${
-        liftOnMobile ? 'bottom-44' : 'bottom-3'
-      } right-2.5 left-2.5 items-start sm:top-16 sm:right-3 sm:bottom-auto sm:left-auto sm:items-end`}
+      className={`pointer-events-none absolute z-[55] flex flex-col items-start gap-1.5 transition-[bottom,left] duration-200 ${posClass}`}
     >
       {visibleDesktop.map((item, idx) => {
         const showOnMobile = idx >= mobileMinIndex;
@@ -43,7 +49,7 @@ export function PassiveTriggerToastStack({
             style={{ borderLeftColor: item.accentColor }}
             className={`animate-passive-toast-enter ${
               showOnMobile ? 'flex' : 'hidden sm:flex'
-            } max-w-[88vw] items-center gap-1.5 overflow-hidden rounded-xl border border-white/15 border-l-4 bg-slate-900/92 px-2.5 py-1.5 text-white shadow-lg sm:max-w-[310px] sm:gap-2 sm:px-3 sm:py-2`}
+            } max-w-[88vw] items-center gap-1.5 overflow-hidden rounded-xl border border-white/15 border-l-4 bg-slate-900/92 px-2.5 py-1.5 text-white shadow-lg sm:max-w-[340px] sm:gap-2 sm:px-3 sm:py-2`}
           >
             <div
               className="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white sm:h-6 sm:w-6"

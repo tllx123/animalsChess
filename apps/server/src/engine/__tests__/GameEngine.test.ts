@@ -480,6 +480,7 @@ describe('GameEngine 核心规则引擎', () => {
       startingCash: 4000,
       winAnimalCount: 10,
     });
+    expect(state.startedAt).toBeGreaterThan(0);
 
     let steps = 0;
     while (state.phase !== 'GAME_OVER' && steps < 6000) {
@@ -491,6 +492,7 @@ describe('GameEngine 核心规则引擎', () => {
     }
 
     expect(state.phase).toBe('GAME_OVER');
+    expect(state.finishedAt).toBeGreaterThanOrEqual(state.startedAt!);
     expect(state.winnerId).not.toBeNull();
     expect(state.rankings).toHaveLength(8);
   });

@@ -494,6 +494,7 @@ interface BoardCanvasProps {
   /** 仅常规走步 / 飞行 / 决斗步骤动画播放中（不含季节过场自身，用于排队衔接） */
   isStepAnimBlocking?: boolean;
   onWeatherCinematicChange?: (label: string | null) => void;
+  onWeatherCinematicFinish?: (cycleIndex: number) => void;
   suppressNotice?: boolean;
   onSelectTile?: (nodeId: string) => void;
   onOpenWeatherModal?: () => void;
@@ -515,6 +516,7 @@ export function BoardCanvas({
   isAnimBlocking = false,
   isStepAnimBlocking = false,
   onWeatherCinematicChange,
+  onWeatherCinematicFinish,
   suppressNotice = false,
   onSelectTile,
   onOpenWeatherModal,
@@ -562,6 +564,7 @@ export function BoardCanvas({
     dockPos: 'top' | 'bottom';
     nextOrder?: number;
   } | null>(null);
+  const finishWeatherCinematicImmediatelyRef = useRef<() => void>(() => {});
   const [activeNotice, setActiveNotice] = useState<NonNullable<GameState['lastStep']>['floatingNotice'] | null>(null);
   const lastHandledNoticeIdRef = useRef<string | null>(null);
   const noticeTimerRef = useRef<number | null>(null);
@@ -771,9 +774,7 @@ export function BoardCanvas({
 
     // 若玩家步进、飞行或蓝黄星扫描开始，立即退出狩猎季全景过场，让位给行动跟拍
     if ((activeStepNodeId || flightFocusNodeId || starScanUi) && huntCinematicPhase !== null) {
-      setHuntCinematicPhase(null);
-      setHuntProgressInfo(null);
-      onWeatherCinematicChangeRef.current?.(null);
+      finishWeatherCinematicImmediatelyRef.current();
     }
 
     if (
@@ -1171,8 +1172,12 @@ export function BoardCanvas({
     durationMode: 'long' | 'mid' | 'quick';
   } | null>(null);
   const playedWeatherCycleRef = useRef<number>(0);
+  const weatherCinematicTimersRef = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const activeWeatherCinematicCycleRef = useRef<number | null>(null);
   const onWeatherCinematicChangeRef = useRef(onWeatherCinematicChange);
   onWeatherCinematicChangeRef.current = onWeatherCinematicChange;
+  const onWeatherCinematicFinishRef = useRef(onWeatherCinematicFinish);
+  onWeatherCinematicFinishRef.current = onWeatherCinematicFinish;
   const latestNodeMapRef = useRef(activeNodeMap);
   latestNodeMapRef.current = activeNodeMap;
   const latestMutationsRef = useRef<{
@@ -1190,6 +1195,32 @@ export function BoardCanvas({
     startedRound: game.ecoWeather?.startedRound,
   };
 
+  const clearWeatherCinematicTimers = () => {
+    if (weatherCinematicTimersRef.current.length === 0) return;
+    for (const timer of weatherCinematicTimersRef.current) {
+      clearTimeout(timer);
+    }
+    weatherCinematicTimersRef.current = [];
+  };
+
+  const finishWeatherCinematicImmediately = () => {
+    const endedCycle = activeWeatherCinematicCycleRef.current;
+    clearWeatherCinematicTimers();
+    activeWeatherCinematicCycleRef.current = null;
+    setHuntRevealedCount(Infinity);
+    setMonsoonRevealedCount(Infinity);
+    setMorphingOrderMap({});
+    setRestoringNodeIds(new Set());
+    setHuntProgressInfo(null);
+    setHuntCinematicPhase(null);
+    setWeatherIntro(null);
+    onWeatherCinematicChangeRef.current?.(null);
+    if (endedCycle !== null) {
+      onWeatherCinematicFinishRef.current?.(endedCycle);
+    }
+  };
+  finishWeatherCinematicImmediatelyRef.current = finishWeatherCinematicImmediately;
+
   useEffect(() => {
     if (
       !game.config.ecoWeather ||
@@ -1197,20 +1228,17 @@ export function BoardCanvas({
       !activeWeatherId ||
       weatherCycleIndex === 0
     ) {
+      finishWeatherCinematicImmediately();
       playedWeatherCycleRef.current = 0;
-      setHuntRevealedCount(Infinity);
-      setMonsoonRevealedCount(Infinity);
-      setMorphingOrderMap({});
-      setRestoringNodeIds(new Set());
-      setHuntProgressInfo(null);
-      setHuntCinematicPhase(null);
-      setWeatherIntro(null);
-      onWeatherCinematicChangeRef.current?.(null);
+      onWeatherCinematicFinishRef.current?.(0);
       return;
     }
 
-    // 已经完整播放过当前季度的进场演出，无需重复触发
+    // 已经完整播放过当前季度的进场演出，无需重复触发；若演到一半被新步进打断则直接收尾并保持已播标记
     if (playedWeatherCycleRef.current === weatherCycleIndex) {
+      if (isStepAnimBlocking && activeWeatherCinematicCycleRef.current === weatherCycleIndex) {
+        finishWeatherCinematicImmediately();
+      }
       return;
     }
 
@@ -1224,6 +1252,16 @@ export function BoardCanvas({
 
     // 若上一步走步/飞行/决斗演出尚未结束，先保留未变身原貌等待其收尾再开演
     if (isStepAnimBlocking) {
+      if (activeWeatherCinematicCycleRef.current !== null) {
+        clearWeatherCinematicTimers();
+        activeWeatherCinematicCycleRef.current = null;
+        setMorphingOrderMap({});
+        setRestoringNodeIds(new Set());
+        setHuntProgressInfo(null);
+        setHuntCinematicPhase(null);
+        setWeatherIntro(null);
+        onWeatherCinematicChangeRef.current?.(null);
+      }
       if (activeWeatherId === 'night_hunt' && curHunting?.length) {
         setHuntRevealedCount(0);
       }
@@ -1233,9 +1271,20 @@ export function BoardCanvas({
       return;
     }
 
+    clearWeatherCinematicTimers();
     playedWeatherCycleRef.current = weatherCycleIndex;
-    let finished = false;
-    const timers: ReturnType<typeof setTimeout>[] = [];
+    activeWeatherCinematicCycleRef.current = weatherCycleIndex;
+
+    const scheduleTimer = (fn: () => void, ms: number) => {
+      const id = setTimeout(() => {
+        weatherCinematicTimersRef.current = weatherCinematicTimersRef.current.filter(
+          (t) => t !== id
+        );
+        fn();
+      }, ms);
+      weatherCinematicTimersRef.current.push(id);
+    };
+
     const weatherMeta = ECO_WEATHER_META[activeWeatherId];
     const isInitialSeason = weatherCycleIndex === 1;
     const displayRound = startedRound ?? Math.max(1, game.round);
@@ -1279,7 +1328,7 @@ export function BoardCanvas({
 
         resizeHandlersRef.current.fitAll(undefined, 780);
 
-        timers.push(setTimeout(() => setWeatherIntro(null), 1050));
+        scheduleTimer(() => setWeatherIntro(null), 1050);
 
         const startDelayMs = 1280;
         const stepIntervalMs = 1000;
@@ -1290,52 +1339,45 @@ export function BoardCanvas({
           const revealDelay = startDelayMs + idx * stepIntervalMs;
           const targetDock = getDockForNode(mut.nodeId);
 
-          timers.push(
-            setTimeout(() => {
-              setHuntProgressInfo((prev) =>
-                prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
-              );
-            }, Math.max(0, revealDelay - preMoveLeadMs))
-          );
+          scheduleTimer(() => {
+            setHuntProgressInfo((prev) =>
+              prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
+            );
+          }, Math.max(0, revealDelay - preMoveLeadMs));
 
-          timers.push(
-            setTimeout(() => {
-              setHuntRevealedCount(idx + 1);
-              setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
-              setHuntProgressInfo({
-                seasonKind: 'night_hunt',
-                mode: 'morphing',
-                current: idx + 1,
-                total: sorted.length,
-                starColor: mut.newStarColor,
-                tileName: mut.originalName,
-                orderColors,
-                dockPos: targetDock,
+          scheduleTimer(() => {
+            setHuntRevealedCount(idx + 1);
+            setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
+            setHuntProgressInfo({
+              seasonKind: 'night_hunt',
+              mode: 'morphing',
+              current: idx + 1,
+              total: sorted.length,
+              starColor: mut.newStarColor,
+              tileName: mut.originalName,
+              orderColors,
+              dockPos: targetDock,
+            });
+
+            scheduleTimer(() => {
+              setMorphingOrderMap((prev) => {
+                if (!(mut.nodeId in prev)) return prev;
+                const next = { ...prev };
+                delete next[mut.nodeId];
+                return next;
               });
-
-              timers.push(
-                setTimeout(() => {
-                  setMorphingOrderMap((prev) => {
-                    if (!(mut.nodeId in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[mut.nodeId];
-                    return next;
-                  });
-                }, glowDurationMs)
-              );
-            }, revealDelay)
-          );
+            }, glowDurationMs);
+          }, revealDelay);
         });
 
         const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
-        timers.push(
-          setTimeout(() => {
-            finished = true;
-            setHuntProgressInfo(null);
-            setHuntCinematicPhase(null);
-            onWeatherCinematicChangeRef.current?.(null);
-          }, finishDelayMs)
-        );
+        scheduleTimer(() => {
+          activeWeatherCinematicCycleRef.current = null;
+          setHuntProgressInfo(null);
+          setHuntCinematicPhase(null);
+          onWeatherCinematicChangeRef.current?.(null);
+          onWeatherCinematicFinishRef.current?.(weatherCycleIndex);
+        }, finishDelayMs);
       };
 
       if (hasExitedMonsoon && curExitedMonsoon) {
@@ -1350,7 +1392,7 @@ export function BoardCanvas({
         });
         setRestoringNodeIds(new Set(curExitedMonsoon.map((m) => m.nodeId)));
         resizeHandlersRef.current.fitAll(undefined, 520);
-        timers.push(setTimeout(() => startHuntMorph(), 1200));
+        scheduleTimer(() => startHuntMorph(), 1200);
       } else {
         setRestoringNodeIds(new Set());
         startHuntMorph();
@@ -1385,7 +1427,7 @@ export function BoardCanvas({
         });
 
         resizeHandlersRef.current.fitAll(undefined, 760);
-        timers.push(setTimeout(() => setWeatherIntro(null), 1050));
+        scheduleTimer(() => setWeatherIntro(null), 1050);
 
         const startDelayMs = 1220;
         const stepIntervalMs = 740;
@@ -1396,51 +1438,44 @@ export function BoardCanvas({
           const revealDelay = startDelayMs + idx * stepIntervalMs;
           const targetDock = getDockForNode(mut.nodeId);
 
-          timers.push(
-            setTimeout(() => {
-              setHuntProgressInfo((prev) =>
-                prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
-              );
-            }, Math.max(0, revealDelay - preMoveLeadMs))
-          );
+          scheduleTimer(() => {
+            setHuntProgressInfo((prev) =>
+              prev ? { ...prev, dockPos: targetDock, nextOrder: idx + 1 } : prev
+            );
+          }, Math.max(0, revealDelay - preMoveLeadMs));
 
-          timers.push(
-            setTimeout(() => {
-              setMonsoonRevealedCount(idx + 1);
-              setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
-              setHuntProgressInfo({
-                seasonKind: 'monsoon',
-                mode: 'morphing',
-                current: idx + 1,
-                total: sorted.length,
-                tileName: mut.originalName,
-                orderColors,
-                dockPos: targetDock,
+          scheduleTimer(() => {
+            setMonsoonRevealedCount(idx + 1);
+            setMorphingOrderMap((prev) => ({ ...prev, [mut.nodeId]: idx + 1 }));
+            setHuntProgressInfo({
+              seasonKind: 'monsoon',
+              mode: 'morphing',
+              current: idx + 1,
+              total: sorted.length,
+              tileName: mut.originalName,
+              orderColors,
+              dockPos: targetDock,
+            });
+
+            scheduleTimer(() => {
+              setMorphingOrderMap((prev) => {
+                if (!(mut.nodeId in prev)) return prev;
+                const next = { ...prev };
+                delete next[mut.nodeId];
+                return next;
               });
-
-              timers.push(
-                setTimeout(() => {
-                  setMorphingOrderMap((prev) => {
-                    if (!(mut.nodeId in prev)) return prev;
-                    const next = { ...prev };
-                    delete next[mut.nodeId];
-                    return next;
-                  });
-                }, glowDurationMs)
-              );
-            }, revealDelay)
-          );
+            }, glowDurationMs);
+          }, revealDelay);
         });
 
         const finishDelayMs = startDelayMs + (sorted.length - 1) * stepIntervalMs + glowDurationMs + 120;
-        timers.push(
-          setTimeout(() => {
-            finished = true;
-            setHuntProgressInfo(null);
-            setHuntCinematicPhase(null);
-            onWeatherCinematicChangeRef.current?.(null);
-          }, finishDelayMs)
-        );
+        scheduleTimer(() => {
+          activeWeatherCinematicCycleRef.current = null;
+          setHuntProgressInfo(null);
+          setHuntCinematicPhase(null);
+          onWeatherCinematicChangeRef.current?.(null);
+          onWeatherCinematicFinishRef.current?.(weatherCycleIndex);
+        }, finishDelayMs);
       };
 
       if (hasExitedHunt && curExited) {
@@ -1455,7 +1490,7 @@ export function BoardCanvas({
         });
         setRestoringNodeIds(new Set(curExited.map((m) => m.nodeId)));
         resizeHandlersRef.current.fitAll(undefined, 520);
-        timers.push(setTimeout(() => startMonsoonMorph(), 1250));
+        scheduleTimer(() => startMonsoonMorph(), 1250);
       } else {
         setRestoringNodeIds(new Set());
         startMonsoonMorph();
@@ -1482,29 +1517,26 @@ export function BoardCanvas({
       setRestoringNodeIds(new Set(exitedList.map((m) => m.nodeId)));
       resizeHandlersRef.current.fitAll(undefined, 580);
 
-      timers.push(
-        setTimeout(() => {
-          setRestoringNodeIds(new Set());
-          setHuntProgressInfo(null);
-          setHuntCinematicPhase(null);
-          onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
-          setWeatherIntro({
-            weatherId: activeWeatherId,
-            isInitial: false,
-            round: displayRound,
-            cycleIndex: weatherCycleIndex,
-            durationMode: 'mid',
-          });
-        }, 1450)
-      );
+      scheduleTimer(() => {
+        setRestoringNodeIds(new Set());
+        setHuntProgressInfo(null);
+        setHuntCinematicPhase(null);
+        onWeatherCinematicChangeRef.current?.(`${weatherMeta.emoji} ${weatherMeta.name}降临中...`);
+        setWeatherIntro({
+          weatherId: activeWeatherId,
+          isInitial: false,
+          round: displayRound,
+          cycleIndex: weatherCycleIndex,
+          durationMode: 'mid',
+        });
+      }, 1450);
 
-      timers.push(
-        setTimeout(() => {
-          finished = true;
-          setWeatherIntro(null);
-          onWeatherCinematicChangeRef.current?.(null);
-        }, 3600)
-      );
+      scheduleTimer(() => {
+        activeWeatherCinematicCycleRef.current = null;
+        setWeatherIntro(null);
+        onWeatherCinematicChangeRef.current?.(null);
+        onWeatherCinematicFinishRef.current?.(weatherCycleIndex);
+      }, 3600);
     } else {
       // 其余常规季节切换（极地暴雪 / 烈日旱季 / 金秋丰收）：专属进场秀
       setHuntRevealedCount(Infinity);
@@ -1522,22 +1554,13 @@ export function BoardCanvas({
         durationMode: 'long',
       });
 
-      timers.push(
-        setTimeout(() => {
-          finished = true;
-          setWeatherIntro(null);
-          onWeatherCinematicChangeRef.current?.(null);
-        }, 2550)
-      );
-    }
-
-    return () => {
-      timers.forEach((t) => clearTimeout(t));
-      if (!finished) {
-        playedWeatherCycleRef.current = 0;
+      scheduleTimer(() => {
+        activeWeatherCinematicCycleRef.current = null;
+        setWeatherIntro(null);
         onWeatherCinematicChangeRef.current?.(null);
-      }
-    };
+        onWeatherCinematicFinishRef.current?.(weatherCycleIndex);
+      }, 2550);
+    }
   }, [
     game.config.ecoWeather,
     activeWeatherId,
@@ -1546,6 +1569,18 @@ export function BoardCanvas({
     monsoonMutationSeq,
     isStepAnimBlocking,
   ]);
+
+  useEffect(() => {
+    return () => {
+      clearWeatherCinematicTimers();
+      if (activeWeatherCinematicCycleRef.current !== null) {
+        playedWeatherCycleRef.current = 0;
+        activeWeatherCinematicCycleRef.current = null;
+        onWeatherCinematicChangeRef.current?.(null);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   const huntingMutMap = useMemo(() => {
     const map = new Map<string, HuntingStarMutation>();

@@ -1353,7 +1353,11 @@ export interface PlayerMatchSummary {
   playerCount: number;
   teamMode?: 'ffa' | 'fixed_2v2';
   winnerName: string | null;
+  /** 本局开始时间戳（ms，旧局可能无记录） */
+  startedAt?: number | null;
   finishedAt: number;
+  /** 本局对局时长（ms，旧局可能无记录） */
+  durationMs?: number | null;
   rank: number;
   isAI: boolean;
   scoreEarned: number;
@@ -1373,7 +1377,11 @@ export interface MatchDetailRecord {
   playerCount: number;
   teamMode?: 'ffa' | 'fixed_2v2';
   winnerName: string | null;
+  /** 本局开始时间戳（ms，旧局可能无记录） */
+  startedAt?: number | null;
   finishedAt: number;
+  /** 本局对局时长（ms，旧局可能无记录） */
+  durationMs?: number | null;
   players: MatchPlayerDetail[];
   highlights: string[];
 }
@@ -2176,6 +2184,10 @@ export interface GameState {
   bounty?: BountyState | null;
   ecoWeather?: EcoWeatherState;
   turnDeadlineAt?: number | null; // 当前真人回合行动截止时间戳（ms），0/null 表示无倒计时
+  /** 本局开始时间戳（ms） */
+  startedAt?: number;
+  /** 本局结束时间戳（ms，进入 GAME_OVER 时记录） */
+  finishedAt?: number;
 }
 
 export interface LobbyPlayerSlot {

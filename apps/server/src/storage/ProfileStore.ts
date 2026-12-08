@@ -111,6 +111,8 @@ interface MatchHistoryRow {
   rankings_json: string;
   players_json: string | null;
   highlights_json: string | null;
+  started_at?: number | null;
+  duration_ms?: number | null;
   finished_at: number;
 }
 
@@ -121,6 +123,8 @@ interface PlayerMatchJoinRow {
   player_count: number;
   team_mode?: string | null;
   winner_name: string | null;
+  started_at?: number | null;
+  duration_ms?: number | null;
   finished_at: number;
   rank: number;
   is_ai: number;
@@ -380,6 +384,8 @@ export class ProfileStore {
         players_json TEXT,
         highlights_json TEXT,
         team_mode TEXT NOT NULL DEFAULT 'ffa',
+        started_at INTEGER,
+        duration_ms INTEGER,
         finished_at INTEGER NOT NULL
       );
 
@@ -462,6 +468,12 @@ export class ProfileStore {
     }
     if (!colNames.has('team_mode')) {
       this.db.exec("ALTER TABLE match_history ADD COLUMN team_mode TEXT NOT NULL DEFAULT 'ffa';");
+    }
+    if (!colNames.has('started_at')) {
+      this.db.exec('ALTER TABLE match_history ADD COLUMN started_at INTEGER;');
+    }
+    if (!colNames.has('duration_ms')) {
+      this.db.exec('ALTER TABLE match_history ADD COLUMN duration_ms INTEGER;');
     }
     this.db.exec(
       'CREATE INDEX IF NOT EXISTS idx_match_history_team_mode ON match_history (team_mode, finished_at DESC);'
@@ -725,7 +737,19 @@ export class ProfileStore {
     if (game.phase !== 'GAME_OVER' || !game.rankings) return;
 
     const playerById = new Map(game.players.map((p) => [p.id, p]));
-    const now = Date.now();
+    const finishedAt =
+      typeof game.finishedAt === 'number' && Number.isFinite(game.finishedAt) && game.finishedAt > 0
+        ? Math.round(game.finishedAt)
+        : Date.now();
+    if (!game.finishedAt) {
+      game.finishedAt = finishedAt;
+    }
+    const startedAt =
+      typeof game.startedAt === 'number' && Number.isFinite(game.startedAt) && game.startedAt > 0
+        ? Math.min(Math.round(game.startedAt), finishedAt)
+        : null;
+    const durationMs = startedAt !== null ? Math.max(0, finishedAt - startedAt) : null;
+    const now = finishedAt;
 
     const selectExisting = this.db.prepare(
       'SELECT is_ai, total_score, games_played, first_count, second_count, third_count, fourth_count FROM player_leaderboard WHERE name = ?'
@@ -750,8 +774,9 @@ export class ProfileStore {
     const insertMatch = this.db.prepare(`
       INSERT INTO match_history (
         room_id, round_count, win_animal_count, player_count,
-        winner_name, rankings_json, players_json, highlights_json, team_mode, finished_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        winner_name, rankings_json, players_json, highlights_json, team_mode,
+        started_at, duration_ms, finished_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
     const insertParticipant = this.db.prepare(`
       INSERT OR REPLACE INTO match_participants (
@@ -950,7 +975,9 @@ export class ProfileStore {
         JSON.stringify(detailedPlayers),
         JSON.stringify(highlights),
         matchTeamMode,
-        now
+        startedAt,
+        durationMs,
+        finishedAt
       );
       const matchId = Number(res.lastInsertRowid);
 
@@ -1095,6 +1122,8 @@ export class ProfileStore {
            mh.player_count,
            mh.team_mode,
            mh.winner_name,
+           mh.started_at,
+           mh.duration_ms,
            mh.finished_at,
            mp.rank,
            mp.is_ai,
@@ -1119,7 +1148,11 @@ export class ProfileStore {
       playerCount: r.player_count,
       teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: r.winner_name,
+      startedAt: r.started_at ?? null,
       finishedAt: r.finished_at,
+      durationMs:
+        r.duration_ms ??
+        (r.started_at != null ? Math.max(0, r.finished_at - r.started_at) : null),
       rank: r.rank,
       isAI: Boolean(r.is_ai),
       scoreEarned: r.score_earned,
@@ -1254,7 +1287,7 @@ export class ProfileStore {
   public getMatchDetail(matchId: number): MatchDetailRecord | null {
     const row = this.db
       .prepare(
-        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, finished_at
+        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, started_at, duration_ms, finished_at
          FROM match_history WHERE id = ?`
       )
       .get(matchId) as unknown as MatchHistoryRow | undefined;
@@ -1286,7 +1319,11 @@ export class ProfileStore {
       playerCount: row.player_count || players.length,
       teamMode: row.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: row.winner_name,
+      startedAt: row.started_at ?? null,
       finishedAt: row.finished_at,
+      durationMs:
+        row.duration_ms ??
+        (row.started_at != null ? Math.max(0, row.finished_at - row.started_at) : null),
       players,
       highlights,
     };
@@ -1300,11 +1337,13 @@ export class ProfileStore {
     playerCount: number;
     teamMode: 'ffa' | 'fixed_2v2';
     winnerName: string | null;
+    startedAt: number | null;
     finishedAt: number;
+    durationMs: number | null;
   }> {
     const rows = this.db
       .prepare(
-        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, finished_at
+        `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, started_at, duration_ms, finished_at
          FROM match_history ORDER BY finished_at DESC, id DESC LIMIT ?`
       )
       .all(limit) as unknown as MatchHistoryRow[];
@@ -1316,7 +1355,11 @@ export class ProfileStore {
       playerCount: r.player_count,
       teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
       winnerName: r.winner_name,
+      startedAt: r.started_at ?? null,
       finishedAt: r.finished_at,
+      durationMs:
+        r.duration_ms ??
+        (r.started_at != null ? Math.max(0, r.finished_at - r.started_at) : null),
     }));
   }
 

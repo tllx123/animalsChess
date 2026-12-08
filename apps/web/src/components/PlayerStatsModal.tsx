@@ -25,6 +25,7 @@ import {
   History,
   ScrollText,
   Sparkles,
+  Timer,
   Trophy,
   Users,
   X,
@@ -32,20 +33,11 @@ import {
 import { RankCrownBadge } from './RankCrownBadge';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
+import { formatMatchDateTime, formatMatchDuration, resolveMatchDurationMs } from '../utils/matchTime';
 
 interface PlayerStatsModalProps {
   playerName: string | null;
   onClose: () => void;
-}
-
-function formatDateTime(ts: number): string {
-  try {
-    const d = new Date(ts);
-    const pad = (n: number) => String(n).padStart(2, '0');
-    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
-  } catch {
-    return '-';
-  }
 }
 
 /** 渲染单局详情中的单个参战玩家完整数据与动物阵容卡 */
@@ -413,7 +405,11 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                 </div>
               ) : (
                 <div className="space-y-2.5">
-                  {matches.map((m) => (
+                  {matches.map((m) => {
+                    const durationText = formatMatchDuration(
+                      resolveMatchDurationMs(m.startedAt, m.finishedAt, m.durationMs)
+                    );
+                    return (
                     <button
                       key={m.matchId}
                       onClick={() => openMatchDetail(m.matchId)}
@@ -451,8 +447,16 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                             </span>
                             <span>持有 {m.animalCount} 兽 · 现金 {m.cash}</span>
                             <span className="inline-flex items-center gap-1 text-slate-400">
-                              <CalendarClock className="h-3 w-3" /> {formatDateTime(m.finishedAt)}
+                              <CalendarClock className="h-3 w-3" />{' '}
+                              {m.startedAt
+                                ? `开始 ${formatMatchDateTime(m.startedAt)} · 结束 ${formatMatchDateTime(m.finishedAt)}`
+                                : `结束 ${formatMatchDateTime(m.finishedAt)}`}
                             </span>
+                            {durationText && (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-100/90 px-2 py-0.5 text-[10px] font-extrabold text-amber-800">
+                                <Timer className="h-3 w-3 text-amber-600" /> 时长 {durationText}
+                              </span>
+                            )}
                           </div>
                         </div>
                       </div>
@@ -465,7 +469,8 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                         <ChevronRight className="h-4 w-4 text-slate-400" />
                       </div>
                     </button>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </>
@@ -487,10 +492,17 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
             const rewardList = isFixedTeamDetail
               ? getTeamRankRewardList(rewardScopeCount)
               : getRankRewardList(rewardScopeCount);
+            const detailDurationText = formatMatchDuration(
+              resolveMatchDurationMs(
+                matchDetail.startedAt,
+                matchDetail.finishedAt,
+                matchDetail.durationMs
+              )
+            );
             return (
               /* 二级：单局详细数据 */
               <div className="space-y-4">
-                {/* 本局概览条（含本局按人数/队数对应的积分规则） */}
+                {/* 本局概览条（含本局按人数/队数对应的积分规则与起止时长） */}
                 <div className="space-y-2.5 rounded-2xl border border-amber-200 bg-white px-3.5 py-3 text-xs shadow-2xs sm:px-4">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex flex-wrap items-center gap-2 font-bold text-slate-700 sm:gap-3">
@@ -516,8 +528,28 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                         目标：{isFixedTeamDetail ? '全队' : ''}集齐 {matchDetail.winAnimalCount} 只动物
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1 text-[11px] text-slate-400">
-                      <CalendarClock className="h-3.5 w-3.5" /> {formatDateTime(matchDetail.finishedAt)}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500">
+                    <span className="inline-flex items-center gap-1">
+                      <CalendarClock className="h-3.5 w-3.5 text-slate-400" />
+                      开始：
+                      <span className={matchDetail.startedAt ? 'text-slate-700' : 'text-slate-400'}>
+                        {matchDetail.startedAt ? formatMatchDateTime(matchDetail.startedAt) : '旧局未记录'}
+                      </span>
+                    </span>
+                    <span>
+                      结束：<span className="text-slate-700">{formatMatchDateTime(matchDetail.finishedAt)}</span>
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <Timer className="h-3.5 w-3.5 text-amber-600" />
+                      对局时长：
+                      {detailDurationText ? (
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-black text-amber-800">
+                          {detailDurationText}
+                        </span>
+                      ) : (
+                        <span className="text-slate-400">旧局未记录</span>
+                      )}
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px]">

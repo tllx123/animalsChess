@@ -895,6 +895,7 @@ export class GameEngine {
       winnerId: null,
       winnerTeamId: null,
       bounty: null,
+      startedAt: Date.now(),
     };
 
     const teamTargetAnimals = config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
@@ -8361,6 +8362,7 @@ export class GameEngine {
         )[0] ?? winningBucket.members[0];
 
       state.phase = 'GAME_OVER';
+      state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
       state.pendingAction = null;
       state.winnerId = leader.id;
       state.winnerTeamId = winningBucket.teamId;
@@ -8394,6 +8396,7 @@ export class GameEngine {
     }
 
     state.phase = 'GAME_OVER';
+    state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
     state.pendingAction = null;
     state.winnerId = winner.id;
     state.winnerTeamId = null;
@@ -9851,6 +9854,7 @@ export class GameEngine {
       });
 
       state.phase = 'GAME_OVER';
+      state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
       state.pendingAction = null;
       state.winnerId = winningLeader.id;
       state.winnerTeamId = winningTeam.teamId;
@@ -9893,6 +9897,7 @@ export class GameEngine {
     const winner = entries[0].player;
     const playerCount = state.players.length;
     state.phase = 'GAME_OVER';
+    state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
     state.pendingAction = null;
     state.winnerId = winner.id;
     state.winnerTeamId = null;

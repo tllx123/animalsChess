@@ -87,6 +87,7 @@ export class RoomManager {
   private lastWeatherCycleByRoom = new Map<string, number>();
   private lastWeatherMutationSeqByRoom = new Map<string, number>();
   private lastWeatherMonsoonSeqByRoom = new Map<string, number>();
+  private weatherCinematicUntilByRoom = new Map<string, number>();
   private lastBountyIssuedSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
@@ -647,6 +648,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.weatherCinematicUntilByRoom.delete(room.roomId);
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
@@ -667,6 +669,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.weatherCinematicUntilByRoom.delete(room.roomId);
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
@@ -914,6 +917,7 @@ export class RoomManager {
     this.lastWeatherCycleByRoom.delete(room.roomId);
     this.lastWeatherMutationSeqByRoom.delete(room.roomId);
     this.lastWeatherMonsoonSeqByRoom.delete(room.roomId);
+    this.weatherCinematicUntilByRoom.delete(room.roomId);
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
@@ -993,19 +997,19 @@ export class RoomManager {
         room.game.ecoWeather?.currentId === 'night_hunt' &&
         room.game.ecoWeather.huntingMutations?.length
       ) {
-        // 暗夜狩猎季：紫月开场 + 逐格异变（每格 1s，含开场 1.28s + 收尾 1.67s + 250ms 缓冲；若刚退出季风则叠加 1.2s 还原）
+        // 暗夜狩猎季：紫月开场 + 逐格异变（每格 1s，含开场 1.28s + 收尾 1.67s + 650ms 缓冲；若刚退出季风则叠加 1.2s 还原）
         const mutCount = room.game.ecoWeather.huntingMutations.length;
         const exitMonsoonMs = room.game.ecoWeather.lastExitedMonsoonMutations?.length ? 1200 : 0;
-        huntCinematicMs = exitMonsoonMs + 1280 + Math.max(0, mutCount - 1) * 1000 + 1920;
+        huntCinematicMs = exitMonsoonMs + 1280 + Math.max(0, mutCount - 1) * 1000 + 2320;
       } else if (
         hasNewMonsoonMut &&
         room.game.ecoWeather?.currentId === 'monsoon' &&
         room.game.ecoWeather.monsoonMutations?.length
       ) {
-        // 狂风季风季：开场 + 5 格顺风奇遇逐格点亮（每格 740ms，含开场 1.22s + 收尾 1.52s + 250ms 缓冲；若刚退出狩猎则叠加 1.25s 还原）
+        // 狂风季风季：开场 + 5 格顺风奇遇逐格点亮（每格 740ms，含开场 1.22s + 收尾 1.52s + 650ms 缓冲；若刚退出狩猎则叠加 1.25s 还原）
         const mutCount = room.game.ecoWeather.monsoonMutations.length;
         const exitHuntMs = room.game.ecoWeather.lastExitedMutations?.length ? 1250 : 0;
-        huntCinematicMs = exitHuntMs + 1220 + Math.max(0, mutCount - 1) * 740 + 1770;
+        huntCinematicMs = exitHuntMs + 1220 + Math.max(0, mutCount - 1) * 740 + 2170;
       } else if (
         (hasNewMut && room.game.ecoWeather?.lastExitedMutations?.length) ||
         (hasNewMonsoonMut && room.game.ecoWeather?.lastExitedMonsoonMutations?.length)
@@ -1055,6 +1059,48 @@ export class RoomManager {
         : hasFreshPlainBroadcast
           ? 2400
           : 0;
+
+    if (huntCinematicMs > 0) {
+      const currentStepSeq = room.game.lastStep?.actionSeq ?? 0;
+      const lastPlayedSeq = this.lastPlayedSeqByRoom.get(room.roomId) ?? 0;
+      const hasFreshStepForWeather = currentStepSeq > lastPlayedSeq;
+      const rawStepsForWeather = room.game.lastStep?.pathTaken
+        ? Math.max(0, room.game.lastStep.pathTaken.length - 1)
+        : 0;
+      const specialCountForWeather = room.game.lastStep?.specialMoves?.length ?? 0;
+      const walkStepsForWeather = Math.max(
+        0,
+        rawStepsForWeather - Math.min(rawStepsForWeather, specialCountForWeather)
+      );
+      const hasDiceForWeather = Boolean(
+        room.game.lastStep?.diceValue ||
+          room.game.lastStep?.forkDiceValue ||
+          room.game.lastStep?.startCornerDiceValue
+      );
+      const stepActorForWeather = room.game.lastStep?.dicePlayerId
+        ? room.game.players.find((p) => p.id === room.game!.lastStep!.dicePlayerId)
+        : null;
+      const isHumanStepForWeather = Boolean(
+        stepActorForWeather && !stepActorForWeather.isAI && !stepActorForWeather.autoManaged
+      );
+      const preWalkMs =
+        hasFreshStepForWeather && walkStepsForWeather > 0
+          ? isHumanStepForWeather
+            ? (hasDiceForWeather ? 1280 : 140) + walkStepsForWeather * 460 + 680
+            : (hasDiceForWeather ? 460 : 80) + walkStepsForWeather * 240 + 480
+          : 0;
+      const preSpecialMs = hasFreshStepForWeather
+        ? (room.game.lastStep?.specialMoves ?? []).reduce(
+            (sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100),
+            0
+          )
+        : 0;
+      const preDuelOutroMs = hasDuelOutro ? 5280 : 0;
+      const preWeatherWaitMs = Math.max(preWalkMs + preSpecialMs, preDuelOutroMs);
+      const nextUntil = Date.now() + preWeatherWaitMs + huntCinematicMs;
+      const prevUntil = this.weatherCinematicUntilByRoom.get(room.roomId) ?? 0;
+      this.weatherCinematicUntilByRoom.set(room.roomId, Math.max(prevUntil, nextUntil));
+    }
 
     // 悬赏通缉令首次挂出时，前端需播放全图 3D 通缉令登场动画（3.3s），需为人类倒计时与 AI 下一步预留时长
     const bountySeq =
@@ -1172,9 +1218,17 @@ export class RoomManager {
 
     // AI 倍速缩放（1x / 1.5x / 2x / 3x），使多 AI 局面节奏明快且保持前后端对齐
     const speed = room.game.config.aiSpeed ?? 1;
+    const lastStepActor = room.game.lastStep?.dicePlayerId
+      ? room.game.players.find((p) => p.id === room.game!.lastStep!.dicePlayerId)
+      : null;
+    const lastStepWasHuman = Boolean(
+      lastStepActor && !lastStepActor.isAI && !lastStepActor.autoManaged
+    );
     const stepWalkFloorMs =
       isNewStep && stepCount > 0
-        ? (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + stageFloorMs
+        ? lastStepWasHuman
+          ? (hasDiceAnim ? 1280 : 140) + stepCount * 460 + 680 + starScanMs + stageFloorMs
+          : (hasDiceAnim ? 460 : 80) + stepCount * 240 + 480 + starScanMs + stageFloorMs
         : 0;
     const stageSeqFloorMs = specialMoveFloorMs + stageFloorMs;
     // 拼点阶段、AI 抽奖转盘/卡面展示、步进动画、飞行交换+落地3D大舞台、暗夜全景变身必须保证完整播完
@@ -1188,7 +1242,12 @@ export class RoomManager {
         stageSeqFloorMs,
         stepWalkFloorMs
       ) + huntCinematicMs;
-    const scaledDelayMs =
+    const weatherUntil = this.weatherCinematicUntilByRoom.get(room.roomId) ?? 0;
+    const remainingWeatherMs = Math.max(0, weatherUntil - Date.now());
+    if (weatherUntil > 0 && remainingWeatherMs === 0) {
+      this.weatherCinematicUntilByRoom.delete(room.roomId);
+    }
+    const baseScaledDelayMs =
       speed === 3
         ? Math.max(duelFloor || 260, Math.round(totalDelayMs * 0.34))
         : speed === 2
@@ -1196,6 +1255,7 @@ export class RoomManager {
           : speed === 1.5
             ? Math.max(duelFloor || 540, Math.round(totalDelayMs * 0.72))
             : totalDelayMs;
+    const scaledDelayMs = Math.max(baseScaledDelayMs, remainingWeatherMs);
 
     const timer = setTimeout(() => {
       if (!room.game || room.game.phase === 'GAME_OVER') return;
