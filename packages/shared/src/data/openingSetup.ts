@@ -16,7 +16,16 @@ export const BUY_DISCOUNT_MIN_RATE = 0.6;
 export const ECO_TYCOON_BUY_RATE = 0.9;
 export const ECO_TYCOON_MAX_SAVING = 100;
 
-export const TEAM_SCOUT_SKILL_COOLDOWN = 4;
+export const TEAM_ROLE_PICK_POOL_SIZE = 6;
+export const TEAM_SCOUT_SKILL_COOLDOWN = 3;
+export const TEAM_COURIER_SKILL_COOLDOWN = 3;
+export const TEAM_TINKER_SKILL_COOLDOWN = 3;
+export const TINKER_TOLL_SABOTAGE_RATE = 0.25;
+export const TINKER_TOLL_SABOTAGE_MAX_DISCOUNT = 150;
+export const TINKER_BOUNTY_CASH = 50;
+export const TEAM_ASTROLOGER_SKILL_COOLDOWN = 4;
+export const ASTROLOGER_STAR_ALLY_CASH = 40;
+export const ASTROLOGER_DUEL_ATK_PENALTY = -60;
 export const TEAM_TYCOON_ALLY_SUPPLY = 100;
 
 export const HUNTER_INSTINCT_REWARD_CASH = 150;
@@ -33,8 +42,8 @@ export const FORTUNE_TRAVELER_START_BONUS = 200;
 export const FORTUNE_TRAVELER_PENALTY_REDUCTION = 0.2;
 
 export const STRATEGIST_HAND_LIMIT = 4;
-export const STRATEGIST_NO_CARD_START_CASH = 250;
-export const STRATEGIST_NO_CARD_CHANCE_BONUS = 60;
+export const STRATEGIST_START_LOW_HAND_THRESHOLD = 1;
+export const STRATEGIST_ALLY_NULLIFY_BONUS_CASH = 80;
 
 export const SCOUT_START_BONUS = 150;
 export const PASSIVE_TOLL_BOOST_MAX_EXTRA = 200;
@@ -139,6 +148,7 @@ export interface TeamRoleMeta {
   emoji: string;
   badgeText: string;
   accentColor: string;
+  requiresStrategyCards?: boolean;
   prosText: string;
   consOrCostText: string;
   description: string;
@@ -169,11 +179,12 @@ export const TEAM_ROLE_LIST: TeamRoleMeta[] = [
     id: 'strategist',
     name: '军师策士',
     emoji: '🃏',
-    badgeText: '策士·4张牌+反抽',
+    badgeText: '策士·无懈+补牌',
     accentColor: '#4F46E5',
-    prosText: '手牌上限4张 · 开局领卡 · 替队友挡刀反抽1张',
-    consOrCostText: '未开策略卡时改为开局+250金且踩奇遇+60金',
-    description: '团队控制中枢！手牌上限升至 4 张且开局获赠 1 张策略卡，替队友打出【无懈可击】后自动反抽 1 张（未开策略卡改为开局+250金与奇遇+60金）。',
+    requiresStrategyCards: true,
+    prosText: '4张上限 · 开局送无懈 · 起点≤1张补牌 · 无懈反抽(救队友+80金)',
+    consOrCostText: '仅开启「策略手牌」模式时可选，偏团队反制与控牌护航',
+    description: '团队护航中枢！仅开启「策略手牌」模式时可选。手牌上限升至 4 张且开局必获 1 张【无懈可击】；经过/停靠起点时若手牌 ≤ 1 张自动补抽 1 张策略卡；打出【无懈可击】挡刀成功即反抽 1 张（替队友挡刀再 +80 金）。',
   },
   {
     id: 'scout',
@@ -181,9 +192,9 @@ export const TEAM_ROLE_LIST: TeamRoleMeta[] = [
     emoji: '🏃',
     badgeText: '斥候·疾风神行',
     accentColor: '#059669',
-    prosText: '过起点+150金 · 主动技双骰择优+1步（冷却4轮）',
-    consOrCostText: '主动技每 4 轮限用 1 次，不覆盖策略卡骰子修正',
-    description: '机动指挥官！经过或停靠起点额外 +150 金币；每 4 轮可在投骰前发动【疾风神行】，令自己或存活未坐牢队友下次普通掷骰投2颗取大再+1步。',
+    prosText: '过起点+150金 · 主动技双骰择优+1步（冷却3轮）',
+    consOrCostText: '主动技每 3 轮限用 1 次，不覆盖策略卡骰子修正',
+    description: '机动指挥官！经过或停靠起点额外 +150 金币；每 3 轮可在投骰前发动【疾风神行】，令自己或存活未坐牢队友下次普通掷骰投2颗取大再+1步。',
   },
   {
     id: 'guardian',
@@ -205,11 +216,52 @@ export const TEAM_ROLE_LIST: TeamRoleMeta[] = [
     consOrCostText: '惜兽不愿贱卖，抵债变卖动物折现率 -10%（默认 50%）',
     description: '团队养成核心！参与 2v2 双打时全队协同战力额外 +80（1v1 不生效）；每次绿星强化或决斗胜出，顺带给在场队友骑行兽永久 +40 攻（无坐骑则补 +80 金）；代价是抵债卖兽折现率 -10%。',
   },
+  {
+    id: 'courier',
+    name: '锦囊信使',
+    emoji: '🎒',
+    badgeText: '信使·锦囊调度',
+    accentColor: '#0891B2',
+    requiresStrategyCards: true,
+    prosText: '开局送1卡 · 每3轮【锦囊调度】：传1张给队友并自抽1张 / 弃1张重抽新卡',
+    consOrCostText: '仅开启「策略手牌」模式时可选，主动技冷却 3 轮',
+    description: '团队牌库枢纽！开局自动获赠 1 张随机策略卡；每 3 轮可在投骰前发动主动技【锦囊调度】（二选一）：① 军令传策：选 1 张手牌转赠给存活且未满手牌的队友，并自己补抽 1 张新卡；② 运筹重铸：弃置 1 张手牌并重抽 1 张与原卡不同的策略卡。',
+  },
+  {
+    id: 'tinker',
+    name: '机关巧匠',
+    emoji: '⚙️',
+    badgeText: '巧匠·战术干扰',
+    accentColor: '#EA580C',
+    prosText: '每3轮干扰敌方(双骰取小 / 1轮路费-25%顶减150) · 触发赏金+50金',
+    consOrCostText: '无常驻经济加成，主动技冷却 3 轮，同目标不可叠加',
+    description: '敌方控场克星！每 3 轮可在投骰前发动主动技【战术干扰】（二选一）：① 迟滞绊马：令 1 名存活未坐牢敌方下次普通掷骰改为投 2 颗取小（与疾风神行抵消）；② 拆台掩护：令 1 名敌方名下动物接下来 1 轮内收取过路费降低 25%（单次至多减 150 金）。迟滞结算或队友踩中拆台领地时，巧匠获 +50 金战术赏金！',
+  },
+  {
+    id: 'astrologer',
+    name: '占星祭司',
+    emoji: '🔮',
+    badgeText: '祭司·星轨微调',
+    accentColor: '#7C3AED',
+    prosText: '踩五色星队友+40金 · 每4轮赋予己/队友掷骰后±1步三选一',
+    consOrCostText: '偏战略控盘，自身决斗战力 -60，主动技冷却 4 轮',
+    description: '精准控步大师！自身每次踩中棋盘五色星格时，同队存活队友获 +40 金（星辉微光）；每 4 轮可在投骰前发动主动技【星轨微调】，令自己或存活未坐牢队友下次普通掷骰后可在 -1 / 原点数 / +1 步中三选一；代价是自身决斗战力 -60。',
+  },
 ];
 
 export const TEAM_ROLE_META: Record<TeamRoleId, TeamRoleMeta> = Object.fromEntries(
   TEAM_ROLE_LIST.map((m) => [m.id, m])
 ) as Record<TeamRoleId, TeamRoleMeta>;
+
+/** 判断某队内职业在当前房间配置下是否可选（如军师策士、锦囊信使仅在开启策略手牌时可选） */
+export function isTeamRoleSelectable(
+  roleId: TeamRoleId,
+  config?: Pick<GameConfig, 'strategyCards'> | null
+): boolean {
+  const meta = TEAM_ROLE_META[roleId];
+  if (meta?.requiresStrategyCards && !config?.strategyCards) return false;
+  return true;
+}
 
 // ==================== 统一数值计算工具 ====================
 
@@ -244,7 +296,7 @@ export function getOwnerPassiveTollBoostRate(
   return getOwnerPassiveTollConfig(owner).rate;
 }
 
-/** 获取动物主人在红星/战帖决斗中的常驻被动攻击力修正（含破阵先锋 +100、领地大亨 -50、无拼点赌神 +60） */
+/** 获取动物主人在红星/战帖决斗中的常驻被动攻击力修正（含破阵先锋 +100、领地大亨 -50、占星祭司 -60、无拼点赌神 +60） */
 export function getOwnerPassiveDuelAttackBonus(
   owner?: Pick<PlayerState, 'lordTalent' | 'teamRole'> | null,
   config?: Pick<GameConfig, 'redStarDuelDice'> | null
@@ -252,6 +304,7 @@ export function getOwnerPassiveDuelAttackBonus(
   let bonus = 0;
   if (owner?.teamRole === 'vanguard') bonus += VANGUARD_DUEL_ATK_BONUS;
   if (owner?.teamRole === 'tycoon') bonus += TYCOON_DUEL_ATK_PENALTY;
+  if (owner?.teamRole === 'astrologer') bonus += ASTROLOGER_DUEL_ATK_PENALTY;
   if (owner?.lordTalent === 'duel_gambler' && !config?.redStarDuelDice) {
     bonus += DUEL_GAMBLER_FALLBACK_ATK;
   }

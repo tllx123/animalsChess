@@ -44,8 +44,8 @@ import {
   LORD_TALENT_LIST,
   LORD_TALENT_META,
   SCOUT_START_BONUS,
-  STRATEGIST_NO_CARD_CHANCE_BONUS,
-  STRATEGIST_NO_CARD_START_CASH,
+  STRATEGIST_ALLY_NULLIFY_BONUS_CASH,
+  STRATEGIST_START_LOW_HAND_THRESHOLD,
   STRATEGY_CARD_LIST,
   STRATEGY_CARD_META,
   TAG_LABELS,
@@ -55,6 +55,8 @@ import {
   TEAM_ALLY_SUPPLY_CASH,
   TEAM_ALLY_TRAIN_ATK_BONUS,
   TEAM_ALLY_TRAIN_COST,
+  TEAM_ASTROLOGER_SKILL_COOLDOWN,
+  ASTROLOGER_STAR_ALLY_CASH,
   TEAM_DUEL_ALLY_ATK_BONUS,
   TEAM_DUEL_ALLY_CASH_REWARD,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
@@ -71,7 +73,13 @@ import {
   TEAM_SHARED_WALLET_REVIVE_COST,
   TEAM_ROLE_LIST,
   TEAM_ROLE_META,
+  TEAM_ROLE_PICK_POOL_SIZE,
+  TEAM_COURIER_SKILL_COOLDOWN,
   TEAM_SCOUT_SKILL_COOLDOWN,
+  TEAM_TINKER_SKILL_COOLDOWN,
+  TINKER_BOUNTY_CASH,
+  TINKER_TOLL_SABOTAGE_MAX_DISCOUNT,
+  TINKER_TOLL_SABOTAGE_RATE,
   TEAM_TYCOON_ALLY_SUPPLY,
   VANGUARD_WIN_CASH_BONUS,
   VANGUARD_BUY_MARKUP,
@@ -108,6 +116,7 @@ import {
   getTeamRankRewardScore,
   hasWeatherSlipImmunity,
   hasWeatherWindImmunity,
+  isTeamRoleSelectable,
   pickChanceCardByMode,
   pickNextEcoWeatherId,
   splitFateBondGain,
@@ -115,6 +124,7 @@ import {
   stepStarScan,
   type AnimalDef,
   type AnimalTag,
+  type AstrologerStepOption,
   type BankruptBuybackOffer,
   type BankruptBuybackPromptItem,
   type BattlePassiveReward,
@@ -1038,6 +1048,8 @@ export class GameEngine {
         return this.handlePickStartCorner(state, currentPlayer, action.cornerNodeId);
       case 'ROLL_DICE':
         return this.handleRollDice(state, currentPlayer);
+      case 'ASTROLOGER_STEP_DECISION':
+        return this.handleAstrologerStepDecision(state, currentPlayer, action.delta);
       case 'USE_STRATEGY_CARD':
         return this.handleUseStrategyCard(state, currentPlayer, action);
       case 'JAIL_DECISION':
@@ -1106,6 +1118,23 @@ export class GameEngine {
         return this.handleAuctionAction(state, currentPlayer, action.action, action.amount);
       case 'TEAM_SCOUT_SKILL':
         return this.handleTeamScoutSkill(state, currentPlayer, action.targetPlayerId);
+      case 'TEAM_COURIER_SKILL':
+        return this.handleTeamCourierSkill(
+          state,
+          currentPlayer,
+          action.mode,
+          action.cardIndex,
+          action.targetPlayerId
+        );
+      case 'TEAM_TINKER_SKILL':
+        return this.handleTeamTinkerSkill(
+          state,
+          currentPlayer,
+          action.mode,
+          action.targetPlayerId
+        );
+      case 'TEAM_ASTROLOGER_SKILL':
+        return this.handleTeamAstrologerSkill(state, currentPlayer, action.targetPlayerId);
       default:
         throw new Error('未知操作类型');
     }
@@ -1863,23 +1892,43 @@ export class GameEngine {
         }
       );
 
-      // 军师策士：替队友打出【无懈可击】挡刀成功后，若手牌未满则自动反抽 1 张策略卡
-      if (isAllyRescue && player.teamRole === 'strategist' && state.config.strategyCards) {
+      // 军师策士：成功打出【无懈可击】挡刀后，若手牌未满则自动反抽 1 张策略卡；替队友挡刀再奖 +80 金币
+      if (player.teamRole === 'strategist' && state.config.strategyCards) {
         const limit = getPlayerStrategyHandLimit(player);
         const curHand = [...(player.strategyCards ?? [])];
+        let drewCard = false;
         if (curHand.length < limit) {
           const drawn = this.pickRandomStrategyCardKind(state);
-          const drawnMeta = STRATEGY_CARD_META[drawn];
           curHand.push(drawn);
           player.strategyCards = curHand;
+          drewCard = true;
+        }
+        if (isAllyRescue) {
+          this.changeCash(player, STRATEGIST_ALLY_NULLIFY_BONUS_CASH, '🃏 军师策士替队友挡刀赏金');
+        }
+        if (drewCard || isAllyRescue) {
+          const logParts: string[] = [];
+          if (drewCard) logParts.push(`反抽 1 张策略卡（${curHand.length}/${limit}）`);
+          if (isAllyRescue) logParts.push(`额外获得 +${STRATEGIST_ALLY_NULLIFY_BONUS_CASH} 金币`);
           this.addLog(
             state,
             'chance',
-            `🃏 军师策士触发！${player.avatarEmoji} ${player.name} 替队友挡刀后顺势反抽 1 张策略卡【${drawnMeta.emoji} ${drawnMeta.name}】（${curHand.length}/${limit}）！`,
-            player.id
+            `🃏 军师策士触发！${player.avatarEmoji} ${player.name} ${isAllyRescue ? '替队友挡刀' : '反制护身'}后${logParts.join('，')}！`
           );
-          // 对外提示严禁泄露具体抽到的卡名，仅告知反抽 1 张策略卡
-          this.recordPassiveTrigger(player, 'team_role', 'strategist', '挡刀反抽 1张策略卡', 'toast', victim);
+          // 对外提示严禁泄露具体抽到的卡名
+          const triggerText = drewCard
+            ? isAllyRescue
+              ? `挡刀反抽 1张策略卡 +${STRATEGIST_ALLY_NULLIFY_BONUS_CASH}金`
+              : '挡刀反抽 1张策略卡'
+            : `替队友挡刀 +${STRATEGIST_ALLY_NULLIFY_BONUS_CASH}金`;
+          this.recordPassiveTrigger(
+            player,
+            'team_role',
+            'strategist',
+            triggerText,
+            'toast',
+            isAllyRescue ? victim : undefined
+          );
         }
       }
 
@@ -1989,6 +2038,7 @@ export class GameEngine {
     const mod = player.pendingRollModifier;
     player.pendingRollModifier = undefined;
     const hasScoutBoost = Boolean(player.scoutDiceBoost);
+    const tinkerSlowCasterId = player.tinkerSlowByPlayerId;
 
     let diceDisplay = 1;
     let diceValues: number[] | undefined;
@@ -2016,6 +2066,36 @@ export class GameEngine {
         'move',
         `${meta.emoji} ${player.avatarEmoji} ${player.name} 凭【${meta.name}】投出了 ${raw} 点`
       );
+    } else if (hasScoutBoost && tinkerSlowCasterId) {
+      player.scoutDiceBoost = false;
+      player.tinkerSlowByPlayerId = undefined;
+      const raw = this.rollD6();
+      diceValues = [raw];
+      diceDisplay = raw;
+      steps = raw;
+      notes.push(`🏃⚙️ 疾风与迟滞抵消 ${raw}步`);
+      this.addLog(
+        state,
+        'move',
+        `⚙️ ${player.avatarEmoji} ${player.name} 身上的【疾风神行】与【迟滞绊马】互相抵消，改投单骰出 ${raw} 点！`
+      );
+      this.grantTinkerBounty(state, tinkerSlowCasterId, player, '迟滞绊马抵消');
+    } else if (tinkerSlowCasterId) {
+      player.tinkerSlowByPlayerId = undefined;
+      const d1 = this.rollD6();
+      const d2 = this.rollD6();
+      const worst = Math.min(d1, d2);
+      diceValues = [d1, d2];
+      diceDisplay = worst;
+      steps = worst;
+      notes.push(`⚙️ 迟滞绊马 ${d1}/${d2}取${worst}步`);
+      this.addLog(
+        state,
+        'move',
+        `⚙️ 迟滞绊马生效！${player.avatarEmoji} ${player.name} 投出 ${d1} 与 ${d2} 点，取较小值前进 ${steps} 步！`
+      );
+      this.recordPassiveTrigger(player, 'team_role', 'tinker', `迟滞绊马 ${d1}/${d2}取${worst}步`, 'toast');
+      this.grantTinkerBounty(state, tinkerSlowCasterId, player, '迟滞绊马生效');
     } else if (hasScoutBoost) {
       player.scoutDiceBoost = false;
       const d1 = this.rollD6();
@@ -2082,14 +2162,209 @@ export class GameEngine {
     }
 
     const subtitle = notes.length > 0 ? notes.join(' · ') : undefined;
+
+    if (!mod && player.astrologerStepAdjust) {
+      player.astrologerStepAdjust = false;
+      const options = this.buildAstrologerStepOptions(state, player, steps);
+      state.phase = 'ASTROLOGER_STEP_CHOICE';
+      state.pendingAction = {
+        type: 'ASTROLOGER_STEP_CHOICE',
+        playerId: player.id,
+        baseSteps: steps,
+        diceValue: diceDisplay,
+        diceValues,
+        diceSubtitle: subtitle,
+        options,
+      };
+      state.lastStep = {
+        actionSeq: this.nextSeq(),
+        dicePlayerId: player.id,
+        diceValue: diceDisplay,
+        diceValues,
+        diceSubtitle: [subtitle, '🔮 星轨微调待抉择'].filter(Boolean).join(' · '),
+        pathTaken: [player.position],
+      };
+      this.addLog(
+        state,
+        'chance',
+        `🔮 【星轨微调】触发！${player.avatarEmoji} ${player.name} 本次基础步数为 ${steps} 步，请在 ${options.map((o) => `${o.steps}步`).join(' / ')} 中选择最终落点！`
+      );
+      return state;
+    }
+
     return this.startMoveFromWaitRoll(state, player, steps, diceDisplay, diceValues, subtitle);
+  }
+
+  private buildAstrologerStepOptions(
+    state: GameState,
+    player: PlayerState,
+    baseSteps: number
+  ): AstrologerStepOption[] {
+    const deltas: Array<-1 | 0 | 1> = baseSteps > 1 ? [-1, 0, 1] : [0, 1];
+    const currentNode = this.getStateNode(state, player.position);
+    const chosenForkTarget =
+      player.pendingForkBranch?.forkNodeId === currentNode.id
+        ? player.pendingForkBranch.targetNodeId
+        : undefined;
+
+    return deltas.map((delta) => {
+      const optSteps = Math.max(1, baseSteps + delta);
+      let cursor = player.position;
+      let nextForced = chosenForkTarget;
+      let stoppedAtFork = false;
+      for (let i = 0; i < optSteps; i++) {
+        const node = this.getStateNode(state, cursor);
+        if (nextForced) {
+          cursor = nextForced;
+          nextForced = undefined;
+          continue;
+        }
+        if (node.type === 'fork' && node.forkBranches && node.forkBranches.length > 0) {
+          stoppedAtFork = true;
+          break;
+        }
+        const nextId = node.next[0];
+        if (!nextId) break;
+        cursor = nextId;
+      }
+
+      if (stoppedAtFork) {
+        return {
+          delta,
+          steps: optSteps,
+          previewNodeId: cursor,
+          previewTileName: '途经岔路口',
+          previewHint: '需先投方向骰',
+          previewTone: 'neutral',
+        };
+      }
+
+      const targetNode = this.getStateNode(state, cursor);
+      let previewHint: string | undefined;
+      let previewTone: 'good' | 'bad' | 'neutral' = 'neutral';
+
+      if (targetNode.id === player.homeCornerId) {
+        previewHint = '自家起点领补给';
+        previewTone = 'good';
+      } else if (targetNode.type === 'star' && targetNode.starColor) {
+        const starNames: Record<string, string> = {
+          red: '红星决斗',
+          green: '绿星+200攻',
+          blue: '蓝星掠夺',
+          yellow: '黄星半价抢兽',
+          black: '黑星换乘',
+        };
+        previewHint = starNames[targetNode.starColor] ?? '五色星格';
+        previewTone = 'good';
+      } else if (targetNode.type === 'chance') {
+        previewHint = '奇遇抽奖格';
+        previewTone = 'neutral';
+      } else if (targetNode.type === 'goto_jail' || targetNode.type === 'kill_mount') {
+        previewHint = targetNode.type === 'goto_jail' ? '入狱陷阱' : '坐骑阵亡危机';
+        previewTone = 'bad';
+      } else if (targetNode.type === 'tax') {
+        const cashDelta = targetNode.cashDelta ?? 0;
+        previewHint = cashDelta >= 0 ? `宝箱+${cashDelta}金` : `税款${cashDelta}金`;
+        previewTone = cashDelta >= 0 ? 'good' : 'bad';
+      } else if (targetNode.type === 'animal') {
+        const tileState = state.board[targetNode.id];
+        if (tileState?.fogHidden && state.config.fogExploration) {
+          previewHint = '迷雾盲盒未翻开';
+          previewTone = 'neutral';
+        } else if (!tileState?.ownerId && tileState?.animalId) {
+          const def = getAnimalDef(tileState.animalId);
+          previewHint = `无主·可购 ${def.attack}金`;
+          previewTone = 'good';
+        } else if (tileState?.ownerId === player.id) {
+          previewHint = '自家动物·安全';
+          previewTone = 'good';
+        } else if (tileState?.ownerId && tileState.animalId) {
+          const owner = state.players.find((p) => p.id === tileState.ownerId);
+          const isAlly = Boolean(owner && this.isTeammate(state, player, owner));
+          if (isAlly) {
+            previewHint = `队友${owner?.name ?? ''}·免租`;
+            previewTone = 'good';
+          } else {
+            const def = getAnimalDef(tileState.animalId);
+            previewHint = `敌方${owner?.name ?? ''}·防${def.defense}`;
+            previewTone = 'bad';
+          }
+        }
+      } else if (targetNode.type === 'slip' || targetNode.type === 'trap_fly') {
+        previewHint = '特殊机关格';
+        previewTone = 'bad';
+      } else if (targetNode.type === 'boost') {
+        previewHint = `加速+${targetNode.stepDelta ?? 0}步`;
+        previewTone = 'good';
+      } else if (targetNode.type === 'loop_exit') {
+        previewHint = '脱离转盘出口';
+        previewTone = 'good';
+      }
+
+      return {
+        delta,
+        steps: optSteps,
+        previewNodeId: targetNode.id,
+        previewTileName: targetNode.name,
+        previewHint,
+        previewTone,
+      };
+    });
+  }
+
+  private handleAstrologerStepDecision(
+    state: GameState,
+    player: PlayerState,
+    delta: -1 | 0 | 1
+  ): GameState {
+    if (
+      state.phase !== 'ASTROLOGER_STEP_CHOICE' ||
+      state.pendingAction?.type !== 'ASTROLOGER_STEP_CHOICE'
+    ) {
+      throw new Error('当前不在星轨微调抉择阶段');
+    }
+    const pending = state.pendingAction;
+    if (player.id !== pending.playerId) {
+      throw new Error('当前不是你进行星轨微调抉择');
+    }
+    const chosen = pending.options.find((o) => o.delta === delta);
+    if (!chosen) {
+      throw new Error('无效的星轨微调步数选项');
+    }
+
+    state.pendingAction = null;
+    const deltaLabel = delta === 0 ? '保持原步数' : delta > 0 ? '+1 步' : '-1 步';
+    const adjustNote = `🔮 星轨微调(${deltaLabel}→${chosen.steps}步)`;
+    const mergedSubtitle = [pending.diceSubtitle, adjustNote].filter(Boolean).join(' · ');
+
+    this.addLog(
+      state,
+      'move',
+      `🔮 ${player.avatarEmoji} ${player.name} 发动【星轨微调】选择 ${deltaLabel}，最终前进 ${chosen.steps} 步！`
+    );
+    this.recordPassiveTrigger(
+      player,
+      'team_role',
+      'astrologer',
+      `星轨微调 ${deltaLabel}→${chosen.steps}步`,
+      'toast'
+    );
+
+    return this.startMoveFromWaitRoll(
+      state,
+      player,
+      chosen.steps,
+      undefined,
+      undefined,
+      mergedSubtitle
+    );
   }
 
   private startMoveFromWaitRoll(
     state: GameState,
     player: PlayerState,
     steps: number,
-    diceValue: number,
+    diceValue?: number,
     diceValues?: number[],
     diceSubtitle?: string
   ): GameState {
@@ -2322,6 +2597,22 @@ export class GameEngine {
             'move',
             `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${totalBonus} 金币${harvestTag}！`
           );
+        }
+        // 军师策士：经过或停靠自家起点时，若手牌紧缺（<= 1 张）且未满上限，自动补抽 1 张策略卡
+        if (state.config.strategyCards && player.teamRole === 'strategist') {
+          const hand = [...(player.strategyCards ?? [])];
+          const limit = getPlayerStrategyHandLimit(player);
+          if (hand.length <= STRATEGIST_START_LOW_HAND_THRESHOLD && hand.length < limit) {
+            const drawn = this.pickRandomStrategyCardKind(state);
+            hand.push(drawn);
+            player.strategyCards = hand;
+            this.addLog(
+              state,
+              'chance',
+              `🃏 军师策士触发！${player.avatarEmoji} ${player.name} ${remaining > 0 ? '经过' : '停靠'}起点时手牌紧缺，自动补抽 1 张策略卡（${hand.length}/${limit}）！`
+            );
+            this.recordPassiveTrigger(player, 'team_role', 'strategist', '起点补抽 1张策略卡', 'toast');
+          }
         }
       }
     }
@@ -2892,7 +3183,14 @@ export class GameEngine {
         player.teamRole === 'guardian' && afterGhost > 0
           ? Math.min(GUARDIAN_TOLL_DISCOUNT_MAX, Math.round(afterGhost * GUARDIAN_TOLL_DISCOUNT_RATE))
           : 0;
-      const baseToll = Math.max(0, afterGhost - guardianDiscount);
+      const afterGuardian = Math.max(0, afterGhost - guardianDiscount);
+      const sabotage = owner.tinkerTollSabotage;
+      const tinkerDiscount =
+        sabotage && afterGuardian > 0
+          ? Math.min(sabotage.maxDiscount, Math.round(afterGuardian * sabotage.rate))
+          : 0;
+      const tinkerCasterId = tinkerDiscount > 0 ? sabotage?.casterId : undefined;
+      const baseToll = Math.max(0, afterGuardian - tinkerDiscount);
       const rawBond = this.getFateBondPartner(state, player);
       const bond =
         rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
@@ -2922,6 +3220,8 @@ export class GameEngine {
           polarDiscount: polarDiscount > 0 ? polarDiscount : undefined,
           ghostDiscount: ghostDiscount > 0 ? ghostDiscount : undefined,
           guardianDiscount: guardianDiscount > 0 ? guardianDiscount : undefined,
+          tinkerDiscount: tinkerDiscount > 0 ? tinkerDiscount : undefined,
+          tinkerCasterId,
           fateBondHalf: fateBondHalf || undefined,
           freeTollCount,
           canAffordPay: player.cash >= toll,
@@ -2946,7 +3246,9 @@ export class GameEngine {
         ghostDiscount,
         guardianDiscount,
         tempTollBoostExtra,
-        passiveTollExtra
+        passiveTollExtra,
+        tinkerDiscount,
+        tinkerCasterId
       );
     }
 
@@ -2974,7 +3276,8 @@ export class GameEngine {
     owner: PlayerState,
     payer: PlayerState,
     passiveTollExtra: number,
-    guardianDiscount: number
+    guardianDiscount: number,
+    tinkerDiscount = 0
   ): TollPassiveTag[] {
     const tags: TollPassiveTag[] = [];
     if (passiveTollExtra > 0) {
@@ -3001,6 +3304,15 @@ export class GameEngine {
       tags.push({
         emoji: meta.emoji,
         label: `铁壁减免 -${guardianDiscount}`,
+        accentColor: meta.accentColor,
+        tone: 'discount',
+      });
+    }
+    if (tinkerDiscount > 0) {
+      const meta = TEAM_ROLE_META.tinker;
+      tags.push({
+        emoji: meta.emoji,
+        label: `拆台减免 -${tinkerDiscount}`,
         accentColor: meta.accentColor,
         tone: 'discount',
       });
@@ -3065,13 +3377,21 @@ export class GameEngine {
     ghostDiscount = 0,
     guardianDiscount = 0,
     tempTollBoostExtra?: number,
-    passiveTollExtra = 0
+    passiveTollExtra = 0,
+    tinkerDiscount = 0,
+    tinkerCasterId?: string
   ): GameState {
     const actualTempBoost =
       tempTollBoostExtra !== undefined
         ? tempTollBoostExtra
         : Math.max(0, tollBoostExtra - passiveTollExtra);
-    const passiveTags = this.buildTollPassiveTags(owner, player, passiveTollExtra, guardianDiscount);
+    const passiveTags = this.buildTollPassiveTags(
+      owner,
+      player,
+      passiveTollExtra,
+      guardianDiscount,
+      tinkerDiscount
+    );
     const extraParts: string[] = [];
     if (synergyExtra > 0) extraParts.push(`${BIOME_SHORT_LABELS[animal.biome]}套装+${synergyExtra}`);
     if (actualTempBoost > 0) extraParts.push(`暴击印+${actualTempBoost}`);
@@ -3089,6 +3409,7 @@ export class GameEngine {
     if (polarDiscount > 0) extraParts.push(`极地破冰-${polarDiscount}`);
     if (ghostDiscount > 0) extraParts.push(`👻幽灵护盾-${ghostDiscount}`);
     if (guardianDiscount > 0) extraParts.push(`🛡️铁壁减免-${guardianDiscount}`);
+    if (tinkerDiscount > 0) extraParts.push(`⚙️拆台掩护-${tinkerDiscount}`);
     if (fateBondSelfHalf) extraParts.push('🤝福祸相依减半');
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
@@ -3203,6 +3524,9 @@ export class GameEngine {
       if (player.cash >= 0 && myShare > 0 && debts.every((d) => d.playerId !== player.id)) {
         this.triggerGuardianAllyInsuranceIfApplicable(state, player, owner, myShare);
       }
+      if (tinkerDiscount > 0 && tinkerCasterId) {
+        this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
+      }
       return this.enqueueDebtsAndSettle(state, debts);
     }
 
@@ -3251,6 +3575,9 @@ export class GameEngine {
         `${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，支付防守费 ${toll} 金币${synergyTag}${subsidyNote}。`
       );
       this.triggerGuardianAllyInsuranceIfApplicable(state, player, owner, toll);
+      if (tinkerDiscount > 0 && tinkerCasterId) {
+        this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
+      }
       if (toll === 0) {
         this.setActorFloatingNotice(state, player, `${animal.name} 过路费 0 金币`, 'neutral', `${player.name} 过路费 0 金币`);
       }
@@ -3258,6 +3585,9 @@ export class GameEngine {
     }
 
     this.recordTollPassiveTriggers(owner, player, passiveTollExtra, guardianDiscount, 'toast');
+    if (tinkerDiscount > 0 && tinkerCasterId) {
+      this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
+    }
     this.addLog(
       state,
       'debt',
@@ -3329,7 +3659,9 @@ export class GameEngine {
       pending.ghostDiscount ?? 0,
       pending.guardianDiscount ?? 0,
       pending.tempTollBoostExtra,
-      pending.passiveTollExtra ?? 0
+      pending.passiveTollExtra ?? 0,
+      pending.tinkerDiscount ?? 0,
+      pending.tinkerCasterId
     );
   }
 
@@ -3455,6 +3787,31 @@ export class GameEngine {
     color: string,
     fromChanceCard = false
   ): GameState {
+    if (
+      !fromChanceCard &&
+      this.isFixedTeamMode(state) &&
+      state.config.teamRoles &&
+      player.teamRole === 'astrologer'
+    ) {
+      const ally = this.getTeammate(state, player, true);
+      if (ally) {
+        this.changeCash(ally, ASTROLOGER_STAR_ALLY_CASH, '🔮 占星祭司【星辉微光】队友补贴');
+        this.addLog(
+          state,
+          'star',
+          `🔮 占星祭司【星辉微光】！${player.avatarEmoji} ${player.name} 踩中五色星格，同队队友 ${ally.avatarEmoji} ${ally.name} 获得 +${ASTROLOGER_STAR_ALLY_CASH} 金币！`
+        );
+        this.recordPassiveTrigger(
+          player,
+          'team_role',
+          'astrologer',
+          `星辉微光 队友+${ASTROLOGER_STAR_ALLY_CASH}金`,
+          'toast',
+          ally
+        );
+      }
+    }
+
     switch (color) {
       case 'green': {
         if (!player.ridingAnimalId) {
@@ -6813,28 +7170,6 @@ export class GameEngine {
       }
     }
 
-    // 军师策士未开启策略手牌模式时，每次踏入奇遇额外发放 +60 战术补给
-    if (!state.config.strategyCards && player.teamRole === 'strategist') {
-      this.grantChanceReward(
-        state,
-        player,
-        STRATEGIST_NO_CARD_CHANCE_BONUS,
-        '🃏 军师策士奇遇补给',
-        fateBondNotes
-      );
-      if (cashDelta >= 0) {
-        cashDelta += STRATEGIST_NO_CARD_CHANCE_BONUS;
-      }
-      outcomeText += ` 🃏 军师策士奇遇补给 +${STRATEGIST_NO_CARD_CHANCE_BONUS} 金币！`;
-      this.recordPassiveTrigger(
-        player,
-        'team_role',
-        'strategist',
-        `奇遇洞察 +${STRATEGIST_NO_CARD_CHANCE_BONUS}金`,
-        'toast'
-      );
-    }
-
     if (fateBondNotes.length > 0) {
       outcomeText += ` ${fateBondNotes.join(' ')}`;
     }
@@ -8597,6 +8932,12 @@ export class GameEngine {
       }
 
       const candidate = state.players[nextIdx];
+      // 施法者经过完整 1 轮再次轮转到自己时，清除其上轮施放的【拆台掩护】（不受破产/坐牢/禁足影响）
+      for (const p of state.players) {
+        if (p.tinkerTollSabotage?.casterId === candidate.id) {
+          p.tinkerTollSabotage = undefined;
+        }
+      }
       if (candidate.bankrupt) {
         if (
           this.isFixedTeamMode(state) &&
@@ -9684,6 +10025,9 @@ export class GameEngine {
     mate.tempSlowCurse = false;
     mate.tempAttackBoost = 0;
     mate.tempTollBoostRate = 0;
+    mate.tinkerSlowByPlayerId = undefined;
+    mate.tinkerTollSabotage = undefined;
+    mate.astrologerStepAdjust = false;
     mate.ghostAttackBoost = 0;
     mate.ghostTollDiscountRate = 0;
     mate.revivedCount = (mate.revivedCount ?? 0) + 1;
@@ -10165,11 +10509,18 @@ export class GameEngine {
 
   // ==================== P1 开局职业/领主天赋/黑市拍卖/疾风斥候 ====================
 
-  private pickRandomStrategyCardKind(state: GameState): StrategyCardKind {
+  private pickRandomStrategyCardKind(
+    state: GameState,
+    excludeKind?: StrategyCardKind
+  ): StrategyCardKind {
     const allowTeamDuel = this.isFixedTeamMode(state) || Boolean(state.config.redStarTeamDuel);
-    const pool = STRATEGY_CARD_LIST.filter(
+    const basePool = STRATEGY_CARD_LIST.filter(
       (c) => allowTeamDuel || c.kind !== 'team_duel_challenge'
     );
+    const filteredPool = excludeKind
+      ? basePool.filter((c) => c.kind !== excludeKind)
+      : basePool;
+    const pool = filteredPool.length > 0 ? filteredPool : basePool;
     const weighted: StrategyCardKind[] = [];
     for (const item of pool) {
       const cnt = Math.max(1, item.poolCount);
@@ -10434,9 +10785,10 @@ export class GameEngine {
         const takenRoles = state.players
           .filter((p) => p.id !== nextPlayer.id && p.teamId === teamId && p.teamRole)
           .map((p) => p.teamRole!);
-        const availableRoles = TEAM_ROLE_LIST.map((r) => r.id).filter(
-          (id) => !takenRoles.includes(id)
+        const selectablePool = TEAM_ROLE_LIST.map((r) => r.id).filter(
+          (id) => !takenRoles.includes(id) && isTeamRoleSelectable(id, state.config)
         );
+        const availableRoles = shuffle(selectablePool, this.rng).slice(0, TEAM_ROLE_PICK_POOL_SIZE);
         const pickedCount = state.players.filter((p) => Boolean(p.teamRole)).length;
         state.currentPlayerIndex = nextRolePlayerIdx;
         state.phase = 'TEAM_ROLE_PICK';
@@ -10509,6 +10861,9 @@ export class GameEngine {
     if (player.id !== pending.playerId) {
       throw new Error('当前不是你选择队内职业');
     }
+    if (!isTeamRoleSelectable(roleId, state.config)) {
+      throw new Error('该职业仅在开启策略手牌模式时可选');
+    }
     if (!pending.availableRoles.includes(roleId)) {
       throw new Error('该职业已被队友选走或不可用，请选择其他职业');
     }
@@ -10518,15 +10873,22 @@ export class GameEngine {
     let extraNote = '';
     if (roleId === 'scout') {
       player.scoutSkillReadyRound = 1;
+    } else if (roleId === 'tinker') {
+      player.tinkerSkillReadyRound = 1;
+    } else if (roleId === 'astrologer') {
+      player.astrologerSkillReadyRound = 1;
     } else if (roleId === 'strategist') {
       if (state.config.strategyCards) {
-        const card = this.pickRandomStrategyCardKind(state);
-        const cardMeta = STRATEGY_CARD_META[card];
-        player.strategyCards = [...(player.strategyCards ?? []), card];
+        const cardMeta = STRATEGY_CARD_META.nullify;
+        player.strategyCards = [...(player.strategyCards ?? []), 'nullify'];
         extraNote = `，开局自动领到策略卡【${cardMeta.emoji} ${cardMeta.name}】`;
-      } else {
-        this.changeCash(player, STRATEGIST_NO_CARD_START_CASH, '🃏 军师策士开局军费');
-        extraNote = `，开局获得 +${STRATEGIST_NO_CARD_START_CASH} 军费`;
+      }
+    } else if (roleId === 'courier') {
+      player.courierSkillReadyRound = 1;
+      if (state.config.strategyCards) {
+        const card = this.pickRandomStrategyCardKind(state);
+        player.strategyCards = [...(player.strategyCards ?? []), card];
+        extraNote = '，开局自动领到 1 张随机策略卡';
       }
     }
 
@@ -10614,6 +10976,297 @@ export class GameEngine {
       'team_role',
       'scout',
       isSelf ? '疾风神行已就绪' : `赋予${target.name}疾风神行`,
+      'inline_only',
+      isSelf ? undefined : target
+    );
+    return state;
+  }
+
+  private handleTeamCourierSkill(
+    state: GameState,
+    actor: PlayerState,
+    mode: 'transfer' | 'recast',
+    cardIndex: number,
+    targetPlayerId?: string
+  ): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在等待掷骰阶段发动【锦囊调度】');
+    }
+    if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'courier') {
+      throw new Error('只有开启职业分工且身为【锦囊信使】才可发动该技能');
+    }
+    if (!state.config.strategyCards) {
+      throw new Error('未开启策略手牌模式，无法发动【锦囊调度】');
+    }
+    const readyRound = actor.courierSkillReadyRound ?? 1;
+    if (state.round < readyRound) {
+      throw new Error(`【锦囊调度】冷却中，还需等待至第 ${readyRound} 轮`);
+    }
+
+    const hand = [...(actor.strategyCards ?? [])];
+    if (!Number.isInteger(cardIndex) || cardIndex < 0 || cardIndex >= hand.length) {
+      throw new Error('请选择有效的策略手牌进行调度');
+    }
+
+    if (mode === 'transfer') {
+      const target = targetPlayerId
+        ? this.getPlayer(state, targetPlayerId)
+        : this.getTeammate(state, actor, true);
+      if (!target || target.id === actor.id || !this.isTeammate(state, actor, target)) {
+        throw new Error('【军令传策】只能转赠给同队队友');
+      }
+      if (target.bankrupt) {
+        throw new Error('队友已破产，无法接收策略卡');
+      }
+      const targetHand = [...(target.strategyCards ?? [])];
+      const targetLimit = getPlayerStrategyHandLimit(target);
+      if (targetHand.length >= targetLimit) {
+        throw new Error(`队友 ${target.name} 手牌已达上限（${targetLimit} 张），无法传牌`);
+      }
+
+      const [givenCard] = hand.splice(cardIndex, 1);
+      targetHand.push(givenCard);
+      target.strategyCards = targetHand;
+
+      const drawnCard = this.pickRandomStrategyCardKind(state);
+      hand.push(drawnCard);
+      actor.strategyCards = hand;
+      actor.courierSkillReadyRound = state.round + TEAM_COURIER_SKILL_COOLDOWN;
+
+      this.addLog(
+        state,
+        'chance',
+        `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 发动【军令传策】，将 1 张策略卡传给队友 ${target.avatarEmoji} ${target.name} 并自己补抽 1 张新卡（冷却 ${TEAM_COURIER_SKILL_COOLDOWN} 轮）！`
+      );
+      this.setBroadcast(
+        actor,
+        '🎒 锦囊调度 · 军令传策！',
+        `${actor.name} 将 1 张策略卡传给了队友 ${target.name}，并自己补抽了 1 张新策略卡！`,
+        'good'
+      );
+      this.recordPassiveTrigger(
+        actor,
+        'team_role',
+        'courier',
+        '军令传策 传1抽1',
+        'toast',
+        target
+      );
+      return state;
+    }
+
+    if (mode === 'recast') {
+      const [oldKind] = hand.splice(cardIndex, 1);
+      const newKind = this.pickRandomStrategyCardKind(state, oldKind);
+      hand.push(newKind);
+      actor.strategyCards = hand;
+      actor.courierSkillReadyRound = state.round + TEAM_COURIER_SKILL_COOLDOWN;
+
+      this.addLog(
+        state,
+        'chance',
+        `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 发动【运筹重铸】，弃置 1 张策略卡并重抽了 1 张新卡（冷却 ${TEAM_COURIER_SKILL_COOLDOWN} 轮）！`
+      );
+      this.setBroadcast(
+        actor,
+        '🎒 锦囊调度 · 运筹重铸！',
+        `${actor.name} 弃置 1 张策略卡并重抽了 1 张全新策略卡！`,
+        'good'
+      );
+      this.recordPassiveTrigger(actor, 'team_role', 'courier', '运筹重铸 换1张新卡', 'toast');
+      return state;
+    }
+
+    throw new Error('无效的【锦囊调度】模式');
+  }
+
+  private grantTinkerBounty(
+    state: GameState,
+    casterId: string,
+    target: PlayerState,
+    reasonLabel: string
+  ): void {
+    const caster = state.players.find((p) => p.id === casterId);
+    if (!caster || caster.bankrupt) return;
+    this.changeCash(caster, TINKER_BOUNTY_CASH, `⚙️ 机关巧匠战术赏金（${reasonLabel}）`);
+    this.addLog(
+      state,
+      'chance',
+      `⚙️ 机关巧匠 ${caster.avatarEmoji} ${caster.name} 因对 ${target.name} 的【${reasonLabel}】获得 +${TINKER_BOUNTY_CASH} 金币战术赏金！`
+    );
+    this.recordPassiveTrigger(
+      caster,
+      'team_role',
+      'tinker',
+      `${reasonLabel} +${TINKER_BOUNTY_CASH}金`,
+      'toast',
+      target
+    );
+  }
+
+  private grantTinkerSabotageBountyIfAlly(
+    state: GameState,
+    casterId: string,
+    payer: PlayerState
+  ): void {
+    const caster = state.players.find((p) => p.id === casterId);
+    if (!caster || caster.bankrupt) return;
+    if (payer.id === caster.id || !this.isTeammate(state, caster, payer)) return;
+    this.changeCash(caster, TINKER_BOUNTY_CASH, '⚙️ 机关巧匠【拆台掩护】战术赏金');
+    this.addLog(
+      state,
+      'chance',
+      `⚙️ 战术赏金！队友 ${payer.avatarEmoji} ${payer.name} 受益于【拆台掩护】，机关巧匠 ${caster.avatarEmoji} ${caster.name} 获得 +${TINKER_BOUNTY_CASH} 金币！`
+    );
+    this.recordPassiveTrigger(
+      caster,
+      'team_role',
+      'tinker',
+      `拆台掩护赏金 +${TINKER_BOUNTY_CASH}金`,
+      'toast',
+      payer
+    );
+  }
+
+  private handleTeamTinkerSkill(
+    state: GameState,
+    actor: PlayerState,
+    mode: 'slow' | 'sabotage',
+    targetPlayerId: string
+  ): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在等待掷骰阶段发动【战术干扰】');
+    }
+    if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'tinker') {
+      throw new Error('只有开启职业分工且身为【机关巧匠】才可发动该技能');
+    }
+    const readyRound = actor.tinkerSkillReadyRound ?? 1;
+    if (state.round < readyRound) {
+      throw new Error(`【战术干扰】冷却中，还需等待至第 ${readyRound} 轮`);
+    }
+
+    const target = this.getPlayer(state, targetPlayerId);
+    if (target.id === actor.id || this.isTeammate(state, actor, target)) {
+      throw new Error('【战术干扰】只能对敌方玩家发动');
+    }
+    if (target.bankrupt || target.jailTurnsLeft > 0) {
+      throw new Error('目标当前已破产或正在坐牢，无法施加干扰');
+    }
+
+    if (mode === 'slow') {
+      if (target.tinkerSlowByPlayerId) {
+        throw new Error('目标身上已挂有【迟滞绊马】，不可重复叠加');
+      }
+      target.tinkerSlowByPlayerId = actor.id;
+      actor.tinkerSkillReadyRound = state.round + TEAM_TINKER_SKILL_COOLDOWN;
+      this.addLog(
+        state,
+        'chance',
+        `⚙️ 机关巧匠 ${actor.avatarEmoji} ${actor.name} 对 ${target.avatarEmoji} ${target.name} 施放【迟滞绊马】：对方下次普通掷骰变为投 2 颗取小（冷却 ${TEAM_TINKER_SKILL_COOLDOWN} 轮）！`
+      );
+      this.setBroadcast(
+        actor,
+        '⚙️ 战术干扰 · 迟滞绊马！',
+        `${actor.name} 对 ${target.name} 布置了【迟滞绊马】（下次普通掷骰双骰取小）！`,
+        'neutral'
+      );
+      this.recordPassiveTrigger(
+        actor,
+        'team_role',
+        'tinker',
+        `对${target.name}施放迟滞绊马`,
+        'toast',
+        target
+      );
+      return state;
+    }
+
+    if (mode === 'sabotage') {
+      if (target.tinkerTollSabotage) {
+        throw new Error('目标身上已挂有【拆台掩护】，不可重复叠加');
+      }
+      target.tinkerTollSabotage = {
+        casterId: actor.id,
+        rate: TINKER_TOLL_SABOTAGE_RATE,
+        maxDiscount: TINKER_TOLL_SABOTAGE_MAX_DISCOUNT,
+      };
+      actor.tinkerSkillReadyRound = state.round + TEAM_TINKER_SKILL_COOLDOWN;
+      const pct = Math.round(TINKER_TOLL_SABOTAGE_RATE * 100);
+      this.addLog(
+        state,
+        'chance',
+        `⚙️ 机关巧匠 ${actor.avatarEmoji} ${actor.name} 对 ${target.avatarEmoji} ${target.name} 施放【拆台掩护】：1 轮内其名下动物过路费降低 ${pct}%（单次上限减 ${TINKER_TOLL_SABOTAGE_MAX_DISCOUNT} 金，冷却 ${TEAM_TINKER_SKILL_COOLDOWN} 轮）！`
+      );
+      this.setBroadcast(
+        actor,
+        '⚙️ 战术干扰 · 拆台掩护！',
+        `${actor.name} 对 ${target.name} 施放【拆台掩护】（1 轮内路费 -${pct}%，顶减 ${TINKER_TOLL_SABOTAGE_MAX_DISCOUNT} 金）！`,
+        'neutral'
+      );
+      this.recordPassiveTrigger(
+        actor,
+        'team_role',
+        'tinker',
+        `对${target.name}施放拆台掩护`,
+        'toast',
+        target
+      );
+      return state;
+    }
+
+    throw new Error('无效的【战术干扰】模式');
+  }
+
+  private handleTeamAstrologerSkill(
+    state: GameState,
+    actor: PlayerState,
+    targetPlayerId: string
+  ): GameState {
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在等待掷骰阶段发动【星轨微调】');
+    }
+    if (!this.isFixedTeamMode(state) || !state.config.teamRoles || actor.teamRole !== 'astrologer') {
+      throw new Error('只有开启职业分工且身为【占星祭司】才可发动该技能');
+    }
+    const readyRound = actor.astrologerSkillReadyRound ?? 1;
+    if (state.round < readyRound) {
+      throw new Error(`【星轨微调】冷却中，还需等待至第 ${readyRound} 轮`);
+    }
+
+    const target = this.getPlayer(state, targetPlayerId);
+    if (target.id !== actor.id && !this.isTeammate(state, actor, target)) {
+      throw new Error('【星轨微调】只能对自己或同队队友发动');
+    }
+    if (target.bankrupt || target.jailTurnsLeft > 0) {
+      throw new Error('目标当前已破产或正在坐牢，无法接受【星轨微调】');
+    }
+    if (target.astrologerStepAdjust) {
+      throw new Error('目标身上已挂有【星轨微调】增益，无需重复施放');
+    }
+
+    target.astrologerStepAdjust = true;
+    actor.astrologerSkillReadyRound = state.round + TEAM_ASTROLOGER_SKILL_COOLDOWN;
+    const isSelf = target.id === actor.id;
+    this.addLog(
+      state,
+      'chance',
+      isSelf
+        ? `🔮 占星祭司 ${actor.avatarEmoji} ${actor.name} 开启主动技【星轨微调】：本次普通掷骰后可 ±1 步三选一（冷却 ${TEAM_ASTROLOGER_SKILL_COOLDOWN} 轮）！`
+        : `🔮 占星祭司 ${actor.avatarEmoji} ${actor.name} 为队友 ${target.avatarEmoji} ${target.name} 施放【星轨微调】：对方下次普通掷骰后可 ±1 步三选一！`
+    );
+    this.setBroadcast(
+      actor,
+      '🔮 星轨微调已就绪！',
+      isSelf
+        ? '你激活了【星轨微调】，本次普通掷骰后可自选 -1 / 原点数 / +1 步！'
+        : `你为队友 ${target.name} 赋予了【星轨微调】（下次普通掷骰后可 ±1 步）！`,
+      'good'
+    );
+    this.recordPassiveTrigger(
+      actor,
+      'team_role',
+      'astrologer',
+      isSelf ? '星轨微调已就绪' : `赋予${target.name}星轨微调`,
       'inline_only',
       isSelf ? undefined : target
     );

@@ -19,7 +19,6 @@ import {
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_REVIVE_COST,
-  TEAM_ROLE_LIST,
   TEAM_ROLE_META,
   TEAM_SHARED_WALLET_REVIVE_COST,
   WORD_SETS,
@@ -46,6 +45,7 @@ import {
   type GameActionPayload,
   type GameState,
   type LastStepResult,
+  type RoomEmoteEvent,
   type TeamId,
 } from '@animal-monopoly/shared';
 import {
@@ -294,6 +294,8 @@ interface ActionModalsProps {
   onAction: (actorId: string, action: GameActionPayload) => void;
   onRestartToLobby?: () => void;
   isHost: boolean;
+  recentDanmaku?: RoomEmoteEvent[];
+  onRecommendPick?: (emoji: string, text: string) => void;
 }
 
 export function ActionModals({
@@ -306,6 +308,8 @@ export function ActionModals({
   onAction,
   onRestartToLobby,
   isHost,
+  recentDanmaku = [],
+  onRecommendPick,
 }: ActionModalsProps) {
   const currentPlayer = game.players[game.currentPlayerIndex];
   const pending = game.pendingAction;
@@ -322,6 +326,8 @@ export function ActionModals({
   const [blackIntelCollapsed, setBlackIntelCollapsed] = useState(false);
   const [expandedGameOverTeams, setExpandedGameOverTeams] = useState<Record<string, boolean>>({});
   const [redDuelFormat, setRedDuelFormat] = useState<'1v1' | '2v2'>('1v1');
+  const [recommendedKey, setRecommendedKey] = useState<string | null>(null);
+  const recommendTimerRef = useRef<number | null>(null);
   const spinTimersRef = useRef<number[]>([]);
   const targetSlotRef = useRef<number | null>(null);
   const resultSoundBadRef = useRef(false);
@@ -355,6 +361,52 @@ export function ActionModals({
       window.clearTimeout(id);
     }
     spinTimersRef.current = [];
+  };
+
+  const openingPickActorId =
+    pending?.type === 'TEAM_ROLE_PICK' ||
+    pending?.type === 'LORD_TALENT_PICK' ||
+    pending?.type === 'ASTROLOGER_STEP_CHOICE'
+      ? pending.playerId
+      : '';
+
+  useEffect(() => {
+    setRecommendedKey(null);
+    if (recommendTimerRef.current !== null) {
+      window.clearTimeout(recommendTimerRef.current);
+      recommendTimerRef.current = null;
+    }
+    return () => {
+      if (recommendTimerRef.current !== null) {
+        window.clearTimeout(recommendTimerRef.current);
+        recommendTimerRef.current = null;
+      }
+    };
+  }, [pending?.type, openingPickActorId]);
+
+  const triggerRecommend = (key: string, emoji: string, name: string) => {
+    if (!onRecommendPick) return;
+    onRecommendPick(emoji, `推荐选【${name}】！`);
+    setRecommendedKey(key);
+    if (recommendTimerRef.current !== null) {
+      window.clearTimeout(recommendTimerRef.current);
+    }
+    recommendTimerRef.current = window.setTimeout(() => {
+      setRecommendedKey((prev) => (prev === key ? null : prev));
+      recommendTimerRef.current = null;
+    }, 1800);
+  };
+
+  const getRecommendersForName = (name: string): string[] => {
+    const token = `推荐选【${name}】`;
+    const names: string[] = [];
+    for (const dm of recentDanmaku) {
+      const content = dm.text || dm.label || '';
+      if (content.includes(token) && dm.playerName && !names.includes(dm.playerName)) {
+        names.push(dm.playerName);
+      }
+    }
+    return names;
   };
 
   useEffect(() => {
@@ -1345,14 +1397,20 @@ export function ActionModals({
   const hasActiveChanceModal =
     !suppressModal && (pending?.type === 'CHANCE_DRAW' || pending?.type === 'CHANCE_DISPLAY');
   const hasActiveAuctionModal = !suppressModal && pending?.type === 'ANIMAL_AUCTION';
-  const isSharedLiveModal = hasActiveDuelModal || hasActiveChanceModal || hasActiveAuctionModal;
+  const hasActiveOpeningPickModal =
+    !suppressModal &&
+    (pending?.type === 'LORD_TALENT_PICK' ||
+      pending?.type === 'TEAM_ROLE_PICK' ||
+      pending?.type === 'ASTROLOGER_STEP_CHOICE');
+  const isSharedLiveModal =
+    hasActiveDuelModal || hasActiveChanceModal || hasActiveAuctionModal || hasActiveOpeningPickModal;
 
   if (!hasActiveDuelModal && (suppressModal || game.phase === 'GAME_OVER' || !pending || !currentPlayer)) return null;
 
   // 开局掷骰选角直接通过底部主按钮操作，不遮挡棋盘
   if (!hasActiveDuelModal && pending?.type === 'START_CORNER_ROLL') return null;
 
-  // 若当前正在行动的是其他在线玩家或 AI，仅共享直播类弹窗（红星决斗、幸运大抽奖、黑市拍卖）面向所有人展示只读态
+  // 若当前正在行动的是其他在线玩家或 AI，仅共享直播类弹窗（红星决斗、幸运大抽奖、黑市拍卖、开局天赋/职业挑选）面向所有人展示
   if (!isSharedLiveModal && !canControlCurrent) {
     return null;
   }
@@ -1364,7 +1422,9 @@ export function ActionModals({
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-[2px] sm:p-4">
       <div
         className={`max-h-[94dvh] w-full ${
-          pending?.type === 'LORD_TALENT_PICK' || pending?.type === 'TEAM_ROLE_PICK'
+          pending?.type === 'LORD_TALENT_PICK' ||
+          pending?.type === 'TEAM_ROLE_PICK' ||
+          pending?.type === 'ASTROLOGER_STEP_CHOICE'
             ? 'max-w-2xl'
             : pending?.type === 'STAR_BLACK_SELECT' ||
                 pending?.type === 'STAR_RED_TEAM_PICK' ||
@@ -3603,6 +3663,11 @@ export function ActionModals({
                 {pending.guardianDiscount && pending.guardianDiscount > 0 ? (
                   <span className="ml-1 font-bold text-sky-700">
                     （含🛡️铁壁减免 -{pending.guardianDiscount}）
+                  </span>
+                ) : null}
+                {pending.tinkerDiscount && pending.tinkerDiscount > 0 ? (
+                  <span className="ml-1 font-bold text-orange-700">
+                    （含⚙️拆台减免 -{pending.tinkerDiscount}）
                   </span>
                 ) : null}
                 {pending.fateBondHalf ? (
@@ -5920,29 +5985,76 @@ export function ActionModals({
                     选择你的队内专属职业
                   </h3>
                 </div>
-                <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
-                  进度 {pending.pickedCount + 1}/{pending.totalPlayers}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {!canControlCurrent && (
+                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-700">
+                      👀 同步围观
+                    </span>
+                  )}
+                  <span className="rounded-full bg-slate-100 px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                    进度 {pending.pickedCount + 1}/{pending.totalPlayers}
+                  </span>
+                </div>
               </div>
               <p className="mt-1.5 text-xs font-semibold text-slate-600">
-                请 {actor?.avatarEmoji} <b>{actor?.name}</b> 挑选本局队内分工（同队 2 人职业不可重复，将伴随整局生效）：
+                {canControlCurrent ? (
+                  <>
+                    请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从本轮随机抽出的 {pending.availableRoles.length} 个职业中挑选 1 个（整局生效）：
+                  </>
+                ) : actor?.isAI ? (
+                  <>
+                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 从随机 {pending.availableRoles.length} 个职业中挑选分工...
+                  </>
+                ) : (
+                  <>
+                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 从随机 {pending.availableRoles.length} 个职业中挑选分工，可点击卡片底部向 TA 推荐！
+                  </>
+                )}
               </p>
-              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-                {TEAM_ROLE_LIST.map((role) => {
-                  const takenByAlly = pending.takenRoles.includes(role.id);
-                  const available = pending.availableRoles.includes(role.id);
-                  return (
-                    <button
-                      key={role.id}
-                      type="button"
-                      disabled={!available || !canControlCurrent}
-                      onClick={() => send({ type: 'PICK_TEAM_ROLE', roleId: role.id })}
-                      className={`flex w-full flex-col items-stretch justify-between rounded-2xl border-2 p-3 text-left transition ${
-                        takenByAlly || !available
-                          ? 'cursor-not-allowed border-slate-200 bg-slate-100 opacity-60'
-                          : 'border-indigo-200 bg-white hover:border-indigo-500 hover:bg-indigo-50/70 hover:shadow-md active:scale-[0.99]'
-                      }`}
+              {pending.takenRoles.length > 0 && (
+                <div className="mt-1.5 flex flex-wrap items-center gap-1.5 text-[11px] font-bold text-slate-600">
+                  <span>已剔除队友已选职业：</span>
+                  {pending.takenRoles.map((rid) => {
+                    const rm = TEAM_ROLE_META[rid];
+                    return (
+                      <span
+                        key={rid}
+                        className="inline-flex items-center gap-1 rounded-full border border-slate-200 bg-slate-100 px-2 py-0.5 text-[10.5px] font-extrabold text-slate-600"
+                      >
+                        {rm.emoji} {rm.name}
+                      </span>
+                    );
+                  })}
+                </div>
+              )}
+              {recentDanmaku.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200/80 bg-amber-50/75 px-2.5 py-1.5">
+                  {recentDanmaku.map((dm) => (
+                    <span
+                      key={dm.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 shadow-2xs"
                     >
+                      <span>{dm.emote}</span>
+                      <span className="text-amber-700">{dm.playerName}:</span>
+                      <span>{dm.text || dm.label}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div className="mt-4 grid max-h-[66dvh] grid-cols-1 gap-2.5 overflow-y-auto pr-1 sm:grid-cols-2">
+                {pending.availableRoles.map((roleId) => {
+                  const role = TEAM_ROLE_META[roleId];
+                  if (!role) return null;
+                  const recommenders = getRecommendersForName(role.name);
+                  const recKey = `role_${role.id}`;
+                  const justRecommended = recommendedKey === recKey;
+                  const cardClassName = `flex w-full flex-col items-stretch justify-between rounded-2xl border-2 p-3 text-left transition ${
+                    canControlCurrent
+                      ? 'border-indigo-200 bg-white hover:border-indigo-500 hover:bg-indigo-50/70 hover:shadow-md active:scale-[0.99]'
+                      : 'border-indigo-200/90 bg-white'
+                  }`;
+                  const cardBody = (
+                    <>
                       <div className="w-full">
                         <div className="flex items-center justify-between gap-2">
                           <span className="text-base font-black text-slate-900">
@@ -5950,11 +6062,16 @@ export function ActionModals({
                           </span>
                           <span
                             className="shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black text-white"
-                            style={{ backgroundColor: takenByAlly ? '#94A3B8' : role.accentColor }}
+                            style={{ backgroundColor: role.accentColor }}
                           >
-                            {takenByAlly ? '队友已选' : '点击认领'}
+                            {canControlCurrent ? '点击认领' : '可选职业'}
                           </span>
                         </div>
+                        {recommenders.length > 0 && (
+                          <div className="mt-1 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                            👍 {recommenders.join('、')} 推荐
+                          </div>
+                        )}
                         <div className="mt-1.5 text-[11px] font-extrabold text-emerald-700">
                           ✅ {role.prosText}
                         </div>
@@ -5965,7 +6082,185 @@ export function ActionModals({
                       <p className="mt-2 border-t border-slate-100 pt-1.5 text-[10.5px] leading-relaxed text-slate-500">
                         {role.description}
                       </p>
-                    </button>
+                    </>
+                  );
+
+                  if (canControlCurrent) {
+                    return (
+                      <button
+                        key={role.id}
+                        type="button"
+                        onClick={() => send({ type: 'PICK_TEAM_ROLE', roleId: role.id })}
+                        className={cardClassName}
+                      >
+                        {cardBody}
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div key={role.id} className={cardClassName}>
+                      <div>{cardBody}</div>
+                      {!actor?.isAI && onRecommendPick && (
+                        <button
+                          type="button"
+                          onClick={() => triggerRecommend(recKey, role.emoji, role.name)}
+                          className={`mt-2.5 w-full rounded-xl py-1.5 text-center text-xs font-black transition active:scale-[0.98] ${
+                            justRecommended
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-indigo-100/90 text-indigo-800 hover:bg-indigo-600 hover:text-white'
+                          }`}
+                        >
+                          {justRecommended ? '✓ 已发送推荐' : '👍 推荐选这个'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          );
+        })()}
+
+        {/* P1-3. 占星祭司【星轨微调】：普通掷骰后 ±1 步三选一 */}
+        {pending?.type === 'ASTROLOGER_STEP_CHOICE' && (() => {
+          const actor = game.players.find((p) => p.id === pending.playerId);
+          return (
+            <div className="p-4 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-xl bg-violet-100 px-2.5 py-1 text-xs font-black text-violet-800">
+                    🔮 星轨微调
+                  </span>
+                  <h3 className="text-lg font-black text-slate-900 sm:text-xl">
+                    选择本次最终前进路数
+                  </h3>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  {!canControlCurrent && (
+                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-700">
+                      👀 同步围观
+                    </span>
+                  )}
+                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-800">
+                    原点数 {pending.baseSteps} 步
+                  </span>
+                </div>
+              </div>
+              <p className="mt-1.5 text-xs font-semibold text-slate-600">
+                {canControlCurrent ? (
+                  <>
+                    {actor?.avatarEmoji} <b>{actor?.name}</b> 掷出了 <b>{pending.baseSteps}</b> 点，可微调步数后再前进（点击卡片立即出发）：
+                  </>
+                ) : actor?.isAI ? (
+                  <>
+                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 选择【星轨微调】最终步数...
+                  </>
+                ) : (
+                  <>
+                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 选择【星轨微调】步数，可点击底部推荐！
+                  </>
+                )}
+              </p>
+              {recentDanmaku.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200/80 bg-amber-50/75 px-2.5 py-1.5">
+                  {recentDanmaku.map((dm) => (
+                    <span
+                      key={dm.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 shadow-2xs"
+                    >
+                      <span>{dm.emote}</span>
+                      <span className="text-amber-700">{dm.playerName}:</span>
+                      <span>{dm.text || dm.label}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
+              <div
+                className={`mt-4 grid grid-cols-1 gap-3 ${
+                  pending.options.length === 2 ? 'sm:grid-cols-2' : 'sm:grid-cols-3'
+                }`}
+              >
+                {pending.options.map((opt) => {
+                  const deltaTitle =
+                    opt.delta === 0 ? '保持原步' : opt.delta > 0 ? '点数 +1' : '点数 -1';
+                  const shortTile = opt.previewTileName.slice(0, 8);
+                  const recName = `${opt.steps}步·${shortTile}`;
+                  const recommenders = getRecommendersForName(recName);
+                  const recKey = `astro_${opt.delta}`;
+                  const justRecommended = recommendedKey === recKey;
+                  const toneBadgeClass =
+                    opt.previewTone === 'good'
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : opt.previewTone === 'bad'
+                        ? 'bg-rose-100 text-rose-700'
+                        : 'bg-slate-100 text-slate-700';
+
+                  const cardBody = (
+                    <div className="w-full">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-sm font-black text-violet-900">{deltaTitle}</span>
+                        <span className="rounded-full bg-violet-600 px-2.5 py-0.5 text-xs font-black text-white">
+                          走 {opt.steps} 步
+                        </span>
+                      </div>
+                      <div className="mt-2.5 rounded-xl border border-slate-100 bg-slate-50/80 p-2.5">
+                        <div className="text-[10.5px] font-bold text-slate-400">预计落点</div>
+                        <div className="mt-0.5 text-sm font-black text-slate-900">
+                          {opt.previewTileName}
+                        </div>
+                        {opt.previewHint && (
+                          <span
+                            className={`mt-1.5 inline-block rounded-full px-2 py-0.5 text-[10.5px] font-extrabold ${toneBadgeClass}`}
+                          >
+                            {opt.previewHint}
+                          </span>
+                        )}
+                      </div>
+                      {recommenders.length > 0 && (
+                        <div className="mt-2 inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                          👍 {recommenders.join('、')} 推荐
+                        </div>
+                      )}
+                    </div>
+                  );
+
+                  if (canControlCurrent) {
+                    return (
+                      <button
+                        key={opt.delta}
+                        type="button"
+                        onClick={() => send({ type: 'ASTROLOGER_STEP_DECISION', delta: opt.delta })}
+                        className="group flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-violet-200 bg-white p-3.5 text-left transition hover:-translate-y-0.5 hover:border-violet-500 hover:bg-violet-50/70 hover:shadow-md active:scale-[0.98]"
+                      >
+                        {cardBody}
+                        <div className="mt-3 w-full rounded-xl bg-violet-100 py-1.5 text-center text-xs font-black text-violet-900 transition group-hover:bg-violet-600 group-hover:text-white">
+                          确认前进 {opt.steps} 步
+                        </div>
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={opt.delta}
+                      className="flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-violet-200/90 bg-white p-3.5 text-left"
+                    >
+                      {cardBody}
+                      {!actor?.isAI && onRecommendPick && (
+                        <button
+                          type="button"
+                          onClick={() => triggerRecommend(recKey, '🔮', recName)}
+                          className={`mt-3 w-full rounded-xl py-1.5 text-center text-xs font-black transition active:scale-[0.98] ${
+                            justRecommended
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-violet-100/90 text-violet-800 hover:bg-violet-600 hover:text-white'
+                          }`}
+                        >
+                          {justRecommended ? '✓ 已发送推荐' : '👍 推荐选这个'}
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>
@@ -5982,45 +6277,113 @@ export function ActionModals({
                 <h3 className="text-lg font-black text-amber-950 sm:text-xl">
                   🎯 觉醒开局领主天赋（3 选 1）
                 </h3>
-                <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
-                  {pending.pickedCount + 1}/{pending.totalPlayers}
-                </span>
+                <div className="flex items-center gap-1.5">
+                  {!canControlCurrent && (
+                    <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-700">
+                      👀 同步围观
+                    </span>
+                  )}
+                  <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-800">
+                    {pending.pickedCount + 1}/{pending.totalPlayers}
+                  </span>
+                </div>
               </div>
               <p className="mt-1 text-xs font-semibold text-slate-600">
-                请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从以下 3 个随机天赋中挑选 1 个作为本局常驻被动：
+                {canControlCurrent ? (
+                  <>
+                    请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从以下 3 个随机天赋中挑选 1 个作为本局常驻被动：
+                  </>
+                ) : actor?.isAI ? (
+                  <>
+                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 挑选本局领主天赋...
+                  </>
+                ) : (
+                  <>
+                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 挑选领主天赋，可点击卡片底部向 TA 推荐！
+                  </>
+                )}
               </p>
+              {recentDanmaku.length > 0 && (
+                <div className="mt-2 flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-200/80 bg-amber-50/75 px-2.5 py-1.5">
+                  {recentDanmaku.map((dm) => (
+                    <span
+                      key={dm.id}
+                      className="inline-flex items-center gap-1 rounded-full bg-white px-2 py-0.5 text-[10.5px] font-bold text-slate-700 shadow-2xs"
+                    >
+                      <span>{dm.emote}</span>
+                      <span className="text-amber-700">{dm.playerName}:</span>
+                      <span>{dm.text || dm.label}</span>
+                    </span>
+                  ))}
+                </div>
+              )}
               <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
                 {pending.options.map((tid) => {
                   const meta = LORD_TALENT_META[tid];
-                  return (
-                    <button
-                      key={tid}
-                      type="button"
-                      disabled={!canControlCurrent}
-                      onClick={() => send({ type: 'PICK_LORD_TALENT', talentId: tid })}
-                      className="group flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-amber-200 bg-white p-3.5 text-left transition hover:-translate-y-0.5 hover:border-amber-500 hover:bg-amber-50/70 hover:shadow-md active:scale-[0.98]"
-                    >
-                      <div className="w-full">
-                        <div className="flex items-center gap-2">
-                          <span className="text-2xl leading-none">{meta.emoji}</span>
-                          <span className="text-base font-black text-slate-900">{meta.name}</span>
-                        </div>
-                        <div className="mt-2">
-                          <span
-                            className="inline-flex w-fit max-w-full items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-black text-white shadow-2xs"
-                            style={{ backgroundColor: meta.accentColor }}
-                          >
-                            {meta.badgeText}
+                  const recommenders = getRecommendersForName(meta.name);
+                  const recKey = `talent_${tid}`;
+                  const justRecommended = recommendedKey === recKey;
+                  const cardBody = (
+                    <div className="w-full">
+                      <div className="flex items-center gap-2">
+                        <span className="text-2xl leading-none">{meta.emoji}</span>
+                        <span className="text-base font-black text-slate-900">{meta.name}</span>
+                      </div>
+                      <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                        <span
+                          className="inline-flex w-fit max-w-full items-center whitespace-nowrap rounded-full px-2.5 py-0.5 text-[10.5px] font-black text-white shadow-2xs"
+                          style={{ backgroundColor: meta.accentColor }}
+                        >
+                          {meta.badgeText}
+                        </span>
+                        {recommenders.length > 0 && (
+                          <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-black text-amber-800">
+                            👍 {recommenders.join('、')} 推荐
                           </span>
+                        )}
+                      </div>
+                      <p className="mt-2 text-[11px] leading-relaxed font-medium text-slate-600">
+                        {meta.description}
+                      </p>
+                    </div>
+                  );
+
+                  if (canControlCurrent) {
+                    return (
+                      <button
+                        key={tid}
+                        type="button"
+                        onClick={() => send({ type: 'PICK_LORD_TALENT', talentId: tid })}
+                        className="group flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-amber-200 bg-white p-3.5 text-left transition hover:-translate-y-0.5 hover:border-amber-500 hover:bg-amber-50/70 hover:shadow-md active:scale-[0.98]"
+                      >
+                        {cardBody}
+                        <div className="mt-3 w-full rounded-xl bg-amber-100/90 py-1.5 text-center text-xs font-black text-amber-900 transition group-hover:bg-amber-500 group-hover:text-white">
+                          选择该天赋
                         </div>
-                        <p className="mt-2 text-[11px] leading-relaxed font-medium text-slate-600">
-                          {meta.description}
-                        </p>
-                      </div>
-                      <div className="mt-3 w-full rounded-xl bg-amber-100/90 py-1.5 text-center text-xs font-black text-amber-900 transition group-hover:bg-amber-500 group-hover:text-white">
-                        选择该天赋
-                      </div>
-                    </button>
+                      </button>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={tid}
+                      className="flex w-full flex-col items-stretch justify-between rounded-2xl border-2 border-amber-200/90 bg-white p-3.5 text-left"
+                    >
+                      {cardBody}
+                      {!actor?.isAI && onRecommendPick && (
+                        <button
+                          type="button"
+                          onClick={() => triggerRecommend(recKey, meta.emoji, meta.name)}
+                          className={`mt-3 w-full rounded-xl py-1.5 text-center text-xs font-black transition active:scale-[0.98] ${
+                            justRecommended
+                              ? 'bg-emerald-100 text-emerald-700'
+                              : 'bg-amber-100/90 text-amber-900 hover:bg-amber-500 hover:text-white'
+                          }`}
+                        >
+                          {justRecommended ? '✓ 已发送推荐' : '👍 推荐选这个'}
+                        </button>
+                      )}
+                    </div>
                   );
                 })}
               </div>

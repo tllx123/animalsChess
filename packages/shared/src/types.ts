@@ -96,7 +96,16 @@ export type LordTalentId =
   | 'hunter_instinct'
   | 'fortune_traveler';
 
-export type TeamRoleId = 'vanguard' | 'tycoon' | 'strategist' | 'scout' | 'guardian' | 'tamer';
+export type TeamRoleId =
+  | 'vanguard'
+  | 'tycoon'
+  | 'strategist'
+  | 'scout'
+  | 'guardian'
+  | 'tamer'
+  | 'courier'
+  | 'tinker'
+  | 'astrologer';
 
 export interface BoardTileState {
   nodeId: string;
@@ -412,8 +421,24 @@ export interface PlayerState {
   guardianAidUsedRound?: number;
   /** 疾风斥候主动技【疾风神行】下次可用大轮次 */
   scoutSkillReadyRound?: number;
+  /** 固定组队【锦囊信使】主动技「锦囊调度」下次可用大轮数（冷却 3 轮） */
+  courierSkillReadyRound?: number;
   /** 疾风斥候【疾风神行】赋予的下次普通掷骰双骰择优 +1 步增益 */
   scoutDiceBoost?: boolean;
+  /** 机关巧匠主动技【战术干扰】下次可用大轮次（冷却 3 轮） */
+  tinkerSkillReadyRound?: number;
+  /** 受敌方机关巧匠【迟滞绊马】影响，记录施法者 ID（下次普通掷骰双骰取小） */
+  tinkerSlowByPlayerId?: string;
+  /** 受敌方机关巧匠【拆台掩护】影响（1 轮内自身名下动物收取过路费降低） */
+  tinkerTollSabotage?: {
+    casterId: string;
+    rate: number;
+    maxDiscount: number;
+  };
+  /** 占星祭司主动技【星轨微调】下次可用大轮次（冷却 4 轮） */
+  astrologerSkillReadyRound?: number;
+  /** 占星祭司【星轨微调】增益：下次普通掷骰后可 ±1 步三选一 */
+  astrologerStepAdjust?: boolean;
   tempSlowCurse?: boolean;      // 是否中寒冰拖步咒（下次移动最多走 2 步）
   skipTurnsLeft?: number;       // >0 表示被【禁足封锁令】限制，下一次轮到该玩家时跳过并扣减 1 回合
   declinedWordCoopTargets?: string[]; // 本回合已拒绝过拼字合作的 `${setId}:${partnerId}` 冷却列表
@@ -517,6 +542,7 @@ export type TurnPhase =
   | 'COUNTER_OFFER'      // 对手打出单点攻击/狙击卡：等待持有【无懈可击】的目标回应是否抵消
   | 'BUYBACK_PROMPT'     // 回合开始前：破产抵债卖出动物回购决策
   | 'WAIT_ROLL'          // 等待投骰子
+  | 'ASTROLOGER_STEP_CHOICE' // 占星祭司星轨微调：普通掷骰后自选 -1 / 原点数 / +1 步
   | 'FORK_CHOICE'        // 遇到骰子岔路，等待投岔路骰子
   | 'STAR_SCAN_FORK'     // 蓝星/黄星搜寻途中遇到分岔路口，等待投骰决定路线
   | 'BUY_PROMPT'         // 走到无主动物格，询问是否购买（含半价券自选）
@@ -623,10 +649,32 @@ export interface PendingTollChoice {
   ghostDiscount?: number;
   /** 铁壁卫士减免的过路费金额 */
   guardianDiscount?: number;
+  /** 机关巧匠【拆台掩护】减免的过路费金额及施法者 ID */
+  tinkerDiscount?: number;
+  tinkerCasterId?: string;
   /** 福祸相依契约：互踩搭档动物格直接减半 */
   fateBondHalf?: boolean;
   freeTollCount: number;
   canAffordPay: boolean;
+}
+
+export interface AstrologerStepOption {
+  delta: -1 | 0 | 1;
+  steps: number;
+  previewNodeId?: string;
+  previewTileName: string;
+  previewHint?: string;
+  previewTone?: 'good' | 'bad' | 'neutral';
+}
+
+export interface PendingAstrologerStepChoice {
+  type: 'ASTROLOGER_STEP_CHOICE';
+  playerId: string;
+  baseSteps: number;
+  diceValue: number;
+  diceValues?: number[];
+  diceSubtitle?: string;
+  options: AstrologerStepOption[];
 }
 
 export interface PendingFork {
@@ -1095,6 +1143,7 @@ export type PendingAction =
   | PendingBuy
   | PendingAnimalAuction
   | PendingTollChoice
+  | PendingAstrologerStepChoice
   | PendingFork
   | PendingStarScanFork
   | PendingStarRed
@@ -2278,7 +2327,11 @@ export type GameActionPayload =
   | { type: 'PICK_TEAM_ROLE'; roleId: TeamRoleId }
   | { type: 'PICK_LORD_TALENT'; talentId: LordTalentId }
   | { type: 'AUCTION_ACTION'; action: 'bid' | 'pass'; amount?: number }
-  | { type: 'TEAM_SCOUT_SKILL'; targetPlayerId: string };
+  | { type: 'TEAM_SCOUT_SKILL'; targetPlayerId: string }
+  | { type: 'TEAM_COURIER_SKILL'; mode: 'transfer' | 'recast'; cardIndex: number; targetPlayerId?: string }
+  | { type: 'TEAM_TINKER_SKILL'; mode: 'slow' | 'sabotage'; targetPlayerId: string }
+  | { type: 'TEAM_ASTROLOGER_SKILL'; targetPlayerId: string }
+  | { type: 'ASTROLOGER_STEP_DECISION'; delta: -1 | 0 | 1 };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',
@@ -2416,6 +2469,9 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
       case 'defenderAlly':
         return game.pendingAction.defenderAlly?.playerId ?? game.pendingAction.defender.playerId;
     }
+  }
+  if (game.phase === 'ASTROLOGER_STEP_CHOICE' && game.pendingAction?.type === 'ASTROLOGER_STEP_CHOICE') {
+    return game.pendingAction.playerId;
   }
   if (game.phase === 'FORK_CHOICE' && game.pendingAction?.type === 'FORK_CHOICE') {
     return game.pendingAction.playerId;

@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   ANIMALS,
+  ASTROLOGER_DUEL_ATK_PENALTY,
+  ASTROLOGER_STAR_ALLY_CASH,
   CHANCE_CARDS,
   ECO_WEATHER_LIST,
   ECO_WEATHER_TOLL_CAP,
@@ -13,13 +15,19 @@ import {
   MAP_NODE_MAP,
   STRATEGY_CHANCE_CARDS,
   STRATEGY_HAND_LIMIT,
+  STRATEGIST_ALLY_NULLIFY_BONUS_CASH,
   TAG_LABELS,
+  TEAM_ASTROLOGER_SKILL_COOLDOWN,
+  TEAM_COURIER_SKILL_COOLDOWN,
   TEAM_DUEL_CHANCE_CARDS,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_START_CASH,
+  TEAM_ROLE_PICK_POOL_SIZE,
   TEAM_SHARED_WALLET_REVIVE_COST,
   TEAM_SCOUT_SKILL_COOLDOWN,
+  TEAM_TINKER_SKILL_COOLDOWN,
   TEAM_TYCOON_ALLY_SUPPLY,
+  TINKER_BOUNTY_CASH,
   WHEEL_CENTER_X,
   WHEEL_CENTER_Y,
   WORD_SETS,
@@ -54,8 +62,10 @@ import {
   sanitizeGameConfig,
   splitFateBondGain,
   splitFateBondPay,
+  type GameState,
   type LobbyPlayerSlot,
   type TeamId,
+  type TeamRoleId,
 } from '@animal-monopoly/shared';
 import { DEFAULT_GAME_CONFIG, GameEngine } from '../GameEngine.js';
 import { AIController } from '../AIController.js';
@@ -81,6 +91,25 @@ function fixedRng(values: number[]): () => number {
     i += 1;
     return val;
   };
+}
+
+/** 适配固定组队随机抽 6 选职业测试：若目标职业恰好未被本次洗牌抽中且未被队友选走，将其换入待选列表首槽后认领 */
+function pickRoleForTest(
+  engine: GameEngine,
+  state: GameState,
+  playerId: string,
+  roleId: TeamRoleId
+): void {
+  const pending = state.pendingAction;
+  if (
+    pending?.type === 'TEAM_ROLE_PICK' &&
+    pending.playerId === playerId &&
+    !pending.takenRoles.includes(roleId) &&
+    !pending.availableRoles.includes(roleId)
+  ) {
+    pending.availableRoles[0] = roleId;
+  }
+  engine.applyAction(state, playerId, { type: 'PICK_TEAM_ROLE', roleId });
 }
 
 describe('动物图鉴与大地图基础校验', () => {
@@ -6252,18 +6281,18 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     // 先依次选择 4 人的职业分工
     expect(state.phase).toBe('TEAM_ROLE_PICK');
     expect(state.round).toBe(0);
-    engine.applyAction(state, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'strategist' });
-    // p1 选策士后开局领到 1 张策略卡，且手牌上限升至 4
-    expect(state.players[0].strategyCards?.length).toBe(1);
+    pickRoleForTest(engine, state, 'p1', 'strategist');
+    // p1 选策士后开局必领到 1 张【无懈可击】，且手牌上限升至 4
+    expect(state.players[0].strategyCards).toEqual(['nullify']);
     expect(getPlayerStrategyHandLimit(state.players[0])).toBe(4);
     expect(state.phase).toBe('TEAM_ROLE_PICK');
     // 同队队友 p2 不可重复选 strategist
     expect(() =>
       engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'strategist' })
     ).toThrow();
-    engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'tycoon' });
-    engine.applyAction(state, 'p3', { type: 'PICK_TEAM_ROLE', roleId: 'vanguard' });
-    engine.applyAction(state, 'p4', { type: 'PICK_TEAM_ROLE', roleId: 'scout' });
+    pickRoleForTest(engine, state, 'p2', 'tycoon');
+    pickRoleForTest(engine, state, 'p3', 'vanguard');
+    pickRoleForTest(engine, state, 'p4', 'scout');
 
     // 互斥生效：选完职业后直接进入第 1 回合 WAIT_ROLL，不再弹 LORD_TALENT_PICK
     expect(state.phase).toBe('WAIT_ROLL');
@@ -6320,7 +6349,8 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     const buySmall = calcDiscountedBuyPrice(400, { lordTalent: 'eco_tycoon' });
     expect(buySmall.finalPrice).toBe(360);
 
-    // 验证疾风斥候 p4 发动主动技给队友 p3 加成，且 4 轮冷却控制生效
+    // 验证疾风斥候 p4 发动主动技给队友 p3 加成，且 3 轮冷却控制生效
+    expect(TEAM_SCOUT_SKILL_COOLDOWN).toBe(3);
     state.players[3].position = 'seg_forest_1';
     state.currentPlayerIndex = 3;
     state.phase = 'WAIT_ROLL';
@@ -6350,10 +6380,10 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     });
 
     // 红队：p1 铁壁卫士，p2 驯兽导师；蓝队：p3 破阵先锋，p4 领地大亨
-    engine.applyAction(state, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'guardian' });
-    engine.applyAction(state, 'p2', { type: 'PICK_TEAM_ROLE', roleId: 'tamer' });
-    engine.applyAction(state, 'p3', { type: 'PICK_TEAM_ROLE', roleId: 'vanguard' });
-    engine.applyAction(state, 'p4', { type: 'PICK_TEAM_ROLE', roleId: 'tycoon' });
+    pickRoleForTest(engine, state, 'p1', 'guardian');
+    pickRoleForTest(engine, state, 'p2', 'tamer');
+    pickRoleForTest(engine, state, 'p3', 'vanguard');
+    pickRoleForTest(engine, state, 'p4', 'tycoon');
     expect(state.phase).toBe('WAIT_ROLL');
     expect(state.round).toBe(1);
 
@@ -6988,9 +7018,10 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     engine.applyAction(state, 'b2', { type: 'ROLL_DICE' });
     expect(state.recentPassiveTriggers?.items.some((i) => i.sourceId === 'tamer' && i.effectText.includes('绿星联动'))).toBe(true);
 
-    // 4) strategist 挡刀反抽不泄露卡名
+    // 4) strategist 挡刀反抽不泄露卡名，且替队友挡刀额外获得 +80 金币
     r2.teamRole = 'strategist';
     r2.strategyCards = ['nullify'];
+    const r2CashBefore = r2.cash;
     r1.strategyCards = [];
     r1.position = 'seg_forest_1';
     b1.strategyCards = ['freeze_turn'];
@@ -7007,7 +7038,9 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     engine.applyAction(state, 'r2', { type: 'COUNTER_RESPONSE', nullify: true });
     const stratTrigger = state.recentPassiveTriggers?.items.find((i) => i.sourceId === 'strategist');
     expect(stratTrigger?.displayMode).toBe('toast');
-    expect(stratTrigger?.effectText).toBe('挡刀反抽 1张策略卡');
+    expect(stratTrigger?.effectText).toBe(`挡刀反抽 1张策略卡 +${STRATEGIST_ALLY_NULLIFY_BONUS_CASH}金`);
+    expect(r2.cash).toBe(r2CashBefore + STRATEGIST_ALLY_NULLIFY_BONUS_CASH);
+    expect(r2.strategyCards?.length).toBe(1);
   });
 
   it('组队经济模式（三选一）与联合金库：配置校验、2倍初始金库、买兽/收租同步、人均折算税、破产与复活、排名不翻倍', () => {
@@ -7301,4 +7334,468 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(redGroup?.totalAssets).toBe(4001 + (redGroup?.totalAnimalValue ?? 0));
     expect(blueGroup?.totalAssets).toBe(3000 + (blueGroup?.totalAnimalValue ?? 0));
   });
+
+  it('军师策士加强：开局必送无懈、过/停起点低手牌补抽、自己挡刀反抽与未开策略卡不可选', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰1点
+    const state = engine.createInitialGameState('r_strategist_buff', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: true,
+      startingCash: 3000,
+    });
+    pickRoleForTest(engine, state, 'p1', 'strategist');
+    pickRoleForTest(engine, state, 'p2', 'tycoon');
+    pickRoleForTest(engine, state, 'p3', 'vanguard');
+    pickRoleForTest(engine, state, 'p4', 'scout');
+
+    const p1 = state.players[0];
+    const p3 = state.players[2];
+    expect(p1.strategyCards).toEqual(['nullify']);
+
+    // 1) 保自己打出无懈可击，也能反抽 1 张且不发放替队友挡刀赏金
+    p3.strategyCards = ['freeze_turn'];
+    const p1CashBeforeSelf = p1.cash;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p3', {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: 'p1',
+    });
+    expect(state.phase).toBe('COUNTER_OFFER');
+    engine.applyAction(state, 'p1', { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(p1.strategyCards?.length).toBe(1);
+    expect(p1.cash).toBe(p1CashBeforeSelf);
+
+    // 2) 停靠自家起点：手牌 <= 1 张补抽 1 张；手牌 >= 2 张不补抽
+    const allNodes = state.mapNodes ?? MAP_NODES;
+    const prevToCorner = allNodes.find((n) => n.next.includes(p1.homeCornerId))!;
+    p1.strategyCards = ['odd_dice'];
+    p1.position = prevToCorner.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(p1.position).toBe(p1.homeCornerId);
+    expect(p1.strategyCards?.length).toBe(2);
+
+    // 手牌已经 2 张再停起点不再补抽
+    p1.position = prevToCorner.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(p1.strategyCards?.length).toBe(2);
+
+    // 3) 未开策略卡时，军师策士不可出现在可选职业池且直接选择报错拦截
+    const noCardState = engine.createInitialGameState('r_strategist_nocard', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: false,
+      startingCash: 3000,
+    });
+    expect(noCardState.pendingAction?.type).toBe('TEAM_ROLE_PICK');
+    if (noCardState.pendingAction?.type === 'TEAM_ROLE_PICK') {
+      expect(noCardState.pendingAction.availableRoles).not.toContain('strategist');
+    }
+    expect(() =>
+      engine.applyAction(noCardState, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'strategist' })
+    ).toThrow();
+  });
+
+  it('锦囊信使：未开策略卡不可选、开策略卡开局赠牌、军令传策与运筹重铸冷却 3 轮及 AI 决策', () => {
+    const engine = new GameEngine(() => 0.0);
+    // 1) 未开策略卡时不可选 courier
+    const noCardState = engine.createInitialGameState('r_courier_locked', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: false,
+    });
+    expect(noCardState.pendingAction?.type).toBe('TEAM_ROLE_PICK');
+    if (noCardState.pendingAction?.type === 'TEAM_ROLE_PICK') {
+      expect(noCardState.pendingAction.availableRoles).not.toContain('courier');
+    }
+    expect(() =>
+      engine.applyAction(noCardState, 'p1', { type: 'PICK_TEAM_ROLE', roleId: 'courier' })
+    ).toThrow();
+
+    // 2) 开启策略卡后开局赠 1 张随机卡，并可发动【军令传策】和【运筹重铸】
+    const state = engine.createInitialGameState('r_courier_ok', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: true,
+    });
+    pickRoleForTest(engine, state, 'p1', 'courier');
+    pickRoleForTest(engine, state, 'p2', 'vanguard');
+    pickRoleForTest(engine, state, 'p3', 'guardian');
+    pickRoleForTest(engine, state, 'p4', 'tycoon');
+
+    const courier = state.players[0];
+    const ally = state.players[1];
+    expect(courier.strategyCards?.length).toBe(1);
+    expect(courier.courierSkillReadyRound).toBe(1);
+
+    // 2a) 军令传策：传 1 张给队友并自己补抽 1 张，不占本回合使用策略卡次数
+    courier.strategyCards = ['power_rage', 'odd_dice'];
+    ally.strategyCards = ['nullify'];
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', {
+      type: 'TEAM_COURIER_SKILL',
+      mode: 'transfer',
+      cardIndex: 0,
+      targetPlayerId: 'p2',
+    });
+    expect(ally.strategyCards).toEqual(['nullify', 'power_rage']);
+    expect(courier.strategyCards?.length).toBe(2);
+    expect(courier.usedStrategyCardThisTurn).toBe(false);
+    expect(courier.courierSkillReadyRound).toBe(1 + TEAM_COURIER_SKILL_COOLDOWN);
+
+    // 冷却中不可再发动
+    expect(() =>
+      engine.applyAction(state, 'p1', {
+        type: 'TEAM_COURIER_SKILL',
+        mode: 'recast',
+        cardIndex: 0,
+      })
+    ).toThrow();
+
+    // 2b) 队友满手牌时不可传牌
+    state.round = 1 + TEAM_COURIER_SKILL_COOLDOWN;
+    ally.strategyCards = ['nullify', 'power_rage', 'odd_dice'];
+    expect(() =>
+      engine.applyAction(state, 'p1', {
+        type: 'TEAM_COURIER_SKILL',
+        mode: 'transfer',
+        cardIndex: 0,
+        targetPlayerId: 'p2',
+      })
+    ).toThrow();
+
+    // 2c) 运筹重铸：弃置原卡并重抽 1 张不同卡种，进入 3 轮冷却
+    courier.strategyCards = ['odd_dice'];
+    engine.applyAction(state, 'p1', {
+      type: 'TEAM_COURIER_SKILL',
+      mode: 'recast',
+      cardIndex: 0,
+    });
+    expect(courier.strategyCards?.length).toBe(1);
+    expect(courier.strategyCards?.[0]).not.toBe('odd_dice');
+    expect(courier.courierSkillReadyRound).toBe(1 + TEAM_COURIER_SKILL_COOLDOWN * 2);
+
+    // 2d) AI 决策可顺利选择传递对象并执行不抛错
+    const ai = new AIController();
+    courier.isAI = true;
+    state.round = 20;
+    ally.strategyCards = [];
+    courier.strategyCards = ['power_rage'];
+    const aiAction = ai.decideAction(state);
+    expect(aiAction).toEqual({
+      type: 'TEAM_COURIER_SKILL',
+      mode: 'transfer',
+      cardIndex: 0,
+      targetPlayerId: 'p2',
+    });
+    expect(() => engine.applyAction(state, 'p1', aiAction!)).not.toThrow();
+  });
+
+  it('固定组队职业选择每次随机抽 6 个，并确保剔除同队队友已选职业', () => {
+    const engine = new GameEngine(() => 0.37);
+    const state = engine.createInitialGameState('r_role_pool_6', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: true,
+    });
+    expect(TEAM_ROLE_PICK_POOL_SIZE).toBe(6);
+    expect(state.pendingAction?.type).toBe('TEAM_ROLE_PICK');
+    if (state.pendingAction?.type !== 'TEAM_ROLE_PICK') return;
+    expect(state.pendingAction.availableRoles.length).toBe(6);
+    expect(new Set(state.pendingAction.availableRoles).size).toBe(6);
+
+    const p1Picked = state.pendingAction.availableRoles[0];
+    engine.applyAction(state, 'p1', { type: 'PICK_TEAM_ROLE', roleId: p1Picked });
+    expect(state.pendingAction?.type).toBe('TEAM_ROLE_PICK');
+    if (state.pendingAction?.type !== 'TEAM_ROLE_PICK') return;
+    expect(state.pendingAction.takenRoles).toEqual([p1Picked]);
+    expect(state.pendingAction.availableRoles.length).toBe(6);
+    expect(state.pendingAction.availableRoles).not.toContain(p1Picked);
+
+    // 未开策略卡（总池 7 个不含 courier 与 strategist）同样稳定抽 6 个且剔除队友已选
+    const noCardState = engine.createInitialGameState('r_role_pool_6_nocard', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      strategyCards: false,
+    });
+    expect(noCardState.pendingAction?.type).toBe('TEAM_ROLE_PICK');
+    if (noCardState.pendingAction?.type !== 'TEAM_ROLE_PICK') return;
+    expect(noCardState.pendingAction.availableRoles.length).toBe(6);
+    expect(noCardState.pendingAction.availableRoles).not.toContain('courier');
+    expect(noCardState.pendingAction.availableRoles).not.toContain('strategist');
+    const p1NoCardPicked = noCardState.pendingAction.availableRoles[0];
+    engine.applyAction(noCardState, 'p1', { type: 'PICK_TEAM_ROLE', roleId: p1NoCardPicked });
+    if (noCardState.pendingAction?.type !== 'TEAM_ROLE_PICK') return;
+    expect(noCardState.pendingAction.availableRoles.length).toBe(6);
+    expect(noCardState.pendingAction.availableRoles).not.toContain(p1NoCardPicked);
+    expect(noCardState.pendingAction.availableRoles).not.toContain('courier');
+    expect(noCardState.pendingAction.availableRoles).not.toContain('strategist');
+  });
+
+  it('机关巧匠：3轮冷却、迟滞绊马双骰取小与疾风抵消、拆台掩护路费-25%顶减150及2B赏金+50金与1轮过期', () => {
+    // 骰序列按序返回 1 点与 6 点（0.0 -> 1点，0.9 -> 6点）
+    const engine = new GameEngine(fixedRng([0.0, 0.9]));
+    const state = engine.createInitialGameState('r_tinker_all', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      startingCash: 4000,
+    });
+    pickRoleForTest(engine, state, 'p1', 'tinker');
+    pickRoleForTest(engine, state, 'p2', 'vanguard');
+    pickRoleForTest(engine, state, 'p3', 'scout');
+    pickRoleForTest(engine, state, 'p4', 'guardian');
+
+    const p1 = state.players[0]; // 红队机关巧匠
+    const p2 = state.players[1]; // 红队队友
+    const p3 = state.players[2]; // 蓝队疾风斥候
+    const p4 = state.players[3]; // 蓝队
+    expect(p1.tinkerSkillReadyRound).toBe(1);
+
+    // 1) p1 发动【迟滞绊马】针对 p3，冷却 3 轮，不可再发也不可选队友
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    expect(() =>
+      engine.applyAction(state, 'p1', { type: 'TEAM_TINKER_SKILL', mode: 'slow', targetPlayerId: 'p2' })
+    ).toThrow();
+    engine.applyAction(state, 'p1', { type: 'TEAM_TINKER_SKILL', mode: 'slow', targetPlayerId: 'p3' });
+    expect(p3.tinkerSlowByPlayerId).toBe('p1');
+    expect(p1.tinkerSkillReadyRound).toBe(1 + TEAM_TINKER_SKILL_COOLDOWN);
+    expect(() =>
+      engine.applyAction(state, 'p1', { type: 'TEAM_TINKER_SKILL', mode: 'sabotage', targetPlayerId: 'p4' })
+    ).toThrow();
+
+    // 1a) p3 本身没有疾风神行，掷骰双骰(1, 6)取小=1，且 p1 获得 2B 赏金 +50 金
+    const p1CashBeforeSlow = p1.cash;
+    p3.position = 'seg_forest_1';
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    expect(p3.tinkerSlowByPlayerId).toBeUndefined();
+    expect(state.lastStep?.diceValues?.length).toBe(2);
+    expect(state.lastStep?.diceValues).toContain(1);
+    expect(state.lastStep?.diceValues).toContain(6);
+    expect(state.lastStep?.diceValue).toBe(1);
+    expect(p1.cash).toBe(p1CashBeforeSlow + TINKER_BOUNTY_CASH);
+
+    // 1b) 疾风神行与迟滞绊马同时存在时互相抵消变单骰，且同样发 +50 赏金
+    state.round = 1 + TEAM_TINKER_SKILL_COOLDOWN;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'TEAM_TINKER_SKILL', mode: 'slow', targetPlayerId: 'p3' });
+    p3.scoutDiceBoost = true;
+    const p1CashBeforeCancel = p1.cash;
+    p3.position = 'seg_forest_1';
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    expect(p3.scoutDiceBoost).toBe(false);
+    expect(p3.tinkerSlowByPlayerId).toBeUndefined();
+    expect(state.lastStep?.diceValues?.length).toBe(1);
+    expect(p1.cash).toBe(p1CashBeforeCancel + TINKER_BOUNTY_CASH);
+
+    // 2) p1 发动【拆台掩护】针对 p3（p3 拥有非洲象防 1200 -> 25% 为 300 封顶减 150），红队队友 p2 踩中少付 150 且 p1 获 +50 金赏金
+    state.round = 1 + TEAM_TINKER_SKILL_COOLDOWN * 2;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'TEAM_TINKER_SKILL', mode: 'sabotage', targetPlayerId: 'p3' });
+    expect(p3.tinkerTollSabotage?.casterId).toBe('p1');
+
+    state.board['seg_forest_2'].animalId = 'm_elephant';
+    state.board['seg_forest_2'].ownerId = 'p3';
+    p3.animals = [
+      { instanceId: 'ele_p3', animalId: 'm_elephant', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p2.position = 'seg_forest_1';
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const singleRollEngine = new GameEngine(() => 0.0); // 1点
+    const p2CashBefore = p2.cash;
+    const p1CashBeforeSab = p1.cash;
+    singleRollEngine.applyAction(state, 'p2', { type: 'ROLL_DICE' });
+    const fullEleToll = calcEffectiveAnimalToll(getAnimalDef('m_elephant').defense, 0, state.config).totalToll;
+    expect(p2.cash).toBe(p2CashBefore - (fullEleToll - 150));
+    expect(p1.cash).toBe(p1CashBeforeSab + TINKER_BOUNTY_CASH);
+
+    // 3) 轮转经过一个完整回合回到 p1 时，p3 身上的【拆台掩护】自动过期清除
+    // 当前 p2 结束回合 -> p3 -> p4 -> p1
+    p3.position = 'seg_forest_1';
+    p4.position = 'seg_forest_1';
+    state.phase = 'WAIT_ROLL';
+    singleRollEngine.applyAction(state, 'p3', { type: 'ROLL_DICE' });
+    expect(p3.tinkerTollSabotage).toBeDefined();
+    singleRollEngine.applyAction(state, 'p4', { type: 'ROLL_DICE' });
+    expect(p3.tinkerTollSabotage).toBeUndefined();
+
+    // 4) AI 决策支持机关巧匠自动施放干扰
+    const ai = new AIController();
+    p1.isAI = true;
+    state.round = 30;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const aiAction = ai.decideAction(state);
+    expect(aiAction?.type).toBe('TEAM_TINKER_SKILL');
+    expect(() => singleRollEngine.applyAction(state, 'p1', aiAction!)).not.toThrow();
+  });
+
+  it('占星祭司：决斗-60攻、踩棋盘五色星队友+40金、星轨微调4轮冷却与±1步及AI决策', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰1点
+    const state = engine.createInitialGameState('r_astrologer_all', make2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamRoles: true,
+      startingCash: 3000,
+    });
+    pickRoleForTest(engine, state, 'p1', 'astrologer');
+    pickRoleForTest(engine, state, 'p2', 'vanguard');
+    pickRoleForTest(engine, state, 'p3', 'tycoon');
+    pickRoleForTest(engine, state, 'p4', 'guardian');
+
+    const astro = state.players[0];
+    const ally = state.players[1];
+    expect(astro.astrologerSkillReadyRound).toBe(1);
+    expect(TEAM_ASTROLOGER_SKILL_COOLDOWN).toBe(4);
+    expect(ASTROLOGER_DUEL_ATK_PENALTY).toBe(-60);
+
+    // 1) 决斗战力 -60
+    const mount = {
+      instanceId: 'wolf_astro',
+      animalId: 'm_wolf',
+      tileId: 'seg_forest_2',
+      bonusAttack: 0,
+      acquiredRound: 1,
+    };
+    astro.animals = [mount];
+    astro.ridingAnimalId = 'wolf_astro';
+    expect(engine.getEffectiveAnimalPower(mount, astro, null, 'attacker', state.config)).toBe(
+      getAnimalDef('m_wolf').attack - 60
+    );
+
+    // 2) 踩棋盘五色星格：队友 +40 金
+    const greenStar = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'green')!;
+    const prevToGreen = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === greenStar.id)!;
+    astro.position = prevToGreen.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const allyCashBeforeStar = ally.cash;
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(ally.cash).toBe(allyCashBeforeStar + ASTROLOGER_STAR_ALLY_CASH);
+
+    // 3) 主动技【星轨微调】冷却 4 轮 + 策略卡修正不消耗 + 掷出1点仅提供(0/+1)选+1走2步
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, 'p1', { type: 'TEAM_ASTROLOGER_SKILL', targetPlayerId: 'p1' });
+    expect(astro.astrologerStepAdjust).toBe(true);
+    expect(astro.astrologerSkillReadyRound).toBe(1 + TEAM_ASTROLOGER_SKILL_COOLDOWN);
+    expect(() =>
+      engine.applyAction(state, 'p1', { type: 'TEAM_ASTROLOGER_SKILL', targetPlayerId: 'p2' })
+    ).toThrow();
+
+    // 若挂了双骰策略卡，不消耗 astrologerStepAdjust
+    astro.pendingRollModifier = { kind: 'double_dice' };
+    astro.position = 'seg_forest_1';
+    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(astro.astrologerStepAdjust).toBe(true);
+
+    // 普通掷骰(1点)进入 ASTROLOGER_STEP_CHOICE，1点时仅有 delta=0 与 delta=+1
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    astro.position = 'seg_forest_1';
+    const afterRollOne = engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(afterRollOne.phase).toBe('ASTROLOGER_STEP_CHOICE');
+    expect(afterRollOne.pendingAction?.type).toBe('ASTROLOGER_STEP_CHOICE');
+    expect(getPendingActorId(afterRollOne)).toBe('p1');
+    if (afterRollOne.pendingAction?.type === 'ASTROLOGER_STEP_CHOICE') {
+      expect(afterRollOne.pendingAction.options.map((o) => o.delta)).toEqual([0, 1]);
+    }
+    const targetAfterTwo = getMapNodeFromList(state, 'seg_forest_1', 2);
+    // 选 +1 步，实际前进 2 步（跳过无主买兽或触发对应落点）
+    engine.applyAction(state, 'p1', { type: 'ASTROLOGER_STEP_DECISION', delta: 1 });
+    expect(astro.position).toBe(targetAfterTwo);
+    expect(astro.astrologerStepAdjust).toBe(false);
+
+    // 4) AI 自动在 WAIT_ROLL 施放与在 ASTROLOGER_STEP_CHOICE 做抉择
+    const ai = new AIController();
+    astro.isAI = true;
+    state.round = 20;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const castAction = ai.decideAction(state);
+    expect(castAction?.type).toBe('TEAM_ASTROLOGER_SKILL');
+    engine.applyAction(state, 'p1', castAction!);
+    const rollFourEngine = new GameEngine(() => 0.6); // 4点 -> 有 -1 / 0 / +1
+    astro.position = 'seg_forest_1';
+    const afterRollFour = rollFourEngine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
+    expect(afterRollFour.phase).toBe('ASTROLOGER_STEP_CHOICE');
+    if (afterRollFour.pendingAction?.type === 'ASTROLOGER_STEP_CHOICE') {
+      expect(afterRollFour.pendingAction.options.map((o) => o.delta)).toEqual([-1, 0, 1]);
+    }
+    const stepAiAction = ai.decideAction(state);
+    expect(stepAiAction?.type).toBe('ASTROLOGER_STEP_DECISION');
+    expect(() => rollFourEngine.applyAction(state, 'p1', stepAiAction!)).not.toThrow();
+  });
 });
+
+function getMapNodeFromList(state: GameState, startId: string, steps: number): string {
+  const nodes = state.mapNodes ?? MAP_NODES;
+  let cur = startId;
+  for (let i = 0; i < steps; i++) {
+    const n = nodes.find((item) => item.id === cur)!;
+    cur = n.next[0];
+  }
+  return cur;
+}

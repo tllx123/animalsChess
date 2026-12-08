@@ -175,10 +175,17 @@ export function GameView({
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
   const [scoutPickerOpen, setScoutPickerOpen] = useState(false);
+  const [courierPickerOpen, setCourierPickerOpen] = useState(false);
+  const [tinkerPickerOpen, setTinkerPickerOpen] = useState(false);
+  const [tinkerMode, setTinkerMode] = useState<'slow' | 'sabotage'>('slow');
+  const [astrologerPickerOpen, setAstrologerPickerOpen] = useState(false);
 
-  // 回合阶段或行动玩家切换时自动收起疾风神行对象选择菜单
+  // 回合阶段或行动玩家切换时自动收起职业主动技菜单
   useEffect(() => {
     setScoutPickerOpen(false);
+    setCourierPickerOpen(false);
+    setTinkerPickerOpen(false);
+    setAstrologerPickerOpen(false);
   }, [game.phase, game.currentPlayerIndex]);
   const [focusTarget, setFocusTarget] = useState<{ nodeId: string; seq: number } | null>(null);
   const focusSeqRef = useRef(1);
@@ -3297,7 +3304,7 @@ export function GameView({
                             }}
                             title={
                               isReady
-                                ? '疾风神行：为自己或存活未入狱队友赋予下次普通掷骰双骰择优 +1 步（冷却 4 轮）'
+                                ? '疾风神行：为自己或存活未入狱队友赋予下次普通掷骰双骰择优 +1 步（冷却 3 轮）'
                                 : `疾风神行冷却中（第 ${readyRound} 轮就绪）`
                             }
                             className="inline-flex items-center gap-1 rounded-xl border-2 border-emerald-300 bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
@@ -3333,6 +3340,322 @@ export function GameView({
                                       {t.id === currentPlayer.id ? '自己' : t.name}
                                     </span>
                                     <span className="text-[10px] text-emerald-700">双骰+1</span>
+                                  </button>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  {game.config.teamMode === 'fixed_2v2' &&
+                    game.config.teamRoles &&
+                    game.config.strategyCards &&
+                    currentPlayer.teamRole === 'courier' &&
+                    (() => {
+                      const readyRound = currentPlayer.courierSkillReadyRound ?? 1;
+                      const isReady = game.round >= readyRound;
+                      const hand = currentPlayer.strategyCards ?? [];
+                      const canCast = isReady && hand.length > 0;
+                      const ally = game.players.find(
+                        (p) =>
+                          p.id !== currentPlayer.id &&
+                          Boolean(currentPlayer.teamId && p.teamId === currentPlayer.teamId) &&
+                          !p.bankrupt
+                      );
+                      const allyHasRoom = Boolean(
+                        ally && (ally.strategyCards?.length ?? 0) < getPlayerStrategyHandLimit(ally)
+                      );
+                      return (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            disabled={isActionPending || !canCast}
+                            onClick={() => {
+                              if (!canCast) return;
+                              setCourierPickerOpen((v) => !v);
+                            }}
+                            title={
+                              !isReady
+                                ? `锦囊调度冷却中（第 ${readyRound} 轮就绪）`
+                                : hand.length === 0
+                                  ? '暂无手牌可调度'
+                                  : '锦囊调度：选 1 张手牌传给队友并自抽 1 张，或弃 1 张重抽新卡（冷却 3 轮）'
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl border-2 border-cyan-300 bg-gradient-to-r from-cyan-500 to-sky-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                          >
+                            <span>🎒 锦囊调度</span>
+                            {!isReady && (
+                              <span className="rounded bg-black/15 px-1 text-[10px]">
+                                {readyRound}轮
+                              </span>
+                            )}
+                          </button>
+                          {courierPickerOpen && canCast && (
+                            <div className="absolute right-0 bottom-full z-40 mb-2 w-72 rounded-2xl border-2 border-cyan-300 bg-white p-2.5 shadow-xl sm:w-80">
+                              <div className="mb-1.5 flex items-center justify-between px-1 text-[10.5px] font-black text-cyan-800">
+                                <span>选择要调度的策略手牌：</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setCourierPickerOpen(false)}
+                                  className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
+                                {hand.map((cardKind, idx) => {
+                                  const meta = STRATEGY_CARD_META[cardKind];
+                                  return (
+                                    <div
+                                      key={`${cardKind}_${idx}`}
+                                      className="flex items-center justify-between gap-2 rounded-xl border border-cyan-100 bg-cyan-50/60 px-2 py-1.5"
+                                    >
+                                      <div className="min-w-0 flex-1">
+                                        <div className="truncate text-xs font-black text-slate-800">
+                                          {meta.emoji} {meta.name}
+                                        </div>
+                                        <div className="truncate text-[10px] text-slate-500">
+                                          {meta.shortHint}
+                                        </div>
+                                      </div>
+                                      <div className="flex shrink-0 items-center gap-1">
+                                        <button
+                                          type="button"
+                                          disabled={isActionPending || !allyHasRoom}
+                                          title={
+                                            !ally
+                                              ? '暂无存活队友可接收'
+                                              : !allyHasRoom
+                                                ? `队友 ${ally.name} 手牌已满`
+                                                : `将此卡传给 ${ally.name} 并自己补抽 1 张`
+                                          }
+                                          onClick={() => {
+                                            setCourierPickerOpen(false);
+                                            void dispatchAction(currentPlayer.id, {
+                                              type: 'TEAM_COURIER_SKILL',
+                                              mode: 'transfer',
+                                              cardIndex: idx,
+                                              targetPlayerId: ally?.id,
+                                            });
+                                          }}
+                                          className="rounded-lg bg-cyan-600 px-2 py-1 text-[10px] font-black text-white transition hover:bg-cyan-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
+                                        >
+                                          传队友+抽1
+                                        </button>
+                                        <button
+                                          type="button"
+                                          disabled={isActionPending}
+                                          title="弃置此卡并重抽 1 张不同策略卡"
+                                          onClick={() => {
+                                            setCourierPickerOpen(false);
+                                            void dispatchAction(currentPlayer.id, {
+                                              type: 'TEAM_COURIER_SKILL',
+                                              mode: 'recast',
+                                              cardIndex: idx,
+                                            });
+                                          }}
+                                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] font-black text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
+                                        >
+                                          重铸换卡
+                                        </button>
+                                      </div>
+                                    </div>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  {game.config.teamMode === 'fixed_2v2' &&
+                    game.config.teamRoles &&
+                    currentPlayer.teamRole === 'tinker' &&
+                    (() => {
+                      const readyRound = currentPlayer.tinkerSkillReadyRound ?? 1;
+                      const isReady = game.round >= readyRound;
+                      const enemies = game.players.filter(
+                        (p) =>
+                          !p.bankrupt &&
+                          p.jailTurnsLeft === 0 &&
+                          p.id !== currentPlayer.id &&
+                          (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId)
+                      );
+                      const hasAnyTarget = enemies.some(
+                        (e) => !e.tinkerSlowByPlayerId || !e.tinkerTollSabotage
+                      );
+                      const canCast = isReady && hasAnyTarget;
+                      return (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            disabled={isActionPending || !canCast}
+                            onClick={() => {
+                              if (!canCast) return;
+                              setTinkerPickerOpen((v) => !v);
+                            }}
+                            title={
+                              !isReady
+                                ? `战术干扰冷却中（第 ${readyRound} 轮就绪）`
+                                : !hasAnyTarget
+                                  ? '暂无可干扰的敌方目标'
+                                  : '战术干扰：对敌方施放迟滞绊马(双骰取小)或拆台掩护(1轮内路费-25%)（冷却 3 轮）'
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl border-2 border-orange-300 bg-gradient-to-r from-orange-500 to-amber-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                          >
+                            <span>⚙️ 战术干扰</span>
+                            {!isReady && (
+                              <span className="rounded bg-black/15 px-1 text-[10px]">
+                                {readyRound}轮
+                              </span>
+                            )}
+                          </button>
+                          {tinkerPickerOpen && canCast && (
+                            <div className="absolute right-0 bottom-full z-40 mb-2 w-64 rounded-2xl border-2 border-orange-300 bg-white p-2.5 shadow-xl">
+                              <div className="mb-1.5 flex items-center justify-between px-1 text-[10.5px] font-black text-orange-800">
+                                <span>选择干扰方式与敌方：</span>
+                                <button
+                                  type="button"
+                                  onClick={() => setTinkerPickerOpen(false)}
+                                  className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                              <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-orange-50 p-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setTinkerMode('slow')}
+                                  className={`rounded-lg py-1 text-[10.5px] font-black transition ${
+                                    tinkerMode === 'slow'
+                                      ? 'bg-orange-600 text-white shadow-2xs'
+                                      : 'text-orange-800 hover:bg-orange-100'
+                                  }`}
+                                >
+                                  🐌 迟滞(双骰取小)
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setTinkerMode('sabotage')}
+                                  className={`rounded-lg py-1 text-[10.5px] font-black transition ${
+                                    tinkerMode === 'sabotage'
+                                      ? 'bg-orange-600 text-white shadow-2xs'
+                                      : 'text-orange-800 hover:bg-orange-100'
+                                  }`}
+                                >
+                                  🚧 拆台(路费-25%)
+                                </button>
+                              </div>
+                              <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
+                                {enemies.map((e) => {
+                                  const alreadyMarked =
+                                    tinkerMode === 'slow'
+                                      ? Boolean(e.tinkerSlowByPlayerId)
+                                      : Boolean(e.tinkerTollSabotage);
+                                  return (
+                                    <button
+                                      key={e.id}
+                                      type="button"
+                                      disabled={isActionPending || alreadyMarked}
+                                      onClick={() => {
+                                        setTinkerPickerOpen(false);
+                                        void dispatchAction(currentPlayer.id, {
+                                          type: 'TEAM_TINKER_SKILL',
+                                          mode: tinkerMode,
+                                          targetPlayerId: e.id,
+                                        });
+                                      }}
+                                      className="flex w-full items-center justify-between rounded-xl border border-orange-200 bg-orange-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-orange-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
+                                    >
+                                      <span>
+                                        {e.avatarEmoji} {e.name}
+                                      </span>
+                                      <span className="text-[10px] text-orange-700">
+                                        {alreadyMarked
+                                          ? '已施加'
+                                          : tinkerMode === 'slow'
+                                            ? '双骰取小'
+                                            : `兽${e.animals.length}只`}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  {game.config.teamMode === 'fixed_2v2' &&
+                    game.config.teamRoles &&
+                    currentPlayer.teamRole === 'astrologer' &&
+                    (() => {
+                      const readyRound = currentPlayer.astrologerSkillReadyRound ?? 1;
+                      const isReady = game.round >= readyRound;
+                      const astroTargets = game.players.filter(
+                        (p) =>
+                          !p.bankrupt &&
+                          p.jailTurnsLeft === 0 &&
+                          !p.astrologerStepAdjust &&
+                          (p.id === currentPlayer.id ||
+                            (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
+                      );
+                      const canCast = isReady && astroTargets.length > 0;
+                      return (
+                        <div className="relative">
+                          <button
+                            type="button"
+                            disabled={isActionPending || !canCast}
+                            onClick={() => {
+                              if (!canCast) return;
+                              if (astroTargets.length === 1) {
+                                void dispatchAction(currentPlayer.id, {
+                                  type: 'TEAM_ASTROLOGER_SKILL',
+                                  targetPlayerId: astroTargets[0].id,
+                                });
+                              } else {
+                                setAstrologerPickerOpen((v) => !v);
+                              }
+                            }}
+                            title={
+                              isReady
+                                ? '星轨微调：为自己或存活未入狱队友赋予下次普通掷骰后 ±1 步三选一（冷却 4 轮）'
+                                : `星轨微调冷却中（第 ${readyRound} 轮就绪）`
+                            }
+                            className="inline-flex items-center gap-1 rounded-xl border-2 border-violet-300 bg-gradient-to-r from-violet-500 to-purple-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                          >
+                            <span>🔮 星轨微调</span>
+                            {!isReady && (
+                              <span className="rounded bg-black/15 px-1 text-[10px]">
+                                {readyRound}轮
+                              </span>
+                            )}
+                          </button>
+                          {astrologerPickerOpen && canCast && astroTargets.length > 1 && (
+                            <div className="absolute right-0 bottom-full z-40 mb-2 w-48 rounded-2xl border-2 border-violet-300 bg-white p-2 shadow-xl">
+                              <div className="mb-1 px-1 text-[10.5px] font-black text-violet-800">
+                                选择赋予【星轨微调】对象：
+                              </div>
+                              <div className="space-y-1">
+                                {astroTargets.map((t) => (
+                                  <button
+                                    key={t.id}
+                                    type="button"
+                                    onClick={() => {
+                                      setAstrologerPickerOpen(false);
+                                      void dispatchAction(currentPlayer.id, {
+                                        type: 'TEAM_ASTROLOGER_SKILL',
+                                        targetPlayerId: t.id,
+                                      });
+                                    }}
+                                    className="flex w-full items-center justify-between rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-violet-100"
+                                  >
+                                    <span>
+                                      {t.avatarEmoji}{' '}
+                                      {t.id === currentPlayer.id ? '自己' : t.name}
+                                    </span>
+                                    <span className="text-[10px] text-violet-700">±1步</span>
                                   </button>
                                 ))}
                               </div>
@@ -3421,6 +3744,11 @@ export function GameView({
                       return pendingActor?.isAI
                         ? `🎯 ${pendingActor.name} 挑选领主天赋中`
                         : `🎯 等 ${pendingActor?.name} 选择领主天赋`;
+                    }
+                    if (game.phase === 'ASTROLOGER_STEP_CHOICE') {
+                      return pendingActor?.isAI
+                        ? `🔮 ${pendingActor.name} 星轨微调抉择中`
+                        : `🔮 等 ${pendingActor?.name} 选择星轨微调步数`;
                     }
                     if (game.phase === 'ANIMAL_AUCTION' && pending?.type === 'ANIMAL_AUCTION') {
                       const aucAnimal = getAnimalDef(pending.animalId).name;
@@ -4137,6 +4465,30 @@ export function GameView({
                                   🏃疾风+1
                                 </span>
                               )}
+                              {p.tinkerSlowByPlayerId && (
+                                <span
+                                  className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800"
+                                  title="受敌方机关巧匠【迟滞绊马】影响：下次普通掷骰投 2 颗取小"
+                                >
+                                  ⚙️迟滞取小
+                                </span>
+                              )}
+                              {p.tinkerTollSabotage && (
+                                <span
+                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
+                                  title="受敌方机关巧匠【拆台掩护】影响：1 轮内名下动物收取过路费降低 25%"
+                                >
+                                  ⚙️路费-25%
+                                </span>
+                              )}
+                              {p.astrologerStepAdjust && (
+                                <span
+                                  className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
+                                  title="占星祭司【星轨微调】生效中：下次普通掷骰后可 ±1 步三选一"
+                                >
+                                  🔮星轨±1
+                                </span>
+                              )}
                               {(p.ghostAttackBoost ?? 0) > 0 && (
                                 <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800" title="幽灵军师战意鼓舞（下场决斗战力加成）">
                                   👻攻+{p.ghostAttackBoost}
@@ -4541,6 +4893,19 @@ export function GameView({
                               : `⏳ 【疾风神行】冷却中（第 ${scoutReadyRound} 轮就绪）`}
                           </div>
                         )}
+                        {deckTargetPlayer.teamRole === 'courier' &&
+                          game.config.strategyCards &&
+                          (() => {
+                            const courierReadyRound = deckTargetPlayer.courierSkillReadyRound ?? 1;
+                            const courierReady = game.round >= courierReadyRound;
+                            return (
+                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-cyan-700 ring-1 ring-cyan-200">
+                                {courierReady
+                                  ? '✅ 【锦囊调度】已就绪（投骰前可发动）'
+                                  : `⏳ 【锦囊调度】冷却中（第 ${courierReadyRound} 轮就绪）`}
+                              </div>
+                            );
+                          })()}
                         {deckTargetPlayer.teamRole === 'guardian' && (
                           <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-sky-700 ring-1 ring-sky-200">
                             {game.round > 0 && (deckTargetPlayer.guardianAidUsedRound ?? 0) >= game.round
@@ -4548,6 +4913,30 @@ export function GameView({
                               : '✅ 本轮队友保险就绪（队友实付≥300金补+100）'}
                           </div>
                         )}
+                        {deckTargetPlayer.teamRole === 'tinker' &&
+                          (() => {
+                            const tinkerReadyRound = deckTargetPlayer.tinkerSkillReadyRound ?? 1;
+                            const tinkerReady = game.round >= tinkerReadyRound;
+                            return (
+                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-orange-700 ring-1 ring-orange-200">
+                                {tinkerReady
+                                  ? '✅ 【战术干扰】已就绪（投骰前可干扰敌方）'
+                                  : `⏳ 【战术干扰】冷却中（第 ${tinkerReadyRound} 轮就绪）`}
+                              </div>
+                            );
+                          })()}
+                        {deckTargetPlayer.teamRole === 'astrologer' &&
+                          (() => {
+                            const astroReadyRound = deckTargetPlayer.astrologerSkillReadyRound ?? 1;
+                            const astroReady = game.round >= astroReadyRound;
+                            return (
+                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-violet-700 ring-1 ring-violet-200">
+                                {astroReady
+                                  ? '✅ 【星轨微调】已就绪（投骰前可发动）'
+                                  : `⏳ 【星轨微调】冷却中（第 ${astroReadyRound} 轮就绪）`}
+                              </div>
+                            );
+                          })()}
                       </div>
                     ) : (
                       <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/50 px-3 py-2 text-[11px] font-bold text-indigo-700">
@@ -5008,6 +5397,8 @@ export function GameView({
           onAction={dispatchAction}
           isHost={isHost}
           onRestartToLobby={onRestartToLobby}
+          recentDanmaku={danmakuList}
+          onRecommendPick={(emoji, text) => handleSendEmote(emoji, text, text)}
         />
       </Suspense>
 

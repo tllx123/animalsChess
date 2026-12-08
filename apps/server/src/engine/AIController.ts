@@ -18,6 +18,7 @@ import {
   getOwnerPassiveDuelAttackBonus,
   getPendingActorId,
   getPlayerSellRefundRate,
+  getPlayerStrategyHandLimit,
   hasWeatherWindImmunity,
   type GameActionPayload,
   type GameState,
@@ -69,10 +70,10 @@ export class AIController {
         const personality = currentPlayer.aiPersonality ?? 'steady';
         const prefs: TeamRoleId[] =
           personality === 'hunter'
-            ? ['vanguard', 'tamer', 'scout', 'guardian', 'tycoon', 'strategist']
+            ? ['vanguard', 'tamer', 'tinker', 'scout', 'astrologer', 'courier', 'guardian', 'tycoon', 'strategist']
             : personality === 'hoarder'
-              ? ['tycoon', 'guardian', 'scout', 'tamer', 'strategist', 'vanguard']
-              : ['guardian', 'strategist', 'tamer', 'tycoon', 'scout', 'vanguard'];
+              ? ['tycoon', 'guardian', 'astrologer', 'scout', 'tamer', 'tinker', 'strategist', 'courier', 'vanguard']
+              : ['guardian', 'strategist', 'tinker', 'astrologer', 'courier', 'tamer', 'tycoon', 'scout', 'vanguard'];
         const chosen = prefs.find((r) => pending.availableRoles.includes(r)) ?? pending.availableRoles[0];
         return { type: 'PICK_TEAM_ROLE', roleId: chosen };
       }
@@ -145,11 +146,131 @@ export class AIController {
             return { type: 'TEAM_SCOUT_SKILL', targetPlayerId: bestTarget.id };
           }
         }
+        if (
+          state.config.teamMode === 'fixed_2v2' &&
+          state.config.teamRoles &&
+          state.config.strategyCards &&
+          currentPlayer.teamRole === 'courier' &&
+          state.round >= (currentPlayer.courierSkillReadyRound ?? 1) &&
+          (currentPlayer.strategyCards?.length ?? 0) > 0
+        ) {
+          const hand = currentPlayer.strategyCards ?? [];
+          const ally = state.players.find(
+            (p) =>
+              p.id !== currentPlayer.id &&
+              Boolean(currentPlayer.teamId && p.teamId === currentPlayer.teamId) &&
+              !p.bankrupt &&
+              (p.strategyCards?.length ?? 0) < getPlayerStrategyHandLimit(p)
+          );
+          if (ally) {
+            let pickIdx = -1;
+            if (ally.teamRole === 'vanguard') {
+              pickIdx = hand.findIndex((c) => c === 'power_rage' || c === 'duel_challenge');
+            }
+            if (pickIdx === -1) {
+              const dupIdx = hand.findIndex((c, i) => hand.indexOf(c) !== i);
+              if (dupIdx !== -1) pickIdx = dupIdx;
+            }
+            if (pickIdx === -1) {
+              pickIdx = hand.findIndex((c) => c !== 'nullify');
+            }
+            if (pickIdx === -1) pickIdx = 0;
+            return {
+              type: 'TEAM_COURIER_SKILL',
+              mode: 'transfer',
+              cardIndex: pickIdx,
+              targetPlayerId: ally.id,
+            };
+          }
+          const lowValIdx = hand.findIndex((c) => c === 'odd_dice' || c === 'even_dice');
+          if (lowValIdx !== -1) {
+            return {
+              type: 'TEAM_COURIER_SKILL',
+              mode: 'recast',
+              cardIndex: lowValIdx,
+            };
+          }
+        }
+        if (
+          state.config.teamMode === 'fixed_2v2' &&
+          state.config.teamRoles &&
+          currentPlayer.teamRole === 'tinker' &&
+          state.round >= (currentPlayer.tinkerSkillReadyRound ?? 1)
+        ) {
+          const enemies = state.players.filter(
+            (p) =>
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              p.id !== currentPlayer.id &&
+              (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId)
+          );
+          if (enemies.length > 0) {
+            const sabotageTargets = enemies
+              .filter((e) => !e.tinkerTollSabotage && e.animals.length > 0)
+              .sort((a, b) => b.animals.length - a.animals.length);
+            if (sabotageTargets.length > 0) {
+              return {
+                type: 'TEAM_TINKER_SKILL',
+                mode: 'sabotage',
+                targetPlayerId: sabotageTargets[0].id,
+              };
+            }
+            const slowTargets = enemies
+              .filter((e) => !e.tinkerSlowByPlayerId)
+              .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash);
+            if (slowTargets.length > 0) {
+              return {
+                type: 'TEAM_TINKER_SKILL',
+                mode: 'slow',
+                targetPlayerId: slowTargets[0].id,
+              };
+            }
+          }
+        }
+        if (
+          state.config.teamMode === 'fixed_2v2' &&
+          state.config.teamRoles &&
+          currentPlayer.teamRole === 'astrologer' &&
+          state.round >= (currentPlayer.astrologerSkillReadyRound ?? 1)
+        ) {
+          const targets = state.players.filter(
+            (p) =>
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              !p.astrologerStepAdjust &&
+              (p.id === currentPlayer.id || (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
+          );
+          if (targets.length > 0) {
+            const bestTarget = [...targets].sort((a, b) => {
+              if (a.id === currentPlayer.id && b.id !== currentPlayer.id) return -1;
+              if (b.id === currentPlayer.id && a.id !== currentPlayer.id) return 1;
+              return b.cash - a.cash;
+            })[0];
+            return { type: 'TEAM_ASTROLOGER_SKILL', targetPlayerId: bestTarget.id };
+          }
+        }
         const coopAction = this.maybeProposeWordCoop(state, currentPlayer);
         if (coopAction) return coopAction;
         const stratAction = this.maybeUseStrategyCard(state, currentPlayer);
         if (stratAction) return stratAction;
         return { type: 'ROLL_DICE' };
+      }
+
+      case 'ASTROLOGER_STEP_CHOICE': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'ASTROLOGER_STEP_CHOICE' || pending.options.length === 0) return null;
+        const scored = [...pending.options].sort((a, b) => {
+          const scoreOpt = (opt: (typeof pending.options)[number]) => {
+            let s = opt.delta === 0 ? 5 : 0;
+            if (opt.previewTone === 'good') s += 40;
+            else if (opt.previewTone === 'bad') s -= 50;
+            if (opt.previewHint?.includes('红星') || opt.previewHint?.includes('绿星')) s += 15;
+            if (opt.previewHint?.includes('自家起点')) s += 12;
+            return s;
+          };
+          return scoreOpt(b) - scoreOpt(a);
+        });
+        return { type: 'ASTROLOGER_STEP_DECISION', delta: scored[0].delta };
       }
 
       case 'JAIL_TURN': {
