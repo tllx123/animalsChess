@@ -144,15 +144,16 @@ export class SnapshotStore {
     this.timer.unref?.();
   }
 
-  /** 立即上传（用于 SIGTERM / SIGINT 优雅退出） */
-  public async flush(): Promise<void> {
+  /** 立即上传（用于 SIGTERM / SIGINT 优雅退出；可传入兜底 dbPath 确保静默写入也能同步到云端） */
+  public async flush(fallbackDbPath?: string): Promise<void> {
     if (!this.enabled) return;
     if (this.timer) {
       clearTimeout(this.timer);
       this.timer = null;
     }
-    const target = this.pendingPath;
+    const target = this.pendingPath ?? fallbackDbPath ?? null;
     if (!target) return;
+    this.pendingPath = null;
     await this.uploadNow(target).catch(() => undefined);
   }
 

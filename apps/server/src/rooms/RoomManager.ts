@@ -19,7 +19,12 @@ import {
 } from '@animal-monopoly/shared';
 import { GameEngine } from '../engine/GameEngine.js';
 import { AIController } from '../engine/AIController.js';
-import { ProfileStore, sanitizeAvatarImage } from '../storage/ProfileStore.js';
+import {
+  ACTIVE_ROOM_SCHEMA_VERSION,
+  ProfileStore,
+  sanitizeAvatarImage,
+  type PersistedActiveRoomRecord,
+} from '../storage/ProfileStore.js';
 
 const AI_PRESETS: Array<{ name: string; avatarEmoji: string }> = [
   { name: '机灵狐狸AI', avatarEmoji: '🦊' },
@@ -93,6 +98,12 @@ export class RoomManager {
   private recordedFinishedRooms = new Set<string>();
   private archivedLogsByRoom = new Map<string, { seenIds: Set<string>; lines: string[] }>();
   private static readonly MAX_ARCHIVED_HIGHLIGHTS = 1000;
+  private static readonly PLAYING_ROOM_TTL_MS = 24 * 60 * 60 * 1000;
+  private static readonly LOBBY_ROOM_TTL_MS = 6 * 60 * 60 * 1000;
+  private static readonly RESTORED_RESUME_DELAY_MS = 1200;
+  private resumeTimers = new Map<string, NodeJS.Timeout>();
+  private pausedRestoredRooms = new Set<string>();
+  private shuttingDown = false;
   private engine = new GameEngine();
   private aiController = new AIController();
   private slotReconnectTokens = new Map<string, string>();
@@ -210,6 +221,12 @@ export class RoomManager {
     }
     this.socketToRoom.set(socketId, { roomId: room.roomId, slotId: targetSlot.id });
     const reconnectToken = this.issueReconnectToken(room.roomId, targetSlot.id);
+    if (this.pausedRestoredRooms.has(room.roomId)) {
+      this.pausedRestoredRooms.delete(room.roomId);
+      if (room.status === 'playing' && room.game && room.game.phase !== 'GAME_OVER') {
+        this.scheduleRestoredResume(room);
+      }
+    }
     this.onRoomUpdated(room);
     return { room, mySlotId: targetSlot.id, reconnectToken };
   }
@@ -655,6 +672,8 @@ export class RoomManager {
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
     this.archivedLogsByRoom.delete(room.roomId);
+    this.pausedRestoredRooms.delete(room.roomId);
+    this.clearResumeTimer(room.roomId);
     this.syncArchivedLogs(room);
     this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
@@ -668,6 +687,8 @@ export class RoomManager {
     }
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
+    this.clearResumeTimer(room.roomId);
+    this.pausedRestoredRooms.delete(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
@@ -696,6 +717,8 @@ export class RoomManager {
     if (room.game) {
       room.game.config.aiSpeed = valid;
     }
+    this.pausedRestoredRooms.delete(room.roomId);
+    this.clearResumeTimer(room.roomId);
     if (room.game && room.game.phase !== 'GAME_OVER') {
       this.scheduleAIIfNeeded(room);
     }
@@ -740,6 +763,8 @@ export class RoomManager {
     });
     if (room.game.logs.length > 120) room.game.logs.length = 120;
     this.syncArchivedLogs(room);
+    this.pausedRestoredRooms.delete(room.roomId);
+    this.clearResumeTimer(room.roomId);
 
     this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
@@ -774,6 +799,9 @@ export class RoomManager {
       throw new Error('你不能替其他在线玩家操作');
     }
 
+    this.pausedRestoredRooms.delete(room.roomId);
+    this.clearResumeTimer(room.roomId);
+
     // 人类玩家亲自点击操作时自动解除其超时托管状态并重置当前超时计时器
     currentPlayer.autoManaged = false;
     this.clearTurnTimeoutTimer(room.roomId);
@@ -795,6 +823,7 @@ export class RoomManager {
   }
 
   public handleDisconnect(socketId: string): void {
+    if (this.shuttingDown) return;
     const ref = this.socketToRoom.get(socketId);
     if (!ref) return;
     this.socketToRoom.delete(socketId);
@@ -824,6 +853,8 @@ export class RoomManager {
     if (!hasOnlineHuman && room.status === 'lobby' && room.slots.length <= 1) {
       this.clearAITimer(room.roomId);
       this.clearTurnTimeoutTimer(room.roomId);
+      this.clearResumeTimer(room.roomId);
+      this.pausedRestoredRooms.delete(room.roomId);
       this.deleteRoomTokens(room.roomId);
       this.rooms.delete(room.roomId);
       return;
@@ -868,6 +899,8 @@ export class RoomManager {
         // 仅房主一人空房（无 AI 也无同屏玩家）退出时直接清理
         this.clearAITimer(room.roomId);
         this.clearTurnTimeoutTimer(room.roomId);
+        this.clearResumeTimer(room.roomId);
+        this.pausedRestoredRooms.delete(room.roomId);
         this.deleteRoomTokens(room.roomId);
         this.rooms.delete(room.roomId);
       } else {
@@ -888,6 +921,8 @@ export class RoomManager {
       if (!hasOnlineHuman && room.status === 'finished') {
         this.clearAITimer(room.roomId);
         this.clearTurnTimeoutTimer(room.roomId);
+        this.clearResumeTimer(room.roomId);
+        this.pausedRestoredRooms.delete(room.roomId);
         this.deleteRoomTokens(room.roomId);
         this.rooms.delete(room.roomId);
         return;
@@ -919,6 +954,8 @@ export class RoomManager {
 
     this.clearAITimer(room.roomId);
     this.clearTurnTimeoutTimer(room.roomId);
+    this.clearResumeTimer(room.roomId);
+    this.pausedRestoredRooms.delete(room.roomId);
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
@@ -1391,11 +1428,306 @@ export class RoomManager {
   private finalizeGameIfNeeded(room: RoomState): void {
     if (!room.game || room.game.phase !== 'GAME_OVER') return;
     room.status = 'finished';
+    this.clearResumeTimer(room.roomId);
+    this.pausedRestoredRooms.delete(room.roomId);
     if (this.recordedFinishedRooms.has(room.roomId)) return;
     this.recordedFinishedRooms.add(room.roomId);
     this.syncArchivedLogs(room);
     const archivedLines = this.archivedLogsByRoom.get(room.roomId)?.lines;
     this.profileStore.recordGameResult(room.game, archivedLines);
+  }
+
+  private collectRoomTokens(roomId: string): Record<string, string> {
+    const tokens: Record<string, string> = {};
+    const prefix = `${roomId}:`;
+    for (const [key, token] of this.slotReconnectTokens.entries()) {
+      if (key.startsWith(prefix)) {
+        tokens[key.slice(prefix.length)] = token;
+      }
+    }
+    return tokens;
+  }
+
+  private computeRoomMaxSeq(room: RoomState): number {
+    let maxSeq = this.engine.getSeqCounter();
+    const g = room.game;
+    if (!g) return maxSeq;
+    const candidates = [
+      g.lastStep?.actionSeq,
+      g.publicBroadcast?.seq,
+      g.bounty?.issuedSeq,
+      g.recentCashChanges?.seq,
+      g.recentPassiveTriggers?.seq,
+    ];
+    for (const val of candidates) {
+      if (typeof val === 'number' && Number.isFinite(val) && val > maxSeq) {
+        maxSeq = val;
+      }
+    }
+    return maxSeq;
+  }
+
+  private buildPersistedRecord(room: RoomState): PersistedActiveRoomRecord {
+    const status: 'lobby' | 'playing' = room.status === 'playing' ? 'playing' : 'lobby';
+    const bucket = this.archivedLogsByRoom.get(room.roomId);
+    const archivedLogsPayload = bucket
+      ? { seenIds: Array.from(bucket.seenIds), lines: bucket.lines }
+      : { seenIds: [], lines: [] };
+    return {
+      roomId: room.roomId,
+      status,
+      schemaVersion: ACTIVE_ROOM_SCHEMA_VERSION,
+      roomStateJson: JSON.stringify(room),
+      reconnectTokensJson: JSON.stringify(this.collectRoomTokens(room.roomId)),
+      archivedLogsJson: JSON.stringify(archivedLogsPayload),
+      seqCursor: this.computeRoomMaxSeq(room),
+      updatedAt: Date.now(),
+    };
+  }
+
+  private scheduleRestoredResume(room: RoomState): void {
+    this.clearResumeTimer(room.roomId);
+    const timer = setTimeout(() => {
+      this.resumeTimers.delete(room.roomId);
+      if (
+        this.shuttingDown ||
+        room.status !== 'playing' ||
+        !room.game ||
+        room.game.phase === 'GAME_OVER'
+      ) {
+        return;
+      }
+      this.scheduleAIIfNeeded(room);
+      this.onRoomUpdated(room);
+    }, RoomManager.RESTORED_RESUME_DELAY_MS);
+    timer.unref?.();
+    this.resumeTimers.set(room.roomId, timer);
+  }
+
+  private clearResumeTimer(roomId: string): void {
+    const existing = this.resumeTimers.get(roomId);
+    if (existing) {
+      clearTimeout(existing);
+      this.resumeTimers.delete(roomId);
+    }
+  }
+
+  /** 服务启动时从 SQLite 恢复未结束对局（playing）及等待中大厅房间（lobby） */
+  public restoreActiveRooms(options?: {
+    playingMaxAgeMs?: number;
+    lobbyMaxAgeMs?: number;
+  }): {
+    restoredPlaying: number;
+    restoredLobby: number;
+    pruned: number;
+    droppedInvalid: number;
+  } {
+    const playingMaxAgeMs = options?.playingMaxAgeMs ?? RoomManager.PLAYING_ROOM_TTL_MS;
+    const lobbyMaxAgeMs = options?.lobbyMaxAgeMs ?? RoomManager.LOBBY_ROOM_TTL_MS;
+    const pruned = this.profileStore.pruneStaleActiveRooms(playingMaxAgeMs, lobbyMaxAgeMs);
+    const rows = this.profileStore.loadActiveRooms();
+
+    let restoredPlaying = 0;
+    let restoredLobby = 0;
+    let droppedInvalid = 0;
+    let maxSeqFloor = 0;
+
+    for (const row of rows) {
+      if (row.schemaVersion !== ACTIVE_ROOM_SCHEMA_VERSION) {
+        this.profileStore.deleteActiveRoom(row.roomId);
+        droppedInvalid += 1;
+        continue;
+      }
+
+      let parsedRoom: RoomState;
+      try {
+        parsedRoom = JSON.parse(row.roomStateJson) as RoomState;
+      } catch {
+        this.profileStore.deleteActiveRoom(row.roomId);
+        droppedInvalid += 1;
+        continue;
+      }
+
+      if (
+        !parsedRoom ||
+        typeof parsedRoom.roomId !== 'string' ||
+        !parsedRoom.roomId ||
+        !Array.isArray(parsedRoom.slots) ||
+        parsedRoom.slots.length === 0 ||
+        !parsedRoom.slots.some((s) => s.id === parsedRoom.hostSlotId)
+      ) {
+        this.profileStore.deleteActiveRoom(row.roomId);
+        droppedInvalid += 1;
+        continue;
+      }
+
+      if (parsedRoom.status === 'playing') {
+        if (
+          !parsedRoom.game ||
+          !Array.isArray(parsedRoom.game.players) ||
+          parsedRoom.game.phase === 'GAME_OVER'
+        ) {
+          this.profileStore.deleteActiveRoom(row.roomId);
+          droppedInvalid += 1;
+          continue;
+        }
+      } else if (parsedRoom.status === 'lobby') {
+        parsedRoom.game = null;
+      } else {
+        this.profileStore.deleteActiveRoom(row.roomId);
+        droppedInvalid += 1;
+        continue;
+      }
+
+      if (this.rooms.has(parsedRoom.roomId)) continue;
+
+      parsedRoom.config = sanitizeGameConfig(parsedRoom.config, DEFAULT_GAME_CONFIG);
+      if (parsedRoom.game) {
+        parsedRoom.game.config = sanitizeGameConfig(parsedRoom.game.config, DEFAULT_GAME_CONFIG);
+        parsedRoom.game.turnDeadlineAt = null;
+      }
+      parsedRoom.spectators = [];
+
+      // 重置所有过期的 Socket 连接状态
+      for (const slot of parsedRoom.slots) {
+        if (slot.isAI) {
+          slot.socketId = null;
+        } else if (slot.isLocalHuman) {
+          slot.socketId = null;
+        } else {
+          slot.socketId = null;
+          slot.connected = false;
+        }
+      }
+      if (parsedRoom.game) {
+        for (const gp of parsedRoom.game.players) {
+          if (gp.isAI) {
+            gp.ownerSocketId = null;
+          } else if (gp.isLocalHuman) {
+            gp.ownerSocketId = null;
+          } else {
+            gp.ownerSocketId = null;
+            gp.connected = false;
+          }
+        }
+      }
+
+      this.rooms.set(parsedRoom.roomId, parsedRoom);
+
+      // 恢复重连会话令牌（仅保留仍存在的联网真人槽位）
+      const validHumanSlotIds = new Set(
+        parsedRoom.slots.filter((s) => !s.isAI && !s.isLocalHuman).map((s) => s.id)
+      );
+      try {
+        const parsedTokens = JSON.parse(row.reconnectTokensJson) as Record<string, unknown>;
+        if (parsedTokens && typeof parsedTokens === 'object') {
+          for (const [sid, tok] of Object.entries(parsedTokens)) {
+            if (validHumanSlotIds.has(sid) && typeof tok === 'string' && tok.trim()) {
+              this.slotReconnectTokens.set(this.tokenKey(parsedRoom.roomId, sid), tok);
+            }
+          }
+        }
+      } catch {
+        // 令牌损坏时降级为靠离线同名槽位重连
+      }
+
+      // 恢复全量战报归档
+      try {
+        const parsedArchive = JSON.parse(row.archivedLogsJson) as {
+          seenIds?: unknown;
+          lines?: unknown;
+        };
+        const seenIds = new Set<string>(
+          Array.isArray(parsedArchive?.seenIds)
+            ? parsedArchive.seenIds.filter((id): id is string => typeof id === 'string')
+            : []
+        );
+        if (parsedRoom.game?.logs) {
+          for (const entry of parsedRoom.game.logs) {
+            if (entry?.id) seenIds.add(entry.id);
+          }
+        }
+        const lines = Array.isArray(parsedArchive?.lines)
+          ? parsedArchive.lines.filter((line): line is string => typeof line === 'string')
+          : [];
+        if (seenIds.size > 0 || lines.length > 0) {
+          this.archivedLogsByRoom.set(parsedRoom.roomId, { seenIds, lines });
+        }
+      } catch {
+        // 忽略损坏的归档日志
+      }
+
+      maxSeqFloor = Math.max(maxSeqFloor, row.seqCursor || 0, this.computeRoomMaxSeq(parsedRoom));
+
+      if (parsedRoom.status === 'playing' && parsedRoom.game) {
+        const g = parsedRoom.game;
+        if (g.lastStep?.actionSeq) {
+          this.lastPlayedSeqByRoom.set(parsedRoom.roomId, g.lastStep.actionSeq);
+        }
+        if (g.publicBroadcast?.seq) {
+          this.lastPowerUpSeqByRoom.set(parsedRoom.roomId, g.publicBroadcast.seq);
+        }
+        if (g.config.ecoWeather && g.ecoWeather) {
+          if (g.ecoWeather.cycleIndex > 0) {
+            this.lastWeatherCycleByRoom.set(parsedRoom.roomId, g.ecoWeather.cycleIndex);
+          }
+          if (g.ecoWeather.mutationSeq && g.ecoWeather.mutationSeq > 0) {
+            this.lastWeatherMutationSeqByRoom.set(parsedRoom.roomId, g.ecoWeather.mutationSeq);
+          }
+          if (g.ecoWeather.monsoonMutationSeq && g.ecoWeather.monsoonMutationSeq > 0) {
+            this.lastWeatherMonsoonSeqByRoom.set(
+              parsedRoom.roomId,
+              g.ecoWeather.monsoonMutationSeq
+            );
+          }
+        }
+        if (g.bounty?.issuedSeq) {
+          this.lastBountyIssuedSeqByRoom.set(parsedRoom.roomId, g.bounty.issuedSeq);
+        }
+
+        const hasOnlineHumanSlot = parsedRoom.slots.some((s) => !s.isAI && !s.isLocalHuman);
+        if (hasOnlineHumanSlot) {
+          // 含真人玩家的对局恢复后先暂停 AI 与超时倒计时，等首位真人重连进房后再唤醒
+          this.pausedRestoredRooms.add(parsedRoom.roomId);
+        } else {
+          this.scheduleAIIfNeeded(parsedRoom);
+        }
+        restoredPlaying += 1;
+      } else {
+        restoredLobby += 1;
+      }
+    }
+
+    if (maxSeqFloor > 0) {
+      this.engine.syncSeqFloor(maxSeqFloor + 10);
+    }
+
+    return { restoredPlaying, restoredLobby, pruned, droppedInvalid };
+  }
+
+  /** 服务优雅停机前冻结所有房间定时器，并将活跃房间一次性整表写入 SQLite（游玩期 0 写库） */
+  public prepareForShutdown(): { savedRooms: number; dirty: boolean } {
+    this.shuttingDown = true;
+    for (const roomId of [...this.aiTimers.keys()]) this.clearAITimer(roomId);
+    for (const roomId of [...this.turnTimeoutTimers.keys()]) this.clearTurnTimeoutTimer(roomId);
+    for (const roomId of [...this.resumeTimers.keys()]) this.clearResumeTimer(roomId);
+
+    const records: PersistedActiveRoomRecord[] = [];
+    for (const room of this.rooms.values()) {
+      if (room.status === 'playing' || room.status === 'lobby') {
+        records.push(this.buildPersistedRecord(room));
+      }
+    }
+    const res = this.profileStore.replaceActiveRooms(records, { notify: false });
+    return {
+      savedRooms: res.saved,
+      dirty: res.changed,
+    };
+  }
+
+  /** 获取当前引擎序列号游标（供测试校验重启恢复后的序列号单调性） */
+  public getEngineSeqCounter(): number {
+    return this.engine.getSeqCounter();
   }
 
   private clearAITimer(roomId: string): void {

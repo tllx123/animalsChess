@@ -61,6 +61,18 @@ const roomManager = new RoomManager(
   }
 );
 
+const restoredRooms = roomManager.restoreActiveRooms();
+if (
+  restoredRooms.restoredPlaying > 0 ||
+  restoredRooms.restoredLobby > 0 ||
+  restoredRooms.pruned > 0
+) {
+  console.log(
+    `[rooms] 启动已恢复 ${restoredRooms.restoredPlaying} 局进行中对局、${restoredRooms.restoredLobby} 个等待中大厅` +
+      (restoredRooms.pruned > 0 ? `（清理过期 ${restoredRooms.pruned} 个）` : '')
+  );
+}
+
 function extractHeaderIp(
   headers: Record<string, unknown>,
   fallback?: string | null,
@@ -504,17 +516,30 @@ httpServer.listen(PORT, '0.0.0.0', () => {
   }
 });
 
-// 平台重建容器前会发 SIGTERM：把去抖队列里还没上传的快照先推上去
+// 平台重建容器前会发 SIGTERM：先冻结并同步落盘活跃房间，再把快照推上去
 let shuttingDown = false;
 async function gracefulShutdown(signal: string): Promise<void> {
   if (shuttingDown) return;
   shuttingDown = true;
-  console.log(`[server] 收到 ${signal}，正在上传最终快照后退出`);
-  setTimeout(() => process.exit(0), 8000).unref();
+  const shutdownSave = roomManager.prepareForShutdown();
+  console.log(
+    `[server] 收到 ${signal}，已落盘 ${shutdownSave.savedRooms} 个活跃房间，正在上传最终快照后退出`
+  );
+  setTimeout(() => {
+    profileStore.close();
+    process.exit(0);
+  }, 8000).unref();
   try {
-    await snapshotStore.flush();
+    if (snapshotStore.enabled) {
+      await snapshotStore.flush(
+        shutdownSave.savedRooms > 0 || shutdownSave.dirty ? dbPath : undefined
+      );
+    }
   } finally {
-    httpServer.close(() => process.exit(0));
+    io.close(() => {
+      profileStore.close();
+      process.exit(0);
+    });
   }
 }
 process.on('SIGTERM', () => void gracefulShutdown('SIGTERM'));

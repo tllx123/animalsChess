@@ -217,6 +217,18 @@ export class GameEngine {
     return this.seqCounter;
   }
 
+  /** 获取当前内部序列号游标（用于服务重启持久化） */
+  public getSeqCounter(): number {
+    return this.seqCounter;
+  }
+
+  /** 将内部序列号抬高至不低于指定基线（用于服务重启恢复，防止客户端动画/播报 seq 回退） */
+  public syncSeqFloor(floor: number): void {
+    if (Number.isFinite(floor) && floor > this.seqCounter) {
+      this.seqCounter = Math.floor(floor);
+    }
+  }
+
   /** 将面向当事人的第二人称文案转换为面向全场的第三人称（“你”→“他”） */
   private toThirdPerson(text: string): string {
     return text.replace(/你们/g, '他们').replace(/你/g, '他');

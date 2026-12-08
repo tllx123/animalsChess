@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { describe, expect, it, vi } from 'vitest';
 import { RoomManager } from '../RoomManager.js';
 import {
@@ -10,6 +11,7 @@ import {
 } from '../../storage/ProfileStore.js';
 import {
   DEFAULT_GAME_CONFIG,
+  getPendingActorId,
   getRankRewardList,
   getRankRewardScore,
   getTeamRankRewardList,
@@ -1315,6 +1317,307 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
         ['混战猎豹', 0, 0, 1],
       ]);
     } finally {
+      tmp.cleanup();
+    }
+  });
+});
+
+describe('服务重启持久化与对局/大厅恢复', () => {
+  it('大厅等待中房间重启后完整恢复配置、分队与重连令牌，且停服断开不会误删空房', () => {
+    const tmp = createTempStore();
+    let manager2: RoomManager | null = null;
+    let store2: ProfileStore | null = null;
+    try {
+      const manager1 = new RoomManager(() => {}, tmp.store);
+      const {
+        room,
+        mySlotId: hostId,
+        reconnectToken: hostToken,
+      } = manager1.createRoom('sock_host', '房主白狐', '🦊');
+      const { mySlotId: friendId, reconnectToken: friendToken } = manager1.joinRoom(
+        'sock_friend',
+        room.roomId,
+        '好友熊猫',
+        '🐼'
+      );
+      manager1.addBotOrLocalPlayer('sock_host', 'local', '同屏小鹿');
+      manager1.addBotOrLocalPlayer('sock_host', 'ai', '电脑狮AI');
+      manager1.updateConfig('sock_host', {
+        teamMode: 'fixed_2v2',
+        startingCash: 4500,
+        winAnimalCount: 12,
+      });
+      manager1.assignSlotTeam('sock_host', hostId, 'red');
+      manager1.assignSlotTeam('sock_host', friendId, 'blue');
+
+      // 游玩/等待期间 0 写库
+      expect(tmp.store.loadActiveRooms()).toHaveLength(0);
+
+      const shutdownRes = manager1.prepareForShutdown();
+      expect(shutdownRes.savedRooms).toBe(1);
+
+      // 停服过程中底层 socket 逐个断开，不应触发删房或覆写在线状态
+      manager1.handleDisconnect('sock_host');
+      manager1.handleDisconnect('sock_friend');
+      expect(tmp.store.loadActiveRooms()).toHaveLength(1);
+
+      // 新建 ProfileStore 与 RoomManager 模拟进程重启
+      store2 = new ProfileStore(tmp.filePath);
+      manager2 = new RoomManager(() => {}, store2);
+      const restored = manager2.restoreActiveRooms();
+      expect(restored.restoredLobby).toBe(1);
+      expect(restored.restoredPlaying).toBe(0);
+      expect(restored.droppedInvalid).toBe(0);
+
+      const restoredRoom = manager2.getRoom(room.roomId);
+      expect(restoredRoom).toBeDefined();
+      expect(restoredRoom?.status).toBe('lobby');
+      expect(restoredRoom?.config.teamMode).toBe('fixed_2v2');
+      expect(restoredRoom?.config.startingCash).toBe(4500);
+      expect(restoredRoom?.config.winAnimalCount).toBe(12);
+      expect(restoredRoom?.slots.find((s) => s.id === hostId)?.connected).toBe(false);
+      expect(restoredRoom?.slots.find((s) => s.id === friendId)?.connected).toBe(false);
+      expect(restoredRoom?.slots.find((s) => s.id === hostId)?.teamId).toBe('red');
+      expect(restoredRoom?.slots.find((s) => s.id === friendId)?.teamId).toBe('blue');
+
+      // 房主凭原 reconnectToken 重连后，本地同屏玩家 socketId 也同步重绑
+      const hostRejoined = manager2.joinRoom(
+        'sock_host_new',
+        room.roomId,
+        '游客覆盖名',
+        undefined,
+        undefined,
+        hostToken
+      );
+      expect(hostRejoined.mySlotId).toBe(hostId);
+      expect(hostRejoined.reconnectToken).toBe(hostToken);
+      expect(hostRejoined.room.slots.find((s) => s.id === hostId)?.connected).toBe(true);
+      expect(hostRejoined.room.slots.find((s) => s.isLocalHuman)?.socketId).toBe('sock_host_new');
+
+      // 好友凭原 reconnectToken 重连找回原席位
+      const friendRejoined = manager2.joinRoom(
+        'sock_friend_new',
+        room.roomId,
+        '好友熊猫',
+        undefined,
+        undefined,
+        friendToken
+      );
+      expect(friendRejoined.mySlotId).toBe(friendId);
+      expect(friendRejoined.room.slots.find((s) => s.id === friendId)?.connected).toBe(true);
+    } finally {
+      manager2?.prepareForShutdown();
+      store2?.close();
+      tmp.cleanup();
+    }
+  });
+
+  it('进行中对局重启恢复后暂停防 AI 抢跑、校准 seqCounter，并在重连唤醒与终局后正确清理表记录', () => {
+    const tmp = createTempStore();
+    vi.useFakeTimers();
+    let manager1: RoomManager | null = null;
+    let manager2: RoomManager | null = null;
+    let store2: ProfileStore | null = null;
+    try {
+      manager1 = new RoomManager(() => {}, tmp.store);
+      const {
+        room,
+        mySlotId: hostId,
+        reconnectToken: hostToken,
+      } = manager1.createRoom('sock_h', '探险人类', '🦊');
+      manager1.addBotOrLocalPlayer('sock_h', 'ai', '狂野雄狮AI');
+      manager1.updateConfig('sock_h', {
+        randomStartCorner: false,
+        randomTurnOrder: false,
+        startingCash: 15000,
+        winAnimalCount: 3,
+        startWithFreeAnimal: true,
+        turnTimeoutSeconds: 15,
+      });
+      manager1.startGame('sock_h');
+
+      // 人类先行掷骰推进一步（产生更高 seq 并切到 AI 或买入提示）
+      manager1.handleGameAction('sock_h', hostId, { type: 'ROLL_DICE' });
+      // 游玩期间 0 写库
+      expect(tmp.store.loadActiveRooms()).toHaveLength(0);
+
+      const seqBeforeRestart = manager1.getEngineSeqCounter();
+      const roundBeforeRestart = room.game!.round;
+      const aiCashBefore = room.game!.players.find((p) => p.isAI)!.cash;
+
+      const shutdownRes = manager1.prepareForShutdown();
+      expect(shutdownRes.savedRooms).toBe(1);
+      expect(tmp.store.loadActiveRooms().some((r) => r.roomId === room.roomId)).toBe(true);
+
+      // 重启恢复
+      store2 = new ProfileStore(tmp.filePath);
+      manager2 = new RoomManager(() => {}, store2);
+      const restored = manager2.restoreActiveRooms();
+      expect(restored.restoredPlaying).toBe(1);
+      expect(manager2.getEngineSeqCounter()).toBeGreaterThan(seqBeforeRestart);
+
+      const restoredRoom = manager2.getRoom(room.roomId)!;
+      expect(restoredRoom.status).toBe('playing');
+      expect(restoredRoom.game?.turnDeadlineAt).toBeNull();
+      expect(restoredRoom.slots.find((s) => s.id === hostId)?.connected).toBe(false);
+
+      // 在真人重连前推进 60 秒：AI 不得抢跑，真人也不得被误判超时托管
+      vi.advanceTimersByTime(60_000);
+      expect(restoredRoom.game?.round).toBe(roundBeforeRestart);
+      expect(restoredRoom.game?.players.find((p) => p.id === hostId)?.autoManaged).toBeFalsy();
+      expect(restoredRoom.game?.players.find((p) => p.isAI)?.cash).toBe(aiCashBefore);
+
+      // 真人凭原令牌重连，2 秒后唤醒对局并恢复正常节奏
+      const rejoined = manager2.joinRoom(
+        'sock_h_reborn',
+        room.roomId,
+        '探险人类',
+        undefined,
+        undefined,
+        hostToken
+      );
+      expect(rejoined.mySlotId).toBe(hostId);
+      expect(restoredRoom.slots.find((s) => s.id === hostId)?.connected).toBe(true);
+
+      // 唤醒窗口内收到非法/非当前回合的操作抛错时，不得误清恢复唤醒定时器
+      expect(() =>
+        manager2!.handleGameAction('sock_h_reborn', 'wrong_player_id', { type: 'ROLL_DICE' })
+      ).toThrow('当前不是该玩家的回合');
+
+      vi.advanceTimersByTime(2000);
+
+      // 持续推动直至终局（开局已赠 1 只动物，买满 3 只即可自然进入 GAME_OVER）
+      let guard = 0;
+      while (restoredRoom.game && restoredRoom.game.phase !== 'GAME_OVER' && guard < 120) {
+        const g = restoredRoom.game;
+        const actorId = getPendingActorId(g);
+        const actor = g.players.find((pl) => pl.id === actorId);
+        if (!actor || actor.isAI || actor.autoManaged) {
+          vi.advanceTimersByTime(30_000);
+        } else {
+          const p = g.phase;
+          if (p === 'WAIT_ROLL') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'ROLL_DICE' });
+          else if (p === 'FORK_CHOICE') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'ROLL_FORK_DICE' });
+          else if (p === 'STAR_SCAN_FORK') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'ROLL_STAR_SCAN_FORK' });
+          else if (p === 'BUY_PROMPT') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'BUY_DECISION', buy: true });
+          else if (p === 'ANIMAL_AUCTION') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'AUCTION_ACTION', action: 'pass' });
+          else if (p === 'TOLL_CHOICE') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'TOLL_DECISION', useFreeToll: true });
+          else if (p === 'CHANCE_DRAW') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'CHANCE_DRAW' });
+          else if (p === 'CHANCE_DISPLAY') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'CHANCE_CONFIRM' });
+          else if (p === 'CHANCE_TARGET_SELECT') {
+            const target = g.players.find((pl) => pl.id !== hostId && !pl.bankrupt);
+            if (target) manager2.handleGameAction('sock_h_reborn', hostId, { type: 'CHANCE_CHOOSE_TARGET', targetPlayerId: target.id });
+            else break;
+          } else if (p === 'STAR_BLUE_CONFIRM') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'STAR_BLUE_CONFIRM' });
+          else if (p === 'STAR_YELLOW_CONFIRM') manager2.handleGameAction('sock_h_reborn', hostId, { type: 'STAR_YELLOW_CONFIRM', accept: true });
+          else if (p === 'STAR_RED_SELECT') {
+            const target = g.players.find((pl) => pl.id !== hostId && !pl.bankrupt && pl.animals.length > 0);
+            if (target) manager2.handleGameAction('sock_h_reborn', hostId, { type: 'STAR_RED_CHOOSE', targetPlayerId: target.id });
+            else break;
+          } else if (p === 'STAR_RED_DUEL_ROLL') {
+            manager2.handleGameAction('sock_h_reborn', hostId, { type: 'STAR_RED_DUEL_ROLL' });
+          } else if (p === 'STAR_BLACK_SELECT') {
+            manager2.handleGameAction('sock_h_reborn', hostId, {
+              type: 'STAR_BLACK_CHOOSE',
+              animalInstanceId: null,
+            });
+          } else if (p === 'JAIL_TURN') {
+            manager2.handleGameAction('sock_h_reborn', hostId, { type: 'JAIL_DECISION', choice: 'wait' });
+          } else if (p === 'JAIL_PASS_OFFER') {
+            manager2.handleGameAction('sock_h_reborn', hostId, { type: 'JAIL_PASS_RESPONSE', accept: false });
+          } else if (p === 'COUNTER_OFFER') {
+            manager2.handleGameAction('sock_h_reborn', hostId, { type: 'COUNTER_RESPONSE', nullify: false });
+          } else if (p === 'WORD_COOP_OFFER') {
+            manager2.handleGameAction('sock_h_reborn', hostId, { type: 'WORD_COOP_RESPONSE', accept: false });
+          } else {
+            vi.advanceTimersByTime(30_000);
+          }
+        }
+        guard++;
+      }
+
+      expect(restoredRoom.game?.phase).toBe('GAME_OVER');
+      expect(restoredRoom.status).toBe('finished');
+      expect(manager2.getEngineSeqCounter()).toBeGreaterThan(seqBeforeRestart);
+      // 下一次停服刷盘应整表替换并清除已终局房间记录
+      const postFinishShutdown = manager2.prepareForShutdown();
+      expect(postFinishShutdown.savedRooms).toBe(0);
+      expect(postFinishShutdown.dirty).toBe(true);
+      expect(store2.loadActiveRooms().some((r) => r.roomId === room.roomId)).toBe(false);
+    } finally {
+      manager1?.prepareForShutdown();
+      manager2?.prepareForShutdown();
+      vi.useRealTimers();
+      store2?.close();
+      tmp.cleanup();
+    }
+  });
+
+  it('停服整表替换准确反映回到大厅与解散状态，并安全剔除过期/损坏记录', () => {
+    const tmp = createTempStore();
+    let manager1: RoomManager | null = null;
+    let manager2: RoomManager | null = null;
+    let store2: ProfileStore | null = null;
+    try {
+      manager1 = new RoomManager(() => {}, tmp.store);
+      const { room: roomA } = manager1.createRoom('sock_a', '房主A');
+      manager1.addBotOrLocalPlayer('sock_a', 'ai', '电脑A');
+      manager1.startGame('sock_a');
+
+      // 回到大厅与建房/解散操作期间均不写 active_rooms
+      manager1.restartToLobby('sock_a');
+      const { room: roomB } = manager1.createRoom('sock_b', '房主B');
+      manager1.disbandRoom('sock_b');
+      expect(tmp.store.loadActiveRooms()).toHaveLength(0);
+
+      // 停服时仅保存仍在活跃的 roomA（已转为 lobby），不包含已解散的 roomB
+      const shutdownRes = manager1.prepareForShutdown();
+      expect(shutdownRes.savedRooms).toBe(1);
+      const savedRows = tmp.store.loadActiveRooms();
+      expect(savedRows).toHaveLength(1);
+      expect(savedRows[0].roomId).toBe(roomA.roomId);
+      expect(savedRows[0].status).toBe('lobby');
+      expect(savedRows.some((r) => r.roomId === roomB.roomId)).toBe(false);
+
+      // 直接向底层 SQLite 注入过期大厅记录、坏 JSON 记录、以及旧 schemaVersion 记录
+      const rawDb = new DatabaseSync(tmp.filePath);
+      try {
+        const staleTime = Date.now() - 10 * 60 * 60 * 1000;
+        rawDb
+          .prepare(
+            `INSERT INTO active_rooms (room_id, status, schema_version, room_state_json, reconnect_tokens_json, archived_logs_json, seq_cursor, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run('STALE1', 'lobby', 1, '{}', '{}', '{}', 1, staleTime);
+        rawDb
+          .prepare(
+            `INSERT INTO active_rooms (room_id, status, schema_version, room_state_json, reconnect_tokens_json, archived_logs_json, seq_cursor, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run('BADJSON', 'playing', 1, '{not-json', '{}', '{}', 1, Date.now());
+        rawDb
+          .prepare(
+            `INSERT INTO active_rooms (room_id, status, schema_version, room_state_json, reconnect_tokens_json, archived_logs_json, seq_cursor, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+          )
+          .run('OLDVER', 'playing', 999, '{}', '{}', '{}', 1, Date.now());
+      } finally {
+        rawDb.close();
+      }
+
+      store2 = new ProfileStore(tmp.filePath);
+      manager2 = new RoomManager(() => {}, store2);
+      const res = manager2.restoreActiveRooms();
+      expect(res.pruned).toBe(1);
+      expect(res.droppedInvalid).toBe(2);
+      expect(res.restoredLobby).toBe(1);
+      expect(manager2.getRoom(roomA.roomId)?.status).toBe('lobby');
+      // 仅保留合法的 roomA
+      expect(store2.loadActiveRooms().map((r) => r.roomId)).toEqual([roomA.roomId]);
+    } finally {
+      manager1?.prepareForShutdown();
+      manager2?.prepareForShutdown();
+      store2?.close();
       tmp.cleanup();
     }
   });

@@ -38,8 +38,14 @@ export function App() {
     reconnectToken?: string;
   } | null>(null);
   const hadDisconnectedRef = useRef(false);
+  const isSpectatorRef = useRef(false);
   const actionPendingRef = useRef(false);
   const errorTimerRef = useRef<number | null>(null);
+
+  const updateIsSpectator = (next: boolean) => {
+    isSpectatorRef.current = next;
+    setIsSpectator(next);
+  };
 
   const showErrorMsg = (msg: string | null) => {
     if (errorTimerRef.current !== null) {
@@ -62,11 +68,56 @@ export function App() {
         if (activeRoomIdRef.current) hadDisconnectedRef.current = true;
         return;
       }
-      // Socket 断线重连后若此前仍在房间内，自动重新绑定槽位恢复连接
+      // Socket 断线重连后若此前仍在房间内，自动重新绑定槽位（或恢复观战席）恢复连接
       if (hadDisconnectedRef.current && activeRoomIdRef.current && sessionIdentityRef.current) {
         hadDisconnectedRef.current = false;
         const { name, avatar, avatarImage, reconnectToken } = sessionIdentityRef.current;
         const rid = activeRoomIdRef.current;
+        if (isSpectatorRef.current) {
+          socketService
+            .spectateRoom(rid, name, avatar, avatarImage, reconnectToken)
+            .then((res) => {
+              if (activeRoomIdRef.current !== res.room.roomId) return;
+              if (!res.isSpectator && res.mySlotId) {
+                if (res.reconnectToken) {
+                  sessionIdentityRef.current = {
+                    ...sessionIdentityRef.current!,
+                    reconnectToken: res.reconnectToken,
+                  };
+                  const slotName =
+                    res.room.slots.find((s) => s.id === res.mySlotId)?.name ?? name;
+                  saveRoomSession({
+                    roomId: res.room.roomId,
+                    slotId: res.mySlotId,
+                    playerName: slotName,
+                    reconnectToken: res.reconnectToken,
+                  });
+                }
+                updateIsSpectator(false);
+                setSpectatorIdentity(null);
+                setRoom(res.room);
+                setMySlotId(res.mySlotId);
+                showErrorMsg(null);
+                return;
+              }
+              updateIsSpectator(res.isSpectator);
+              setSpectatorIdentity(
+                res.isSpectator ? { id: res.spectatorId, name, avatar, avatarImage } : null
+              );
+              setRoom(res.room);
+              setMySlotId(res.mySlotId);
+              showErrorMsg(null);
+            })
+            .catch(() => {
+              activeRoomIdRef.current = null;
+              updateIsSpectator(false);
+              setSpectatorIdentity(null);
+              setRoom(null);
+              setMySlotId(null);
+              showErrorMsg('房间已失效（服务重启过），已返回大厅');
+            });
+          return;
+        }
         socketService
           .joinRoom(rid, name, avatar, avatarImage, reconnectToken)
           .then((res) => {
@@ -92,6 +143,8 @@ export function App() {
           })
           .catch(() => {
             activeRoomIdRef.current = null;
+            updateIsSpectator(false);
+            setSpectatorIdentity(null);
             setRoom(null);
             setMySlotId(null);
             showErrorMsg('房间已失效（服务重启过），已返回大厅');
@@ -118,7 +171,7 @@ export function App() {
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
-      setIsSpectator(false);
+      updateIsSpectator(false);
       setSpectatorIdentity(null);
       showErrorMsg(payload.reason || '房主已解散房间');
     });
@@ -128,7 +181,7 @@ export function App() {
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
-      setIsSpectator(false);
+      updateIsSpectator(false);
       setSpectatorIdentity(null);
       showErrorMsg(payload.reason || '已在新的页面重连该对局');
     });
@@ -200,7 +253,7 @@ export function App() {
       });
     }
     setActivePlayerName(slotName);
-    setIsSpectator(false);
+    updateIsSpectator(false);
     setSpectatorIdentity(null);
     setRoom(res.room);
     setMySlotId(res.mySlotId);
@@ -249,7 +302,7 @@ export function App() {
           activeRoomIdRef.current = specRes.room.roomId;
           sessionIdentityRef.current = { name, avatar, avatarImage };
           hadDisconnectedRef.current = false;
-          setIsSpectator(specRes.isSpectator);
+          updateIsSpectator(specRes.isSpectator);
           setSpectatorIdentity(
             specRes.isSpectator
               ? { id: specRes.spectatorId, name, avatar, avatarImage }
@@ -292,7 +345,7 @@ export function App() {
       activeRoomIdRef.current = res.room.roomId;
       sessionIdentityRef.current = { name, avatar, avatarImage };
       hadDisconnectedRef.current = false;
-      setIsSpectator(res.isSpectator);
+      updateIsSpectator(res.isSpectator);
       setSpectatorIdentity(
         res.isSpectator ? { id: res.spectatorId, name, avatar, avatarImage } : null
       );
@@ -352,7 +405,7 @@ export function App() {
     }
     setRoom(null);
     setMySlotId(null);
-    setIsSpectator(false);
+    updateIsSpectator(false);
     setSpectatorIdentity(null);
   };
 
@@ -365,7 +418,7 @@ export function App() {
       activeRoomIdRef.current = null;
       setRoom(null);
       setMySlotId(null);
-      setIsSpectator(false);
+      updateIsSpectator(false);
       setSpectatorIdentity(null);
     } catch (err) {
       const msg = err instanceof Error ? err.message : '操作失败';

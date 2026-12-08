@@ -146,6 +146,18 @@ interface LegacyJsonData {
 }
 
 export const DEFAULT_DB_PATH = path.resolve(import.meta.dirname, '../../data/animals-chess.db');
+export const ACTIVE_ROOM_SCHEMA_VERSION = 1;
+
+export interface PersistedActiveRoomRecord {
+  roomId: string;
+  status: 'lobby' | 'playing';
+  schemaVersion: number;
+  roomStateJson: string;
+  reconnectTokensJson: string;
+  archivedLogsJson: string;
+  seqCursor: number;
+  updatedAt: number;
+}
 
 /** 规范化客户端 IP，确保本地 IPv4 / IPv6 loopback、带端口地址及反代地址一致映射 */
 export function normalizeClientIp(raw?: string | string[] | null): string {
@@ -298,6 +310,7 @@ function sortLeaderboardRecords(
 export class ProfileStore {
   private db: DatabaseSync;
   private dbPath: string;
+  private closed = false;
   private mutationListeners: Array<() => void> = [];
 
   constructor(dbPath: string = DEFAULT_DB_PATH, legacyJsonPath?: string) {
@@ -422,6 +435,20 @@ export class ProfileStore {
         word_set_count INTEGER NOT NULL DEFAULT 0,
         updated_at INTEGER NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS active_rooms (
+        room_id TEXT PRIMARY KEY,
+        status TEXT NOT NULL,
+        schema_version INTEGER NOT NULL DEFAULT 1,
+        room_state_json TEXT NOT NULL,
+        reconnect_tokens_json TEXT NOT NULL,
+        archived_logs_json TEXT NOT NULL,
+        seq_cursor INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_active_rooms_updated
+        ON active_rooms (updated_at DESC);
     `);
 
     // 兼容已存在的旧 ip_profiles 表结构增量补列
@@ -1417,8 +1444,122 @@ export class ProfileStore {
     }));
   }
 
+  /** 在单事务内用最新活跃房间全量替换 active_rooms 表（用于优雅停服一次性刷盘），返回是否有表变更 */
+  public replaceActiveRooms(
+    records: PersistedActiveRoomRecord[],
+    options?: { notify?: boolean }
+  ): { saved: number; deleted: number; changed: boolean } {
+    if (this.closed) {
+      return { saved: 0, deleted: 0, changed: false };
+    }
+    const stmt = this.db.prepare(
+      `INSERT INTO active_rooms (
+         room_id, status, schema_version, room_state_json,
+         reconnect_tokens_json, archived_logs_json, seq_cursor, updated_at
+       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+    );
+    let deleted = 0;
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const delRes = this.db.prepare('DELETE FROM active_rooms').run();
+      deleted = Number(delRes.changes ?? 0);
+      for (const record of records) {
+        stmt.run(
+          record.roomId,
+          record.status,
+          record.schemaVersion,
+          record.roomStateJson,
+          record.reconnectTokensJson,
+          record.archivedLogsJson,
+          record.seqCursor,
+          record.updatedAt
+        );
+      }
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
+    const changed = deleted > 0 || records.length > 0;
+    if (options?.notify && changed) {
+      this.notifyMutation();
+    }
+    return {
+      saved: records.length,
+      deleted,
+      changed,
+    };
+  }
+
+  /** 删除指定活跃房间快照（终局、解散或空房销毁时调用） */
+  public deleteActiveRoom(roomId: string, options?: { notify?: boolean }): void {
+    if (this.closed) return;
+    this.db.prepare('DELETE FROM active_rooms WHERE room_id = ?').run(roomId);
+    if (options?.notify) {
+      this.notifyMutation();
+    }
+  }
+
+  /** 读取全部尚未清理的活跃房间快照 */
+  public loadActiveRooms(): PersistedActiveRoomRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT room_id, status, schema_version, room_state_json,
+                reconnect_tokens_json, archived_logs_json, seq_cursor, updated_at
+         FROM active_rooms
+         ORDER BY updated_at DESC`
+      )
+      .all() as unknown as Array<{
+      room_id: string;
+      status: string;
+      schema_version: number;
+      room_state_json: string;
+      reconnect_tokens_json: string;
+      archived_logs_json: string;
+      seq_cursor: number;
+      updated_at: number;
+    }>;
+
+    return rows.map((row) => ({
+      roomId: row.room_id,
+      status: row.status === 'playing' ? 'playing' : 'lobby',
+      schemaVersion: row.schema_version,
+      roomStateJson: row.room_state_json,
+      reconnectTokensJson: row.reconnect_tokens_json,
+      archivedLogsJson: row.archived_logs_json,
+      seqCursor: row.seq_cursor,
+      updatedAt: row.updated_at,
+    }));
+  }
+
+  /** 清理过期或状态非法的活跃房间记录，返回删除数量 */
+  public pruneStaleActiveRooms(
+    playingMaxAgeMs: number,
+    lobbyMaxAgeMs: number,
+    nowMs = Date.now()
+  ): number {
+    const playingCutoff = nowMs - Math.max(0, playingMaxAgeMs);
+    const lobbyCutoff = nowMs - Math.max(0, lobbyMaxAgeMs);
+    const result = this.db
+      .prepare(
+        `DELETE FROM active_rooms
+         WHERE (status = 'playing' AND updated_at < ?)
+            OR (status = 'lobby' AND updated_at < ?)
+            OR status NOT IN ('lobby', 'playing')`
+      )
+      .run(playingCutoff, lobbyCutoff);
+    return Number(result.changes ?? 0);
+  }
+
+  /** 判断数据库连接是否已关闭 */
+  public isClosed(): boolean {
+    return this.closed;
+  }
+
   /** 关闭 SQLite 数据库连接（用于测试清理或优雅停机） */
   public close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.db.close();
   }
 }
