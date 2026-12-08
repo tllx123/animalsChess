@@ -5,6 +5,22 @@ import {
   BANKRUPT_BUYBACK_MAX_PER_TURN,
   BANKRUPT_BUYBACK_MAX_ROUNDS,
   BIOME_SHORT_LABELS,
+  BOSS_HUNT_BOSS_HUNT_ATK_BONUS,
+  BOSS_HUNT_BOSS_HUNT_FINE,
+  BOSS_HUNT_CASH_RAID_CAP,
+  BOSS_HUNT_CRACK_ALLY_ATK_BONUS,
+  BOSS_HUNT_CRACK_BOUNTY_PER_ALLY,
+  BOSS_HUNT_CULL_FALLBACK_CASH,
+  BOSS_HUNT_CULL_FALLBACK_WEAKEN,
+  BOSS_HUNT_DICE_MULTIPLIER,
+  BOSS_HUNT_MOUNT_POOL,
+  BOSS_HUNT_PASS_START_MULTIPLIER,
+  BOSS_HUNT_SHIELD_REFRESH_ROUNDS,
+  BOSS_HUNT_STAR_COMPENSATION_CASH,
+  BOSS_HUNT_STAR_HIGH_ANIMAL_THRESHOLD,
+  BOSS_HUNT_TOLL_CAP,
+  BOSS_HUNT_TOLL_DISCOUNT_RATE,
+  BOSS_HUNT_WEAKEN_PENALTY,
   BOUNTY_BASE_FFA,
   BOUNTY_BASE_TEAM,
   BOUNTY_CAP_FFA,
@@ -111,6 +127,7 @@ import {
   calcAuctionStartPrice,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
+  calcBossStartingCash,
   calcDiscountedBuyPrice,
   calcEffectiveAnimalToll,
   calcTeamBondDividend,
@@ -125,7 +142,9 @@ import {
   evaluateWordCoopPlan,
   findStarTargetFromNeighborPlayer,
   generateDynamicMapNodes,
+  getActiveTeamIds,
   getAnimalDef,
+  getBossHuntScaleConfig,
   getMapNode,
   getOwnerEffectiveBiomeCounts,
   getOwnerPassiveDuelAttackBonus,
@@ -154,6 +173,7 @@ import {
   type BankruptBuybackPromptItem,
   type BattlePassiveReward,
   type BoardTileState,
+  type BossHuntRuntimeState,
   type BountyState,
   type CashChangeItem,
   type ChanceCardDef,
@@ -289,12 +309,39 @@ export class GameEngine {
     return state.config.teamMode === 'fixed_2v2';
   }
 
+  /** 当前是否处于「魔王围猎」赛制 */
+  private isBossHuntMode(state: GameState): boolean {
+    return state.config.teamMode === 'boss_hunt';
+  }
+
+  /** 魔王围猎是否开启高攻霸体防护（锁本命兽王/同轮限破甲1次/25%减租封顶900） */
+  private isBossShieldEnabled(state: GameState): boolean {
+    return this.isBossHuntMode(state) && state.config.bossArmorShield !== false;
+  }
+
+  /** 获取本局大魔王玩家 */
+  private getBossPlayer(state: GameState): PlayerState | null {
+    if (!this.isBossHuntMode(state)) return null;
+    return state.players.find((p) => p.factionRole === 'boss') ?? null;
+  }
+
+  /** 获取本局魔王围猎模式下勇者联盟所选队伍色 ID（默认 'blue'） */
+  private getBossAllianceTeamId(state: GameState): TeamId {
+    return state.config.bossAllianceTeamColor ?? 'blue';
+  }
+
   private isSharedWalletMode(state: GameState): boolean {
-    return this.isFixedTeamMode(state) && state.config.teamEconomyMode === 'shared_wallet';
+    return (
+      (this.isFixedTeamMode(state) || this.isBossHuntMode(state)) &&
+      state.config.teamEconomyMode === 'shared_wallet'
+    );
   }
 
   private isEmergencyAidMode(state: GameState): boolean {
-    return this.isFixedTeamMode(state) && state.config.teamEconomyMode === 'emergency_aid';
+    return (
+      (this.isFixedTeamMode(state) || this.isBossHuntMode(state)) &&
+      state.config.teamEconomyMode === 'emergency_aid'
+    );
   }
 
   private isTeamBondEnabled(state: GameState): boolean {
@@ -466,29 +513,39 @@ export class GameEngine {
     return base + (idx < rem ? 1 : 0);
   }
 
-  /** 判断两名玩家在固定组队模式下是否为同队队友 */
+  /** 判断两名玩家在组队或魔王围猎联盟中是否为队友 */
   private isTeammate(state: GameState, a: PlayerState, b: PlayerState): boolean {
-    return (
-      this.isFixedTeamMode(state) &&
-      Boolean(a.teamId && b.teamId && a.teamId === b.teamId && a.id !== b.id)
+    if (a.id === b.id) return false;
+    if (this.isFixedTeamMode(state)) {
+      return Boolean(a.teamId && b.teamId && a.teamId === b.teamId);
+    }
+    if (this.isBossHuntMode(state)) {
+      return a.factionRole === 'alliance' && b.factionRole === 'alliance';
+    }
+    return false;
+  }
+
+  /** 查找同阵营全部队友列表（activeOnly 为 true 时过滤已破产队友） */
+  private getAllTeammates(
+    state: GameState,
+    player: PlayerState,
+    activeOnly = false
+  ): PlayerState[] {
+    return state.players.filter(
+      (p) => this.isTeammate(state, player, p) && (!activeOnly || !p.bankrupt)
     );
   }
 
-  /** 查找同队队友（activeOnly 为 true 时过滤已破产队友） */
+  /** 查找代表性同队队友（魔王围猎有多名勇者时优先取现金最多的活跃盟友） */
   private getTeammate(
     state: GameState,
     player: PlayerState,
     activeOnly = false
   ): PlayerState | null {
-    if (!this.isFixedTeamMode(state) || !player.teamId) return null;
-    return (
-      state.players.find(
-        (p) =>
-          p.id !== player.id &&
-          p.teamId === player.teamId &&
-          (!activeOnly || !p.bankrupt)
-      ) ?? null
-    );
+    const mates = this.getAllTeammates(state, player, activeOnly);
+    if (mates.length === 0) return null;
+    if (mates.length === 1) return mates[0];
+    return [...mates].sort((a, b) => b.cash - a.cash)[0];
   }
 
   /** 获取当前场上未破产、未坐牢的非同队敌方玩家列表 */
@@ -498,7 +555,7 @@ export class GameEngine {
     );
   }
 
-  /** 查找能够为目标玩家打出【无懈可击】的响应者（目标本人优先，其次活跃同队队友） */
+  /** 查找能够为目标玩家打出【无懈可击】的响应者（目标本人优先，其次活跃同队队友/勇者盟友） */
   private findNullifyResponder(
     state: GameState,
     target: PlayerState
@@ -506,11 +563,47 @@ export class GameEngine {
     if (target.strategyCards?.includes('nullify')) {
       return { responder: target, isAllyRescue: false };
     }
-    const ally = this.getTeammate(state, target, true);
-    if (ally && ally.strategyCards?.includes('nullify')) {
+    const mates = this.getAllTeammates(state, target, true);
+    const ally = mates.find((p) => p.strategyCards?.includes('nullify'));
+    if (ally) {
       return { responder: ally, isAllyRescue: true };
     }
     return null;
+  }
+
+  /** 尝试消耗魔王 1 层「霸体韧性」抵挡单次控制/流放/坐牢 */
+  private tryConsumeBossTenacity(
+    state: GameState,
+    boss: PlayerState,
+    controlName: string,
+    attacker?: PlayerState
+  ): boolean {
+    if (!this.isBossHuntMode(state) || boss.factionRole !== 'boss' || !boss.bossTenacity) {
+      return false;
+    }
+    boss.bossTenacity = false;
+    boss.bossTenacityNextRound = state.round + BOSS_HUNT_SHIELD_REFRESH_ROUNDS;
+    const byText = attacker ? `${attacker.avatarEmoji} ${attacker.name} 发动的` : '';
+    this.addLog(
+      state,
+      'chance',
+      `🛡️ 【魔王霸体韧性】碎裂抵消！${boss.avatarEmoji} ${boss.name} 免疫了${byText}${controlName}（第 ${boss.bossTenacityNextRound} 轮自动重充能）！`
+    );
+    this.setBroadcast(
+      boss,
+      '🛡️ 魔王霸体韧性破盾！',
+      `${boss.name} 消耗 1 层霸体韧性护盾，硬抗抵消了${byText}${controlName}（第 ${boss.bossTenacityNextRound} 轮刷新）！`,
+      'good'
+    );
+    return true;
+  }
+
+  /** 获取玩家在红星拼点中的单骰战力倍率（魔王单骰 D6×100，其余 D6×50） */
+  private getDuelDiceMultiplier(state: GameState, player: PlayerState): number {
+    if (this.isBossHuntMode(state) && player.factionRole === 'boss') {
+      return BOSS_HUNT_DICE_MULTIPLIER;
+    }
+    return 50;
   }
 
   /** 构造当前狱中玩家可询问的所有持【出狱券】玩家列表（固定组队下队友标为 0 元免费保释） */
@@ -660,16 +753,16 @@ export class GameEngine {
     return { myTeamPreview, teamCandidates };
   }
 
-  /** 为玩家挑选字牌：在固定组队模式下优先从“两人并集仍欠缺”的字符中抽取 */
+  /** 为玩家挑选字牌：在固定组队/魔王围猎联盟下优先从“队友并集仍欠缺”的字符中抽取 */
   private pickMissingWordChar(
     state: GameState,
     player: PlayerState,
     setDef: (typeof WORD_SETS)[number]
   ): string {
     const myOwned = player.wordProgress[setDef.id] ?? [];
-    const ally = this.getTeammate(state, player, true);
-    const allyOwned = ally ? (ally.wordProgress[setDef.id] ?? []) : [];
-    const combined = new Set([...myOwned, ...allyOwned]);
+    const allies = this.getAllTeammates(state, player, true);
+    const allyChars = allies.flatMap((a) => a.wordProgress[setDef.id] ?? []);
+    const combined = new Set([...myOwned, ...allyChars]);
     const missing = setDef.chars.filter((c) => !combined.has(c));
     const fallbackMissing = setDef.chars.filter((c) => !myOwned.includes(c));
     const pool =
@@ -677,7 +770,7 @@ export class GameEngine {
     return pool[Math.floor(this.rng() * pool.length)];
   }
 
-  /** 录入一张字牌并判定个人/队伍共享凑齐发奖（固定组队下同队字牌实时合并，凑齐后平分奖金） */
+  /** 录入一张字牌并判定个人/队伍共享凑齐发奖（固定组队与魔王围猎联盟实时合并，凑齐后分账或注入联合金库） */
   private applyCollectedWordChar(
     state: GameState,
     player: PlayerState,
@@ -697,11 +790,94 @@ export class GameEngine {
     }
     player.wordProgress[setDef.id] = owned;
 
-    const ally = this.getTeammate(state, player, true);
-    const allyOwned = ally ? [...(ally.wordProgress[setDef.id] ?? [])] : [];
-    const union = new Set([...owned, ...allyOwned]);
+    const allies = this.getAllTeammates(state, player, true);
+    const allyChars = allies.flatMap((a) => a.wordProgress[setDef.id] ?? []);
+    const union = new Set([...owned, ...allyChars]);
 
     if (setDef.chars.every((c) => union.has(c))) {
+      // 魔王围猎多勇者共享拼字分支
+      if (this.isBossHuntMode(state) && allies.length > 0) {
+        const needed = new Set(setDef.chars);
+        const contributors: PlayerState[] = [];
+        const participants = [player, ...allies];
+        for (const member of participants) {
+          const arr = [...(member.wordProgress[setDef.id] ?? [])];
+          const nextArr: string[] = [];
+          let used = 0;
+          for (const c of arr) {
+            if (needed.has(c)) {
+              needed.delete(c);
+              used += 1;
+            } else {
+              nextArr.push(c);
+            }
+          }
+          member.wordProgress[setDef.id] = nextArr;
+          if (used > 0) {
+            contributors.push(member);
+          }
+        }
+
+        const rewardReceivers = contributors.length > 0 ? contributors : [player];
+        if (this.isSharedWalletMode(state)) {
+          this.grantChanceReward(
+            state,
+            player,
+            setDef.reward,
+            `勇者联盟合集【${setDef.name}】字牌大奖（注入联合金库）`,
+            fateBondNotes
+          );
+          for (const r of rewardReceivers) r.completedWordSets += 1;
+          this.addLog(
+            state,
+            'chance',
+            `🤝 联盟字牌共享立功！${rewardReceivers.map((r) => r.name).join('、')} 联手集齐【${setDef.name}】，全额 +${setDef.reward} 金币注入联盟金库！`
+          );
+          return {
+            completed: true,
+            playerReward: setDef.reward,
+            allyReward: 0,
+            allyName: allies[0]?.name,
+            sharedProgressCount: 0,
+          };
+        }
+
+        const count = rewardReceivers.length;
+        const baseShare = Math.floor(setDef.reward / count);
+        const rem = setDef.reward - baseShare * count;
+        let playerShare = 0;
+        let firstAllyShare = 0;
+        rewardReceivers.forEach((r, idx) => {
+          const share = baseShare + (idx === 0 ? rem : 0);
+          r.completedWordSets += 1;
+          if (r.id === player.id) playerShare = share;
+          else if (firstAllyShare === 0) firstAllyShare = share;
+          if (share > 0) {
+            this.grantChanceReward(
+              state,
+              r,
+              share,
+              `联盟共享集齐【${setDef.name}】字牌奖金`,
+              fateBondNotes
+            );
+          }
+        });
+        this.addLog(
+          state,
+          'chance',
+          `🤝 联盟字牌共享立功！${rewardReceivers.map((r) => r.name).join('、')} 联手集齐【${setDef.name}】，平分 ${setDef.reward} 金币！`
+        );
+        return {
+          completed: true,
+          playerReward: playerShare,
+          allyReward: firstAllyShare,
+          allyName: rewardReceivers.find((r) => r.id !== player.id)?.name,
+          sharedProgressCount: 0,
+        };
+      }
+
+      const ally = allies[0] ?? null;
+      const allyOwned = ally ? [...(ally.wordProgress[setDef.id] ?? [])] : [];
       if (ally) {
         // 消耗凑齐一套所需的字符：触发者先出已持有的字，缺口由队友补齐，保留多余重复字
         const needed = new Set(setDef.chars);
@@ -813,7 +989,7 @@ export class GameEngine {
       completed: false,
       playerReward: 0,
       allyReward: 0,
-      allyName: ally?.name,
+      allyName: allies[0]?.name,
       sharedProgressCount: setDef.chars.filter((c) => union.has(c)).length,
     };
   }
@@ -995,10 +1171,26 @@ export class GameEngine {
     }
     const useCornerRoll = config.randomStartCorner !== false;
     const useRandomOrder = config.randomTurnOrder !== false;
-    const orderedSlots = useRandomOrder ? shuffle(slots, this.rng) : slots;
-
     const isTeamMode = config.teamMode === 'fixed_2v2';
-    const isSharedWallet = isTeamMode && config.teamEconomyMode === 'shared_wallet';
+    const isBossHunt = config.teamMode === 'boss_hunt';
+
+    let orderedSlots = [...slots];
+    let bossSlotId: string | null = null;
+    if (isBossHunt) {
+      const bossSlot = slots.find((s) => Boolean(s.isBoss)) ?? slots[0];
+      bossSlotId = bossSlot.id;
+      const allianceSlots = slots.filter((s) => s.id !== bossSlotId);
+      const orderedAlliance = useRandomOrder ? shuffle(allianceSlots, this.rng) : allianceSlots;
+      // 魔王围猎固定让大魔王排第 1 位先手，避免首轮好地被群起扫空
+      orderedSlots = [bossSlot, ...orderedAlliance];
+    } else if (useRandomOrder) {
+      orderedSlots = shuffle(slots, this.rng);
+    }
+
+    const allianceCount = isBossHunt ? Math.max(2, orderedSlots.length - 1) : 0;
+    const bossScale = isBossHunt ? getBossHuntScaleConfig(allianceCount) : null;
+    const isSharedWallet =
+      (isTeamMode || isBossHunt) && config.teamEconomyMode === 'shared_wallet';
     const teamWallets: Partial<Record<TeamId, number>> | undefined = isSharedWallet ? {} : undefined;
     const teamBondStates: Partial<Record<TeamId, TeamBondTeamState>> | undefined =
       isTeamMode && config.teamBondUltimate ? {} : undefined;
@@ -1009,31 +1201,62 @@ export class GameEngine {
         }
       }
     }
+    const allianceTeamId: TeamId = config.bossAllianceTeamColor ?? 'blue';
     if (isSharedWallet && teamWallets) {
-      const teamCounts = new Map<TeamId, number>();
-      for (const slot of orderedSlots) {
-        if (!slot.teamId) continue;
-        teamCounts.set(slot.teamId, (teamCounts.get(slot.teamId) ?? 0) + 1);
-      }
-      for (const [tid, count] of teamCounts.entries()) {
-        teamWallets[tid] = config.startingCash * count;
+      if (isBossHunt) {
+        teamWallets[allianceTeamId] = config.startingCash * allianceCount;
+      } else {
+        const teamCounts = new Map<TeamId, number>();
+        for (const slot of orderedSlots) {
+          if (!slot.teamId) continue;
+          teamCounts.set(slot.teamId, (teamCounts.get(slot.teamId) ?? 0) + 1);
+        }
+        for (const [tid, count] of teamCounts.entries()) {
+          teamWallets[tid] = config.startingCash * count;
+        }
       }
     }
 
-    const players: PlayerState[] = orderedSlots.map((slot) => ({
-      id: slot.id,
-      name: slot.name,
-      avatarEmoji: slot.avatarEmoji,
-      avatarImage: slot.avatarImage,
-      color: slot.color,
-      ...(isTeamMode && slot.teamId ? { teamId: slot.teamId } : {}),
-      isAI: slot.isAI,
-      isLocalHuman: slot.isLocalHuman,
-      ownerSocketId: slot.socketId,
-      cash:
-        isSharedWallet && slot.teamId && teamWallets
+    const players: PlayerState[] = orderedSlots.map((slot) => {
+      const isBossSlot = isBossHunt && slot.id === bossSlotId;
+      const factionRole: PlayerState['factionRole'] = isBossHunt
+        ? isBossSlot
+          ? 'boss'
+          : 'alliance'
+        : undefined;
+      const teamId = isTeamMode
+        ? slot.teamId
+        : isBossHunt && !isBossSlot
+          ? allianceTeamId
+          : undefined;
+      const startCash = isBossHunt
+        ? isBossSlot
+          ? calcBossStartingCash(config.startingCash, allianceCount, isSharedWallet)
+          : isSharedWallet
+            ? (teamWallets?.[allianceTeamId] ?? config.startingCash * allianceCount)
+            : config.startingCash
+        : isSharedWallet && slot.teamId && teamWallets
           ? (teamWallets[slot.teamId] ?? config.startingCash * 2)
-          : config.startingCash,
+          : config.startingCash;
+
+      return {
+        id: slot.id,
+        name: slot.name,
+        avatarEmoji: slot.avatarEmoji,
+        avatarImage: slot.avatarImage,
+        color: slot.color,
+        ...(teamId ? { teamId } : {}),
+        ...(factionRole ? { factionRole } : {}),
+        ...(isBossSlot
+          ? {
+              bossTenacity: true,
+              bossWeakenTurns: 0,
+            }
+          : {}),
+        isAI: slot.isAI,
+        isLocalHuman: slot.isLocalHuman,
+        ownerSocketId: slot.socketId,
+        cash: startCash,
       homeCornerId: 'n_start',
       position: 'n_start',
       jailTurnsLeft: 0,
@@ -1062,10 +1285,61 @@ export class GameEngine {
       bankrupt: false,
       bankruptOrder: null,
       connected: slot.connected,
-    }));
+      };
+    });
 
-    // 若开启「开局自带初始坐骑」，从棋盘未登场的低阶亲民动物池（战力 220 ~ 360）为每位玩家配发 1 只随身坐骑
-    if (config.startWithFreeAnimal) {
+    // 魔王围猎开局：为大魔王配发不占棋盘格的随身本命兽王（1140~1250 档）；勇者若开启初始坐骑则配发低阶坐骑
+    if (isBossHunt) {
+      const bossPlayer = players.find((p) => p.factionRole === 'boss');
+      if (bossPlayer) {
+        const pool = [...BOSS_HUNT_MOUNT_POOL];
+        const chosenId = pool[Math.floor(this.rng() * pool.length)] ?? pool[0];
+        const instanceId = uid('boss_mount');
+        bossPlayer.animals.push({
+          instanceId,
+          animalId: chosenId,
+          tileId: `starter_boss_${bossPlayer.id}`,
+          bonusAttack: 0,
+          acquiredRound: 0,
+          isBossCore: true,
+        });
+        bossPlayer.ridingAnimalId = instanceId;
+        this.recordAcquiredAnimal(bossPlayer, chosenId);
+      }
+      if (config.bossStarterMounts !== false || config.startWithFreeAnimal) {
+        const alliancePlayers = players.filter((p) => p.factionRole === 'alliance');
+        const usedBoardAnimalIds = new Set(
+          Object.values(board)
+            .map((t) => t.animalId)
+            .filter((id): id is string => Boolean(id))
+        );
+        const isStarterCandidate = (a: AnimalDef) => a.attack >= 220 && a.attack <= 360;
+        const starterPool = shuffle(
+          ANIMALS.filter((a) => !usedBoardAnimalIds.has(a.id) && isStarterCandidate(a)),
+          this.rng
+        );
+        const fallbackPool = shuffle(ANIMALS.filter(isStarterCandidate), this.rng);
+        const pickList =
+          starterPool.length >= alliancePlayers.length
+            ? starterPool
+            : [...starterPool, ...fallbackPool];
+        alliancePlayers.forEach((p, idx) => {
+          const chosen = pickList[idx % pickList.length];
+          if (!chosen) return;
+          const instanceId = uid('starter');
+          p.animals.push({
+            instanceId,
+            animalId: chosen.id,
+            tileId: `starter_${p.id}`,
+            bonusAttack: 0,
+            acquiredRound: 0,
+          });
+          p.ridingAnimalId = instanceId;
+          this.recordAcquiredAnimal(p, chosen.id);
+        });
+      }
+    } else if (config.startWithFreeAnimal) {
+      // 若开启「开局自带初始坐骑」，从棋盘未登场的低阶亲民动物池（战力 220 ~ 360）为每位玩家配发 1 只随身坐骑
       const usedBoardAnimalIds = new Set(
         Object.values(board)
           .map((t) => t.animalId)
@@ -1097,6 +1371,17 @@ export class GameEngine {
       });
     }
 
+    const bossHuntState: BossHuntRuntimeState | undefined =
+      isBossHunt && bossScale
+        ? {
+            crackCount: 0,
+            lastCrackRound: 0,
+            requiredCracks: bossScale.requiredBossCracks,
+            animalGoal: bossScale.allianceAnimalGoal,
+            pressureAtk: bossScale.bossPressureAtk,
+          }
+        : undefined;
+
     const state: GameState = {
       roomId,
       round: 0,
@@ -1106,6 +1391,7 @@ export class GameEngine {
       players,
       ...(teamWallets ? { teamWallets } : {}),
       ...(teamBondStates ? { teamBondStates } : {}),
+      ...(bossHuntState ? { bossHuntState } : {}),
       mapNodes,
       board,
       pendingAction: useCornerRoll
@@ -1126,18 +1412,32 @@ export class GameEngine {
     const teamTargetAnimals = config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
     const orderPreview = players
       .map((p, idx) => {
-        const badge = isTeamMode && p.teamId ? `[${TEAM_META[p.teamId].shortName}]` : '';
+        const badge = isTeamMode && p.teamId
+          ? `[${TEAM_META[p.teamId].shortName}]`
+          : isBossHunt && p.factionRole
+            ? p.factionRole === 'boss'
+              ? '[👑魔王]'
+              : '[🛡️勇者]'
+            : '';
         return `${idx + 1}.${badge}${p.avatarEmoji}${p.name}`;
       })
       .join(' → ');
     const roundLimitSuffix =
-      (config.maxRounds ?? 0) > 0 ? `（限时 ${config.maxRounds} 轮积分赛）` : '';
+      (config.maxRounds ?? 0) > 0
+        ? isBossHunt
+          ? `（限时 ${config.maxRounds} 轮内完成，超时未达标则魔王守擂胜）`
+          : `（限时 ${config.maxRounds} 轮积分赛）`
+        : '';
     const economyHint = isSharedWallet
-      ? `（🏦 联合金库模式：每队初始共享资金池 ${config.startingCash * 2} 金币）`
+      ? isBossHunt
+        ? `（🏦 联盟联合金库：勇者共享初始资金 ${config.startingCash * allianceCount} 金币）`
+        : `（🏦 联合金库模式：每队初始共享资金池 ${config.startingCash * 2} 金币）`
       : '';
-    const goalText = isTeamMode
-      ? `固定组队 2v2 开启！全队合计集齐 ${teamTargetAnimals} 只动物即刻夺冠${economyHint}${roundLimitSuffix}！`
-      : `集齐 ${config.winAnimalCount} 只动物即刻获胜${roundLimitSuffix}！`;
+    const goalText = isBossHunt && bossScale
+      ? `👹 魔王围猎（1v${allianceCount}）开启！魔王威压 +${bossScale.bossPressureAtk}，勇者需破甲魔王 ≥ ${bossScale.requiredBossCracks} 次并合计集齐 ${bossScale.allianceAnimalGoal} 只动物（或讨伐魔王破产）夺冠${economyHint}${roundLimitSuffix}！`
+      : isTeamMode
+        ? `固定组队 2v2 开启！全队合计集齐 ${teamTargetAnimals} 只动物即刻夺冠${economyHint}${roundLimitSuffix}！`
+        : `集齐 ${config.winAnimalCount} 只动物即刻获胜${roundLimitSuffix}！`;
     this.addLog(
       state,
       'system',
@@ -1340,6 +1640,8 @@ export class GameEngine {
         return this.handleTeamAstrologerSkill(state, currentPlayer, action.targetPlayerId);
       case 'USE_TEAM_BOND_ULTIMATE':
         return this.handleUseTeamBondUltimate(state, currentPlayer, action.kind, action.targetTeamId);
+      case 'BOSS_TURN_CHOICE_DECISION':
+        return this.handleBossTurnChoiceDecision(state, currentPlayer, action.choice);
       default:
         throw new Error('未知操作类型');
     }
@@ -1668,6 +1970,9 @@ export class GameEngine {
         if (!targetAnimal) {
           throw new Error(`目标玩家当前没有骑行动物，无法对其发动【${meta.name}】`);
         }
+        if (action.cardKind === 'swap_mount' && targetAnimal.isBossCore) {
+          throw new Error('魔王本命兽王受霸体庇护，免疫【坐骑掉包卡】！');
+        }
         if (
           this.isFixedTeamMode(state) &&
           (action.cardKind === 'duel_challenge' || action.cardKind === 'team_duel_challenge')
@@ -1759,6 +2064,9 @@ export class GameEngine {
     }
 
     if (cardKind === 'freeze_turn') {
+      if (this.tryConsumeBossTenacity(state, target, `【${meta.name}】`, player)) {
+        return state;
+      }
       target.skipTurnsLeft = 1;
       this.claimBountyIfApplicable(state, target, [player], `使用【${meta.name}】冻结`, 'light');
       this.addLog(
@@ -1846,6 +2154,22 @@ export class GameEngine {
       if (!myAnimal || !targetAnimal) {
         return state;
       }
+      if (this.isBossHuntMode(state)) {
+        if (player.factionRole === 'alliance' && target.factionRole === 'boss') {
+          this.addLog(
+            state,
+            'battle',
+            `⚔️ ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，集结盟友向大魔王 ${target.name} 发起讨伐挑战！`
+          );
+          return this.startBossHuntAllianceAttack(state, player, target, true);
+        }
+        this.addLog(
+          state,
+          'battle',
+          `👑 ${player.avatarEmoji} ${player.name} 祭出主动策略卡【${meta.name}】，向 ${target.avatarEmoji} ${target.name} 发起 1v1 魔王猎杀！`
+        );
+        return this.initiateRedDuelBetween(state, player, myAnimal, target, targetAnimal, true);
+      }
       if (this.isFixedTeamMode(state) && target.teamId) {
         const is2v2 =
           this.countTeamMountedFighters(state, player.teamId) >= 2 &&
@@ -1887,7 +2211,11 @@ export class GameEngine {
     if (cardKind === 'cash_raid') {
       const ratioBase = this.getEffectiveCashForRatio(state, target);
       const rawSteal = Math.min(600, Math.max(200, Math.round(ratioBase * 0.2)));
-      const actualSteal = Math.min(target.cash, rawSteal);
+      const cappedSteal =
+        this.isBossHuntMode(state) && target.factionRole === 'boss'
+          ? Math.min(BOSS_HUNT_CASH_RAID_CAP, rawSteal)
+          : rawSteal;
+      const actualSteal = Math.min(target.cash, cappedSteal);
       if (actualSteal > 0) {
         this.changeCash(target, -actualSteal, `遭 ${player.name} 发动【${meta.name}】掠夺`);
         this.changeCash(player, actualSteal, `对 ${target.name} 发动【${meta.name}】掠夺`);
@@ -1923,6 +2251,9 @@ export class GameEngine {
     }
 
     if (cardKind === 'banish_loop') {
+      if (this.tryConsumeBossTenacity(state, target, `【${meta.name}】`, player)) {
+        return state;
+      }
       const prevPos = target.position;
       target.position = 'branch_c2_1';
       this.markEnteredDevilLoop(target);
@@ -1969,6 +2300,92 @@ export class GameEngine {
 
     if (cardKind === 'cull_animal') {
       if (target.animals.length === 0) return state;
+      if (this.isBossHuntMode(state) && target.factionRole === 'boss') {
+        const nonCoreIndices: number[] = [];
+        target.animals.forEach((a, i) => {
+          if (!a.isBossCore) nonCoreIndices.push(i);
+        });
+        if (nonCoreIndices.length === 0) {
+          const bossCore = target.animals.find((a) => a.isBossCore) ?? target.animals[0];
+          const bossDef = getAnimalDef(bossCore.animalId);
+          const prevPower = this.getAnimalPower(bossCore);
+          const minBonus = Math.max(400, Math.round(bossDef.attack * 0.5)) - bossDef.attack;
+          bossCore.bonusAttack = Math.max(minBonus, bossCore.bonusAttack - BOSS_HUNT_CULL_FALLBACK_WEAKEN);
+          const newPower = this.getAnimalPower(bossCore);
+          const paidCash = Math.min(target.cash, BOSS_HUNT_CULL_FALLBACK_CASH);
+          if (paidCash > 0) {
+            this.changeCash(target, -paidCash, `遭 ${player.name}【${meta.name}】破甲赔款`);
+            this.changeCash(player, paidCash, `对魔王发动【${meta.name}】获破甲赏金`);
+          }
+          this.addLog(
+            state,
+            'chance',
+            `💀 ${player.avatarEmoji} ${player.name} 射出【${meta.name}】！魔王本命兽王【${bossDef.name}】触发霸体护体免死，改为永久虚弱（攻 ${prevPower}→${newPower}）并赔付 ${paidCash} 金币！`
+          );
+          this.setBroadcast(
+            player,
+            `💀 ${meta.name} · 魔王霸体免死！`,
+            `魔王【${bossDef.name}】受霸体保护免于阵亡，攻击力降为 ${newPower} 并向你赔付 ${paidCash} 金币！`,
+            'chance',
+            {
+              animalId: bossDef.id,
+              powerUpSummary: {
+                animalId: bossDef.id,
+                animalName: bossDef.name,
+                delta: newPower - prevPower,
+                prevPower,
+                newPower,
+                sourceLabel: `${meta.name}（霸体免死）`,
+                targetPlayerId: target.id,
+                targetPlayerName: target.name,
+              },
+            }
+          );
+          return state;
+        }
+        const pickIdx = nonCoreIndices[Math.floor(this.rng() * nonCoreIndices.length)];
+        const [removed] = target.animals.splice(pickIdx, 1);
+        const wasRiding = target.ridingAnimalId === removed.instanceId;
+        if (wasRiding) {
+          const core = target.animals.find((a) => a.isBossCore);
+          target.ridingAnimalId = core?.instanceId ?? null;
+        }
+        const prevPower = this.getAnimalPower(removed);
+        const deadDef = getAnimalDef(removed.animalId);
+        let returnedToWild = false;
+        if (state.board[removed.tileId]?.ownerId === target.id) {
+          state.board[removed.tileId].ownerId = null;
+          returnedToWild = true;
+        }
+        this.addLog(
+          state,
+          'chance',
+          `💀 ${player.avatarEmoji} ${player.name} 射出【${meta.name}】！魔王领地动物【${deadDef.name}】应声阵亡${returnedToWild ? '，对应领地恢复无主' : ''}！`
+        );
+        this.setBroadcast(
+          player,
+          `💀 ${meta.name} 狙杀领地动物！`,
+          `你射出【${meta.name}】，击杀了魔王的普通领地动物【${deadDef.name}】${returnedToWild ? '（领地恢复无主）' : ''}！`,
+          'bad',
+          {
+            animalId: deadDef.id,
+            killMountSummary: {
+              animalId: deadDef.id,
+              animalName: deadDef.name,
+              prevPower,
+              sourceLabel: meta.name,
+              returnedToWild,
+              isRiding: wasRiding,
+              targetPlayerId: target.id,
+              targetPlayerName: target.name,
+              targetPlayerEmoji: target.avatarEmoji,
+              targetPlayerAvatarImage: target.avatarImage,
+              targetPlayerColor: target.color,
+            },
+          }
+        );
+        return state;
+      }
       this.claimBountyIfApplicable(state, target, [player], `使用【${meta.name}】狙杀动物`);
       const pickIdx = Math.floor(this.rng() * target.animals.length);
       const [removed] = target.animals.splice(pickIdx, 1);
@@ -2791,6 +3208,16 @@ export class GameEngine {
           extraTags.push(`🛡️铁壁卫士-${guardianStartPenalty}`);
           this.recordPassiveTrigger(player, 'team_role', 'guardian', `重装守备 起点-${guardianStartPenalty}金`, 'toast');
         }
+        const isBossStart = this.isBossHuntMode(state) && player.factionRole === 'boss';
+        const basePassBonus = isBossStart
+          ? Math.round(state.config.passStartBonus * BOSS_HUNT_PASS_START_MULTIPLIER)
+          : state.config.passStartBonus;
+        const baseLandBonus = isBossStart
+          ? Math.round(state.config.landStartBonus * BOSS_HUNT_PASS_START_MULTIPLIER)
+          : state.config.landStartBonus;
+        if (isBossStart) {
+          extraTags.push('👑魔王+50%');
+        }
         const harvestTag = extraTags.length > 0 ? `（含${extraTags.join('·')}）` : '';
         const weatherBonus =
           harvestBonus +
@@ -2799,7 +3226,7 @@ export class GameEngine {
           scoutStartBonus -
           guardianStartPenalty;
         if (remaining > 0) {
-          const totalBonus = Math.max(0, state.config.passStartBonus + weatherBonus);
+          const totalBonus = Math.max(0, basePassBonus + weatherBonus);
           this.changeCash(player, totalBonus, `经过自家起点补贴${harvestTag}`);
           this.addLog(
             state,
@@ -2807,7 +3234,7 @@ export class GameEngine {
             `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${totalBonus} 金币${harvestTag}！`
           );
         } else {
-          const totalBonus = Math.max(0, state.config.landStartBonus + weatherBonus);
+          const totalBonus = Math.max(0, baseLandBonus + weatherBonus);
           this.changeCash(player, totalBonus, `停靠自家起点大奖${harvestTag}`);
           this.addLog(
             state,
@@ -3442,7 +3869,18 @@ export class GameEngine {
           ? Math.min(sabotage.maxDiscount, Math.round(afterGuardian * sabotage.rate))
           : 0;
       const tinkerCasterId = tinkerDiscount > 0 ? sabotage?.casterId : undefined;
-      const baseToll = Math.max(0, afterGuardian - tinkerDiscount);
+      const afterTinker = Math.max(0, afterGuardian - tinkerDiscount);
+      let baseToll = afterTinker;
+      if (
+        this.isBossShieldEnabled(state) &&
+        player.factionRole === 'boss' &&
+        owner.factionRole === 'alliance' &&
+        afterTinker > 0
+      ) {
+        const discounted = Math.round(afterTinker * (1 - BOSS_HUNT_TOLL_DISCOUNT_RATE));
+        baseToll = Math.min(BOSS_HUNT_TOLL_CAP, Math.max(0, discounted));
+      }
+      const bossTollReduced = Math.max(0, afterTinker - baseToll);
       const rawBond = this.getFateBondPartner(state, player);
       const bond =
         rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
@@ -3500,7 +3938,8 @@ export class GameEngine {
         tempTollBoostExtra,
         passiveTollExtra,
         tinkerDiscount,
-        tinkerCasterId
+        tinkerCasterId,
+        bossTollReduced
       );
     }
 
@@ -3631,7 +4070,8 @@ export class GameEngine {
     tempTollBoostExtra?: number,
     passiveTollExtra = 0,
     tinkerDiscount = 0,
-    tinkerCasterId?: string
+    tinkerCasterId?: string,
+    bossTollReduced = 0
   ): GameState {
     const actualTempBoost =
       tempTollBoostExtra !== undefined
@@ -3662,6 +4102,7 @@ export class GameEngine {
     if (ghostDiscount > 0) extraParts.push(`👻幽灵护盾-${ghostDiscount}`);
     if (guardianDiscount > 0) extraParts.push(`🛡️铁壁减免-${guardianDiscount}`);
     if (tinkerDiscount > 0) extraParts.push(`⚙️拆台掩护-${tinkerDiscount}`);
+    if (bossTollReduced > 0) extraParts.push(`👑魔王霸体减租-${bossTollReduced}`);
     if (fateBondSelfHalf) extraParts.push('🤝福祸相依减半');
     const synergyTag = extraParts.length > 0 ? `（含${extraParts.join('·')}）` : '';
     const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
@@ -4129,6 +4570,50 @@ export class GameEngine {
       }
 
       case 'black': {
+        if (this.isBossShieldEnabled(state) && player.factionRole === 'boss') {
+          const bossCore =
+            player.animals.find((a) => a.isBossCore) ??
+            player.animals.find((a) => a.instanceId === player.ridingAnimalId);
+          if (bossCore) {
+            const def = getAnimalDef(bossCore.animalId);
+            const prevPower = this.getAnimalPower(bossCore);
+            const shieldRestored = !player.bossTenacity;
+            const atkDelta = shieldRestored ? 50 : 100;
+            bossCore.bonusAttack += atkDelta;
+            if (shieldRestored) {
+              player.bossTenacity = true;
+              player.bossTenacityNextRound = undefined;
+            }
+            const newPower = this.getAnimalPower(bossCore);
+            this.addLog(
+              state,
+              'star',
+              `⚫👑 魔王黑星觉醒！${player.avatarEmoji} ${player.name} 锁定本命兽王【${def.name}】不换乘，改为攻击力永久 +${atkDelta}（${newPower}）${
+                shieldRestored ? '并瞬间重充能【霸体韧性护盾】' : ''
+              }！`
+            );
+            this.setBroadcast(
+              player,
+              '⚫👑 魔王黑星觉醒！',
+              `本命兽王【${def.name}】攻击力永久 +${atkDelta}（${newPower}）${
+                shieldRestored ? '，且【霸体韧性护盾】立即就绪' : ''
+              }！`,
+              'good',
+              {
+                animalId: bossCore.animalId,
+                powerUpSummary: {
+                  animalId: bossCore.animalId,
+                  animalName: def.name,
+                  delta: atkDelta,
+                  prevPower,
+                  newPower,
+                  sourceLabel: shieldRestored ? '魔王黑星 · 韧性重充' : '魔王黑星 · 兽王觉醒',
+                },
+              }
+            );
+            return this.endTurn(state);
+          }
+        }
         if (player.animals.length === 0) {
           this.addLog(
             state,
@@ -4190,6 +4675,81 @@ export class GameEngine {
         }
 
         const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+        if (this.isBossHuntMode(state)) {
+          if (player.factionRole === 'alliance') {
+            const boss = this.getBossPlayer(state);
+            if (!boss || !this.isActiveOnBoard(boss) || !boss.ridingAnimalId) {
+              this.addLog(
+                state,
+                'star',
+                `${player.avatarEmoji} ${player.name} ${fromChanceCard ? '触发红星卡' : '踩到红星'}，但大魔王当前不在可战状态，跳过战斗。`
+              );
+              this.setBroadcast(
+                player,
+                '🔴 红星决斗 · 魔王暂不可战',
+                '大魔王当前不在场或未骑行坐骑，跳过本场讨伐决斗。',
+                'neutral'
+              );
+              return this.endTurn(state);
+            }
+            this.addLog(
+              state,
+              'battle',
+              `🔴⚔️ ${player.avatarEmoji} ${player.name} 触发红星擂台，自动集结最强盟友共同讨伐大魔王 ${boss.name}！`
+            );
+            return this.startBossHuntAllianceAttack(state, player, boss, false);
+          }
+          // 魔王主动踩红星：列举所有活跃且持有坐骑的勇者进行 1v1 猎杀
+          const bossTargets = state.players
+            .filter(
+              (p) =>
+                p.factionRole === 'alliance' &&
+                this.isActiveOnBoard(p) &&
+                p.ridingAnimalId !== null
+            )
+            .map((p) => {
+              const pRiding = p.animals.find((a) => a.instanceId === p.ridingAnimalId)!;
+              return {
+                playerId: p.id,
+                playerName: p.name,
+                ridingAnimal: pRiding,
+                attack: this.getEffectiveAnimalPower(pRiding, p, weatherId, 'defender', state.config),
+              };
+            });
+          if (bossTargets.length === 0) {
+            this.addLog(
+              state,
+              'star',
+              `👑 ${player.avatarEmoji} ${player.name} 踩到红星，但所有勇者均暂无可战坐骑，跳过猎杀。`
+            );
+            this.setBroadcast(
+              player,
+              '🔴 魔王红星 · 暂无猎杀目标',
+              '所有在场勇者当前均未骑行坐骑，本次跳过猎杀。',
+              'neutral'
+            );
+            return this.endTurn(state);
+          }
+          if (bossTargets.length === 1) {
+            const sole = this.getPlayer(state, bossTargets[0].playerId);
+            const soleAnimal = bossTargets[0].ridingAnimal;
+            this.addLog(
+              state,
+              'battle',
+              `🔴👑 大魔王 ${player.name} 踩中红星，直接向唯一在场持坐骑勇者 ${sole.name} 发起 1v1 猎杀！`
+            );
+            return this.initiateRedDuelBetween(state, player, myRiding, sole, soleAnimal, false);
+          }
+          state.phase = 'STAR_RED_SELECT';
+          state.pendingAction = {
+            type: 'STAR_RED_SELECT',
+            playerId: player.id,
+            myRidingAnimal: myRiding,
+            myAttack: this.getEffectiveAnimalPower(myRiding, player, weatherId, 'attacker', state.config),
+            candidates: bossTargets,
+          };
+          return state;
+        }
         if (this.isFixedTeamMode(state)) {
           const { myTeamPreview, teamCandidates } = this.buildTeamCandidatesForStarRed(
             state,
@@ -4867,6 +5427,51 @@ export class GameEngine {
     );
   }
 
+  /** 魔王围猎：勇者踩红星或战帖卡时，自动匹配协同+战力综合最高的盟友组成 2v1（仅 1 人有坐骑则 1v1）围殴魔王 */
+  private startBossHuntAllianceAttack(
+    state: GameState,
+    attacker: PlayerState,
+    boss: PlayerState,
+    resumeWaitRollAfterDuel: boolean
+  ): GameState {
+    const attackerFighter = this.buildTeamDuelFighter(state, attacker, 'attacker');
+    const bossFighter = this.buildTeamDuelFighter(state, boss, 'defender');
+    const allyPool = state.players.filter(
+      (p) =>
+        p.id !== attacker.id &&
+        p.factionRole === 'alliance' &&
+        this.isActiveOnBoard(p) &&
+        p.ridingAnimalId !== null
+    );
+
+    let bestAlly: TeamDuelFighter | null = null;
+    let bestScore = -Infinity;
+    for (const cand of allyPool) {
+      const f = this.buildTeamDuelFighter(state, cand, 'attacker');
+      const syn = this.evaluateSideSynergy([attackerFighter, f], [bossFighter]);
+      const score = f.basePower + syn.synergyBonus + syn.enemyMousePenalty;
+      if (score > bestScore) {
+        bestScore = score;
+        bestAlly = f;
+      }
+    }
+
+    const pressureAtk = state.bossHuntState?.pressureAtk ?? 250;
+    return this.startTeamRedDuel(
+      state,
+      attackerFighter,
+      bestAlly,
+      bossFighter,
+      null,
+      resumeWaitRollAfterDuel,
+      false,
+      {
+        isBossHuntDuel: true,
+        bossPressureAtk: pressureAtk,
+      }
+    );
+  }
+
   private startTeamRedDuel(
     state: GameState,
     attacker: TeamDuelFighter,
@@ -4880,6 +5485,8 @@ export class GameEngine {
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
       bondAssaultBonus?: number;
+      isBossHuntDuel?: boolean;
+      bossPressureAtk?: number;
     }
   ): GameState {
     const atkFighters = attackerAlly ? [attacker, attackerAlly] : [attacker];
@@ -4888,13 +5495,17 @@ export class GameEngine {
     const defEval = this.evaluateSideSynergy(defFighters, atkFighters);
 
     const assaultBonus = fixedMeta?.bondAssaultBonus ?? 0;
+    const bossPressureAtk = fixedMeta?.isBossHuntDuel ? (fixedMeta.bossPressureAtk ?? 0) : 0;
     const attackerSynergyBonus = atkEval.synergyBonus + assaultBonus;
     const attackerSynergyLabels =
       assaultBonus > 0
         ? [...atkEval.synergyLabels, `⚡ 联合突袭 +${assaultBonus}`]
         : atkEval.synergyLabels;
-    const defenderSynergyBonus = defEval.synergyBonus;
-    const defenderSynergyLabels = defEval.synergyLabels;
+    const defenderSynergyBonus = defEval.synergyBonus + bossPressureAtk;
+    const defenderSynergyLabels =
+      bossPressureAtk > 0
+        ? [...defEval.synergyLabels, `👑 魔王威压 +${bossPressureAtk}`]
+        : defEval.synergyLabels;
     const attackerMousePenalty = defEval.enemyMousePenalty;
     const defenderMousePenalty = atkEval.enemyMousePenalty;
 
@@ -4923,14 +5534,24 @@ export class GameEngine {
               ...(assaultBonus > 0 ? { bondAssaultBonus: assaultBonus } : {}),
             }
           : {}),
+        ...(fixedMeta?.isBossHuntDuel
+          ? {
+              isBossHuntDuel: true,
+              bossPressureAtk,
+            }
+          : {}),
       };
       const atkLabel = attackerAlly ? `${attacker.playerName} & ${attackerAlly.playerName}` : attacker.playerName;
       const defLabel = defenderAlly ? `${defender.playerName} & ${defenderAlly.playerName}` : defender.playerName;
       const modeTitle = isBalanceExhibition
         ? '混双大乱斗拼点开启'
-        : fixedMeta?.isFixedTeamDuel
-          ? '固定组队红星拼点开启'
-          : '2v2 双打拼点开启';
+        : fixedMeta?.isBossHuntDuel
+          ? attackerAlly
+            ? '魔王围猎 2v1 拼点开启'
+            : '魔王围猎 1v1 拼点开启'
+          : fixedMeta?.isFixedTeamDuel
+            ? '固定组队红星拼点开启'
+            : '2v2 双打拼点开启';
       this.addLog(
         state,
         'battle',
@@ -4984,6 +5605,8 @@ export class GameEngine {
     // 若开启红星拼点波动，进入攻守双方轮流投掷拼点骰阶段
     if (state.config.redStarDuelDice) {
       const isFixedTeam = this.isFixedTeamMode(state);
+      const attackerDiceMult = this.getDuelDiceMultiplier(state, player);
+      const defenderDiceMult = this.getDuelDiceMultiplier(state, targetPlayer);
       state.phase = 'STAR_RED_DUEL_ROLL';
       state.pendingAction = {
         type: 'STAR_RED_DUEL_ROLL',
@@ -5006,6 +5629,8 @@ export class GameEngine {
         turnRole: 'attacker',
         resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
         ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
+        ...(attackerDiceMult !== 50 ? { attackerDiceMult } : {}),
+        ...(defenderDiceMult !== 50 ? { defenderDiceMult } : {}),
       };
       this.addLog(
         state,
@@ -5056,11 +5681,12 @@ export class GameEngine {
         pending.attackerDiceRerollFrom = atkRoll.rerolledFrom;
       }
       pending.turnRole = 'defender';
-      const curPower = pending.attackerBasePower + attackerDice * 50;
+      const atkMult = pending.attackerDiceMult ?? this.getDuelDiceMultiplier(state, actor);
+      const curPower = pending.attackerBasePower + attackerDice * atkMult;
       this.addLog(
         state,
         'battle',
-        `🎲 红星拼点：${pending.attackerEmoji} ${pending.attackerName} 投出 ${attackerDice} 点（+${attackerDice * 50}），总战力达到 ${curPower}，等待 ${pending.defenderName} 应战投骰！`
+        `🎲 红星拼点：${pending.attackerEmoji} ${pending.attackerName} 投出 ${attackerDice} 点（+${attackerDice * atkMult}），总战力达到 ${curPower}，等待 ${pending.defenderName} 应战投骰！`
       );
       this.setBroadcast(
         actor,
@@ -5129,6 +5755,90 @@ export class GameEngine {
     }
   }
 
+  /** 魔王围猎：勇者击破魔王时的统一破甲重创结算（不夺兽王，同大轮限 1 次赔赏+虚弱，参战勇者均永久+100攻） */
+  private applyBossCrackOutcome(
+    state: GameState,
+    boss: PlayerState,
+    hunters: PlayerState[]
+  ): {
+    crackedFirstTimeThisRound: boolean;
+    bountyTotal: number;
+    atkBonus: number;
+  } {
+    for (const h of hunters) {
+      h.stats = h.stats ?? {};
+      h.stats.redDuelWins = (h.stats.redDuelWins ?? 0) + 1;
+      const mount = h.animals.find((a) => a.instanceId === h.ridingAnimalId);
+      if (mount) {
+        mount.bonusAttack += BOSS_HUNT_CRACK_ALLY_ATK_BONUS;
+      }
+    }
+
+    const canTriggerCrackReward =
+      !this.isBossShieldEnabled(state) ||
+      !state.bossHuntState ||
+      state.bossHuntState.lastCrackRound < state.round;
+
+    let bountyTotal = 0;
+    if (canTriggerCrackReward) {
+      if (state.bossHuntState) {
+        state.bossHuntState.crackCount += 1;
+        state.bossHuntState.lastCrackRound = state.round;
+      }
+      boss.bossWeakenTurns = 1;
+      const rawBounty = BOSS_HUNT_CRACK_BOUNTY_PER_ALLY * hunters.length;
+      bountyTotal = Math.min(boss.cash, rawBounty);
+      if (bountyTotal > 0) {
+        this.changeCash(boss, -bountyTotal, '👑 魔王破甲重创赔付屠魔赏金');
+        if (this.isSharedWalletMode(state)) {
+          this.changeCash(hunters[0], bountyTotal, '⚔️ 破甲魔王屠魔赏金（注入联盟金库）');
+        } else {
+          const base = Math.floor(bountyTotal / hunters.length);
+          const rem = bountyTotal - base * hunters.length;
+          hunters.forEach((h, idx) => {
+            const share = base + (idx === 0 ? rem : 0);
+            if (share > 0) {
+              this.changeCash(h, share, '⚔️ 破甲魔王屠魔赏金');
+            }
+          });
+        }
+      }
+    }
+
+    return {
+      crackedFirstTimeThisRound: canTriggerCrackReward,
+      bountyTotal,
+      atkBonus: BOSS_HUNT_CRACK_ALLY_ATK_BONUS,
+    };
+  }
+
+  /** 魔王围猎：魔王战胜勇者时处理坐骑夺取（仅剩 1 只坐骑时改为重创罚金+兽王加攻，避免勇者开局失骑彻底退场） */
+  private applyBossVictoryOverAlliance(
+    state: GameState,
+    boss: PlayerState,
+    loser: PlayerState,
+    loserAnimal: OwnedAnimal
+  ): { stolen: boolean; fine: number; atkBonus: number } {
+    if (this.isBossShieldEnabled(state) && loser.animals.length <= 1) {
+      const fine = Math.min(loser.cash, BOSS_HUNT_BOSS_HUNT_FINE);
+      if (fine > 0) {
+        this.changeCash(loser, -fine, `遭大魔王 ${boss.name} 击溃赔付重创罚金`);
+        this.changeCash(boss, fine, `击溃勇者 ${loser.name} 掠夺重创罚金`);
+      }
+      const bossMount =
+        boss.animals.find((a) => a.isBossCore) ??
+        boss.animals.find((a) => a.instanceId === boss.ridingAnimalId);
+      if (bossMount) {
+        bossMount.bonusAttack += BOSS_HUNT_BOSS_HUNT_ATK_BONUS;
+      }
+      boss.stats = boss.stats ?? {};
+      boss.stats.redDuelWins = (boss.stats.redDuelWins ?? 0) + 1;
+      return { stolen: false, fine, atkBonus: BOSS_HUNT_BOSS_HUNT_ATK_BONUS };
+    }
+    this.transferDuelAnimalToWinner(state, boss, loser, loserAnimal);
+    return { stolen: true, fine: 0, atkBonus: 0 };
+  }
+
   /** 统一结算红星决斗（支持纯基础攻对比或攻守双拼点后战力对比） */
   private resolveStarRedBattleOutcome(
     state: GameState,
@@ -5150,10 +5860,12 @@ export class GameEngine {
     const myDef = getAnimalDef(myAnimal.animalId);
     const targetDef = getAnimalDef(targetAnimal.animalId);
     const useDuelDice = attackerDice !== undefined && defenderDice !== undefined;
-    const myPower = myBasePower + (attackerDice ? attackerDice * 50 : 0);
-    const targetPower = targetBasePower + (defenderDice ? defenderDice * 50 : 0);
+    const atkMult = this.getDuelDiceMultiplier(state, player);
+    const defMult = this.getDuelDiceMultiplier(state, targetPlayer);
+    const myPower = myBasePower + (attackerDice ? attackerDice * atkMult : 0);
+    const targetPower = targetBasePower + (defenderDice ? defenderDice * defMult : 0);
     const diceDetail = useDuelDice
-      ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice * 50} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice * 50}）`
+      ? `（拼点 ${player.name}🎲${attackerDice}=+${attackerDice * atkMult} vs ${targetPlayer.name}🎲${defenderDice}=+${defenderDice * defMult}）`
       : '';
 
     const isFixedTeam = this.isFixedTeamMode(state);
@@ -5182,10 +5894,12 @@ export class GameEngine {
         ...(rerollMeta?.attackerDiceRerollFrom !== undefined
           ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
           : {}),
+        ...(atkMult !== 50 ? { attackerDiceMult: atkMult } : {}),
         defenderDice,
         ...(rerollMeta?.defenderDiceRerollFrom !== undefined
           ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
           : {}),
+        ...(defMult !== 50 ? { defenderDiceMult: defMult } : {}),
         ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
       };
       state.lastStep = {
@@ -5218,8 +5932,24 @@ export class GameEngine {
     const loserAnimal = myPower > targetPower ? targetAnimal : myAnimal;
     const loserDef = getAnimalDef(loserAnimal.animalId);
 
-    this.claimBountyIfApplicable(state, loser, [winner], '红星决斗击败');
-    this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
+    let customHeadline: string | null = null;
+    let customDetail: string | null = null;
+    if (this.isBossHuntMode(state) && loser.factionRole === 'boss') {
+      const crackRes = this.applyBossCrackOutcome(state, loser, [winner]);
+      customHeadline = '⚔️ 勇者单骑破甲大魔王！';
+      customDetail = crackRes.crackedFirstTimeThisRound
+        ? `${winner.name} 奇迹击败大魔王 ${loser.name}${diceDetail}！触发破甲重创（魔王赔赏 ${crackRes.bountyTotal} 金币且兽王虚弱 -${BOSS_HUNT_WEAKEN_PENALTY}），${winner.name} 坐骑永久 +${crackRes.atkBonus} 攻！`
+        : `${winner.name} 再度击败虚弱期大魔王 ${loser.name}${diceDetail}！${winner.name} 坐骑永久 +${crackRes.atkBonus} 攻（本轮破甲赏金已领）！`;
+    } else if (this.isBossHuntMode(state) && winner.factionRole === 'boss') {
+      const punish = this.applyBossVictoryOverAlliance(state, winner, loser, loserAnimal);
+      if (!punish.stolen) {
+        customHeadline = '👑 大魔王猎杀胜出！';
+        customDetail = `${winner.name} 击败 ${loser.name}${diceDetail}！勇者仅剩独苗坐骑免遭剥夺，改为赔付 ${punish.fine} 金币且魔王兽王永久 +${punish.atkBonus} 攻！`;
+      }
+    } else {
+      this.claimBountyIfApplicable(state, loser, [winner], '红星决斗击败');
+      this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
+    }
     const passiveRewards = this.applyDuelWinTalentAndRoleRewards(state, [winner]);
 
     const summary = {
@@ -5237,10 +5967,12 @@ export class GameEngine {
       ...(rerollMeta?.attackerDiceRerollFrom !== undefined
         ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
         : {}),
+      ...(atkMult !== 50 ? { attackerDiceMult: atkMult } : {}),
       defenderDice,
       ...(rerollMeta?.defenderDiceRerollFrom !== undefined
         ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
         : {}),
+      ...(defMult !== 50 ? { defenderDiceMult: defMult } : {}),
       ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
       ...(passiveRewards.length > 0 ? { passiveRewards } : {}),
     };
@@ -5250,8 +5982,8 @@ export class GameEngine {
     };
     this.setBroadcast(
       player,
-      '⚔️ 红星动物擂台决斗',
-      `${winner.name} 胜出${diceDetail}！从 ${loser.name} 手中夺走【${loserDef.name}】！`,
+      customHeadline ?? '⚔️ 红星动物擂台决斗',
+      customDetail ?? `${winner.name} 胜出${diceDetail}！从 ${loser.name} 手中夺走【${loserDef.name}】！`,
       'battle',
       { battleSummary: summary }
     );
@@ -5259,7 +5991,9 @@ export class GameEngine {
     this.addLog(
       state,
       'battle',
-      `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
+      customDetail
+        ? `⚔️ 红星决斗：${customDetail}`
+        : `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
     );
     this.applySingleDuelTeamBondEnergy(state, player, targetPlayer, winner.id, bondAssaultBonus);
 
@@ -5356,14 +6090,19 @@ export class GameEngine {
     }
 
     const pending = state.pendingAction;
-    const fixedMeta = pending.isFixedTeamDuel
-      ? {
-          isFixedTeamDuel: true,
-          attackerTeamId: pending.attackerTeamId,
-          defenderTeamId: pending.defenderTeamId,
-          ...(pending.bondAssaultBonus ? { bondAssaultBonus: pending.bondAssaultBonus } : {}),
-        }
-      : undefined;
+    const fixedMeta =
+      pending.isFixedTeamDuel || pending.isBossHuntDuel
+        ? {
+            isFixedTeamDuel: pending.isFixedTeamDuel,
+            attackerTeamId: pending.attackerTeamId,
+            defenderTeamId: pending.defenderTeamId,
+            ...(pending.bondAssaultBonus ? { bondAssaultBonus: pending.bondAssaultBonus } : {}),
+            ...(pending.isBossHuntDuel ? { isBossHuntDuel: true } : {}),
+            ...(pending.bossPressureAtk !== undefined
+              ? { bossPressureAtk: pending.bossPressureAtk }
+              : {}),
+          }
+        : undefined;
 
     if (pending.turnRole === 'attacker') {
       if (actor.id !== pending.attacker.playerId) {
@@ -5430,7 +6169,7 @@ export class GameEngine {
         this.addLog(
           state,
           'battle',
-          `🎲 组队拼点：防守主将 ${pending.defender.avatarEmoji} ${pending.defender.playerName} 投出 ${dice} 点（+${dice * 50}），轮到队友 ${pending.defenderAlly.playerName} 投出决胜骰！`
+          `🎲 组队拼点：防守主将 ${pending.defender.avatarEmoji} ${pending.defender.playerName} 投出 ${dice} 点（+${dice * this.getDuelDiceMultiplier(state, actor)}），轮到队友 ${pending.defenderAlly.playerName} 投出决胜骰！`
         );
         return state;
       }
@@ -5538,6 +6277,8 @@ export class GameEngine {
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
       bondAssaultBonus?: number;
+      isBossHuntDuel?: boolean;
+      bossPressureAtk?: number;
     },
     rerollMeta?: {
       attackerDiceRerollFrom?: number;
@@ -5570,13 +6311,16 @@ export class GameEngine {
         ? TEAM_DUEL_PAIR_BONUS
         : 0;
 
+    const atkMult = this.getDuelDiceMultiplier(state, atkPlayer);
+    const defMult = this.getDuelDiceMultiplier(state, defPlayer);
+
     const atkPower =
       attackerFighter.basePower +
       (attackerAllyFighter?.basePower ?? 0) +
       attackerSynergyBonus -
       attackerMousePenalty +
       (useDuelDice
-        ? ((attackerDice ?? 0) + (attackerAllyFighter ? (attackerAllyDice ?? 0) : 0)) * 50 +
+        ? ((attackerDice ?? 0) + (attackerAllyFighter ? (attackerAllyDice ?? 0) : 0)) * atkMult +
           attackerPairBonus
         : 0);
 
@@ -5586,7 +6330,7 @@ export class GameEngine {
       defenderSynergyBonus -
       defenderMousePenalty +
       (useDuelDice
-        ? ((defenderDice ?? 0) + (defenderAllyFighter ? (defenderAllyDice ?? 0) : 0)) * 50 +
+        ? ((defenderDice ?? 0) + (defenderAllyFighter ? (defenderAllyDice ?? 0) : 0)) * defMult +
           defenderPairBonus
         : 0);
 
@@ -5662,6 +6406,10 @@ export class GameEngine {
       attackerTeamId: fixedMeta?.attackerTeamId,
       defenderTeamId: fixedMeta?.defenderTeamId,
       ...(fixedMeta?.bondAssaultBonus ? { bondAssaultBonus: fixedMeta.bondAssaultBonus } : {}),
+      ...(fixedMeta?.isBossHuntDuel ? { isBossHuntDuel: true } : {}),
+      ...(fixedMeta?.bossPressureAtk !== undefined
+        ? { bossPressureAtk: fixedMeta.bossPressureAtk }
+        : {}),
     };
 
     const atkSideLabel =
@@ -5674,9 +6422,13 @@ export class GameEngine {
         : `${defPlayer.name}(${defMainDef.name})`;
     const battleHeadline = isBalanceExhibition
       ? '🎭 强弱平衡混双大乱斗'
-      : fixedMeta?.isFixedTeamDuel
-        ? '🤝 组队红星擂台'
-        : '🤝 2v2 双打红星擂台';
+      : fixedMeta?.isBossHuntDuel
+        ? attackerAllyFighter
+          ? '👹 魔王围猎 · 2v1 联合讨伐'
+          : '👹 魔王围猎 · 红星讨伐'
+        : fixedMeta?.isFixedTeamDuel
+          ? '🤝 组队红星擂台'
+          : '🤝 2v2 双打红星擂台';
 
     if (winningSide === null) {
       const summary = {
@@ -5693,10 +6445,12 @@ export class GameEngine {
         ...(rerollMeta?.attackerDiceRerollFrom !== undefined
           ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
           : {}),
+        ...(atkMult !== 50 ? { attackerDiceMult: atkMult } : {}),
         defenderDice,
         ...(rerollMeta?.defenderDiceRerollFrom !== undefined
           ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
           : {}),
+        ...(defMult !== 50 ? { defenderDiceMult: defMult } : {}),
         teamBattle: teamBattlePayload,
       };
       state.lastStep = {
@@ -5783,6 +6537,116 @@ export class GameEngine {
         battleSummary: summary,
       });
       this.addLog(state, 'battle', `🎭 混双大乱斗：${detail}`);
+      return this.endTurn(state);
+    }
+
+    // 魔王围猎 2v1 专属胜利/破甲结算分支
+    if (fixedMeta?.isBossHuntDuel && this.isBossHuntMode(state)) {
+      const hunters = winAlly ? [winMain, winAlly] : [winMain];
+      const isAllianceVictory = winningSide === 'attacker' && defPlayer.factionRole === 'boss';
+      if (isAllianceVictory) {
+        const crackRes = this.applyBossCrackOutcome(state, defPlayer, hunters);
+        const finalTeamBattlePayload = {
+          ...teamBattlePayload,
+          allyRewardCash: crackRes.bountyTotal,
+          allyBonusAttack: crackRes.atkBonus,
+          bossCracked: true,
+          bossCrackBountyTotal: crackRes.bountyTotal,
+          bossCrackRewardSuppressed: !crackRes.crackedFirstTimeThisRound,
+        };
+        const summary = {
+          attackerId: atkPlayer.id,
+          defenderId: defPlayer.id,
+          attackerAnimalId: attackerFighter.ridingAnimal.animalId,
+          defenderAnimalId: defenderFighter.ridingAnimal.animalId,
+          attackerPower: atkPower,
+          defenderPower: defPower,
+          winnerId: winMain.id,
+          attackerBasePower: attackerFighter.basePower,
+          defenderBasePower: defenderFighter.basePower,
+          attackerDice,
+          ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+            ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+            : {}),
+          ...(atkMult !== 50 ? { attackerDiceMult: atkMult } : {}),
+          defenderDice,
+          ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+            ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+            : {}),
+          ...(defMult !== 50 ? { defenderDiceMult: defMult } : {}),
+          teamBattle: finalTeamBattlePayload,
+        };
+        state.lastStep = { ...state.lastStep, battleSummary: summary };
+        const winNames = winAlly ? `${winMain.name} & ${winAlly.name}` : `${winMain.name}（单骑）`;
+        const detail = crackRes.crackedFirstTimeThisRound
+          ? `⚔️ ${winNames} 合力击败大魔王 ${defPlayer.name}（${atkPower} vs ${defPower}）！触发【破甲重创】：魔王赔赏 ${crackRes.bountyTotal} 金币且兽王虚弱 -${BOSS_HUNT_WEAKEN_PENALTY}，参战勇者坐骑均永久 +${crackRes.atkBonus} 攻！`
+          : `⚔️ ${winNames} 击败大魔王 ${defPlayer.name}（${atkPower} vs ${defPower}）！参战勇者坐骑均永久 +${crackRes.atkBonus} 攻（本大轮已触发过破甲赏金，不再重复赔付）！`;
+        this.setBroadcast(atkPlayer, '⚔️ 勇者破甲大魔王！', detail, 'battle', {
+          battleSummary: summary,
+        });
+        this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
+        if (this.checkWinAndFinish(state)) return state;
+        if (resumeWaitRollAfterDuel) {
+          state.phase = 'WAIT_ROLL';
+          state.pendingAction = null;
+          return state;
+        }
+        return this.endTurn(state);
+      }
+
+      // 魔王守擂胜出：击败主将（仅剩 1 兽改为罚金+加攻），向败方副将追加最多 200 助战赔款
+      const punish = this.applyBossVictoryOverAlliance(state, winMain, loseMain, loseMainAnimal);
+      const allyPay = loseAlly
+        ? Math.max(0, Math.min(loseAlly.cash, TEAM_DUEL_ALLY_CASH_REWARD))
+        : 0;
+      if (allyPay > 0 && loseAlly && !this.isSharedWalletMode(state)) {
+        this.changeCash(loseAlly, -allyPay, `讨伐失利向魔王 ${winMain.name} 赔付赏金`);
+        this.changeCash(winMain, allyPay, `讨伐防守获胜赏金（来自 ${loseAlly.name}）`);
+      }
+      const totalBossGain = punish.fine + (this.isSharedWalletMode(state) ? 0 : allyPay);
+      const finalTeamBattlePayload = {
+        ...teamBattlePayload,
+        allyRewardCash: totalBossGain,
+        allyBonusAttack: punish.atkBonus || undefined,
+      };
+      const summary = {
+        attackerId: atkPlayer.id,
+        defenderId: defPlayer.id,
+        attackerAnimalId: attackerFighter.ridingAnimal.animalId,
+        defenderAnimalId: defenderFighter.ridingAnimal.animalId,
+        attackerPower: atkPower,
+        defenderPower: defPower,
+        winnerId: winMain.id,
+        attackerBasePower: attackerFighter.basePower,
+        defenderBasePower: defenderFighter.basePower,
+        attackerDice,
+        ...(rerollMeta?.attackerDiceRerollFrom !== undefined
+          ? { attackerDiceRerollFrom: rerollMeta.attackerDiceRerollFrom }
+          : {}),
+        ...(atkMult !== 50 ? { attackerDiceMult: atkMult } : {}),
+        defenderDice,
+        ...(rerollMeta?.defenderDiceRerollFrom !== undefined
+          ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
+          : {}),
+        ...(defMult !== 50 ? { defenderDiceMult: defMult } : {}),
+        teamBattle: finalTeamBattlePayload,
+      };
+      state.lastStep = { ...state.lastStep, battleSummary: summary };
+      const detail = punish.stolen
+        ? `👑 大魔王 ${winMain.name} 顶住围攻（${defPower} vs ${atkPower}）！夺走 ${loseMain.name} 的【${loseMainAnimalDef.name}】${
+            totalBossGain > 0 ? `并收缴 ${totalBossGain} 金币` : ''
+          }！`
+        : `👑 大魔王 ${winMain.name} 顶住围攻（${defPower} vs ${atkPower}）！${loseMain.name} 独苗坐骑免遭剥夺，合计赔付 ${totalBossGain} 金币且魔王兽王永久 +${punish.atkBonus} 攻！`;
+      this.setBroadcast(atkPlayer, '👑 大魔王守擂反杀！', detail, 'battle', {
+        battleSummary: summary,
+      });
+      this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
+      if (this.checkWinAndFinish(state)) return state;
+      if (resumeWaitRollAfterDuel) {
+        state.phase = 'WAIT_ROLL';
+        state.pendingAction = null;
+        return state;
+      }
       return this.endTurn(state);
     }
 
@@ -5921,6 +6785,32 @@ export class GameEngine {
       return this.endTurn(state);
     }
 
+    if (
+      this.isBossShieldEnabled(state) &&
+      player.factionRole === 'alliance' &&
+      blueOwner?.factionRole === 'boss' &&
+      animal.attack >= BOSS_HUNT_STAR_HIGH_ANIMAL_THRESHOLD
+    ) {
+      const comp = Math.min(blueOwner.cash, BOSS_HUNT_STAR_COMPENSATION_CASH);
+      if (comp > 0) {
+        this.changeCash(blueOwner, -comp, `🔵 蓝星破甲高阶领地【${animal.name}】霸体代偿`);
+        this.changeCash(player, comp, `🔵 蓝星破甲魔王领地【${animal.name}】获赏金`);
+      }
+      this.addLog(
+        state,
+        'star',
+        `🔷🛡️ 魔王霸体护地！${player.avatarEmoji} ${player.name} 蓝星锁定魔王高阶动物【${animal.name}】，受霸体保护免于被夺，改为由魔王赔付 ${comp} 金币破甲赏金！`
+      );
+      this.setBroadcast(
+        player,
+        '🔵🛡️ 蓝星破甲 · 魔王护地代偿',
+        `魔王高阶领地【${animal.name}】免疫直接夺取，改为向你赔付 +${comp} 金币赏金！`,
+        'chance',
+        { animalId: animal.id }
+      );
+      return this.endTurn(state);
+    }
+
     const oldOwnerName = blueOwner ? blueOwner.name : null;
     this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
 
@@ -5992,6 +6882,33 @@ export class GameEngine {
         state,
         'star',
         `⭐ ${player.avatarEmoji} ${player.name} 触发黄星，但【${animal.name}】主人当前处于监狱服刑，免受强夺影响。`
+      );
+      return this.endTurn(state);
+    }
+
+    if (
+      accept &&
+      this.isBossShieldEnabled(state) &&
+      player.factionRole === 'alliance' &&
+      yellowOwner?.factionRole === 'boss' &&
+      animal.attack >= BOSS_HUNT_STAR_HIGH_ANIMAL_THRESHOLD
+    ) {
+      const comp = Math.min(yellowOwner.cash, BOSS_HUNT_STAR_COMPENSATION_CASH);
+      if (comp > 0) {
+        this.changeCash(yellowOwner, -comp, `🟡 黄星破甲高阶领地【${animal.name}】霸体代偿`);
+        this.changeCash(player, comp, `🟡 黄星破甲魔王领地【${animal.name}】获赏金`);
+      }
+      this.addLog(
+        state,
+        'star',
+        `⭐🛡️ 魔王霸体护地！${player.avatarEmoji} ${player.name} 黄星锁定魔王高阶动物【${animal.name}】，受霸体保护免于强夺，改为由魔王赔付 ${comp} 金币赏金！`
+      );
+      this.setBroadcast(
+        player,
+        '🟡🛡️ 黄星破甲 · 魔王护地代偿',
+        `魔王高阶领地【${animal.name}】免疫半价强夺，改为直接向你赔付 +${comp} 金币赏金！`,
+        'chance',
+        { animalId: animal.id }
       );
       return this.endTurn(state);
     }
@@ -6173,7 +7090,8 @@ export class GameEngine {
       Boolean(state.config.strategyCards),
       activeWeatherId,
       Boolean(state.config.redStarTeamDuel && state.players.filter((p) => !p.bankrupt).length > 4),
-      this.isFixedTeamMode(state)
+      this.isFixedTeamMode(state),
+      this.isBossHuntMode(state)
     );
     let outcomeText = '';
     let cashDelta = 0;
@@ -7350,10 +8268,13 @@ export class GameEngine {
         const myMount = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
           : player.animals[0];
-        const candidates = this.getActiveOpponents(state, player).filter((p) =>
-          p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0
-        );
-        if (!myMount || candidates.length === 0) {
+        const candidates = this.getActiveOpponents(state, player).filter((p) => {
+          const mount = p.ridingAnimalId
+            ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
+            : p.animals[0];
+          return Boolean(mount && !mount.isBossCore);
+        });
+        if (!myMount || myMount.isBossCore || candidates.length === 0) {
           const bonus = 300;
           this.grantChanceReward(state, player, bonus, `坐骑互换补贴（${card.title}）`, fateBondNotes);
           cashDelta = bonus;
@@ -7380,10 +8301,13 @@ export class GameEngine {
         const myMount = player.ridingAnimalId
           ? player.animals.find((a) => a.instanceId === player.ridingAnimalId)
           : player.animals[0];
-        const candidates = this.getActiveOpponents(state, player).filter((p) =>
-          p.ridingAnimalId ? p.animals.some((a) => a.instanceId === p.ridingAnimalId) : p.animals.length > 0
-        );
-        if (!myMount || candidates.length === 0) {
+        const candidates = this.getActiveOpponents(state, player).filter((p) => {
+          const mount = p.ridingAnimalId
+            ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
+            : p.animals[0];
+          return Boolean(mount && !mount.isBossCore);
+        });
+        if (!myMount || myMount.isBossCore || candidates.length === 0) {
           const bonus = 300;
           this.grantChanceReward(state, player, bonus, `指定换乘补贴（${card.title}）`, fateBondNotes);
           cashDelta = bonus;
@@ -7444,6 +8368,10 @@ export class GameEngine {
           eff.targetMode === 'richest'
             ? [...others].sort((a, b) => b.cash - a.cash)[0]
             : others[Math.floor(this.rng() * others.length)];
+        if (this.tryConsumeBossTenacity(state, target, `奇遇卡【${card.title}】`, player)) {
+          outcomeText = `🛡️ 大魔王 ${target.name} 消耗 1 层【霸体韧性】硬抗抵消了流放魔鬼转盘！`;
+          break;
+        }
         pendingSendLoopTargetId = target.id;
         outcomeText = `😈 恶作剧命中！确认后将把 ${target.name} 直接飞送进【南境魔鬼转盘】入口处兜圈！`;
         break;
@@ -8198,6 +9126,9 @@ export class GameEngine {
         );
       }
     } else if (targetKind === 'send_loop') {
+      if (this.tryConsumeBossTenacity(state, target, `奇遇卡【${cardTitle}】`, player)) {
+        return;
+      }
       const prevPos = target.position;
       target.position = 'branch_c2_1';
       this.markEnteredDevilLoop(target);
@@ -8379,6 +9310,9 @@ export class GameEngine {
         throw new Error('未找到该动物');
       }
       const owned = player.animals[idx];
+      if (owned.isBossCore) {
+        throw new Error('魔王本命兽王受霸体庇护，不可变卖抵债！');
+      }
       const def = getAnimalDef(owned.animalId);
       const refund = Math.floor(def.attack * sellRate);
       const baseRefund = Math.floor(def.attack * baseSellRate);
@@ -8393,6 +9327,9 @@ export class GameEngine {
       const idx = player.animals.findIndex((a) => a.instanceId === id);
       if (idx === -1) continue;
       const owned = player.animals[idx];
+      if (owned.isBossCore) {
+        throw new Error('魔王本命兽王受霸体庇护，不可变卖抵债！');
+      }
       const def = getAnimalDef(owned.animalId);
       const refund = Math.floor(def.attack * sellRate);
 
@@ -8837,9 +9774,14 @@ export class GameEngine {
     const def = getAnimalDef(owned.animalId);
     const weatherBonus = weatherId ? calcWeatherDuelPowerBonus(def.tags, role, weatherId) : 0;
     const passiveBonus = getOwnerPassiveDuelAttackBonus(owner, config);
+    const bossWeakenPenalty =
+      owner?.factionRole === 'boss' && (owner.bossWeakenTurns ?? 0) > 0 && owned.isBossCore
+        ? BOSS_HUNT_WEAKEN_PENALTY
+        : 0;
     return Math.max(
-      0,
-      this.getAnimalPower(owned) +
+      100,
+      this.getAnimalPower(owned) -
+        bossWeakenPenalty +
         Math.max(0, owner?.tempAttackBoost ?? 0) +
         Math.max(0, owner?.ghostAttackBoost ?? 0) +
         passiveBonus +
@@ -9040,6 +9982,66 @@ export class GameEngine {
   }
 
   private checkWinAndFinish(state: GameState): boolean {
+    if (this.isBossHuntMode(state)) {
+      const boss = this.getBossPlayer(state);
+      const allies = state.players.filter((p) => p.factionRole === 'alliance');
+      const aliveAllies = allies.filter((p) => !p.bankrupt);
+      const allianceAnimals = aliveAllies.reduce((sum, p) => sum + p.animals.length, 0);
+      const bossState = state.bossHuntState;
+      const goal = bossState?.animalGoal ?? 16;
+      const reqCracks = bossState?.requiredCracks ?? 1;
+      const crackCount = bossState?.crackCount ?? 0;
+
+      let winningFaction: 'boss' | 'alliance' | null = null;
+      let winReason: 'animal_count' | 'elimination' = 'elimination';
+      if (boss && boss.bankrupt) {
+        winningFaction = 'alliance';
+        winReason = 'elimination';
+      } else if (aliveAllies.length === 0) {
+        winningFaction = 'boss';
+        winReason = 'elimination';
+      } else if (allianceAnimals >= goal && crackCount >= reqCracks) {
+        winningFaction = 'alliance';
+        winReason = 'animal_count';
+      }
+
+      if (!winningFaction || !boss) {
+        return false;
+      }
+
+      const leader =
+        winningFaction === 'boss'
+          ? boss
+          : ([...aliveAllies].sort(
+              (a, b) => b.animals.length - a.animals.length || b.cash - a.cash
+            )[0] ?? allies[0]);
+
+      state.phase = 'GAME_OVER';
+      state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
+      state.pendingAction = null;
+      state.winnerId = leader.id;
+      const allianceWinnerTeamId = winningFaction === 'alliance' ? this.getBossAllianceTeamId(state) : null;
+      state.winnerTeamId = allianceWinnerTeamId;
+      state.winReason = winReason;
+      state.rankings = this.computeRankings(
+        state,
+        leader.id,
+        allianceWinnerTeamId,
+        winningFaction
+      );
+
+      this.addLog(
+        state,
+        'win',
+        winningFaction === 'boss'
+          ? `👑 大魔王 ${boss.avatarEmoji}${boss.name} 击溃全部讨伐勇者，霸业永固夺得胜利！`
+          : winReason === 'elimination'
+            ? `⚔️ 勇者联盟成功讨伐破产大魔王 ${boss.name}，全盟夺得魔王围猎胜利！`
+            : `⚔️ 勇者联盟破甲魔王 ${crackCount} 次并集齐 ${allianceAnimals} 只动物，成功合围夺冠！`
+      );
+      return true;
+    }
+
     if (this.isFixedTeamMode(state)) {
       const teamGoal = state.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS;
       const currentTeamId = state.players[state.currentPlayerIndex]?.teamId;
@@ -9158,8 +10160,63 @@ export class GameEngine {
   private computeRankings(
     state: GameState,
     winnerId: string,
-    winnerTeamId?: TeamId | null
+    winnerTeamId?: TeamId | null,
+    bossHuntWinnerFaction?: 'boss' | 'alliance' | null
   ): RankingEntry[] {
+    if (this.isBossHuntMode(state)) {
+      const boss = this.getBossPlayer(state);
+      const allies = state.players.filter((p) => p.factionRole === 'alliance');
+      const allianceCount = Math.max(2, allies.length);
+      const resolvedWinnerFaction =
+        bossHuntWinnerFaction ?? (boss && boss.id === winnerId ? 'boss' : 'alliance');
+      const bossScore = Math.min(8, allianceCount + 3);
+      const allyWinScore = Math.min(6, allianceCount + 1);
+
+      const buildEntry = (p: PlayerState, isWinFaction: boolean, rank: number, scoreEarned: number): RankingEntry => {
+        const animalValue = p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+        const cashShare = this.getSettlementCashShare(state, p);
+        return {
+          rank,
+          playerId: p.id,
+          playerName: p.name,
+          avatarEmoji: p.avatarEmoji,
+          avatarImage: p.avatarImage,
+          color: p.color,
+          ...(p.teamId ? { teamId: p.teamId } : {}),
+          ...(p.factionRole ? { factionRole: p.factionRole } : {}),
+          animalCount: p.animals.length,
+          cash: cashShare,
+          animalValue,
+          totalAssets: cashShare + animalValue,
+          isWinner: isWinFaction,
+          bankrupt: p.bankrupt,
+          isAI: p.isAI,
+          scoreEarned,
+        };
+      };
+
+      const sortedAllies = [...allies].sort((a, b) => {
+        if (a.bankrupt !== b.bankrupt) return a.bankrupt ? 1 : -1;
+        if (a.bankrupt && b.bankrupt) return (b.bankruptOrder ?? 0) - (a.bankruptOrder ?? 0);
+        if (b.animals.length !== a.animals.length) return b.animals.length - a.animals.length;
+        return b.cash - a.cash;
+      });
+
+      const result: RankingEntry[] = [];
+      if (resolvedWinnerFaction === 'boss') {
+        if (boss) result.push(buildEntry(boss, true, 1, bossScore));
+        for (const a of sortedAllies) {
+          result.push(buildEntry(a, false, 2, 0));
+        }
+      } else {
+        for (const a of sortedAllies) {
+          result.push(buildEntry(a, true, 1, a.bankrupt ? 1 : allyWinScore));
+        }
+        if (boss) result.push(buildEntry(boss, false, 2, 0));
+      }
+      return result;
+    }
+
     if (this.isFixedTeamMode(state)) {
       const teamBuckets = new Map<
         TeamId,
@@ -9307,6 +10364,18 @@ export class GameEngine {
       return state;
     }
 
+    const leavingPlayer = state.players[state.currentPlayerIndex];
+    if (
+      this.isBossHuntMode(state) &&
+      leavingPlayer?.factionRole === 'boss' &&
+      (leavingPlayer.bossWeakenTurns ?? 0) > 0
+    ) {
+      leavingPlayer.bossWeakenTurns = Math.max(0, (leavingPlayer.bossWeakenTurns ?? 0) - 1);
+      if (leavingPlayer.bossWeakenTurns === 0) {
+        this.addLog(state, 'system', `👑 ${leavingPlayer.name} 的破甲虚弱期结束，本命兽王恢复巅峰战力！`);
+      }
+    }
+
     const total = state.players.length;
     let nextIdx = state.currentPlayerIndex;
     let nextPlayer: PlayerState | null = null;
@@ -9319,6 +10388,24 @@ export class GameEngine {
           return this.finishByRoundLimit(state);
         }
         state.round += 1;
+        if (this.isBossHuntMode(state)) {
+          const boss = this.getBossPlayer(state);
+          if (
+            boss &&
+            !boss.bankrupt &&
+            !boss.bossTenacity &&
+            boss.bossTenacityNextRound !== undefined &&
+            state.round >= boss.bossTenacityNextRound
+          ) {
+            boss.bossTenacity = true;
+            boss.bossTenacityNextRound = undefined;
+            this.addLog(
+              state,
+              'system',
+              `🛡️ 魔王霸体韧性充能就绪！${boss.avatarEmoji} ${boss.name} 重新获得 1 层控制抗性盾！`
+            );
+          }
+        }
         if (
           state.config.ecoWeather &&
           (!state.ecoWeather || state.round >= state.ecoWeather.nextSwitchRound)
@@ -9336,6 +10423,51 @@ export class GameEngine {
         }
       }
       if (candidate.bankrupt) {
+        if (
+          this.isBossHuntMode(state) &&
+          state.config.bossGhostSupport !== false &&
+          candidate.factionRole === 'alliance' &&
+          step < total
+        ) {
+          const aliveAllies = state.players.filter(
+            (p) => !p.bankrupt && p.factionRole === 'alliance' && p.id !== candidate.id
+          );
+          if (aliveAllies.length > 0) {
+            const targetAlly = aliveAllies[Math.floor(this.rng() * aliveAllies.length)];
+            const grantAtk = this.rng() < 0.5;
+            if (grantAtk) {
+              targetAlly.ghostAttackBoost = TEAM_GHOST_ATK_BOOST;
+              this.addLog(
+                state,
+                'chance',
+                `👻⚔️ 幽灵助威！破产勇者 ${candidate.name} 为 ${targetAlly.name} 施加【战意鼓舞】，下场决斗战力 +${TEAM_GHOST_ATK_BOOST}！`
+              );
+              this.setActorFloatingNotice(
+                state,
+                targetAlly,
+                `👻 幽灵助威：战力 +${TEAM_GHOST_ATK_BOOST}`,
+                'good',
+                `${candidate.name} 的幽灵为 ${targetAlly.name} 施加 +${TEAM_GHOST_ATK_BOOST} 战意`
+              );
+            } else {
+              targetAlly.ghostTollDiscountRate = TEAM_GHOST_TOLL_DISCOUNT_RATE;
+              const pct = Math.round(TEAM_GHOST_TOLL_DISCOUNT_RATE * 100);
+              this.addLog(
+                state,
+                'chance',
+                `👻🛡️ 幽灵助威！破产勇者 ${candidate.name} 为 ${targetAlly.name} 施加【护盾庇护】，下次过路费 -${pct}%！`
+              );
+              this.setActorFloatingNotice(
+                state,
+                targetAlly,
+                `👻 幽灵护盾：下次路费 -${pct}%`,
+                'good',
+                `${candidate.name} 的幽灵为 ${targetAlly.name} 施加 -${pct}% 护盾`
+              );
+            }
+          }
+          continue;
+        }
         if (
           this.isFixedTeamMode(state) &&
           state.config.teamReviveOrGhost &&
@@ -9434,7 +10566,7 @@ export class GameEngine {
       if (!state.config.bankruptBuyback && player.bankruptBuybacks) {
         player.bankruptBuybacks = undefined;
       }
-      return this.enterWaitRollOrFork(state, player);
+      return this.enterBossTurnChoiceOrFork(state, player);
     }
 
     const keptOffers: BankruptBuybackOffer[] = [];
@@ -9481,7 +10613,7 @@ export class GameEngine {
     // 防止玩家通过蹲坑攒钱原地赎回直接凑齐胜利：达到赎回动物数上限时静默跳过，不触发弹窗（但保留未过期权益）
     const buybackCap = calcBankruptBuybackAnimalCap(state.config.winAnimalCount);
     if (player.animals.length >= buybackCap) {
-      return this.enterWaitRollOrFork(state, player);
+      return this.enterBossTurnChoiceOrFork(state, player);
     }
 
     if (promptItems.length > 0 && promptItems.some((item) => item.canAfford)) {
@@ -9495,6 +10627,83 @@ export class GameEngine {
       return state;
     }
 
+    return this.enterBossTurnChoiceOrFork(state, player);
+  }
+
+  /** 魔王围猎：若当前行动者是大魔王，回合前弹出战术二选一（魔步狂飙双骰 vs 暗影摸牌） */
+  private enterBossTurnChoiceOrFork(state: GameState, player: PlayerState): GameState {
+    if (this.isBossHuntMode(state) && player.factionRole === 'boss') {
+      const hand = player.strategyCards ?? [];
+      const handLimit = getPlayerStrategyHandLimit(player);
+      const handFull = hand.length >= handLimit;
+      const onCooldown =
+        player.bossLastDrawRound !== undefined && state.round - player.bossLastDrawRound < 2;
+      const canShadowDraw = !handFull && !onCooldown;
+      const shadowDrawCooldownReason = handFull
+        ? `手牌已满 ${handLimit} 张，请先打出或使用魔步狂飙`
+        : onCooldown
+          ? `暗影摸牌冷却中（需间隔 1 轮，第 ${(player.bossLastDrawRound ?? state.round) + 2} 轮可用）`
+          : undefined;
+      state.phase = 'BOSS_TURN_CHOICE';
+      state.pendingAction = {
+        type: 'BOSS_TURN_CHOICE',
+        playerId: player.id,
+        canShadowDraw,
+        shadowDrawCooldownReason,
+        handCount: hand.length,
+        handLimit,
+        handFull,
+      };
+      return state;
+    }
+    return this.enterWaitRollOrFork(state, player);
+  }
+
+  private handleBossTurnChoiceDecision(
+    state: GameState,
+    player: PlayerState,
+    choice: 'double_dice' | 'shadow_draw'
+  ): GameState {
+    if (state.phase !== 'BOSS_TURN_CHOICE' || state.pendingAction?.type !== 'BOSS_TURN_CHOICE') {
+      throw new Error('当前不在魔王回合二选一阶段');
+    }
+    const pending = state.pendingAction;
+    if (choice === 'shadow_draw') {
+      if (!pending.canShadowDraw) {
+        throw new Error(pending.shadowDrawCooldownReason || '当前不可选择暗影摸牌');
+      }
+      const drawn = this.pickRandomStrategyCardKind(state);
+      const meta = STRATEGY_CARD_META[drawn];
+      player.strategyCards = [...(player.strategyCards ?? []), drawn];
+      player.bossLastDrawRound = state.round;
+      state.pendingAction = null;
+      this.addLog(
+        state,
+        'chance',
+        `🃏👑 魔王暗影摸牌！${player.avatarEmoji} ${player.name} 舍弃双骰，额外抽取了 1 张【${meta.emoji} ${meta.name}】（手牌 ${player.strategyCards.length}/${pending.handLimit}）！`
+      );
+      this.setBroadcast(
+        player,
+        '🃏👑 魔王 · 暗影摸牌！',
+        `${player.name} 额外摸取了 1 张【${meta.emoji} ${meta.name}】，随后将进行单骰移动！`,
+        'chance'
+      );
+      return this.enterWaitRollOrFork(state, player);
+    }
+
+    player.pendingRollModifier = { kind: 'double_dice' };
+    state.pendingAction = null;
+    this.addLog(
+      state,
+      'chance',
+      `🚀👑 魔王魔步狂飙！${player.avatarEmoji} ${player.name} 选择本回合投掷 2 颗骰子高速进军！`
+    );
+    this.setBroadcast(
+      player,
+      '🚀👑 魔王 · 魔步狂飙！',
+      `${player.name} 激活了双骰狂飙，本回合将投掷 2 颗骰子！`,
+      'chance'
+    );
     return this.enterWaitRollOrFork(state, player);
   }
 
@@ -9511,7 +10720,7 @@ export class GameEngine {
     const uniqueTileIds = Array.from(new Set(tileIds));
 
     if (uniqueTileIds.length === 0) {
-      return this.enterWaitRollOrFork(state, player);
+      return this.enterBossTurnChoiceOrFork(state, player);
     }
 
     if (uniqueTileIds.length > BANKRUPT_BUYBACK_MAX_PER_TURN) {
@@ -9582,7 +10791,7 @@ export class GameEngine {
       return state;
     }
 
-    return this.enterWaitRollOrFork(state, player);
+    return this.enterBossTurnChoiceOrFork(state, player);
   }
 
   private sendPlayerToJail(
@@ -9592,13 +10801,25 @@ export class GameEngine {
     createFreshStep = false,
     fixedJailNodeId?: string
   ): void {
+    if (
+      this.isBossHuntMode(state) &&
+      player.factionRole === 'boss' &&
+      reason.includes('抽奖卡') &&
+      this.tryConsumeBossTenacity(state, player, `奇遇入狱（${reason}）`)
+    ) {
+      return;
+    }
     const rawTurns = state.config.jailTurns ?? 3;
-    const turns =
+    let turns =
       player.lordTalent === 'jail_breaker' ? Math.max(1, rawTurns - 1) : rawTurns;
-    const reduceNote =
+    let reduceNote =
       player.lordTalent === 'jail_breaker' && turns < rawTurns
         ? '（🗝️ 越狱惯犯减刑 1 轮）'
         : '';
+    if (this.isBossHuntMode(state) && player.factionRole === 'boss') {
+      turns = 1;
+      reduceNote = '（👑 魔王减刑折半·最多 1 回合）';
+    }
     const jailIds = getJailNodeIds(state.mapNodes);
     const targetJailId =
       fixedJailNodeId && jailIds.includes(fixedJailNodeId)
@@ -10036,6 +11257,14 @@ export class GameEngine {
       player.ridingAnimalId = null;
       return null;
     }
+    if (player.animals[idx].isBossCore) {
+      this.addLog(
+        state,
+        'chance',
+        `🛡️👑 魔王霸体护体！${player.avatarEmoji} ${player.name} 的本命兽王【${getAnimalDef(player.animals[idx].animalId).name}】免疫致死效果！`
+      );
+      return null;
+    }
     const [removed] = player.animals.splice(idx, 1);
     const prevPower = this.getAnimalPower(removed);
     player.ridingAnimalId = null;
@@ -10431,7 +11660,12 @@ export class GameEngine {
     if (state.phase !== 'WAIT_ROLL') {
       throw new Error('只能在投骰前的等待阶段复活队友');
     }
-    if (!this.isFixedTeamMode(state) || !state.config.teamReviveOrGhost) {
+    const isBoss1v2Revive =
+      this.isBossHuntMode(state) &&
+      state.config.bossGhostSupport !== false &&
+      player.factionRole === 'alliance' &&
+      state.players.filter((p) => p.factionRole === 'alliance').length === 2;
+    if ((!this.isFixedTeamMode(state) || !state.config.teamReviveOrGhost) && !isBoss1v2Revive) {
       throw new Error('当前对局未开启幽灵军师与付金复活模式');
     }
     if (player.bankrupt) {
@@ -10537,6 +11771,52 @@ export class GameEngine {
   /** 达到预设回合上限时触发「限时回合积分赛」终局结算 */
   private finishByRoundLimit(state: GameState): GameState {
     const maxRounds = state.config.maxRounds ?? 0;
+
+    if (this.isBossHuntMode(state)) {
+      const boss = this.getBossPlayer(state);
+      const allies = state.players.filter((p) => p.factionRole === 'alliance');
+      const aliveAllies = allies.filter((p) => !p.bankrupt);
+      const allianceAnimals = aliveAllies.reduce((sum, p) => sum + p.animals.length, 0);
+      const bossState = state.bossHuntState;
+      const goal = bossState?.animalGoal ?? 16;
+      const reqCracks = bossState?.requiredCracks ?? 1;
+      const crackCount = bossState?.crackCount ?? 0;
+
+      // 魔王守擂判定：勇者联盟必须在限定轮数内讨伐魔王破产，或同时达成「动物数 + 破甲」双达标；到期仍未双达标则直接判大魔王守擂获胜
+      const allianceCompletedGoal =
+        !boss || boss.bankrupt || (allianceAnimals >= goal && crackCount >= reqCracks);
+      const winningFaction: 'boss' | 'alliance' = allianceCompletedGoal ? 'alliance' : 'boss';
+
+      const leader =
+        winningFaction === 'boss' && boss
+          ? boss
+          : ([...aliveAllies].sort(
+              (a, b) => b.animals.length - a.animals.length || b.cash - a.cash
+            )[0] ?? allies[0]);
+
+      state.phase = 'GAME_OVER';
+      state.finishedAt = Math.max(Date.now(), state.startedAt ?? 0);
+      state.pendingAction = null;
+      state.winnerId = leader.id;
+      const allianceWinnerTeamId = winningFaction === 'alliance' ? this.getBossAllianceTeamId(state) : null;
+      state.winnerTeamId = allianceWinnerTeamId;
+      state.winReason = 'round_limit';
+      state.rankings = this.computeRankings(
+        state,
+        leader.id,
+        allianceWinnerTeamId,
+        winningFaction
+      );
+
+      this.addLog(
+        state,
+        'win',
+        winningFaction === 'boss'
+          ? `⏱️ 第 ${maxRounds} 轮回合已尽！勇者联盟未能在限期内完成双达标（动物 ${allianceAnimals}/${goal}、破甲 ${crackCount}/${reqCracks}），👑 大魔王 ${boss?.avatarEmoji ?? ''}${boss?.name ?? ''} 成功守擂获胜！`
+          : `⏱️ 第 ${maxRounds} 轮回合已尽！勇者联盟已达成双达标（动物 ${allianceAnimals}/${goal}、破甲 ${crackCount}/${reqCracks}），⚔️ 勇者联盟获胜！`
+      );
+      return state;
+    }
 
     if (this.isFixedTeamMode(state)) {
       const teamBuckets = new Map<
@@ -11298,21 +12578,29 @@ export class GameEngine {
     // 全部开局选择完毕，正式开启第 1 回合！
     state.round = 1;
     state.currentPlayerIndex = 0;
-    state.phase = 'WAIT_ROLL';
     state.pendingAction = null;
     const isTeamMode = this.isFixedTeamMode(state);
+    const isBossHunt = this.isBossHuntMode(state);
     const targetCount = isTeamMode
       ? (state.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS)
-      : state.config.winAnimalCount;
+      : isBossHunt
+        ? (state.bossHuntState?.animalGoal ?? 16)
+        : state.config.winAnimalCount;
     this.addLog(
       state,
       'system',
-      `🏁 第 1 回合正式开始！${isTeamMode ? `全队合计集齐 ${targetCount} 只动物获胜` : `集齐 ${targetCount} 只动物获胜`}！`
+      `🏁 第 1 回合正式开始！${
+        isBossHunt
+          ? `勇者联盟需在 ${state.config.maxRounds ?? 20} 轮内破甲魔王 ≥ ${state.bossHuntState?.requiredCracks ?? 1} 次并集齐 ${targetCount} 只动物（或讨伐魔王破产）获胜，到期未双达标则魔王守擂胜`
+          : isTeamMode
+            ? `全队合计集齐 ${targetCount} 只动物获胜`
+            : `集齐 ${targetCount} 只动物获胜`
+      }！`
     );
     if (state.config.ecoWeather && !state.ecoWeather) {
       this.initOrSwitchEcoWeather(state, true);
     }
-    return state;
+    return this.enterBossTurnChoiceOrFork(state, state.players[0]);
   }
 
   private handlePickTeamRole(

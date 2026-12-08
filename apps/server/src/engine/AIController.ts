@@ -34,6 +34,18 @@ import {
 } from '@animal-monopoly/shared';
 
 export class AIController {
+  /** 判断两名玩家是否为同阵营队友（含固定组队 2v2 与魔王围猎勇者联盟） */
+  private isAlly(state: GameState, a: PlayerState, b: PlayerState): boolean {
+    if (a.id === b.id) return false;
+    if (state.config.teamMode === 'fixed_2v2') {
+      return Boolean(a.teamId && b.teamId && a.teamId === b.teamId);
+    }
+    if (state.config.teamMode === 'boss_hunt') {
+      return a.factionRole === 'alliance' && b.factionRole === 'alliance';
+    }
+    return false;
+  }
+
   /**
    * 为当前处于操作状态的 AI 玩家决定下一步合法指令
    */
@@ -106,11 +118,53 @@ export class AIController {
         return { type: 'PICK_LORD_TALENT', talentId: best };
       }
 
+      case 'BOSS_TURN_CHOICE': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'BOSS_TURN_CHOICE') return null;
+        if (!pending.canShadowDraw) {
+          return { type: 'BOSS_TURN_CHOICE_DECISION', choice: 'double_dice' };
+        }
+        // 统计前方 1~6 步内敌方高价领地/入狱/死崖数量，雷区多或手牌充足(>=2)时优先魔步狂飙
+        const nodeMap = new Map<string, MapNode>(
+          (state.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
+        );
+        let curId = currentPlayer.position;
+        let dangerSteps = 0;
+        for (let s = 1; s <= 6; s++) {
+          const node = nodeMap.get(curId);
+          const nxt = node?.next[0];
+          if (!nxt) break;
+          curId = nxt;
+          const target = nodeMap.get(curId);
+          if (!target) continue;
+          if (target.type === 'goto_jail' || target.type === 'kill_mount') {
+            dangerSteps += 1;
+          } else if (target.type === 'animal') {
+            const tile = state.board[target.id];
+            const owner = tile?.ownerId ? state.players.find((p) => p.id === tile.ownerId) : null;
+            if (owner && owner.id !== currentPlayer.id && tile?.animalId) {
+              const def = getAnimalDef(tile.animalId);
+              if (def.defense >= 450) dangerSteps += 1;
+            }
+          }
+        }
+        const needCards = pending.handCount < 2 && dangerSteps < 2;
+        return {
+          type: 'BOSS_TURN_CHOICE_DECISION',
+          choice: needCards ? 'shadow_draw' : 'double_dice',
+        };
+      }
+
       case 'WAIT_ROLL': {
+        const isFixedTeamRevive =
+          state.config.teamMode === 'fixed_2v2' && Boolean(state.config.teamReviveOrGhost);
+        const isBoss1v2Revive =
+          state.config.teamMode === 'boss_hunt' &&
+          state.config.bossGhostSupport !== false &&
+          currentPlayer.factionRole === 'alliance' &&
+          state.players.filter((p) => p.factionRole === 'alliance').length === 2;
         if (
-          state.config.teamMode === 'fixed_2v2' &&
-          state.config.teamReviveOrGhost &&
-          currentPlayer.teamId &&
+          (isFixedTeamRevive || isBoss1v2Revive) &&
           currentPlayer.cash >=
             (state.config.teamEconomyMode === 'shared_wallet'
               ? TEAM_SHARED_WALLET_REVIVE_COST
@@ -119,8 +173,7 @@ export class AIController {
         ) {
           const revivableMate = state.players.find(
             (p) =>
-              p.id !== currentPlayer.id &&
-              p.teamId === currentPlayer.teamId &&
+              this.isAlly(state, currentPlayer, p) &&
               p.bankrupt &&
               (p.revivedCount ?? 0) < TEAM_REVIVE_MAX_PER_PLAYER
           );
@@ -316,14 +369,8 @@ export class AIController {
         const pending = state.pendingAction;
         if (pending?.type !== 'JAIL_PASS_OFFER') return null;
         const buyer = state.players.find((p) => p.id === pending.buyerId);
-        // 固定组队模式下同队队友请求 0 元免费保释：无条件立刻放行队友出狱
-        if (
-          pending.isTeammate ||
-          (buyer &&
-            state.config.teamMode === 'fixed_2v2' &&
-            buyer.teamId &&
-            buyer.teamId === currentPlayer.teamId)
-        ) {
+        // 固定组队或魔王围猎联盟下同阵营队友请求 0 元免费保释：无条件立刻放行队友出狱
+        if (pending.isTeammate || (buyer && this.isAlly(state, currentPlayer, buyer))) {
           return { type: 'JAIL_PASS_RESPONSE', accept: true };
         }
         const personality = currentPlayer.aiPersonality ?? 'steady';
@@ -435,7 +482,19 @@ export class AIController {
         const pending = state.pendingAction;
         if (pending?.type !== 'BUY_PROMPT') return null;
         const personality = currentPlayer.aiPersonality ?? 'steady';
-        const nearWin = currentPlayer.animals.length >= state.config.winAnimalCount - 2;
+        const isBoss = state.config.teamMode === 'boss_hunt' && currentPlayer.factionRole === 'boss';
+        const isAlliance =
+          state.config.teamMode === 'boss_hunt' && currentPlayer.factionRole === 'alliance';
+        const allianceTotalAnimals = isAlliance
+          ? state.players
+              .filter((p) => !p.bankrupt && p.factionRole === 'alliance')
+              .reduce((s, p) => s + p.animals.length, 0)
+          : 0;
+        const nearWin = isAlliance
+          ? allianceTotalAnimals >= (state.bossHuntState?.animalGoal ?? 16) - 2
+          : isBoss
+            ? false
+            : currentPlayer.animals.length >= state.config.winAnimalCount - 2;
         const canHalf = Boolean(pending.hasHalfCoupon && pending.halfPrice !== undefined);
         const halfPrice = pending.halfPrice ?? Math.floor(pending.price * 0.5);
 
@@ -452,27 +511,32 @@ export class AIController {
             (p) =>
               p.id !== currentPlayer.id &&
               !p.bankrupt &&
-              !(
-                state.config.teamMode === 'fixed_2v2' &&
-                currentPlayer.teamId &&
-                p.teamId === currentPlayer.teamId
-              ) &&
+              !this.isAlly(state, currentPlayer, p) &&
               getOwnerEffectiveBiomeCounts(p, state.players, state.config)[animalBiome] ===
                 ECOSYSTEM_SYNERGY_THRESHOLD - 1
           );
           synergyStrategic = myCount >= ECOSYSTEM_SYNERGY_THRESHOLD - 1 || rivalNearlySet;
         }
 
-        // 三种 AI 人格区分买地安全垫：囤地型极度积极(60)，猎杀型猛兽敢拼(80/200)，稳健型高现金保护(400)
-        const baseFloor =
-          personality === 'hoarder'
+        // 魔王保留高安全垫（1500/1800）避免被高价地一脚踩死，且持兽 >=2 后跳过低租动物
+        const allianceCount = isBoss
+          ? state.players.filter((p) => p.factionRole === 'alliance').length
+          : 0;
+        if (isBoss && currentPlayer.animals.length >= 2 && pending.price < 380 && !synergyStrategic) {
+          return { type: 'BUY_DECISION', buy: false };
+        }
+        const baseFloor = isBoss
+          ? allianceCount >= 4
+            ? 1800
+            : 1500
+          : personality === 'hoarder'
             ? 60
             : personality === 'hunter'
               ? pending.price >= 700
                 ? 80
                 : 200
               : 400;
-        const cashFloor = synergyStrategic ? Math.min(baseFloor, 90) : baseFloor;
+        const cashFloor = isBoss ? baseFloor : synergyStrategic ? Math.min(baseFloor, 90) : baseFloor;
 
         // 若有半价券：稳健型要求 >=700 才舍得交券；囤地/猎杀型 >=550 或买不起原价就用
         if (canHalf) {
@@ -583,6 +647,26 @@ export class AIController {
         }
 
         const personality = currentPlayer.aiPersonality ?? 'steady';
+        // 魔王围猎下魔王主动猎杀：优先选自己稳赢且对方拥有 >= 2 只动物（可直接夺兽）的目标
+        if (state.config.teamMode === 'boss_hunt' && currentPlayer.factionRole === 'boss') {
+          const scoredBossTargets = [...pending.candidates].sort((a, b) => {
+            const pA = state.players.find((p) => p.id === a.playerId);
+            const pB = state.players.find((p) => p.id === b.playerId);
+            const stealableA = (pA?.animals.length ?? 0) >= 2 ? 1 : 0;
+            const stealableB = (pB?.animals.length ?? 0) >= 2 ? 1 : 0;
+            const winA = pending.myAttack > a.attack ? 1 : 0;
+            const winB = pending.myAttack > b.attack ? 1 : 0;
+            if (winA !== winB) return winB - winA;
+            if (stealableA !== stealableB) return stealableB - stealableA;
+            return b.attack - a.attack;
+          });
+          return {
+            type: 'STAR_RED_CHOOSE',
+            targetPlayerId: scoredBossTargets[0].playerId,
+            duelFormat: '1v1',
+          };
+        }
+
         const winnable = pending.candidates
           .filter((c) => pending.myAttack > c.attack)
           .sort((a, b) => b.attack - a.attack);
@@ -968,11 +1052,11 @@ export class AIController {
       }
 
       case 'DEBT_SETTLE': {
-        if (currentPlayer.animals.length === 0) {
+        // 使用增强版 15 步威胁与保留价值评估：优先卖掉踩中率最低且非核心羁绊/主力的动物（自动跳过魔王本命兽王）
+        const ranked = evaluateDebtSellOptions(state, currentPlayer);
+        if (ranked.length === 0) {
           return { type: 'DEBT_DECLARE_BANKRUPT' };
         }
-        // 使用增强版 15 步威胁与保留价值评估：优先卖掉踩中率最低且非核心羁绊/主力的动物
-        const ranked = evaluateDebtSellOptions(state, currentPlayer);
         return { type: 'DEBT_SELL_ANIMAL', animalInstanceId: ranked[0].instanceId };
       }
 
@@ -989,9 +1073,7 @@ export class AIController {
     const hand = player.strategyCards ?? [];
     if (hand.length === 0) return null;
 
-    const isMate = (other: PlayerState) =>
-      state.config.teamMode === 'fixed_2v2' &&
-      Boolean(player.teamId && other.teamId && player.teamId === other.teamId);
+    const isMate = (other: PlayerState) => this.isAlly(state, player, other);
     const isProtectedEnemy = (other: PlayerState) =>
       isMate(other) || isTeamAegisActive(state, other.teamId);
 
@@ -1064,18 +1146,23 @@ export class AIController {
       }
     }
 
-    // 2. 坐骑掉包卡：若对手骑着明显强于自己的战兽（战力高出 >= 200），果断强换
+    // 2. 坐骑掉包卡：若对手骑着明显强于自己的战兽（战力高出 >= 200），果断强换（跳过魔王本命兽王）
     if (hand.includes('swap_mount') && player.ridingAnimalId) {
       const myPow = getEffPower(player);
       const bestSwap = state.players
-        .filter(
-          (p) =>
-            p.id !== player.id &&
-            !isProtectedEnemy(p) &&
-            !p.bankrupt &&
-            p.jailTurnsLeft === 0 &&
-            p.ridingAnimalId
-        )
+        .filter((p) => {
+          if (
+            p.id === player.id ||
+            isProtectedEnemy(p) ||
+            p.bankrupt ||
+            p.jailTurnsLeft !== 0 ||
+            !p.ridingAnimalId
+          ) {
+            return false;
+          }
+          const mount = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
+          return Boolean(mount && !mount.isBossCore);
+        })
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => x.pow >= myPow + 200)
         .sort((a, b) => b.pow - a.pow)[0];
@@ -1133,28 +1220,62 @@ export class AIController {
       }
     }
 
-    // 3. 擂台战帖卡：自身战力可稳压（或拼点占优）某位拥有坐骑的敌方选手时直接开战
+    // 3. 擂台战帖卡：自身战力可稳压（或魔王围猎下2v1合力占优）某位拥有坐骑的敌方选手时直接开战
     if (hand.includes('duel_challenge') && player.ridingAnimalId) {
       const myPow = getEffPower(player);
       const margin = state.config.redStarDuelDice ? 100 : 1;
-      const target = state.players
-        .filter(
-          (p) =>
-            p.id !== player.id &&
-            !isProtectedEnemy(p) &&
-            !p.bankrupt &&
-            p.jailTurnsLeft === 0 &&
-            p.ridingAnimalId
-        )
-        .map((p) => ({ p, pow: getEffPower(p) }))
-        .filter((x) => myPow >= x.pow + margin)
-        .sort((a, b) => b.pow - a.pow)[0];
-      if (target) {
-        return {
-          type: 'USE_STRATEGY_CARD',
-          cardKind: 'duel_challenge',
-          targetPlayerId: target.p.id,
-        };
+      if (state.config.teamMode === 'boss_hunt' && player.factionRole === 'alliance') {
+        const boss = state.players.find(
+          (p) => p.factionRole === 'boss' && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+        );
+        if (boss) {
+          const bossMount = boss.animals.find((a) => a.instanceId === boss.ridingAnimalId)!;
+          const bossWeaken = (boss.bossWeakenTurns ?? 0) > 0 && bossMount.isBossCore ? 250 : 0;
+          const bossPow =
+            Math.max(100, getEffPower(boss) - bossWeaken) + (state.bossHuntState?.pressureAtk ?? 250);
+          const myMount = player.animals.find((a) => a.instanceId === player.ridingAnimalId)!;
+          const allyPool = state.players.filter(
+            (p) => isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+          );
+          let bestTeamPow = myPow;
+          for (const ally of allyPool) {
+            const allyMount = ally.animals.find((a) => a.instanceId === ally.ridingAnimalId)!;
+            const syn = evaluateTeamDuelSide(myMount.animalId, allyMount.animalId, [
+              { animalId: bossMount.animalId, basePower: bossPow },
+            ]);
+            const total = myPow + getEffPower(ally) + syn.synergyBonus + syn.enemyMousePenalty;
+            if (total > bestTeamPow) bestTeamPow = total;
+          }
+          // 若同轮尚未破甲且 2v1 总战力有胜算（含骰子期望差距 <= 100），果断贴战帖破甲
+          const canGainCrack = (state.bossHuntState?.lastCrackRound ?? 0) < state.round;
+          if (canGainCrack && bestTeamPow + 100 >= bossPow) {
+            return {
+              type: 'USE_STRATEGY_CARD',
+              cardKind: 'duel_challenge',
+              targetPlayerId: boss.id,
+            };
+          }
+        }
+      } else {
+        const target = state.players
+          .filter(
+            (p) =>
+              p.id !== player.id &&
+              !isProtectedEnemy(p) &&
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              p.ridingAnimalId
+          )
+          .map((p) => ({ p, pow: getEffPower(p) }))
+          .filter((x) => myPow >= x.pow + margin)
+          .sort((a, b) => b.pow - a.pow)[0];
+        if (target) {
+          return {
+            type: 'USE_STRATEGY_CARD',
+            cardKind: 'duel_challenge',
+            targetPlayerId: target.p.id,
+          };
+        }
       }
     }
 
@@ -1202,10 +1323,14 @@ export class AIController {
         )
         .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash);
       const topThreat = candidates[0];
-      const winTarget = state.config.winAnimalCount;
+      const winTarget =
+        state.config.teamMode === 'boss_hunt'
+          ? (state.bossHuntState?.animalGoal ?? 16)
+          : state.config.winAnimalCount;
       if (
         topThreat &&
-        (topThreat.animals.length >= Math.max(2, winTarget - 2) ||
+        (state.config.teamMode === 'boss_hunt' ||
+          topThreat.animals.length >= Math.max(2, winTarget - 2) ||
           topThreat.animals.length >= player.animals.length + 2 ||
           (topThreat.animals.length >= 3 && topThreat.cash >= 1500))
       ) {

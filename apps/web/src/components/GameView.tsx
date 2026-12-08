@@ -33,6 +33,7 @@ import {
   calcWeatherTollAdjust,
   getAnimalDef,
   getAvailableWordCoopOptions,
+  getBossAllianceTeamMeta,
   getOwnerEffectiveBiomeCounts,
   getOwnerPassiveDuelAttackBonus,
   getOwnerPassiveTollConfig,
@@ -799,7 +800,9 @@ export function GameView({
         defenderBasePower: bs.defenderBasePower,
         defenderDice: bs.defenderDice,
         attackerDiceRerollFrom: bs.attackerDiceRerollFrom,
+        attackerDiceMult: bs.attackerDiceMult,
         defenderDiceRerollFrom: bs.defenderDiceRerollFrom,
+        defenderDiceMult: bs.defenderDiceMult,
         attackerPower: bs.attackerPower,
         defenderPower: bs.defenderPower,
         bondAssaultBonus: bs.bondAssaultBonus,
@@ -962,16 +965,16 @@ export function GameView({
             const copy = { ...prev };
             const curGame = gameRef.current;
             const sharedWalletActive =
-              curGame.config.teamMode === 'fixed_2v2' &&
+              (curGame.config.teamMode === 'fixed_2v2' || curGame.config.teamMode === 'boss_hunt') &&
               curGame.config.teamEconomyMode === 'shared_wallet';
             const clearedIds = new Set<string>();
             for (const c of finishedCash) {
               clearedIds.add(c.playerId);
               if (sharedWalletActive) {
                 const actor = curGame.players.find((x) => x.id === c.playerId);
-                if (actor?.teamId) {
+                if (actor?.teamId && actor.factionRole !== 'boss') {
                   for (const m of curGame.players) {
-                    if (m.teamId === actor.teamId && !m.bankrupt) {
+                    if (m.teamId === actor.teamId && m.factionRole !== 'boss' && !m.bankrupt) {
                       clearedIds.add(m.id);
                     }
                   }
@@ -982,9 +985,9 @@ export function GameView({
               const sameTeamIds = new Set<string>([pid]);
               if (sharedWalletActive) {
                 const target = curGame.players.find((x) => x.id === pid);
-                if (target?.teamId) {
+                if (target?.teamId && target.factionRole !== 'boss') {
                   for (const m of curGame.players) {
-                    if (m.teamId === target.teamId && !m.bankrupt) {
+                    if (m.teamId === target.teamId && m.factionRole !== 'boss' && !m.bankrupt) {
                       sameTeamIds.add(m.id);
                     }
                   }
@@ -1481,15 +1484,16 @@ export function GameView({
     }
     const lockVisualCash = (items: CashChangeItem[]) => {
       const sharedWalletActive =
-        game.config.teamMode === 'fixed_2v2' && game.config.teamEconomyMode === 'shared_wallet';
+        (game.config.teamMode === 'fixed_2v2' || game.config.teamMode === 'boss_hunt') &&
+        game.config.teamEconomyMode === 'shared_wallet';
       const netByPlayer: Record<string, number> = {};
       for (const it of items) {
         netByPlayer[it.playerId] = (netByPlayer[it.playerId] ?? 0) + it.delta;
         if (sharedWalletActive) {
           const actor = game.players.find((x) => x.id === it.playerId);
-          if (actor?.teamId) {
+          if (actor?.teamId && actor.factionRole !== 'boss') {
             for (const m of game.players) {
-              if (m.id !== it.playerId && m.teamId === actor.teamId && !m.bankrupt) {
+              if (m.id !== it.playerId && m.teamId === actor.teamId && m.factionRole !== 'boss' && !m.bankrupt) {
                 netByPlayer[m.id] = (netByPlayer[m.id] ?? 0) + it.delta;
               }
             }
@@ -2120,13 +2124,40 @@ export function GameView({
                       ? 'animate-pulse bg-rose-600 text-white'
                       : 'bg-amber-100 text-amber-800'
                   }`}
-                  title={maxR > 0 ? `限时回合积分赛：满 ${maxR} 轮按综合积分决出冠军` : undefined}
+                  title={
+                    maxR > 0
+                      ? game.config.teamMode === 'boss_hunt'
+                        ? `魔王围猎限时守擂：满 ${maxR} 轮勇者未破产魔王且未达成「动物+破甲」双达标则魔王胜`
+                        : `限时回合积分赛：满 ${maxR} 轮按综合积分决出冠军`
+                      : undefined
+                  }
                 >
                   {game.round === 0
                     ? '选角阶段'
                     : maxR > 0
                       ? `⏱️ 第${game.round}/${maxR}轮`
                       : `第${game.round}轮`}
+                </span>
+              );
+            })()}
+            {game.config.teamMode === 'boss_hunt' && game.bossHuntState && (() => {
+              const allianceMeta = getBossAllianceTeamMeta(game.config);
+              const allianceTotal = game.players
+                .filter((pl) => pl.factionRole === 'alliance' && !pl.bankrupt)
+                .reduce((s, pl) => s + pl.animals.length, 0);
+              return (
+                <span
+                  className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-purple-300 bg-gradient-to-r from-purple-100 via-fuchsia-50 to-slate-100 px-1.5 py-0.5 text-[10.5px] font-black whitespace-nowrap text-purple-950 shadow-2xs sm:px-2 sm:text-xs"
+                  title={`魔王围猎 1vN：魔王固有威压 +${game.bossHuntState.pressureAtk}；勇者联盟须在 ${game.config.maxRounds || 20} 轮内破甲魔王 ≥${game.bossHuntState.requiredCracks}次 且合计集齐 ${game.bossHuntState.animalGoal} 只动物（或讨伐魔王破产），到期未双达标则魔王胜`}
+                >
+                  <span>👹</span>
+                  <span>
+                    破甲{game.bossHuntState.crackCount}/{game.bossHuntState.requiredCracks}
+                  </span>
+                  <span className="text-purple-400">·</span>
+                  <span style={{ color: allianceMeta.textColor }}>
+                    🛡️{allianceTotal}/{game.bossHuntState.animalGoal}只
+                  </span>
                 </span>
               );
             })()}
@@ -2425,7 +2456,11 @@ export function GameView({
               </div>
               <div className="mt-2 flex flex-wrap gap-1.5 text-[11px] font-bold">
                 <span className="rounded-md bg-slate-100 px-2 py-0.5 text-slate-600">
-                  获胜目标 {game.config.winAnimalCount} 只动物
+                  {game.config.teamMode === 'boss_hunt' && game.bossHuntState
+                    ? `👹 破甲 ${game.bossHuntState.crackCount}/${game.bossHuntState.requiredCracks} · 勇者目标 ${game.bossHuntState.animalGoal} 只`
+                    : game.config.teamMode === 'fixed_2v2'
+                      ? `🤝 全队目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只动物`
+                      : `获胜目标 ${game.config.winAnimalCount} 只动物`}
                 </span>
                 {game.config.ecoWeather && game.ecoWeather && (() => {
                   const meta = ECO_WEATHER_META[game.ecoWeather.currentId];
@@ -3284,21 +3319,30 @@ export function GameView({
                     </span>
                   )}
                   {(() => {
+                    const isBoss1v2Revive =
+                      game.config.teamMode === 'boss_hunt' &&
+                      game.config.bossGhostSupport !== false &&
+                      currentPlayer.factionRole === 'alliance' &&
+                      game.players.filter((pl) => pl.factionRole === 'alliance').length === 2;
                     const revivableAlly =
-                      game.config.teamMode === 'fixed_2v2' &&
-                      game.config.teamReviveOrGhost &&
-                      currentPlayer.teamId
+                      ((game.config.teamMode === 'fixed_2v2' &&
+                        game.config.teamReviveOrGhost &&
+                        currentPlayer.teamId) ||
+                        isBoss1v2Revive)
                         ? game.players.find(
                             (m) =>
                               m.id !== currentPlayer.id &&
-                              m.teamId === currentPlayer.teamId &&
+                              (game.config.teamMode === 'boss_hunt'
+                                ? m.factionRole === 'alliance'
+                                : m.teamId === currentPlayer.teamId) &&
                               m.bankrupt &&
                               (m.revivedCount ?? 0) < TEAM_REVIVE_MAX_PER_PLAYER
                           )
                         : undefined;
                     if (!revivableAlly) return null;
                     const isSharedWallet =
-                      game.config.teamMode === 'fixed_2v2' &&
+                      (game.config.teamMode === 'fixed_2v2' ||
+                        game.config.teamMode === 'boss_hunt') &&
                       game.config.teamEconomyMode === 'shared_wallet';
                     const reviveCost = isSharedWallet
                       ? TEAM_SHARED_WALLET_REVIVE_COST
@@ -3839,6 +3883,11 @@ export function GameView({
                   {(() => {
                     const pending = game.pendingAction;
                     const actorLabel = currentPlayer?.isAI ? `🤖 ${currentPlayer.name}` : currentPlayer?.name ?? '玩家';
+                    if (game.phase === 'BOSS_TURN_CHOICE') {
+                      return pendingActor?.isAI
+                        ? `👑 ${pendingActor.name} 正在抉择魔步狂飙或暗影摸牌`
+                        : `👑 等 ${pendingActor?.name} 选择魔王本回合战术`;
+                    }
                     if (game.phase === 'TEAM_ROLE_PICK') {
                       return pendingActor?.isAI
                         ? `🛡️ ${pendingActor.name} 认领队内职业中`
@@ -4046,11 +4095,15 @@ export function GameView({
               <div className="space-y-2.5">
                 {(() => {
                   const isTeamMode = game.config.teamMode === 'fixed_2v2';
+                  const isBossHuntMode = game.config.teamMode === 'boss_hunt';
                   const isSharedWallet =
-                    isTeamMode && game.config.teamEconomyMode === 'shared_wallet';
+                    (isTeamMode || isBossHuntMode) &&
+                    game.config.teamEconomyMode === 'shared_wallet';
                   const goal = isTeamMode
                     ? (game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS)
-                    : game.config.winAnimalCount;
+                    : isBossHuntMode
+                      ? (game.bossHuntState?.animalGoal ?? 16)
+                      : game.config.winAnimalCount;
 
                   interface SummaryMemberRow {
                     id: string;
@@ -4165,6 +4218,89 @@ export function GameView({
                         if (b.animals !== a.animals) return b.animals - a.animals;
                         return b.cash - a.cash;
                       });
+                  } else if (isBossHuntMode) {
+                    const allianceMeta = getBossAllianceTeamMeta(game.config);
+                    const bossPl = game.players.find((pl) => pl.factionRole === 'boss');
+                    const allianceMembers = game.players.filter(
+                      (pl) => pl.factionRole === 'alliance'
+                    );
+                    const allianceAnimals = allianceMembers.reduce(
+                      (s, m) => s + (m.bankrupt ? 0 : m.animals.length),
+                      0
+                    );
+                    const allianceCash = isSharedWallet
+                      ? (() => {
+                          const aliveMember = allianceMembers.find((m) => !m.bankrupt);
+                          if (!aliveMember) return 0;
+                          return (
+                            visualCashMap[aliveMember.id] ??
+                            game.teamWallets?.[allianceMeta.id] ??
+                            aliveMember.cash
+                          );
+                        })()
+                      : allianceMembers.reduce(
+                          (s, m) => s + (m.bankrupt ? 0 : (visualCashMap[m.id] ?? m.cash)),
+                          0
+                        );
+                    const allAllianceElim = allianceMembers.every((m) => m.bankrupt);
+                    rows = [
+                      ...(bossPl
+                        ? [
+                            {
+                              key: 'boss',
+                              label: `👑 大魔王 · ${bossPl.name}`,
+                              subLabel: bossPl.bossTenacity ? '💠韧性盾' : undefined,
+                              labelColor: '#6B21A8',
+                              accentColor: '#9333EA',
+                              borderColor: '#C084FC',
+                              cash: visualCashMap[bossPl.id] ?? bossPl.cash,
+                              animals: bossPl.bankrupt ? 0 : bossPl.animals.length,
+                              eliminated: Boolean(bossPl.bankrupt),
+                              eliminatedLabel: '讨伐成功',
+                              isSelf: bossPl.id === mySlotId,
+                              tooltip: `点击查看大魔王【${bossPl.name}】完整卡组（威压 +${game.bossHuntState?.pressureAtk ?? 0}）`,
+                              onClick: () => {
+                                setInspectPlayerId(bossPl.id);
+                                setRightTab('deck');
+                                setMobilePanelMode('expanded');
+                              },
+                            },
+                          ]
+                        : []),
+                      {
+                        key: 'alliance',
+                        label: `🛡️ 勇者联盟 (${allianceMembers.filter((m) => !m.bankrupt).length}/${allianceMembers.length})`,
+                        subLabel: `破甲 ${game.bossHuntState?.crackCount ?? 0}/${game.bossHuntState?.requiredCracks ?? 1}`,
+                        labelColor: allianceMeta.textColor,
+                        accentColor: allianceMeta.color,
+                        borderColor: allianceMeta.borderTint,
+                        cash: allianceCash,
+                        animals: allianceAnimals,
+                        eliminated: allAllianceElim,
+                        eliminatedLabel: '全灭',
+                        isSelf: Boolean(mySlotId && allianceMembers.some((m) => m.id === mySlotId)),
+                        members: allianceMembers.map((m) => ({
+                          id: m.id,
+                          name: m.name,
+                          avatarEmoji: m.avatarEmoji,
+                          avatarImage: m.avatarImage,
+                          cash: isSharedWallet
+                            ? m.bankrupt
+                              ? 0
+                              : allianceCash
+                            : (visualCashMap[m.id] ?? m.cash),
+                          animals: m.bankrupt ? 0 : m.animals.length,
+                          bankrupt: Boolean(m.bankrupt),
+                          isSelf: m.id === mySlotId,
+                        })),
+                        tooltip: '点击展开/收起勇者联盟队员明细',
+                        onClick: () =>
+                          setExpandedSummaryTeams((prev) => ({
+                            ...prev,
+                            alliance: !prev.alliance,
+                          })),
+                      },
+                    ];
                   } else {
                     rows = game.players
                       .map((pl, idx) => {
@@ -4199,7 +4335,7 @@ export function GameView({
 
                   const aliveCount = game.players.filter((pl) => !pl.bankrupt).length;
                   const allTeamsExpanded =
-                    isTeamMode &&
+                    (isTeamMode || isBossHuntMode) &&
                     rows.length > 0 &&
                     rows.every((r) => Boolean(expandedSummaryTeams[r.key]));
 
@@ -4208,18 +4344,26 @@ export function GameView({
                       className={`rounded-2xl border p-2.5 ${
                         isTeamMode
                           ? 'border-indigo-200 bg-indigo-50/75'
-                          : 'border-amber-200/90 bg-amber-50/70'
+                          : isBossHuntMode
+                            ? 'border-purple-200 bg-gradient-to-br from-purple-50/85 via-fuchsia-50/50 to-blue-50/75'
+                            : 'border-amber-200/90 bg-amber-50/70'
                       }`}
                     >
                       <div
                         className={`mb-1.5 flex items-center justify-between gap-2 text-[11px] font-black ${
-                          isTeamMode ? 'text-indigo-900' : 'text-amber-900'
+                          isTeamMode
+                            ? 'text-indigo-900'
+                            : isBossHuntMode
+                              ? 'text-purple-950'
+                              : 'text-amber-900'
                         }`}
                       >
                         <span>
                           {isTeamMode
                             ? `🤝 固定组队 2v2 · 目标合计 ${goal} 只动物`
-                            : `🏆 个人混战 · 目标 ${goal} 只动物`}
+                            : isBossHuntMode
+                              ? `👹 魔王围猎 · 破甲${game.bossHuntState?.crackCount ?? 0}/${game.bossHuntState?.requiredCracks ?? 1} · 勇者目标 ${goal} 只`
+                              : `🏆 个人混战 · 目标 ${goal} 只动物`}
                         </span>
                         {isTeamMode ? (
                           <button
@@ -4259,7 +4403,7 @@ export function GameView({
                             ? 0
                             : Math.min(100, Math.round((row.animals / Math.max(1, goal)) * 100));
                           const isTeamExpanded = Boolean(
-                            isTeamMode && expandedSummaryTeams[row.key]
+                            (isTeamMode || isBossHuntMode) && expandedSummaryTeams[row.key]
                           );
                           return (
                             <div
@@ -4275,7 +4419,7 @@ export function GameView({
                             >
                               <div className="flex items-center justify-between gap-2 text-[11px] font-extrabold">
                                 <div className="flex min-w-0 flex-1 items-center gap-1.5">
-                                  {!isTeamMode && (
+                                  {!isTeamMode && !isBossHuntMode && (
                                     <span
                                       className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-black/10"
                                       style={{ backgroundColor: row.accentColor }}
@@ -4294,7 +4438,7 @@ export function GameView({
                                       </span>
                                     )}
                                   </span>
-                                  {row.isSelf && !isTeamMode && (
+                                  {row.isSelf && !isTeamMode && !isBossHuntMode && (
                                     <span className="shrink-0 rounded bg-blue-100 px-1 py-0 text-[9px] font-black text-blue-700">
                                       我
                                     </span>
@@ -4305,13 +4449,17 @@ export function GameView({
                                     title={isSharedWallet ? '联合金库共享余额' : '现金余额'}
                                     className="inline-flex items-center gap-0.5 rounded-md bg-amber-50 px-1.5 py-0.5 text-[10px] font-black text-amber-700"
                                   >
-                                    {isSharedWallet ? <span>🏦</span> : <Coins className="h-2.5 w-2.5" />}
+                                    {isSharedWallet && row.key !== 'boss' ? <span>🏦</span> : <Coins className="h-2.5 w-2.5" />}
                                     {row.cash}
                                   </span>
                                   <span className="min-w-[42px] text-right font-black text-slate-800">
-                                    {row.eliminated ? row.eliminatedLabel : `${row.animals}/${goal} 只`}
+                                    {row.eliminated
+                                      ? row.eliminatedLabel
+                                      : row.key === 'boss'
+                                        ? `${row.animals} 只`
+                                        : `${row.animals}/${goal} 只`}
                                   </span>
-                                  {isTeamMode && row.members && (
+                                  {(isTeamMode || isBossHuntMode) && row.members && (
                                     <span
                                       aria-label={isTeamExpanded ? '收起队员明细' : '展开队员明细'}
                                       className="inline-flex h-4 w-4 items-center justify-center rounded text-slate-400 transition hover:bg-slate-100 hover:text-slate-700"
@@ -4499,6 +4647,55 @@ export function GameView({
                                   <span>{TEAM_META[p.teamId].shortName}</span>
                                 </span>
                               )}
+                              {game.config.teamMode === 'boss_hunt' && p.factionRole && (() => {
+                                const allianceMeta =
+                                  p.factionRole === 'alliance'
+                                    ? getBossAllianceTeamMeta(p.teamId ?? game.config.bossAllianceTeamColor)
+                                    : null;
+                                return (
+                                  <span
+                                    className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-black shadow-2xs"
+                                    style={
+                                      p.factionRole === 'boss'
+                                        ? {
+                                            borderColor: '#A855F7',
+                                            backgroundColor: '#9333EA',
+                                            color: '#FFFFFF',
+                                          }
+                                        : {
+                                            borderColor: allianceMeta?.borderTint,
+                                            backgroundColor: allianceMeta?.color ?? '#2563EB',
+                                            color: allianceMeta?.solidTextColor ?? '#FFFFFF',
+                                          }
+                                    }
+                                  >
+                                    <span>{p.factionRole === 'boss' ? '👑' : '🛡️'}</span>
+                                    <span>{p.factionRole === 'boss' ? '大魔王' : '勇者'}</span>
+                                  </span>
+                                );
+                              })()}
+                              {game.config.teamMode === 'boss_hunt' &&
+                                p.factionRole === 'boss' &&
+                                !p.bankrupt &&
+                                Boolean(p.bossTenacity) && (
+                                  <span
+                                    className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-black text-fuchsia-800"
+                                    title="魔王霸体韧性盾已充能（每3轮刷新，自动抵消单次禁足/回起点/奇遇坐牢）"
+                                  >
+                                    💠韧性盾
+                                  </span>
+                                )}
+                              {game.config.teamMode === 'boss_hunt' &&
+                                p.factionRole === 'boss' &&
+                                !p.bankrupt &&
+                                (p.bossWeakenTurns ?? 0) > 0 && (
+                                  <span
+                                    className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-black text-rose-800"
+                                    title="魔王本命兽王当前处于破甲虚弱状态（战力 -250，持续至魔王下回合结束）"
+                                  >
+                                    💔破甲虚弱-250
+                                  </span>
+                                )}
                               {p.id === mySlotId ? (
                                 <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
                                   己方视角
@@ -4641,13 +4838,20 @@ export function GameView({
                                 </span>
                               )}
                               {p.bankrupt &&
-                                game.config.teamMode === 'fixed_2v2' &&
-                                game.config.teamReviveOrGhost &&
+                                ((game.config.teamMode === 'fixed_2v2' && game.config.teamReviveOrGhost) ||
+                                  (game.config.teamMode === 'boss_hunt' &&
+                                    game.config.bossGhostSupport !== false &&
+                                    p.factionRole === 'alliance')) &&
                                 game.players.some(
-                                  (m) => m.id !== p.id && m.teamId === p.teamId && !m.bankrupt
+                                  (m) =>
+                                    m.id !== p.id &&
+                                    (game.config.teamMode === 'boss_hunt'
+                                      ? m.factionRole === 'alliance'
+                                      : m.teamId === p.teamId) &&
+                                    !m.bankrupt
                                 ) && (
-                                  <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800" title="破产期间每轮化为幽灵军师支援队友">
-                                    👻幽灵军师
+                                  <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800" title="破产期间每轮化为幽灵助战存活队友">
+                                    👻{game.config.teamMode === 'boss_hunt' ? '幽灵祝福' : '幽灵军师'}
                                   </span>
                                 )}
                               {!p.bankrupt &&
@@ -4720,11 +4924,13 @@ export function GameView({
                             <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
                               <span className="inline-flex items-center gap-0.5 font-bold text-amber-700">
                                 <Coins className="h-3 w-3" /> {visualCashMap[p.id] ?? p.cash}
-                                {game.config.teamMode === 'fixed_2v2' &&
+                                {(game.config.teamMode === 'fixed_2v2' ||
+                                  (game.config.teamMode === 'boss_hunt' &&
+                                    p.factionRole === 'alliance')) &&
                                   game.config.teamEconomyMode === 'shared_wallet' &&
                                   !p.bankrupt && (
                                     <span
-                                      title="联合金库模式：全队共享此资金池"
+                                      title="联合金库模式：联盟共享此资金池"
                                       className="ml-0.5 rounded bg-amber-100 px-1 py-0 text-[9px] font-black text-amber-800"
                                     >
                                       🏦金库
@@ -4748,7 +4954,12 @@ export function GameView({
                               )}
                               <span>·</span>
                               <span className="font-bold text-emerald-700">
-                                🐾 {p.animals.length}/{game.config.winAnimalCount}
+                                🐾{' '}
+                                {game.config.teamMode === 'boss_hunt'
+                                  ? p.factionRole === 'boss'
+                                    ? `${p.animals.length} 只`
+                                    : `${p.animals.length} 只`
+                                  : `${p.animals.length}/${game.config.winAnimalCount}`}
                               </span>
                             </div>
                           </div>
@@ -4760,6 +4971,14 @@ export function GameView({
                               <div className="flex items-center justify-end gap-1 text-xs font-bold text-slate-800">
                                 <AnimalAvatar animalId={ridingDef.id} className="h-4 w-4" emojiClassName="text-xs" />
                                 <span>{ridingDef.name}</span>
+                                {riding.isBossCore && (
+                                  <span
+                                    title="魔王本命随身兽王：不占棋盘格子、免疫掉包/秒杀/被夺"
+                                    className="rounded bg-purple-100 px-1 py-0 text-[9px] font-black text-purple-800"
+                                  >
+                                    👑本命
+                                  </span>
+                                )}
                               </div>
                               <div className="inline-flex items-center gap-0.5 text-[11px] font-black text-rose-600">
                                 <Swords className="h-3 w-3" /> {ridingPower}

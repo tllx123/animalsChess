@@ -985,12 +985,19 @@ export class ProfileStore {
         });
       }
 
-      const matchTeamMode = game.config?.teamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
+      const matchTeamMode: 'ffa' | 'fixed_2v2' | 'boss_hunt' =
+        game.config?.teamMode === 'fixed_2v2'
+          ? 'fixed_2v2'
+          : game.config?.teamMode === 'boss_hunt'
+            ? 'boss_hunt'
+            : 'ffa';
       const winnerName = game.rankings![0]?.playerName ?? null;
       const winAnimalCount =
         matchTeamMode === 'fixed_2v2'
           ? (game.config?.teamWinAnimalCount ?? 16)
-          : (game.config?.winAnimalCount ?? 10);
+          : matchTeamMode === 'boss_hunt'
+            ? (game.bossHuntState?.animalGoal ?? 16)
+            : (game.config?.winAnimalCount ?? 10);
       const highlights =
         archivedHighlights && archivedHighlights.length > 0
           ? archivedHighlights.slice(0, 1000)
@@ -1177,7 +1184,7 @@ export class ProfileStore {
       roomId: r.room_id,
       roundCount: r.round_count,
       playerCount: r.player_count,
-      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
+      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : r.team_mode === 'boss_hunt' ? 'boss_hunt' : 'ffa',
       winnerName: r.winner_name,
       startedAt: r.started_at ?? null,
       finishedAt: r.finished_at,
@@ -1356,7 +1363,7 @@ export class ProfileStore {
       roundCount: row.round_count,
       winAnimalCount: row.win_animal_count,
       playerCount: row.player_count || players.length,
-      teamMode: row.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
+      teamMode: row.team_mode === 'fixed_2v2' ? 'fixed_2v2' : row.team_mode === 'boss_hunt' ? 'boss_hunt' : 'ffa',
       winnerName: row.winner_name,
       startedAt: row.started_at ?? null,
       finishedAt: row.finished_at,
@@ -1416,7 +1423,7 @@ export class ProfileStore {
     roomId: string;
     roundCount: number;
     playerCount: number;
-    teamMode: 'ffa' | 'fixed_2v2';
+    teamMode: 'ffa' | 'fixed_2v2' | 'boss_hunt';
     winnerName: string | null;
     startedAt: number | null;
     finishedAt: number;
@@ -1434,7 +1441,7 @@ export class ProfileStore {
       roomId: r.room_id,
       roundCount: r.round_count,
       playerCount: r.player_count,
-      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa',
+      teamMode: r.team_mode === 'fixed_2v2' ? 'fixed_2v2' : r.team_mode === 'boss_hunt' ? 'boss_hunt' : 'ffa',
       winnerName: r.winner_name,
       startedAt: r.started_at ?? null,
       finishedAt: r.finished_at,

@@ -3,6 +3,7 @@ import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
   TEAM_META,
+  getBossAllianceTeamMeta,
   type GameConfig,
   type MapNode,
   type PlayerState,
@@ -327,14 +328,25 @@ export function FlightEffectsLayer({
                       teamMode === 'fixed_2v2' && act.player.teamId
                         ? TEAM_META[act.player.teamId]
                         : null;
-                    const borderCol = teamMeta ? teamMeta.color : act.player.color;
+                    const bossRole =
+                      teamMode === 'boss_hunt' ? act.player.factionRole : undefined;
+                    const bossAllianceMeta =
+                      bossRole === 'alliance' ? getBossAllianceTeamMeta(act.player.teamId) : null;
+                    const roleColor = teamMeta
+                      ? teamMeta.color
+                      : bossRole === 'boss'
+                        ? '#9333EA'
+                        : bossAllianceMeta
+                          ? bossAllianceMeta.color
+                          : null;
+                    const borderCol = roleColor ?? act.player.color;
                     return (
                       <>
                         <div
                           style={{
                             borderColor: borderCol,
-                            ...(teamMeta
-                              ? { boxShadow: `0 0 0 2px #ffffff, 0 0 0 4.5px ${teamMeta.color}` }
+                            ...(roleColor
+                              ? { boxShadow: `0 0 0 2px #ffffff, 0 0 0 4.5px ${roleColor}` }
                               : {}),
                           }}
                           className={`relative flex h-10 w-10 items-center justify-center border-[3px] shadow-2xl ring-4 ring-white/80 ${
@@ -368,6 +380,23 @@ export function FlightEffectsLayer({
                             }}
                           >
                             {teamMeta.shortName}
+                          </span>
+                        )}
+                        {!teamMeta && bossRole && (
+                          <span
+                            className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
+                            style={{
+                              backgroundColor:
+                                bossRole === 'boss'
+                                  ? '#9333EA'
+                                  : (bossAllianceMeta?.color ?? '#2563EB'),
+                              color:
+                                bossRole === 'boss'
+                                  ? '#FFFFFF'
+                                  : (bossAllianceMeta?.solidTextColor ?? '#FFFFFF'),
+                            }}
+                          >
+                            {bossRole === 'boss' ? '👑魔王' : '🛡️勇者'}
                           </span>
                         )}
                       </>

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import {
+  BOSS_HUNT_CASH_RAID_CAP,
   MAP_NODE_MAP,
   STRATEGY_CARD_META,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
   TEAM_META,
   calcWeatherDuelPowerBonus,
   getAnimalDef,
+  getBossAllianceTeamMeta,
   getOwnerPassiveDuelAttackBonus,
   getPlayerStrategyHandLimit,
   getWeatherDuelBonusBreakdown,
@@ -74,15 +76,21 @@ export function StrategyCardModal({
 
   const getCandidatesFor = (kind: StrategyCardKind) => {
     const isFixedTeam = game.config.teamMode === 'fixed_2v2';
+    const isBossHunt = game.config.teamMode === 'boss_hunt';
     const others = game.players.filter(
       (p) =>
         p.id !== player.id &&
         !p.bankrupt &&
         p.jailTurnsLeft === 0 &&
         !(isFixedTeam && player.teamId && p.teamId && player.teamId === p.teamId) &&
+        !(isBossHunt && player.factionRole && p.factionRole === player.factionRole) &&
         !isTeamAegisActive(game, p.teamId)
     );
-    if (kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') {
+    if (kind === 'swap_mount') {
+      // 魔王本命兽王免疫【坐骑掉包卡】
+      return others.filter((p) => p.ridingAnimalId !== null && !(isBossHunt && p.factionRole === 'boss'));
+    }
+    if (kind === 'duel_challenge' || kind === 'team_duel_challenge') {
       return others.filter((p) => p.ridingAnimalId !== null);
     }
     if (kind === 'cull_animal') {
@@ -127,7 +135,17 @@ export function StrategyCardModal({
         ).length
       : 0;
   const isFixedTeamMode = game.config.teamMode === 'fixed_2v2';
+  const isBossHuntMode = game.config.teamMode === 'boss_hunt';
   const myTeamMountedCount = isFixedTeamMode ? getTeamMountedCount(player.teamId) : 0;
+  const allianceMountedCount = isBossHuntMode
+    ? game.players.filter(
+        (p) =>
+          p.factionRole === 'alliance' &&
+          !p.bankrupt &&
+          p.jailTurnsLeft === 0 &&
+          p.ridingAnimalId !== null
+      ).length
+    : 0;
 
   const submitDirect = (kind: StrategyCardKind) => {
     onClose();
@@ -217,6 +235,7 @@ export function StrategyCardModal({
               const teamDuelBlocked =
                 kind === 'team_duel_challenge' &&
                 !isFixedTeam &&
+                !(isBossHuntMode && allianceMountedCount >= 2) &&
                 (!game.config.redStarTeamDuel || activeMountCount < TEAM_DUEL_MIN_ACTIVE_RIDING);
               const isPassiveCounter = meta.targetType === 'passive_counter';
               const noTarget =
@@ -362,6 +381,7 @@ export function StrategyCardModal({
                               const selected = targetId === c.id;
                               const cTeamMeta =
                                 isFixedTeamMode && c.teamId ? TEAM_META[c.teamId] : null;
+                              const cBossRole = isBossHuntMode ? c.factionRole : undefined;
                               const isDuelCard =
                                 kind === 'duel_challenge' || kind === 'team_duel_challenge';
                               const cTeamMountedCount =
@@ -371,6 +391,11 @@ export function StrategyCardModal({
                                 isDuelCard &&
                                 myTeamMountedCount >= 2 &&
                                 cTeamMountedCount >= 2;
+                              const cBoss2v1 =
+                                isBossHuntMode &&
+                                isDuelCard &&
+                                player.factionRole === 'alliance' &&
+                                allianceMountedCount >= 2;
                               return (
                                 <button
                                   key={c.id}
@@ -409,6 +434,32 @@ export function StrategyCardModal({
                                             {cTeamMeta.emoji} {cTeamMeta.shortName}
                                           </span>
                                         )}
+                                        {cBossRole && (() => {
+                                          const aMeta =
+                                            cBossRole === 'alliance'
+                                              ? getBossAllianceTeamMeta(c.teamId ?? game.config.bossAllianceTeamColor)
+                                              : null;
+                                          return (
+                                            <span
+                                              className="inline-flex items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-black"
+                                              style={
+                                                cBossRole === 'boss'
+                                                  ? {
+                                                      borderColor: '#A855F7',
+                                                      backgroundColor: '#9333EA',
+                                                      color: '#FFFFFF',
+                                                    }
+                                                  : {
+                                                      borderColor: aMeta?.borderTint,
+                                                      backgroundColor: aMeta?.color ?? '#2563EB',
+                                                      color: aMeta?.solidTextColor ?? '#FFFFFF',
+                                                    }
+                                              }
+                                            >
+                                              {cBossRole === 'boss' ? '👑魔王' : '🛡️勇者'}
+                                            </span>
+                                          );
+                                        })()}
                                         <span className="truncate">{c.name}</span>
                                         {isFixedTeamMode && isDuelCard && (
                                           <span
@@ -421,6 +472,26 @@ export function StrategyCardModal({
                                             {cCan2v2 ? '🤝 只能2v2双打' : '⚔️ 1v1单打'}
                                           </span>
                                         )}
+                                        {isBossHuntMode && isDuelCard && cBossRole === 'boss' && (
+                                          <span className="rounded bg-purple-100 px-1 py-0.2 text-[9px] font-black text-purple-900">
+                                            {cBoss2v1 ? '⚔️ 自动集结盟友2v1讨伐' : '⚔️ 1v1单挑魔王'}
+                                          </span>
+                                        )}
+                                        {cBossRole === 'boss' &&
+                                          (kind === 'freeze_turn' || kind === 'banish_loop') &&
+                                          Boolean(c.bossTenacity) && (
+                                            <span className="rounded bg-fuchsia-100 px-1 py-0.2 text-[9px] font-black text-fuchsia-900">
+                                              💠 有霸体盾(此卡先破盾)
+                                            </span>
+                                          )}
+                                        {cBossRole === 'boss' &&
+                                          kind === 'cull_animal' &&
+                                          c.animals.length === 1 &&
+                                          c.animals[0]?.isBossCore && (
+                                            <span className="rounded bg-amber-100 px-1 py-0.2 text-[9px] font-black text-amber-900">
+                                              🛡️ 本命兽王免疫秒杀(虚弱-200+赔300金)
+                                            </span>
+                                          )}
                                         {game.config.winAnimalCount - c.animals.length <= 2 && (
                                           <span className="rounded bg-rose-100 px-1 py-0.2 text-[10px] font-black text-rose-700">
                                             ⚠️ 差{Math.max(1, game.config.winAnimalCount - c.animals.length)}只赢
@@ -453,7 +524,12 @@ export function StrategyCardModal({
                                         ) : kind === 'cash_raid' ? (
                                           <span className="font-bold text-amber-700">
                                             现金 {c.cash} · 可掠夺{' '}
-                                            {Math.min(c.cash, Math.min(600, Math.max(200, Math.round(c.cash * 0.2))))} 金币
+                                            {Math.min(
+                                              c.cash,
+                                              cBossRole === 'boss' ? BOSS_HUNT_CASH_RAID_CAP : 600,
+                                              Math.max(200, Math.round(c.cash * 0.2))
+                                            )}{' '}
+                                            金币{cBossRole === 'boss' ? ' (魔王封顶300)' : ''}
                                           </span>
                                         ) : (
                                           <span>

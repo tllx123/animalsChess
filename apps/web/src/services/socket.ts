@@ -149,6 +149,10 @@ class SocketService {
     return this.emitAck<RoomState>('room:randomize_teams');
   }
 
+  public setBossSlot(slotId: string) {
+    return this.emitAck<RoomState>('room:set_boss_slot', { slotId });
+  }
+
   public addSlot(kind: 'ai' | 'local', name?: string) {
     return this.emitAck<RoomState>('room:add_slot', { kind, name });
   }

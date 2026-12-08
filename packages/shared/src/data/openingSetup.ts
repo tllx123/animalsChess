@@ -265,10 +265,11 @@ export function isTeamRoleSelectable(
 
 // ==================== 统一数值计算工具 ====================
 
-/** 获取玩家当前策略手牌上限（军师策士为 4 张，其余默认 3 张） */
+/** 获取玩家当前策略手牌上限（大魔王与军师策士为 4 张，其余默认 3 张） */
 export function getPlayerStrategyHandLimit(
-  player?: Pick<PlayerState, 'teamRole'> | null
+  player?: Pick<PlayerState, 'teamRole' | 'factionRole'> | null
 ): number {
+  if (player?.factionRole === 'boss') return 4;
   return player?.teamRole === 'strategist' ? STRATEGIST_HAND_LIMIT : STRATEGY_HAND_LIMIT;
 }
 

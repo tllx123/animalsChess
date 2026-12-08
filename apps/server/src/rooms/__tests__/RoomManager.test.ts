@@ -1621,4 +1621,61 @@ describe('服务重启持久化与对局/大厅恢复', () => {
       tmp.cleanup();
     }
   });
+
+  it('魔王围猎模式：校验 3~6 人门槛、切换玩家或 AI 为大魔王及兜底重平衡', () => {
+    const tmp = createTempStore();
+    const manager = new RoomManager(() => {}, tmp.store);
+    try {
+      const { room, mySlotId: hostId } = manager.createRoom('sock_h', '房主', '🦊');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', '智囊熊猫AI');
+      manager.updateConfig('sock_h', { teamMode: 'boss_hunt', teamEconomyMode: 'shared_wallet' });
+      expect(room.config.teamMode).toBe('boss_hunt');
+      expect(room.config.teamEconomyMode).toBe('shared_wallet');
+      expect(room.config.maxRounds).toBe(18);
+      expect(room.slots.filter((s) => s.isBoss)).toHaveLength(1);
+      // 禁用不限回合（0 会被自动修正）
+      manager.updateConfig('sock_h', { maxRounds: 0 });
+      expect(room.config.maxRounds).toBeGreaterThan(0);
+
+      // 2 人局拦截开局
+      expect(() => manager.startGame('sock_h')).toThrow(/3 ~ 6 名玩家/);
+
+      // 加入第 3 人、第 4 人：推荐轮数自动随人数从 18 -> 20
+      const aiSlot = room.slots.find((s) => s.isAI)!;
+      manager.addBotOrLocalPlayer('sock_h', 'ai', '雄狮AI');
+      expect(room.config.maxRounds).toBe(18); // 3 人(1v2) 推荐 18 轮
+      manager.setBossSlot('sock_h', aiSlot.id);
+      expect(aiSlot.isBoss).toBe(true);
+      expect(room.slots.find((s) => s.id === hostId)?.isBoss).toBe(false);
+
+      // 房主手动改为 30 轮后，增减人数仍保留自定义 30 轮；若按推荐值 20/22 则自动同步
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'A4');
+      expect(room.config.maxRounds).toBe(20); // 4 人(1v3) 自动同步 20 轮
+      manager.updateConfig('sock_h', { maxRounds: 30 });
+      expect(room.config.maxRounds).toBe(30);
+
+      // 7 人局拦截开局
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'A5');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'A6');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'A7');
+      expect(room.config.maxRounds).toBe(30);
+      expect(() => manager.startGame('sock_h')).toThrow(/3 ~ 6 名玩家/);
+
+      // 移除到 4 人（1v3），且移除原本设为魔王的 AI 后会自动重指派 1 名魔王
+      manager.removeSlot('sock_h', room.slots[6].id);
+      manager.removeSlot('sock_h', room.slots[5].id);
+      manager.removeSlot('sock_h', room.slots[4].id);
+      manager.removeSlot('sock_h', aiSlot.id);
+      expect(room.slots).toHaveLength(3);
+      expect(room.slots.filter((s) => s.isBoss)).toHaveLength(1);
+
+      const started = manager.startGame('sock_h');
+      expect(started.status).toBe('playing');
+      expect(started.game?.config.teamMode).toBe('boss_hunt');
+      expect(started.game?.players.filter((p) => p.factionRole === 'boss')).toHaveLength(1);
+    } finally {
+      manager.prepareForShutdown();
+      tmp.cleanup();
+    }
+  });
 });

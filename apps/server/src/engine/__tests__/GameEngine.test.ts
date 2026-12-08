@@ -3,6 +3,12 @@ import {
   ANIMALS,
   ASTROLOGER_DUEL_ATK_PENALTY,
   ASTROLOGER_STAR_ALLY_CASH,
+  BOSS_HUNT_CRACK_ALLY_ATK_BONUS,
+  BOSS_HUNT_CRACK_BOUNTY_PER_ALLY,
+  BOSS_HUNT_DICE_MULTIPLIER,
+  BOSS_HUNT_HAND_LIMIT,
+  BOSS_HUNT_MOUNT_POOL,
+  BOSS_HUNT_WEAKEN_PENALTY,
   CHANCE_CARDS,
   ECO_WEATHER_LIST,
   ECO_WEATHER_TOLL_CAP,
@@ -51,6 +57,7 @@ import {
   calcAuctionStartPrice,
   calcBankruptBuybackAnimalCap,
   calcBankruptBuybackQuote,
+  calcBossStartingCash,
   calcDefense,
   calcEffectiveAnimalToll,
   calcDiscountedBuyPrice,
@@ -71,10 +78,14 @@ import {
   findStarTargetFromNeighborPlayer,
   getAnimalDef,
   getAvailableWordCoopOptions,
+  getBossAllianceTeamMeta,
+  getBossHuntScaleConfig,
   getPendingActorId,
   getPlayerSellRefundRate,
   getPlayerStrategyHandLimit,
+  groupRankingsByBossFaction,
   getTeamBondAssaultCandidates,
+  getTerritoryColor,
   groupRankingsByTeam,
   isTeamAegisActive,
   pickChanceCardByMode,
@@ -8489,5 +8500,379 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     expect(next.publicBroadcast?.teamBondUltimateSummary?.members.length).toBe(2);
     expect(next.publicBroadcast?.teamBondUltimateSummary?.targetMembers?.length).toBe(2);
     expect(next.publicBroadcast?.battleSummary).toBeUndefined();
+  });
+});
+
+describe('👹 魔王围猎（boss_hunt）1vN 核心规则引擎', () => {
+  it('魔王围猎模式：配置互斥、动态资金倍率（含联合金库补偿）、魔王1号位先手与初始兽王', () => {
+    const cfg = sanitizeGameConfig({
+      teamMode: 'boss_hunt',
+      bountyHunt: true,
+      lordTalents: true,
+      redStarTeamDuel: true,
+      teamBondUltimate: true,
+      teamRoles: true,
+      strategyCards: false,
+      boardAnimalCount: 40,
+      maxRounds: 0,
+    });
+    expect(cfg.teamMode).toBe('boss_hunt');
+    expect(cfg.bountyHunt).toBe(false);
+    expect(cfg.lordTalents).toBe(false);
+    expect(cfg.redStarTeamDuel).toBe(false);
+    expect(cfg.teamBondUltimate).toBe(false);
+    expect(cfg.teamRoles).toBe(false);
+    expect(cfg.strategyCards).toBe(true);
+    expect(cfg.boardAnimalCount).toBe(60);
+    expect(cfg.teamEconomyMode).toBe('emergency_aid');
+    expect(cfg.maxRounds).toBe(20);
+    expect(sanitizeGameConfig({ teamMode: 'boss_hunt', maxRounds: 30 }).maxRounds).toBe(30);
+    expect(sanitizeGameConfig({ teamMode: 'boss_hunt', maxRounds: 22 }).maxRounds).toBe(22);
+    expect(sanitizeGameConfig({ teamMode: 'ffa' }, cfg).maxRounds).toBe(0);
+
+    expect(calcBossStartingCash(3000, 2, false)).toBe(4800);
+    expect(calcBossStartingCash(3000, 3, false)).toBe(6000);
+    expect(calcBossStartingCash(3000, 5, false)).toBe(7800);
+    expect(calcBossStartingCash(3000, 3, true)).toBe(7200);
+    expect(getBossHuntScaleConfig(5).allianceAnimalGoal).toBe(24);
+    expect(getBossHuntScaleConfig(5).requiredBossCracks).toBe(2);
+
+    const engine = new GameEngine(() => 0.1);
+    const slots = makeSlots(4);
+    // 故意把第 3 号槽位设为魔王，验证固定排到第 1 位先手
+    slots[2].isBoss = true;
+    const state = engine.createInitialGameState('BOSS_1', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...cfg,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      teamEconomyMode: 'shared_wallet',
+    });
+
+    expect(state.players[0].id).toBe('p3');
+    expect(state.players[0].factionRole).toBe('boss');
+    expect(state.players[0].cash).toBe(7200);
+    expect(state.players[0].bossTenacity).toBe(true);
+    expect(getPlayerStrategyHandLimit(state.players[0])).toBe(BOSS_HUNT_HAND_LIMIT);
+    expect(state.players[0].animals).toHaveLength(1);
+    expect(state.players[0].animals[0].isBossCore).toBe(true);
+    expect(BOSS_HUNT_MOUNT_POOL as readonly string[]).toContain(state.players[0].animals[0].animalId);
+
+    // 勇者联盟共享 3 × 3000 = 9000 联合金库且各配 1 只低阶初始坐骑
+    const allies = state.players.slice(1);
+    expect(allies.every((a) => a.factionRole === 'alliance' && a.teamId === 'blue')).toBe(true);
+    expect(state.teamWallets?.blue).toBe(9000);
+    expect(allies.every((a) => a.animals.length === 1 && !a.animals[0].isBossCore)).toBe(true);
+    expect(state.phase).toBe('BOSS_TURN_CHOICE');
+  });
+
+  it('魔王围猎模式：魔王回合二选一（魔步狂飙 vs 暗影摸牌）冷却 1 轮与手牌上限 4 张', () => {
+    const engine = new GameEngine(() => 0.2);
+    const slots = makeSlots(3);
+    slots[0].isBoss = true;
+    const state = engine.createInitialGameState('BOSS_2', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({ teamMode: 'boss_hunt', randomStartCorner: false, randomTurnOrder: false }),
+    });
+    const boss = state.players[0];
+
+    expect(state.phase).toBe('BOSS_TURN_CHOICE');
+    expect(state.pendingAction?.type === 'BOSS_TURN_CHOICE' && state.pendingAction.canShadowDraw).toBe(true);
+
+    // 第 1 轮选暗影摸牌：抽 1 张卡并进入 WAIT_ROLL
+    engine.applyAction(state, boss.id, { type: 'BOSS_TURN_CHOICE_DECISION', choice: 'shadow_draw' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(boss.strategyCards?.length).toBe(1);
+    expect(boss.bossLastDrawRound).toBe(1);
+
+    // 模拟来到第 2 轮魔王回合，应处于冷却中只能选 double_dice
+    state.round = 2;
+    state.currentPlayerIndex = 2;
+    // 用 endTurn 推回第 0 位（会 round++ 变 3？先设 currentPlayerIndex = 2 保持 round = 1 则 ++ 变 2）
+    state.round = 1;
+    // @ts-expect-error 调用私有辅助以精确推进回合到下一轮魔王
+    engine.endTurn(state);
+    expect(state.round).toBe(2);
+    expect(state.phase).toBe('BOSS_TURN_CHOICE');
+    expect(state.pendingAction?.type === 'BOSS_TURN_CHOICE' && state.pendingAction.canShadowDraw).toBe(false);
+    expect(() =>
+      engine.applyAction(state, boss.id, { type: 'BOSS_TURN_CHOICE_DECISION', choice: 'shadow_draw' })
+    ).toThrow();
+
+    engine.applyAction(state, boss.id, { type: 'BOSS_TURN_CHOICE_DECISION', choice: 'double_dice' });
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(boss.pendingRollModifier?.kind).toBe('double_dice');
+  });
+
+  it('魔王围猎模式：霸体韧性连环破盾、掉包/暗箭/抵债保护、25%减租封顶900 与 2v1 破甲冷却', () => {
+    const engine = new GameEngine(() => 0.4);
+    const slots = makeSlots(4);
+    slots[0].isBoss = true;
+    const state = engine.createInitialGameState('BOSS_3', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({
+        teamMode: 'boss_hunt',
+        randomStartCorner: false,
+        randomTurnOrder: false,
+        redStarDuelDice: true,
+      }),
+    });
+    const [boss, h1, h2] = state.players;
+    // 让魔王结束二选一进入 WAIT_ROLL 后推进给勇者 h1
+    engine.applyAction(state, boss.id, { type: 'BOSS_TURN_CHOICE_DECISION', choice: 'double_dice' });
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+
+    h1.strategyCards = ['swap_mount', 'freeze_turn', 'cull_animal', 'duel_challenge'];
+    // 1) 坐骑掉包卡免疫魔王本命兽王
+    expect(() =>
+      engine.applyAction(state, h1.id, {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'swap_mount',
+        targetPlayerId: boss.id,
+      })
+    ).toThrow(/霸体/);
+
+    // 2) 第 1 张禁足封锁令破盾（被 bossTenacity 抵消），魔王 skipTurnsLeft 仍为 0；同轮 h2 打第 2 张才生效
+    engine.applyAction(state, h1.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: boss.id,
+    });
+    expect(boss.bossTenacity).toBe(false);
+    expect(boss.skipTurnsLeft ?? 0).toBe(0);
+
+    state.currentPlayerIndex = 2;
+    h2.strategyCards = ['freeze_turn'];
+    engine.applyAction(state, h2.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'freeze_turn',
+      targetPlayerId: boss.id,
+    });
+    expect(boss.skipTurnsLeft).toBe(1);
+
+    // 3) 断魂暗箭命中仅剩本命兽王的魔王：免死改为削弱 200 + 赔付 300
+    const bossCore = boss.animals[0];
+    const powerBeforeCull = engine.getAnimalPower(bossCore);
+    const bossCashBeforeCull = boss.cash;
+    h2.usedStrategyCardThisTurn = false;
+    h2.strategyCards = ['cull_animal'];
+    engine.applyAction(state, h2.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cull_animal',
+      targetPlayerId: boss.id,
+    });
+    expect(boss.animals).toHaveLength(1);
+    expect(engine.getAnimalPower(bossCore)).toBe(powerBeforeCull - 200);
+    expect(boss.cash).toBe(bossCashBeforeCull - 300);
+
+    // 4) 魔王本命兽王在抵债阶段不可变卖
+    state.phase = 'DEBT_SETTLE';
+    state.pendingAction = {
+      type: 'DEBT_SETTLE',
+      playerId: boss.id,
+      amountOwed: 500,
+      creditorId: h1.id,
+      reason: '测试',
+    };
+    state.currentPlayerIndex = 0;
+    expect(() =>
+      engine.applyAction(state, boss.id, {
+        type: 'DEBT_SELL_ANIMALS',
+        animalInstanceIds: [bossCore.instanceId],
+      })
+    ).toThrow(/不可变卖/);
+
+    // 5) 2v1 勇者战帖围剿魔王（高阶动物强攻确保胜出），检查破甲与同大轮限破甲 1 次
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    state.currentPlayerIndex = 1;
+    h1.animals = [{ instanceId: 'h1_dragon', animalId: 'r_dragon', tileId: 't1', bonusAttack: 400, acquiredRound: 1 }];
+    h1.ridingAnimalId = 'h1_dragon';
+    h2.animals = [{ instanceId: 'h2_whale', animalId: 'm_blue_whale', tileId: 't2', bonusAttack: 400, acquiredRound: 1 }];
+    h2.ridingAnimalId = 'h2_whale';
+    h1.usedStrategyCardThisTurn = false;
+    h1.strategyCards = ['duel_challenge'];
+
+    const bossCashPreDuel = boss.cash;
+    engine.applyAction(state, h1.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'duel_challenge',
+      targetPlayerId: boss.id,
+    });
+    expect(state.phase).toBe('STAR_RED_TEAM_DUEL_ROLL');
+    // 三人依次投拼点骰：h1 -> h2 -> boss（D6×100）
+    engine.applyAction(state, h1.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, h2.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, boss.id, { type: 'STAR_RED_DUEL_ROLL' });
+
+    expect(state.lastStep?.battleSummary?.attackerDiceMult ?? 50).toBe(50);
+    expect(state.lastStep?.battleSummary?.defenderDiceMult).toBe(BOSS_HUNT_DICE_MULTIPLIER);
+    expect(state.lastStep?.battleSummary?.teamBattle?.bossCracked).toBe(true);
+    expect(state.bossHuntState?.crackCount).toBe(1);
+    expect(boss.bossWeakenTurns).toBe(1);
+    expect(boss.cash).toBe(bossCashPreDuel - BOSS_HUNT_CRACK_BOUNTY_PER_ALLY * 2);
+    expect(h1.animals[0].bonusAttack).toBe(400 + BOSS_HUNT_CRACK_ALLY_ATK_BONUS);
+    expect(h2.animals[0].bonusAttack).toBe(400 + BOSS_HUNT_CRACK_ALLY_ATK_BONUS);
+    // 虚弱期间魔王战力下降 250
+    const weakenedPower = engine.getEffectiveAnimalPower(bossCore, boss, null, 'defender', state.config);
+    expect(weakenedPower).toBe(engine.getAnimalPower(bossCore) - BOSS_HUNT_WEAKEN_PENALTY);
+
+    // 同大轮内再来 1 次战帖击败魔王：加勇者攻，但不再重复扣魔王赏金
+    const bossCashAfterFirst = boss.cash;
+    h1.usedStrategyCardThisTurn = false;
+    h1.strategyCards = ['duel_challenge'];
+    engine.applyAction(state, h1.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'duel_challenge',
+      targetPlayerId: boss.id,
+    });
+    engine.applyAction(state, h1.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, h2.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, boss.id, { type: 'STAR_RED_DUEL_ROLL' });
+    expect(state.bossHuntState?.crackCount).toBe(1);
+    expect(boss.cash).toBe(bossCashAfterFirst);
+    expect(state.lastStep?.battleSummary?.teamBattle?.bossCrackRewardSuppressed).toBe(true);
+  });
+
+  it('魔王围猎模式：合围胜利必须同时满足动物数量与破甲次数；限时仲裁未达标判魔王胜', () => {
+    const engine = new GameEngine(() => 0.3);
+    const slots = makeSlots(3); // 1v2: 目标 12 只，需破甲 >= 1 次
+    slots[0].isBoss = true;
+    const state = engine.createInitialGameState('BOSS_WIN', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({
+        teamMode: 'boss_hunt',
+        randomStartCorner: false,
+        randomTurnOrder: false,
+        maxRounds: 18,
+      }),
+    });
+    const [boss, h1, h2] = state.players;
+    // 给 h1 和 h2 凑足 12 只动物但 crackCount 仍为 0，不应获胜
+    for (let i = 0; i < 5; i++) {
+      h1.animals.push({ instanceId: `a_${i}`, animalId: 'm_cat', tileId: `x_${i}`, bonusAttack: 0, acquiredRound: 1 });
+      h2.animals.push({ instanceId: `b_${i}`, animalId: 'm_dog', tileId: `y_${i}`, bonusAttack: 0, acquiredRound: 1 });
+    }
+    expect(h1.animals.length + h2.animals.length).toBe(12);
+    // @ts-expect-error 调用私有胜负检查
+    expect(engine.checkWinAndFinish(state)).toBe(false);
+
+    // 达标 1 次破甲后再次检查：勇者合围胜出
+    state.bossHuntState!.crackCount = 1;
+    // @ts-expect-error 调用私有胜负检查
+    expect(engine.checkWinAndFinish(state)).toBe(true);
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.winnerTeamId).toBe('blue');
+    expect(state.rankings?.find((r) => r.playerId === boss.id)?.isWinner).toBe(false);
+    expect(state.rankings?.find((r) => r.playerId === h1.id)?.isWinner).toBe(true);
+
+    // 限时到达但未达成「动物数 + 破甲」双达标：即便勇者破甲已达标、动物差 1 只且资产碾压，仍直接判大魔王守擂获胜
+    const stateLimit = engine.createInitialGameState('BOSS_LIMIT', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({
+        teamMode: 'boss_hunt',
+        randomStartCorner: false,
+        randomTurnOrder: false,
+        maxRounds: 18,
+      }),
+    });
+    stateLimit.bossHuntState!.crackCount = 1;
+    for (let i = 0; i < 4; i++) {
+      stateLimit.players[1].animals.push({ instanceId: `lim_a_${i}`, animalId: 'm_cat', tileId: `la_${i}`, bonusAttack: 0, acquiredRound: 1 });
+      stateLimit.players[2].animals.push({ instanceId: `lim_b_${i}`, animalId: 'm_dog', tileId: `lb_${i}`, bonusAttack: 0, acquiredRound: 1 });
+    }
+    stateLimit.players[1].animals.push({ instanceId: 'lim_c', animalId: 'm_cat', tileId: 'lc', bonusAttack: 0, acquiredRound: 1 }); // 合计 11/12 只
+    stateLimit.players[1].cash = 50000;
+    stateLimit.players[2].cash = 50000;
+    // @ts-expect-error 调用私有回合上限仲裁
+    engine.finishByRoundLimit(stateLimit);
+    expect(stateLimit.phase).toBe('GAME_OVER');
+    expect(stateLimit.winReason).toBe('round_limit');
+    expect(stateLimit.winnerId).toBe(stateLimit.players[0].id);
+    expect(stateLimit.winnerTeamId).toBeNull();
+    expect(stateLimit.rankings?.find((r) => r.factionRole === 'boss')?.isWinner).toBe(true);
+    expect(stateLimit.rankings?.some((r) => r.factionRole === 'alliance' && r.isWinner)).toBe(false);
+  });
+
+  it('魔王围猎模式：全 AI 1v3 完整模拟至终局不卡死（支持联合金库与策略卡博弈）', () => {
+    const engine = new GameEngine(() => 0.45);
+    const ai = new AIController();
+    const slots = makeSlots(4).map((s, i) => ({
+      ...s,
+      isAI: true,
+      isBoss: i === 0,
+    }));
+    let state = engine.createInitialGameState('BOSS_SIM', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({
+        teamMode: 'boss_hunt',
+        teamEconomyMode: 'shared_wallet',
+        redStarDuelDice: true,
+        maxRounds: 20,
+      }),
+    });
+    let steps = 0;
+    while (state.phase !== 'GAME_OVER' && steps < 1200) {
+      const actorId = getPendingActorId(state);
+      expect(actorId).toBeTruthy();
+      const action = ai.decideAction(state);
+      expect(action).not.toBeNull();
+      state = engine.applyAction(state, actorId!, action!);
+      steps += 1;
+    }
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.rankings).toHaveLength(4);
+    expect(state.rankings?.some((r) => r.isWinner)).toBe(true);
+  });
+
+  it('魔王围猎模式：勇者联盟支持自定义队色（含联合金库、领地色、黄队对比度及胜利 teamId）', () => {
+    const engine = new GameEngine(() => 0.45);
+    const slots = makeSlots(4).map((s, i) => ({
+      ...s,
+      isBoss: i === 0,
+    }));
+    const state = engine.createInitialGameState('BOSS_COLOR', slots, {
+      ...DEFAULT_GAME_CONFIG,
+      ...sanitizeGameConfig({
+        teamMode: 'boss_hunt',
+        teamEconomyMode: 'shared_wallet',
+        bossAllianceTeamColor: 'green',
+        randomStartCorner: false,
+        randomTurnOrder: false,
+      }),
+    });
+
+    const boss = state.players.find((p) => p.factionRole === 'boss')!;
+    const allies = state.players.filter((p) => p.factionRole === 'alliance');
+    expect(boss.teamId).toBeUndefined();
+    expect(allies.every((a) => a.teamId === 'green')).toBe(true);
+    expect(state.teamWallets?.green).toBe(state.config.startingCash * allies.length);
+    expect(state.teamWallets?.blue).toBeUndefined();
+    expect(getTerritoryColor(boss, state.config.teamMode)).toBe('#9333EA');
+    expect(getTerritoryColor(allies[0], state.config.teamMode)).toBe('#10B981');
+    expect(getBossAllianceTeamMeta('yellow').solidTextColor).toBe('#422006');
+    expect(getBossAllianceTeamMeta('green').solidTextColor).toBe('#FFFFFF');
+
+    // 验证勇者合围胜利时 winnerTeamId 同步为自定义的 green
+    boss.bankrupt = true;
+    // @ts-expect-error 调用私有胜负检查
+    expect(engine.checkWinAndFinish(state)).toBe(true);
+    expect(state.phase).toBe('GAME_OVER');
+    expect(state.winnerTeamId).toBe('green');
+
+    // 验证魔王阵营与勇者阵营分组汇总结果（勇者联盟1组含3人且继承 green 队色，大魔王独立1组）
+    const factions = groupRankingsByBossFaction(state.rankings ?? []);
+    expect(factions).toHaveLength(2);
+    expect(factions[0].factionRole).toBe('alliance');
+    expect(factions[0].isWinner).toBe(true);
+    expect(factions[0].teamId).toBe('green');
+    expect(factions[0].members).toHaveLength(3);
+    expect(factions[0].totalCash).toBe(state.teamWallets?.green);
+    expect(factions[1].factionRole).toBe('boss');
+    expect(factions[1].isWinner).toBe(false);
+    expect(factions[1].teamId).toBeNull();
+    expect(factions[1].members).toHaveLength(1);
   });
 });

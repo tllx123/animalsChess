@@ -151,10 +151,10 @@ app.get('/api/players/:name/profile', (req, res) => {
   res.json({ profile: profileStore.getProfileByName(playerName) });
 });
 
-// 查询按名字累计的历史积分排行榜（支持 filter=all|human、period、sortBy、teamMode=all|ffa|fixed_2v2）
+// 查询按名字累计的历史积分排行榜（支持 filter=all|human、period、sortBy、teamMode=all|ffa|fixed_2v2|boss_hunt）
 const VALID_PERIODS = new Set(['all', 'today', 'yesterday', 'last3d', 'last7d', 'thisWeek', 'thisMonth']);
 const VALID_SORT_BY = new Set(['score', 'wins', 'winRate', 'avgScore', 'games']);
-const VALID_TEAM_MODES = new Set(['all', 'ffa', 'fixed_2v2']);
+const VALID_TEAM_MODES = new Set(['all', 'ffa', 'fixed_2v2', 'boss_hunt']);
 
 app.get('/api/leaderboard', (req, res) => {
   const limitRaw = Number(req.query.limit ?? 50);
@@ -387,6 +387,10 @@ io.on('connection', (socket) => {
 
   socket.on('room:randomize_teams', (_payload, cb) => {
     safeAck(cb, () => roomManager.randomizeTeams(socket.id));
+  });
+
+  socket.on('room:set_boss_slot', (payload: { slotId: string }, cb) => {
+    safeAck(cb, () => roomManager.setBossSlot(socket.id, payload.slotId));
   });
 
   socket.on(

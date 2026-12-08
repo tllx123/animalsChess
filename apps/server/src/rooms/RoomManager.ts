@@ -1,13 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import {
+  BOSS_HUNT_VALID_MAX_ROUNDS,
   DEFAULT_GAME_CONFIG,
   PLAYER_AVATARS,
   PLAYER_COLORS,
   TEAM_IDS,
   getActiveTeamIds,
+  getBossHuntScaleConfig,
   getPendingActorId,
   resolveAnimalAvatarByName,
   sanitizeGameConfig,
+  validateBossHuntRoster,
   validateFixed2v2Roster,
   type AIPersonality,
   type GameActionPayload,
@@ -296,6 +299,7 @@ export class RoomManager {
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: PLAYER_COLORS[0],
       teamId: savedConfig?.teamMode === 'fixed_2v2' ? TEAM_IDS[0] : undefined,
+      isBoss: savedConfig?.teamMode === 'boss_hunt' ? true : undefined,
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -366,8 +370,11 @@ export class RoomManager {
       connected: true,
     };
 
+    const prevCount = room.slots.length;
     room.slots.push(slot);
     this.rebalanceTeamsIfNeeded(room);
+    this.rebalanceBossSlotIfNeeded(room);
+    this.syncBossRecommendedRounds(room, prevCount);
     this.socketToRoom.set(socketId, { roomId, slotId: slot.id });
     const issuedToken = this.issueReconnectToken(roomId, slot.id);
     this.onRoomUpdated(room);
@@ -483,8 +490,65 @@ export class RoomManager {
       connected: true,
     };
 
+    const prevCount = room.slots.length;
     room.slots.push(slot);
     this.rebalanceTeamsIfNeeded(room);
+    this.rebalanceBossSlotIfNeeded(room);
+    this.syncBossRecommendedRounds(room, prevCount);
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 在魔王围猎模式下按人数自动对齐推荐限时轮数（切入模式时对齐，增减玩家时仅在未手动改动推荐值时跟随调整） */
+  private syncBossRecommendedRounds(room: RoomState, prevSlotCount: number, force = false): void {
+    if (room.config.teamMode !== 'boss_hunt') return;
+    const prevRec = getBossHuntScaleConfig(
+      Math.max(2, Math.min(5, prevSlotCount - 1))
+    ).recommendedMaxRounds;
+    const nextRec = getBossHuntScaleConfig(
+      Math.max(2, Math.min(5, room.slots.length - 1))
+    ).recommendedMaxRounds;
+    const curRounds = room.config.maxRounds ?? 0;
+    const validSet = new Set<number>(BOSS_HUNT_VALID_MAX_ROUNDS);
+    if (force || !validSet.has(curRounds) || curRounds === prevRec) {
+      room.config = sanitizeGameConfig({ maxRounds: nextRec }, room.config);
+    }
+  }
+
+  /** 在魔王围猎模式下确保恰好有 1 名玩家或 AI 担任大魔王（未指定时默认房主/首槽为魔王） */
+  private rebalanceBossSlotIfNeeded(room: RoomState): void {
+    if (room.config.teamMode !== 'boss_hunt') return;
+    if (room.slots.length === 0) return;
+    const bossSlots = room.slots.filter((s) => Boolean(s.isBoss));
+    if (bossSlots.length === 1) return;
+    const pickedId =
+      bossSlots[0]?.id ??
+      room.slots.find((s) => s.id === room.hostSlotId)?.id ??
+      room.slots[0].id;
+    for (const s of room.slots) {
+      s.isBoss = s.id === pickedId;
+    }
+  }
+
+  /** 房主指定魔王围猎赛制下的唯一大魔王槽位（支持玩家或 AI 槽） */
+  public setBossSlot(socketId: string, targetSlotId: string): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以指定大魔王');
+    }
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可更换大魔王');
+    }
+    if (room.config.teamMode !== 'boss_hunt') {
+      throw new Error('请先切换为「魔王围猎」模式');
+    }
+    const target = room.slots.find((s) => s.id === targetSlotId);
+    if (!target) {
+      throw new Error('目标玩家不存在');
+    }
+    for (const s of room.slots) {
+      s.isBoss = s.id === target.id;
+    }
     this.onRoomUpdated(room);
     return room;
   }
@@ -605,11 +669,14 @@ export class RoomManager {
       this.socketToRoom.delete(target.socketId);
     }
     this.slotReconnectTokens.delete(this.tokenKey(room.roomId, targetSlotId));
+    const prevCount = room.slots.length;
     room.slots = room.slots.filter((s) => s.id !== targetSlotId);
     if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
       room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
     }
     this.rebalanceTeamsIfNeeded(room);
+    this.rebalanceBossSlotIfNeeded(room);
+    this.syncBossRecommendedRounds(room, prevCount);
     this.onRoomUpdated(room);
     return room;
   }
@@ -622,13 +689,27 @@ export class RoomManager {
     if (room.status !== 'lobby') {
       throw new Error('游戏开始后无法修改设置');
     }
+    const prevMode = room.config.teamMode;
     const nextConfig = sanitizeGameConfig(patch, room.config);
-    if ((room.slots.length <= 4 || nextConfig.teamMode === 'fixed_2v2') && nextConfig.redStarTeamDuel) {
+    if (
+      (room.slots.length <= 4 || nextConfig.teamMode === 'fixed_2v2' || nextConfig.teamMode === 'boss_hunt') &&
+      nextConfig.redStarTeamDuel
+    ) {
       nextConfig.redStarTeamDuel = false;
     }
     room.config = nextConfig;
     if (room.config.teamMode === 'fixed_2v2') {
       this.rebalanceTeamsIfNeeded(room);
+    } else if (room.config.teamMode === 'boss_hunt') {
+      this.rebalanceBossSlotIfNeeded(room);
+      const validSet = new Set<number>(BOSS_HUNT_VALID_MAX_ROUNDS);
+      const invalidPatchMaxRounds =
+        patch.maxRounds !== undefined && !validSet.has(Number(patch.maxRounds));
+      this.syncBossRecommendedRounds(
+        room,
+        room.slots.length,
+        invalidPatchMaxRounds || (prevMode !== 'boss_hunt' && patch.maxRounds === undefined)
+      );
     }
     const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
     if (hostName) {
@@ -649,6 +730,13 @@ export class RoomManager {
         throw new Error(check.reason);
       }
       room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
+    } else if (room.config.teamMode === 'boss_hunt') {
+      this.rebalanceBossSlotIfNeeded(room);
+      const check = validateBossHuntRoster(room.slots);
+      if (!check.ok) {
+        throw new Error(check.reason);
+      }
+      room.config = sanitizeGameConfig({}, room.config);
     } else if (room.slots.length < 2 || room.slots.length > 8) {
       throw new Error('至少需要 2 名玩家（可添加 AI 对手）才能开始游戏');
     }

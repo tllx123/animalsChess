@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AI_PERSONALITY_META,
   ANIMALS,
+  BOSS_HUNT_MIN_BOARD_ANIMALS,
+  BOSS_HUNT_VALID_MAX_ROUNDS,
   CHANCE_MODE_LABELS,
   DEFAULT_GAME_CONFIG,
   GAME_CONFIG_PRESETS,
@@ -12,11 +14,16 @@ import {
   PLAYER_AVATARS,
   RANK_SCORE_BY_PLAYERS,
   TEAM_ECONOMY_MODE_META,
+  TEAM_IDS,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_RANK_SCORE_BY_TEAMS,
   calcBankruptBuybackAnimalCap,
+  calcBossStartingCash,
   getActiveTeamIds,
+  getBossAllianceTeamMeta,
+  getBossHuntScaleConfig,
+  validateBossHuntRoster,
   validateFixed2v2Roster,
   type ChanceCardMode,
   type GameConfig,
@@ -79,6 +86,7 @@ interface LobbyViewProps {
   onCycleAIPersonality?: (slotId: string) => void;
   onAssignTeam?: (slotId: string, teamId: TeamId) => void;
   onRandomizeTeams?: () => void;
+  onSetBossSlot?: (slotId: string) => void;
   onAddSlot: (kind: 'ai' | 'local', name?: string) => void;
   onRemoveSlot: (slotId: string) => void;
   onUpdateConfig: (patch: Partial<GameConfig>) => void;
@@ -100,6 +108,7 @@ export function LobbyView({
   onCycleAIPersonality,
   onAssignTeam,
   onRandomizeTeams,
+  onSetBossSlot,
   onAddSlot,
   onRemoveSlot,
   onUpdateConfig,
@@ -192,9 +201,9 @@ export function LobbyView({
   const [rightTab, setRightTab] = useState<'leaderboard' | 'rules'>('leaderboard');
   const [selectedStatsPlayer, setSelectedStatsPlayer] = useState<string | null>(null);
   const [scoreRuleOpen, setScoreRuleOpen] = useState(false);
-  const [scoreRuleModeTab, setScoreRuleModeTab] = useState<'ffa' | 'fixed_2v2'>('ffa');
+  const [scoreRuleModeTab, setScoreRuleModeTab] = useState<'ffa' | 'fixed_2v2' | 'boss_hunt'>('ffa');
   const [configGuideOpen, setConfigGuideOpen] = useState(false);
-  const [configGuideTab, setConfigGuideTab] = useState<'all' | 'base' | 'modules' | 'team'>('all');
+  const [configGuideTab, setConfigGuideTab] = useState<'all' | 'base' | 'modules' | 'team' | 'boss'>('all');
   const [confirmDisband, setConfirmDisband] = useState(false);
   const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
@@ -966,13 +975,25 @@ export function LobbyView({
                             role="button"
                             tabIndex={0}
                             onClick={() => {
-                              setScoreRuleModeTab(leaderboardTeamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa');
+                              setScoreRuleModeTab(
+                                leaderboardTeamMode === 'fixed_2v2'
+                                  ? 'fixed_2v2'
+                                  : leaderboardTeamMode === 'boss_hunt'
+                                    ? 'boss_hunt'
+                                    : 'ffa'
+                              );
                               setScoreRuleOpen(true);
                             }}
                             onKeyDown={(e) => {
                               if (e.key === 'Enter' || e.key === ' ') {
                                 e.preventDefault();
-                                setScoreRuleModeTab(leaderboardTeamMode === 'fixed_2v2' ? 'fixed_2v2' : 'ffa');
+                                setScoreRuleModeTab(
+                                  leaderboardTeamMode === 'fixed_2v2'
+                                    ? 'fixed_2v2'
+                                    : leaderboardTeamMode === 'boss_hunt'
+                                      ? 'boss_hunt'
+                                      : 'ffa'
+                                );
                                 setScoreRuleOpen(true);
                               }
                             }}
@@ -1282,6 +1303,10 @@ export function LobbyView({
                     <strong className="text-sky-900">🏆 四角出发 & 岔路胜利：</strong>
                     开局所有人掷骰决定从四个角出发（1西南/2西北/3东北/4东南/5~6自选），彻底告别后手吃亏！集齐 <b>规定动物数目(比如:15只)</b> 立即获胜，其余按「现金 + 动物买入价」排序！
                   </li>
+                  <li className="rounded-2xl bg-purple-50/85 p-3">
+                    <strong className="text-purple-950">👹 魔王围猎（3~6人 1vN 非对称对抗）：</strong>
+                    1 位先手大魔王自带 1140~1250 档不掉地本命兽王、手牌上限 4 张与霸体韧性盾，回合前二选一「双骰狂飙 / 暗影摸牌」；2~5 位勇者共享免租与字牌，踩红星自动 2v1 围殴破甲夺赏金，必须在限时轮数内打倒魔王或达成「动物数 + 破甲」双达标，否则大魔王守擂获胜！
+                  </li>
                 </ul>
               )}
             </div>
@@ -1334,10 +1359,15 @@ export function LobbyView({
               <div className="mt-3.5 flex flex-col gap-2.5 sm:mt-4 sm:flex-row sm:items-center sm:justify-between">
                 <div className="inline-flex shrink-0 flex-wrap items-center gap-1.5 whitespace-nowrap text-sm font-black text-slate-900">
                   <Users className="h-4 w-4 text-amber-600" />
-                  参赛玩家 ({room.slots.length} / 8)
+                  参赛玩家 ({room.slots.length} / {room.config.teamMode === 'boss_hunt' ? 6 : 8})
                   {room.config.teamMode === 'fixed_2v2' && (
                     <span className="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-black text-indigo-800">
                       🤝 固定组队 2v2
+                    </span>
+                  )}
+                  {room.config.teamMode === 'boss_hunt' && (
+                    <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-black text-purple-900">
+                      👹 魔王围猎 1vN
                     </span>
                   )}
                 </div>
@@ -1352,7 +1382,7 @@ export function LobbyView({
                         🎲 随机分队
                       </button>
                     )}
-                    {room.slots.length < 8 && (
+                    {room.slots.length < (room.config.teamMode === 'boss_hunt' ? 6 : 8) && (
                       <>
                         <button
                           onClick={() => onAddSlot('ai')}
@@ -1362,7 +1392,9 @@ export function LobbyView({
                           {room.config.teamMode === 'fixed_2v2' &&
                           (room.slots.length < 4 || room.slots.length % 2 !== 0)
                             ? ' + 补AI凑对'
-                            : ' + 添加 AI 对手'}
+                            : room.config.teamMode === 'boss_hunt' && room.slots.length < 3
+                              ? ' + 补AI凑3人开战'
+                              : ' + 添加 AI 对手'}
                         </button>
                         <button
                           onClick={() => onAddSlot('local')}
@@ -1407,27 +1439,75 @@ export function LobbyView({
                 );
               })()}
 
+              {room.config.teamMode === 'boss_hunt' && (() => {
+                const check = validateBossHuntRoster(room.slots);
+                const allianceCount = Math.max(2, Math.min(5, room.slots.length - 1));
+                const scale = getBossHuntScaleConfig(allianceCount);
+                const isSharedWallet = (room.config.teamEconomyMode ?? 'emergency_aid') === 'shared_wallet';
+                const bossCash = calcBossStartingCash(
+                  room.config.startingCash,
+                  allianceCount,
+                  isSharedWallet
+                );
+                const allianceMeta = getBossAllianceTeamMeta(room.config);
+                return (
+                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-purple-200 bg-gradient-to-r from-purple-50 via-fuchsia-50/60 to-slate-50/70 px-3 py-2 text-[11px] font-bold">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="inline-flex items-center gap-1 rounded-lg border border-purple-300 bg-purple-100 px-2 py-0.5 text-[10.5px] font-black text-purple-900">
+                        👑 大魔王 1 位 · {bossCash}金 · +{scale.bossPressureAtk}威压
+                      </span>
+                      <span
+                        className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-black"
+                        style={{
+                          backgroundColor: allianceMeta.badgeBg,
+                          borderColor: allianceMeta.borderTint,
+                          color: allianceMeta.textColor,
+                        }}
+                      >
+                        🛡️ 勇者联盟 ({allianceMeta.shortName}色) {Math.max(0, room.slots.length - 1)} 位 · 目标{scale.allianceAnimalGoal}兽 &amp; 破甲≥{scale.requiredBossCracks}次
+                      </span>
+                    </div>
+                    <span className={check.ok ? 'text-emerald-700' : 'text-rose-600'}>
+                      {check.ok ? `✅ 1v${check.allianceCount} 阵型就绪` : `⚠️ ${check.reason}`}
+                    </span>
+                  </div>
+                );
+              })()}
+
               <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                 {room.slots.map((s) => {
                   const isTeamMode = room.config.teamMode === 'fixed_2v2';
+                  const isBossHunt = room.config.teamMode === 'boss_hunt';
                   const activeTeams = isTeamMode
                     ? getActiveTeamIds(Math.max(4, room.slots.length))
                     : [];
                   const teamMeta = isTeamMode && s.teamId ? TEAM_META[s.teamId] : null;
+                  const allianceMeta = isBossHunt ? getBossAllianceTeamMeta(room.config) : null;
+                  const bossSlot = isBossHunt && Boolean(s.isBoss);
                   return (
                     <div
                       key={s.id}
                       className="flex flex-col gap-2 rounded-2xl border p-3"
                       style={
-                        teamMeta
+                        bossSlot
                           ? {
-                              borderColor: teamMeta.borderTint,
-                              backgroundColor: teamMeta.bgTint,
+                              borderColor: '#9333EA',
+                              backgroundColor: 'rgba(243, 232, 255, 0.72)',
                             }
-                          : {
-                              borderColor: '#e2e8f0',
-                              backgroundColor: 'rgba(248,250,252,0.6)',
-                            }
+                          : isBossHunt && allianceMeta
+                            ? {
+                                borderColor: allianceMeta.borderTint,
+                                backgroundColor: allianceMeta.bgTint,
+                              }
+                            : teamMeta
+                              ? {
+                                  borderColor: teamMeta.borderTint,
+                                  backgroundColor: teamMeta.bgTint,
+                                }
+                              : {
+                                  borderColor: '#e2e8f0',
+                                  backgroundColor: 'rgba(248,250,252,0.6)',
+                                }
                       }
                     >
                       <div className="flex items-center justify-between">
@@ -1467,6 +1547,28 @@ export function LobbyView({
                                   }}
                                 >
                                   {teamMeta.emoji} {teamMeta.shortName}
+                                </span>
+                              )}
+                              {isBossHunt && (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.2 text-[10px] font-black shadow-2xs"
+                                  style={
+                                    bossSlot
+                                      ? {
+                                          borderColor: '#A855F7',
+                                          backgroundColor: '#9333EA',
+                                          color: '#FFFFFF',
+                                        }
+                                      : allianceMeta
+                                        ? {
+                                            borderColor: allianceMeta.borderTint,
+                                            backgroundColor: allianceMeta.color,
+                                            color: allianceMeta.solidTextColor,
+                                          }
+                                        : undefined
+                                  }
+                                >
+                                  {bossSlot ? '👑 大魔王' : '🛡️ 勇者'}
                                 </span>
                               )}
                             </div>
@@ -1515,6 +1617,25 @@ export function LobbyView({
                           </button>
                         )}
                       </div>
+
+                      {isBossHunt && (
+                        <div className="flex items-center justify-between gap-2 border-t border-white/60 pt-1.5">
+                          <span className="text-[10px] font-bold text-slate-600">
+                            {bossSlot
+                              ? '⚡ 先手 1 号位 · 自带兽王与双骰/摸牌二选一'
+                              : '🛡️ 勇者讨伐联盟成员（共享免租与字牌）'}
+                          </span>
+                          {isHost && onSetBossSlot && !bossSlot && (
+                            <button
+                              type="button"
+                              onClick={() => onSetBossSlot(s.id)}
+                              className="shrink-0 rounded-md border border-purple-300 bg-purple-600 px-2 py-0.5 text-[10px] font-black text-white shadow-2xs transition hover:bg-purple-700"
+                            >
+                              👑 设为魔王
+                            </button>
+                          )}
+                        </div>
+                      )}
 
                       {isTeamMode && isHost && onAssignTeam && (
                         <div className="flex items-center gap-1 border-t border-white/60 pt-1.5">
@@ -1622,12 +1743,12 @@ export function LobbyView({
                 {/* 对战赛制选择：个人混战 vs 固定组队 2v2 */}
                 <div className="mt-3">
                   <div className="mb-1.5 text-[11px] font-bold text-slate-500">⚔️ 对战赛制</div>
-                  <div className="grid grid-cols-2 gap-1.5">
+                  <div className="grid grid-cols-3 gap-1.5">
                     <button
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateConfig({ teamMode: 'ffa' })}
-                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                      className={`rounded-xl border px-2 py-2 text-left transition ${
                         (room.config.teamMode ?? 'ffa') === 'ffa'
                           ? 'border-amber-500 bg-amber-500 text-white shadow-xs'
                           : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -1635,7 +1756,7 @@ export function LobbyView({
                     >
                       <div className="text-[11px] font-black">🐾 个人混战</div>
                       <div
-                        className={`text-[9.5px] font-medium ${
+                        className={`text-[9px] font-medium ${
                           (room.config.teamMode ?? 'ffa') === 'ffa' ? 'text-amber-50' : 'text-slate-400'
                         }`}
                       >
@@ -1646,19 +1767,38 @@ export function LobbyView({
                       type="button"
                       disabled={!isHost}
                       onClick={() => onUpdateConfig({ teamMode: 'fixed_2v2' })}
-                      className={`rounded-xl border px-2.5 py-2 text-left transition ${
+                      className={`rounded-xl border px-2 py-2 text-left transition ${
                         room.config.teamMode === 'fixed_2v2'
                           ? 'border-indigo-500 bg-indigo-600 text-white shadow-xs'
                           : 'border-indigo-200 bg-indigo-50/50 text-slate-700 hover:bg-indigo-100/70'
                       } disabled:cursor-not-allowed`}
                     >
-                      <div className="text-[11px] font-black">🤝 固定组队 2v2</div>
+                      <div className="text-[11px] font-black">🤝 固定 2v2</div>
                       <div
-                        className={`text-[9.5px] font-medium ${
+                        className={`text-[9px] font-medium ${
                           room.config.teamMode === 'fixed_2v2' ? 'text-indigo-100' : 'text-slate-400'
                         }`}
                       >
-                        4/6/8 人双人小队整局对抗
+                        4/6/8 人双人小队
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!isHost}
+                      onClick={() => onUpdateConfig({ teamMode: 'boss_hunt' })}
+                      className={`rounded-xl border px-2 py-2 text-left transition ${
+                        room.config.teamMode === 'boss_hunt'
+                          ? 'border-purple-600 bg-gradient-to-br from-purple-600 to-fuchsia-700 text-white shadow-xs'
+                          : 'border-purple-200 bg-purple-50/50 text-slate-700 hover:bg-purple-100/70'
+                      } disabled:cursor-not-allowed`}
+                    >
+                      <div className="text-[11px] font-black">👹 魔王围猎</div>
+                      <div
+                        className={`text-[9px] font-medium ${
+                          room.config.teamMode === 'boss_hunt' ? 'text-purple-100' : 'text-slate-400'
+                        }`}
+                      >
+                        3~6 人 1vN 非对称
                       </div>
                     </button>
                   </div>
@@ -1704,7 +1844,30 @@ export function LobbyView({
                         队内两人动物合计达标即整队夺冠 · 踩队友地免租 · 字牌共享平分 · 代出无懈/0元保释
                       </div>
                     </div>
-                  ) : (
+                  ) : room.config.teamMode === 'boss_hunt' ? (() => {
+                    const allianceCount = Math.max(2, Math.min(5, room.slots.length - 1));
+                    const scale = getBossHuntScaleConfig(allianceCount);
+                    const isSharedWallet = (room.config.teamEconomyMode ?? 'emergency_aid') === 'shared_wallet';
+                    const bossCash = calcBossStartingCash(
+                      room.config.startingCash,
+                      allianceCount,
+                      isSharedWallet
+                    );
+                    return (
+                      <div className="rounded-xl border border-purple-200 bg-purple-50/80 px-2.5 py-2 text-[10.5px] font-bold text-purple-900">
+                        <div className="flex items-center justify-between">
+                          <span>👹 1v{allianceCount} 动态平衡参数（随人数自动缩放）</span>
+                          <span className="rounded bg-purple-600 px-1.5 py-0.2 text-[9.5px] font-black text-white">
+                            建议限时 {scale.recommendedMaxRounds} 轮
+                          </span>
+                        </div>
+                        <div className="mt-1 grid grid-cols-2 gap-1 text-[10px] text-purple-800">
+                          <div>👑 魔王开局：{bossCash}金 · +{scale.bossPressureAtk}威压</div>
+                          <div>🛡️ 勇者目标：{scale.allianceAnimalGoal}只动物 + 破甲≥{scale.requiredBossCracks}次</div>
+                        </div>
+                      </div>
+                    );
+                  })() : (
                     <div>
                       <div className="flex justify-between text-xs font-bold text-slate-600">
                         <span>获胜所需动物数量</span>
@@ -1726,48 +1889,78 @@ export function LobbyView({
                   <div>
                     <div className="flex justify-between text-xs font-bold text-slate-600">
                       <span>棋盘投放动物个数</span>
-                      <span className="text-amber-700">{room.config.boardAnimalCount ?? 90} 只</span>
+                      <span className="text-amber-700">
+                        {Math.max(
+                          room.config.teamMode === 'boss_hunt' ? BOSS_HUNT_MIN_BOARD_ANIMALS : 30,
+                          room.config.boardAnimalCount ?? 90
+                        )} 只
+                      </span>
                     </div>
                     <input
                       type="range"
-                      min={30}
+                      min={room.config.teamMode === 'boss_hunt' ? BOSS_HUNT_MIN_BOARD_ANIMALS : 30}
                       max={90}
                       step={5}
                       disabled={!isHost}
-                      value={room.config.boardAnimalCount ?? 90}
+                      value={Math.max(
+                        room.config.teamMode === 'boss_hunt' ? BOSS_HUNT_MIN_BOARD_ANIMALS : 30,
+                        room.config.boardAnimalCount ?? 90
+                      )}
                       onChange={(e) => onUpdateConfig({ boardAnimalCount: Number(e.target.value) })}
                       className="mt-1 w-full accent-amber-500"
                     />
                     <div className="text-[10px] text-slate-400">
-                      调低动物数会加速地图奇遇与争夺（未投放格自动变为奇遇/宝箱）
+                      {room.config.teamMode === 'boss_hunt'
+                        ? `魔王围猎棋盘至少投放 ${BOSS_HUNT_MIN_BOARD_ANIMALS} 只动物，确保勇者与魔王争夺空间充足`
+                        : '调低动物数会加速地图奇遇与争夺（未投放格自动变为奇遇/宝箱）'}
                     </div>
                   </div>
 
-                  {/* 限时回合积分赛切换 */}
+                  {/* 限时回合积分赛 / 魔王围猎限时守擂切换 */}
                   <div>
-                    <div className="mb-1 flex items-center justify-between text-[11px] font-bold text-slate-600">
-                      <span>⏱️ 限时回合积分赛</span>
-                      <span className="text-[10px] font-semibold text-slate-400">
-                        {(room.config.maxRounds ?? 0) > 0
-                          ? `满 ${room.config.maxRounds} 轮按综合积分决胜`
-                          : '不限回合（凑齐动物即胜）'}
+                    <div className="mb-1 flex items-center justify-between gap-2 text-[11px] font-bold text-slate-600">
+                      <span>
+                        {room.config.teamMode === 'boss_hunt'
+                          ? '⏱️ 魔王围猎限时（必选，不可不限）'
+                          : '⏱️ 限时回合积分赛'}
+                      </span>
+                      <span className="text-right text-[10px] font-semibold text-slate-400">
+                        {room.config.teamMode === 'boss_hunt'
+                          ? `满 ${room.config.maxRounds || 20} 轮未双达标则魔王胜（推荐 ${
+                              getBossHuntScaleConfig(Math.max(2, Math.min(5, room.slots.length - 1)))
+                                .recommendedMaxRounds
+                            } 轮）`
+                          : (room.config.maxRounds ?? 0) > 0
+                            ? `满 ${room.config.maxRounds} 轮按综合积分决胜`
+                            : '不限回合（凑齐动物即胜）'}
                       </span>
                     </div>
-                    <div className="grid grid-cols-4 gap-1 rounded-xl bg-slate-100 p-0.5">
-                      {[
-                        { val: 0, label: '不限' },
-                        { val: 15, label: '15轮' },
-                        { val: 20, label: '20轮' },
-                        { val: 30, label: '30轮' },
-                      ].map((opt) => (
+                    <div
+                      className={`grid gap-1 rounded-xl bg-slate-100 p-0.5 ${
+                        room.config.teamMode === 'boss_hunt' ? 'grid-cols-5' : 'grid-cols-4'
+                      }`}
+                    >
+                      {(room.config.teamMode === 'boss_hunt'
+                        ? BOSS_HUNT_VALID_MAX_ROUNDS.map((val) => ({ val, label: `${val}轮` }))
+                        : [
+                            { val: 0, label: '不限' },
+                            { val: 15, label: '15轮' },
+                            { val: 20, label: '20轮' },
+                            { val: 30, label: '30轮' },
+                          ]
+                      ).map((opt) => (
                         <button
                           key={opt.val}
                           type="button"
                           disabled={!isHost}
                           onClick={() => onUpdateConfig({ maxRounds: opt.val })}
                           className={`rounded-lg py-1 text-[10px] font-black transition ${
-                            (room.config.maxRounds ?? 0) === opt.val
-                              ? 'bg-indigo-600 text-white shadow-2xs'
+                            (room.config.teamMode === 'boss_hunt'
+                              ? (room.config.maxRounds || 20) === opt.val
+                              : (room.config.maxRounds ?? 0) === opt.val)
+                              ? room.config.teamMode === 'boss_hunt'
+                                ? 'bg-purple-600 text-white shadow-2xs'
+                                : 'bg-indigo-600 text-white shadow-2xs'
                               : 'text-slate-600 hover:text-slate-900'
                           }`}
                         >
@@ -2079,6 +2272,133 @@ export function LobbyView({
                           />
                         </label>
                       </div>
+                    ) : room.config.teamMode === 'boss_hunt' ? (
+                      <div className="space-y-1.5 rounded-xl border border-purple-200 bg-gradient-to-br from-purple-50/90 to-fuchsia-50/75 p-2.5 text-[11px] font-bold text-purple-950">
+                        <div className="text-purple-900">
+                          👹 魔王围猎机制：1号位大魔王自带不占格随身兽王（1140~1250 攻），过起点+50%、路费享25%减免（封顶900），每回合可二选一双骰狂飙或暗影摸牌；勇者红星自动集结 2v1 围殴破甲！
+                        </div>
+                        <div className="border-t border-purple-200/80 pt-1.5 text-[10.5px] font-extrabold text-purple-800">
+                          ✨ 魔王围猎专属设定（仅 1vN 模式生效）：
+                        </div>
+                        <div className="rounded-lg border border-purple-200/80 bg-white/85 p-2 text-[11px] font-bold text-slate-700">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-purple-900">🎨 勇者联盟组队颜色</span>
+                            <span className="text-[10px] font-bold text-slate-500">
+                              与魔王暗紫色区隔
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-4 gap-1">
+                            {TEAM_IDS.map((tid) => {
+                              const tMeta = TEAM_META[tid];
+                              const selected =
+                                (room.config.bossAllianceTeamColor ?? 'blue') === tid;
+                              const solidText = tid === 'yellow' ? '#422006' : '#FFFFFF';
+                              return (
+                                <button
+                                  key={tid}
+                                  type="button"
+                                  disabled={!isHost}
+                                  onClick={() => onUpdateConfig({ bossAllianceTeamColor: tid })}
+                                  className={`flex items-center justify-center gap-1 rounded-lg border px-1.5 py-1.5 text-[10.5px] font-black transition ${
+                                    selected
+                                      ? 'shadow-xs ring-2 ring-amber-300'
+                                      : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
+                                  } disabled:cursor-not-allowed`}
+                                  style={
+                                    selected
+                                      ? {
+                                          backgroundColor: tMeta.color,
+                                          borderColor: tMeta.color,
+                                          color: solidText,
+                                        }
+                                      : undefined
+                                  }
+                                >
+                                  <span>{tMeta.emoji}</span>
+                                  <span>{tMeta.shortName}</span>
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+                        <div className="rounded-lg border border-purple-200/80 bg-white/85 p-2 text-[11px] font-bold text-slate-700">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="font-extrabold text-purple-900">💸 勇者联盟经济模式（三选一）</span>
+                            <span className="text-[10px] font-bold text-purple-700">
+                              {TEAM_ECONOMY_MODE_META[room.config.teamEconomyMode ?? 'emergency_aid'].label}
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-3 gap-1">
+                            {(['separate', 'emergency_aid', 'shared_wallet'] as TeamEconomyMode[]).map(
+                              (mode) => {
+                                const meta = TEAM_ECONOMY_MODE_META[mode];
+                                const active = (room.config.teamEconomyMode ?? 'emergency_aid') === mode;
+                                return (
+                                  <button
+                                    key={mode}
+                                    type="button"
+                                    disabled={!isHost}
+                                    onClick={() => onUpdateConfig({ teamEconomyMode: mode })}
+                                    title={meta.desc}
+                                    className={`rounded-lg border px-1.5 py-1.5 text-center transition ${
+                                      active
+                                        ? 'border-purple-600 bg-purple-600 text-white shadow-2xs'
+                                        : 'border-purple-100 bg-purple-50/40 text-slate-700 hover:bg-purple-50'
+                                    } disabled:cursor-not-allowed`}
+                                  >
+                                    <div className="text-[10.5px] font-black">{meta.label}</div>
+                                    <div
+                                      className={`mt-0.5 text-[9px] font-bold ${
+                                        active ? 'text-purple-100' : 'text-slate-400'
+                                      }`}
+                                    >
+                                      {meta.badge}
+                                    </div>
+                                  </button>
+                                );
+                              }
+                            )}
+                          </div>
+                          <div className="mt-1.5 text-[10px] font-medium leading-snug text-slate-500">
+                            {TEAM_ECONOMY_MODE_META[room.config.teamEconomyMode ?? 'emergency_aid'].desc}
+                            {(room.config.teamEconomyMode ?? 'emergency_aid') === 'shared_wallet' && (
+                              <span className="ml-1 font-extrabold text-purple-700">
+                                （已自动为魔王追加 +0.4x 开局资金补偿以平衡联合金库）
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-purple-200/80 bg-white/85 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>🛡️ 勇者开局获赠低阶初始坐骑（220~360攻防碾压）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={room.config.bossStarterMounts !== false}
+                            onChange={(e) => onUpdateConfig({ bossStarterMounts: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-purple-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-purple-200/80 bg-white/85 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>👻 幽灵助威 &amp; 1v2 付金复活（破产勇者自动每轮祝福队友）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={room.config.bossGhostSupport !== false}
+                            onChange={(e) => onUpdateConfig({ bossGhostSupport: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-purple-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-purple-200/80 bg-white/85 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>💠 魔王霸体韧性盾（开局1层，每3轮充能抵挡1次禁足/坐牢）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={room.config.bossArmorShield !== false}
+                            onChange={(e) => onUpdateConfig({ bossArmorShield: e.target.checked })}
+                            className="h-3.5 w-3.5 shrink-0 accent-purple-600"
+                          />
+                        </label>
+                      </div>
                     ) : (
                       <>
                         <label
@@ -2156,12 +2476,20 @@ export function LobbyView({
                       </>
                     )}
 
-                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
-                      <span>🃏 策略手牌槽（奇遇可获主动卡，上限3张/回合限用1张）</span>
+                    <label
+                      className={`flex items-center justify-between gap-2 rounded-xl border border-violet-200 bg-violet-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
+                        room.config.teamMode === 'boss_hunt'
+                          ? 'cursor-not-allowed opacity-85'
+                          : 'cursor-pointer'
+                      }`}
+                    >
+                      <span>
+                        🃏 策略手牌槽（奇遇可获主动卡，{room.config.teamMode === 'boss_hunt' ? '魔王上限4张 · 默认强制开启' : '上限3张/回合限用1张'}）
+                      </span>
                       <input
                         type="checkbox"
-                        disabled={!isHost}
-                        checked={Boolean(room.config.strategyCards)}
+                        disabled={!isHost || room.config.teamMode === 'boss_hunt'}
+                        checked={room.config.teamMode === 'boss_hunt' ? true : Boolean(room.config.strategyCards)}
                         onChange={(e) => onUpdateConfig({ strategyCards: e.target.checked })}
                         className="h-4 w-4 accent-violet-600"
                       />
@@ -2169,7 +2497,8 @@ export function LobbyView({
 
                     <label
                       className={`flex items-center justify-between gap-2 rounded-xl border border-amber-200 bg-gradient-to-r from-amber-50/80 to-yellow-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
-                        room.config.teamMode === 'fixed_2v2' && room.config.teamRoles
+                        (room.config.teamMode === 'fixed_2v2' && room.config.teamRoles) ||
+                        room.config.teamMode === 'boss_hunt'
                           ? 'cursor-not-allowed opacity-65'
                           : 'cursor-pointer'
                       }`}
@@ -2181,15 +2510,22 @@ export function LobbyView({
                             · 开启2v2职业分工时自动关闭
                           </span>
                         )}
+                        {room.config.teamMode === 'boss_hunt' && (
+                          <span className="ml-1 text-[10px] font-extrabold text-purple-700">
+                            · 魔王围猎自动关闭以保平衡
+                          </span>
+                        )}
                       </span>
                       <input
                         type="checkbox"
                         disabled={
                           !isHost ||
-                          (room.config.teamMode === 'fixed_2v2' && Boolean(room.config.teamRoles))
+                          (room.config.teamMode === 'fixed_2v2' && Boolean(room.config.teamRoles)) ||
+                          room.config.teamMode === 'boss_hunt'
                         }
                         checked={
                           !(room.config.teamMode === 'fixed_2v2' && Boolean(room.config.teamRoles)) &&
+                          room.config.teamMode !== 'boss_hunt' &&
                           Boolean(room.config.lordTalents)
                         }
                         onChange={(e) => onUpdateConfig({ lordTalents: e.target.checked })}
@@ -2219,14 +2555,27 @@ export function LobbyView({
                       />
                     </label>
 
-                    <label className="flex cursor-pointer items-center justify-between gap-2 rounded-xl border border-rose-200 bg-gradient-to-r from-rose-50/80 to-amber-50/70 px-3 py-2 text-[11px] font-bold text-slate-700">
-                      <span>👑 悬赏通缉模式（决斗/暗箭/≥800高租独吞，轻狙分40%，顶800/1000）</span>
+                    <label
+                      className={`flex items-center justify-between gap-2 rounded-xl border border-rose-200 bg-gradient-to-r from-rose-50/80 to-amber-50/70 px-3 py-2 text-[11px] font-bold text-slate-700 ${
+                        room.config.teamMode === 'boss_hunt'
+                          ? 'cursor-not-allowed opacity-65'
+                          : 'cursor-pointer'
+                      }`}
+                    >
+                      <span className="min-w-0">
+                        👑 悬赏通缉模式（决斗/暗箭/≥800高租独吞，轻狙分40%，顶800/1000）
+                        {room.config.teamMode === 'boss_hunt' && (
+                          <span className="ml-1 text-[10px] font-extrabold text-purple-700">
+                            · 魔王围猎自动关闭
+                          </span>
+                        )}
+                      </span>
                       <input
                         type="checkbox"
-                        disabled={!isHost}
-                        checked={Boolean(room.config.bountyHunt)}
+                        disabled={!isHost || room.config.teamMode === 'boss_hunt'}
+                        checked={room.config.teamMode !== 'boss_hunt' && Boolean(room.config.bountyHunt)}
                         onChange={(e) => onUpdateConfig({ bountyHunt: e.target.checked })}
-                        className="h-4 w-4 accent-rose-600"
+                        className="h-4 w-4 shrink-0 accent-rose-600"
                       />
                     </label>
 
@@ -2308,29 +2657,45 @@ export function LobbyView({
               <div className="mt-4">
                 {isHost ? (() => {
                   const isTeamMode = room.config.teamMode === 'fixed_2v2';
+                  const isBossHunt = room.config.teamMode === 'boss_hunt';
                   const teamCheck = isTeamMode ? validateFixed2v2Roster(room.slots) : null;
-                  const canStart = isTeamMode ? Boolean(teamCheck?.ok) : room.slots.length >= 2;
+                  const bossCheck = isBossHunt ? validateBossHuntRoster(room.slots) : null;
+                  const canStart = isTeamMode
+                    ? Boolean(teamCheck?.ok)
+                    : isBossHunt
+                      ? Boolean(bossCheck?.ok)
+                      : room.slots.length >= 2;
                   return (
                     <div className="space-y-1.5">
                       <button
                         onClick={onStartGame}
                         disabled={!canStart}
-                        className="inline-flex w-full items-center justify-center gap-2 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-600 py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50"
+                        className={`inline-flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50 ${
+                          isBossHunt
+                            ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-rose-600'
+                            : 'bg-gradient-to-r from-amber-500 to-orange-600'
+                        }`}
                       >
                         <Dices className="h-5 w-5" />
                         {isTeamMode
                           ? teamCheck?.ok
                             ? `开始 ${teamCheck.teamCount} 队 2v2 对决！`
                             : '请先凑齐 4/6/8 人且每队 2 人'
-                          : room.slots.length < 2
-                            ? '至少需要 2 名玩家才能开始'
-                            : '开始动物大富翁！'}
+                          : isBossHunt
+                            ? bossCheck?.ok
+                              ? `👹 开始 1v${bossCheck.allianceCount} 魔王围猎！`
+                              : '请先凑齐 3~6 人并指定 1 位魔王'
+                            : room.slots.length < 2
+                              ? '至少需要 2 名玩家才能开始'
+                              : '开始动物大富翁！'}
                       </button>
                       {!canStart && (
                         <p className="text-center text-xs font-semibold text-amber-700">
                           {isTeamMode && teamCheck && !teamCheck.ok
                             ? teamCheck.reason
-                            : '请先在上方添加至少 1 位 AI 对手，或将房间码分享给好友加入后再开局'}
+                            : isBossHunt && bossCheck && !bossCheck.ok
+                              ? bossCheck.reason
+                              : '请先在上方添加至少 1 位 AI 对手，或将房间码分享给好友加入后再开局'}
                         </p>
                       )}
                     </div>
@@ -2374,29 +2739,40 @@ export function LobbyView({
             </div>
 
             <div className="mt-4 max-h-[72dvh] space-y-3 overflow-y-auto pr-0.5 text-xs text-slate-600">
-              {/* 个人混战 vs 固定组队 2v2 规则切换 Tab */}
-              <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-amber-200 bg-amber-50/70 p-1">
+              {/* 个人混战 vs 固定组队 2v2 vs 魔王围猎规则切换 Tab */}
+              <div className="grid grid-cols-3 gap-1 rounded-2xl border border-amber-200 bg-amber-50/70 p-1">
                 <button
                   type="button"
                   onClick={() => setScoreRuleModeTab('ffa')}
-                  className={`rounded-xl py-1.5 text-xs font-black transition ${
+                  className={`rounded-xl py-1.5 text-[11px] font-black transition ${
                     scoreRuleModeTab === 'ffa'
                       ? 'bg-white text-amber-800 shadow-xs'
                       : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  👤 个人混战 (2~8人)
+                  👤 个人混战
                 </button>
                 <button
                   type="button"
                   onClick={() => setScoreRuleModeTab('fixed_2v2')}
-                  className={`rounded-xl py-1.5 text-xs font-black transition ${
+                  className={`rounded-xl py-1.5 text-[11px] font-black transition ${
                     scoreRuleModeTab === 'fixed_2v2'
                       ? 'bg-white text-indigo-700 shadow-xs'
                       : 'text-slate-500 hover:text-slate-800'
                   }`}
                 >
-                  🤝 固定组队 2v2 (2~4队)
+                  🤝 固定 2v2
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setScoreRuleModeTab('boss_hunt')}
+                  className={`rounded-xl py-1.5 text-[11px] font-black transition ${
+                    scoreRuleModeTab === 'boss_hunt'
+                      ? 'bg-white text-purple-800 shadow-xs'
+                      : 'text-slate-500 hover:text-slate-800'
+                  }`}
+                >
+                  👹 魔王围猎
                 </button>
               </div>
 
@@ -2435,7 +2811,7 @@ export function LobbyView({
                     除第 1 名率先集齐动物（或全员破产幸存）外，其余未破产选手优先按「现金 + 持有动物原价」总资产降序排名；未上榜名次及破产淘汰固定记 0 分（+0）。
                   </div>
                 </div>
-              ) : (
+              ) : scoreRuleModeTab === 'fixed_2v2' ? (
                 <div className="rounded-2xl bg-indigo-50/80 p-3">
                   <div className="mb-2 font-black text-indigo-950">
                     🤝 固定组队 2v2：按队伍数计分（同队每人同享）
@@ -2472,15 +2848,38 @@ export function LobbyView({
                     除第 1 队外，其余非全队破产队伍优先按「全队总资产（现金 + 持有动物原价）」降序排名；单人破产但队友撑住拿名次时仍共享本队积分，全队双双破产或未上榜记 0 分。
                   </div>
                 </div>
+              ) : (
+                <div className="rounded-2xl bg-purple-50/85 p-3">
+                  <div className="mb-2 font-black text-purple-950">
+                    👹 魔王围猎 (3~6人 1vN)：按胜负阵营统一计分
+                  </div>
+                  <div className="space-y-1.5 font-bold text-slate-800">
+                    <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5">
+                      <span>👑 获胜阵营（第 1 名阵营全员）</span>
+                      <span className="rounded-md bg-amber-100 px-1.5 py-0.5 text-[11px] font-black text-amber-800">
+                        +40 ~ +50 分/人（按人数缩放）
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between rounded-xl bg-white px-2.5 py-1.5">
+                      <span>⚔️ 落败阵营（非破产余员）</span>
+                      <span className="rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-black text-slate-700">
+                        按总资产与贡献排名记分
+                      </span>
+                    </div>
+                  </div>
+                  <div className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                    魔王单挑胜利可独占高额胜场积分；勇者联盟破产人员若已由队友扛下胜利或合围成功，仍共同分享阵营胜利记分！
+                  </div>
+                </div>
               )}
 
               <div className="space-y-1.5 rounded-2xl border border-slate-100 bg-slate-50/80 p-3 leading-relaxed">
                 <div className="font-black text-slate-800">🔀 模式切换与榜单说明</div>
                 <p>
-                  • 点击榜单右上角「筛选」可自由切换 <b>全部模式 / 个人混战 / 固定组队</b>，也可切换「总榜（含AI）」与「只看真人」。
+                  • 点击榜单右上角「筛选」可自由切换 <b>全部模式 / 个人混战 / 固定组队 / 魔王围猎</b>，也可切换「总榜（含AI）」与「只看真人」。
                 </p>
                 <p>
-                  • 「个人混战」与「固定组队」会各自独立统计积分、名次与胜场；切至「全部模式」时将两者总积分与参战场次合并排行。
+                  • 「个人混战」「固定组队」与「魔王围猎」均会各自独立统计积分、名次与胜场；切至「全部模式」时合并总积分与场次。
                 </p>
                 <p>
                   • 点击任意排行榜玩家，可查看其历次参战对局，再点单局即可查阅全员资产、动物明细与本局对应积分规则。
@@ -2503,9 +2902,10 @@ export function LobbyView({
       {configGuideOpen && room && (() => {
         const cfg = room.config;
         const isTeam = cfg.teamMode === 'fixed_2v2';
+        const isBoss = cfg.teamMode === 'boss_hunt';
         const buybackCap = calcBankruptBuybackAnimalCap(cfg.winAnimalCount);
         const guideSections: Array<{
-          key: 'base' | 'modules' | 'team';
+          key: 'base' | 'modules' | 'team' | 'boss';
           heading: string;
           items: Array<{
             title: string;
@@ -2519,10 +2919,10 @@ export function LobbyView({
             heading: '⚙️ 基础数值与对战赛制',
             items: [
               {
-                title: '⚔️ 对战赛制（个人混战 / 固定组队 2v2）',
-                status: isTeam ? '固定 2v2' : '个人混战',
+                title: '⚔️ 对战赛制（个人混战 / 固定 2v2 / 魔王围猎）',
+                status: isTeam ? '固定 2v2' : isBoss ? '魔王围猎 1vN' : '个人混战',
                 active: true,
-                desc: '个人混战支持 2~8 人各自为战；固定组队 2v2 仅支持 4/6/8 偶数局（2~4 支双人小队），同队踩地免租、共享字牌进度与奖金、支持代出【无懈可击】与 0 元保释出狱，但个人债务自负破产。',
+                desc: '个人混战支持 2~8 人；固定 2v2 支持 4/6/8 偶数局；魔王围猎支持 3~6 人（1 名自带本命兽王的魔王 vs 2~5 名勇者联盟，勇者踩红星自动 2v1 围殴破甲并需兼顾动物总数与破甲次数）。',
               },
               {
                 title: '💰 初始资金与过路费倍率',
@@ -2531,10 +2931,12 @@ export function LobbyView({
                 desc: '开局每位玩家持有的现金（1000~15000）以及踩中他人动物时基础过路费的全局缩放倍率（0.5x ~ 2x）。高倍率会大幅放大雷区压迫感与抵债节奏。',
               },
               {
-                title: '🐾 获胜所需动物数 / 全队目标数',
+                title: '🐾 获胜所需动物数 / 阵营目标',
                 status: isTeam
                   ? `全队 ${cfg.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只`
-                  : `${cfg.winAnimalCount} 只`,
+                  : isBoss
+                    ? `勇者集齐 ${getBossHuntScaleConfig(Math.max(2, room.slots.length - 1)).allianceAnimalGoal} 只 + 破甲≥${getBossHuntScaleConfig(Math.max(2, room.slots.length - 1)).requiredBossCracks} 次`
+                    : `${cfg.winAnimalCount} 只`,
                 active: true,
                 desc: '个人模式中单人集齐指定数量动物即夺冠（或仅剩 1 人未破产）；固定组队模式下，全队未破产成员名下动物总数达到设定值即全队胜利（或仅剩 1 队幸存）。',
               },
@@ -2545,10 +2947,14 @@ export function LobbyView({
                 desc: '场上投放的可购买动物格总数（30~90 只）。调低动物数后，空余格会自动转为奇遇卡或小宝箱格，抢地更激烈、奇遇触发更密集。',
               },
               {
-                title: '⏱️ 限时回合积分赛',
-                status: (cfg.maxRounds ?? 0) > 0 ? `限 ${cfg.maxRounds} 轮` : '不限回合',
-                active: (cfg.maxRounds ?? 0) > 0,
-                desc: '可选 15 / 20 / 30 轮上限。到点尚未决出胜负时，自动按「综合积分 = 总资产 + 达标生态套装×400 + 完成拼字×300 + 决斗胜场×200」排名决冠（最后 3 轮顶部脉冲提醒）。',
+                title: '⏱️ 限时回合制（积分赛 / 魔王守擂）',
+                status: isBoss
+                  ? `限 ${cfg.maxRounds || 20} 轮（魔王守擂）`
+                  : (cfg.maxRounds ?? 0) > 0
+                    ? `限 ${cfg.maxRounds} 轮`
+                    : '不限回合',
+                active: isBoss || (cfg.maxRounds ?? 0) > 0,
+                desc: '个人混战与固定 2v2 可选不限或 15/20/30 轮积分决胜（总资产 + 生态套装×400 + 拼字×300 + 决斗×200）。魔王围猎强制限时（不可选不限，提供 18/20/22/24/30 轮五档）：勇者未能在限定轮数内打倒魔王或达成动物+破甲双达标，即判魔王守擂胜。',
               },
               {
                 title: '⛓️ 坐牢回合 / 回合限时 / AI 倍速 / 抽奖卡模式',
@@ -2566,13 +2972,14 @@ export function LobbyView({
             items: [
               {
                 title: '🎯 开局领主天赋三选一',
-                status:
-                  isTeam && cfg.teamRoles
+                status: isBoss
+                  ? '魔王围猎自动关闭'
+                  : isTeam && cfg.teamRoles
                     ? '2v2职业分工已替代'
                     : cfg.lordTalents
                       ? '已开启'
                       : '未开启',
-                active: Boolean(cfg.lordTalents && !(isTeam && cfg.teamRoles)),
+                active: Boolean(cfg.lordTalents && !isBoss && !(isTeam && cfg.teamRoles)),
                 desc: '选完出发角后，每位玩家依次从随机 3 个领主天赋中选 1 个常驻整局：生态大亨（买兽 9 折，单只顶省 100 金）/ 赌神附体（拼点 1~2 点重掷，未开拼点 +60 攻）/ 越狱惯犯（坐牢减 1 轮最少 1 轮，出狱送卡或 +150 金，滑倒少退 1 格）/ 地产中介（卖兽 80% 折现且收租 +10% 上限 +150）/ 狩猎本能（决斗胜 +150 金且坐骑 +30 攻）/ 顺风旅人（过停起点 +200 金且固定扣款减免 20%）。（注：固定 2v2 开启队内双人职业分工时自动关闭，避免被动叠加膨胀）。',
               },
               {
@@ -2589,14 +2996,14 @@ export function LobbyView({
               },
               {
                 title: '👑 悬赏通缉模式',
-                status: cfg.bountyHunt ? '已开启' : '未开启',
-                active: Boolean(cfg.bountyHunt),
-                desc: '个人局（≥3人存活、领先≥3只且≥4只）挂 200 金赏金（封顶 800）；2v2（领先≥4只且全队≥6只）挂 300 金（封顶 1000），每轮 +100。通过红星决斗击败、断魂暗箭击杀或令其缴纳 ≥800 高额过路费可独吞 100% 赏金并进入 3 轮冷却；禁足/劫富/放逐/换骑等轻狙分走 40% 赏金。',
+                status: isBoss ? '魔王围猎自动关闭' : cfg.bountyHunt ? '已开启' : '未开启',
+                active: Boolean(!isBoss && cfg.bountyHunt),
+                desc: '个人局（≥3人存活、领先≥3只且≥4只）挂 200 金赏金（封顶 800）；2v2（领先≥4只且全队≥6只）挂 300 金（封顶 1000），每轮 +100。通过红星决斗击败、断魂暗箭击杀或令其缴纳 ≥800 高额过路费可独吞 100% 赏金并进入 3 轮冷却；禁足/劫富/放逐/换骑等轻狙分走 40% 赏金。（注：魔王围猎赛制下自动关闭）。',
               },
               {
                 title: '🃏 策略手牌槽',
-                status: cfg.strategyCards ? '已开启' : '未开启',
-                active: Boolean(cfg.strategyCards),
+                status: isBoss ? '魔王围猎强制开启' : cfg.strategyCards ? '已开启' : '未开启',
+                active: Boolean(isBoss || cfg.strategyCards),
                 desc: '踩奇遇有概率获得主动/被动策略卡（手牌上限 3 张，每回合投骰前限用 1 张），包含单双数骰、双骰狂飙、遥控命运骰、擂台战帖、无懈可击、断魂暗箭、劫富掠夺、移形换影等 16 种战术卡牌。',
               },
               {
@@ -2705,6 +3112,64 @@ export function LobbyView({
               },
             ],
           },
+          {
+            key: 'boss',
+            heading: '👹 魔王围猎 1vN 专属玩法全解（仅魔王围猎生效）',
+            items: [
+              {
+                title: '⚖️ 1vN 动态平衡与人数缩放（3~6人）',
+                status: isBoss
+                  ? `当前 1v${Math.max(2, Math.min(5, room.slots.length - 1))}`
+                  : '切至魔王围猎生效',
+                active: isBoss,
+                desc: '支持 3~6 人局（1 名固定先手大魔王 vs 2~5 名勇者联盟，开局可任意指定玩家或 AI 担任魔王）。随勇者人数 N=2/3/4/5 动态缩放：魔王初始资金倍率 1.6x / 2.0x / 2.3x / 2.6x（若勇者选用「联合金库」额外补偿 +0.4x）；2v1 决斗魔王威压 +150 / +250 / +350 / +450；勇者合围目标 12 / 16 / 20 / 24 只动物且须至少破甲魔王 1 / 1 / 2 / 2 次（推荐限时 18 / 20 / 22 / 24 轮，另提供 30 轮加长档）。',
+              },
+              {
+                title: '👑 随身本命兽王 & 霸体防爆护主',
+                status: isBoss ? '内置核心机制' : '仅魔王围猎',
+                active: isBoss,
+                desc: '魔王开局获配 1 只不占棋盘格的 1140~1250 档本命兽王（狮子/河马/犀牛/老虎/北极熊随机，避开非洲象与蓝鲸）：① 不可变卖抵债、免疫【坐骑掉包卡】与红星抢夺；② 受到【断魂暗箭】且仅剩本命兽王时不致死，改为虚弱 -200 攻并赔付 300 金；③ 勇者蓝/黄星锁定魔王 ≥700 攻动物时不夺地，改为赔付 350 金赏金；④ 魔王踩黑星无法换乘普通骑，改为本命兽王永久 +100 攻。',
+              },
+              {
+                title: '😈 魔王回合战术二选一 & 经济特权',
+                status: isBoss ? '手牌上限 4 张' : '仅魔王围猎',
+                active: isBoss,
+                desc: '魔王策略手牌上限升至 4 张（模式强制开启策略卡），每次回合开始二选一：① 🚀 魔步狂飙：本回合投掷 2 颗骰子走 2~12 步；② 🃏 暗影摸牌：本回合改走单骰，但立即额外抽 1 张策略卡（连续摸牌冷却 1 轮）。同时魔王经过起点补贴 +50%、支付勇者过路费享 25% 减免且单次封顶 900 金、入狱刑期固定最多 1 回合、受到【劫富掠夺令】掠夺封顶 300 金。',
+              },
+              {
+                title: '💠 魔王霸体韧性盾（专属开关）',
+                status: isBoss
+                  ? cfg.bossArmorShield !== false
+                    ? '已开启'
+                    : '未开启'
+                  : '仅魔王围猎',
+                active: Boolean(isBoss && cfg.bossArmorShield !== false),
+                desc: '开启后魔王开局自带 1 层霸体韧性盾，且每 3 大轮自动充能刷新：自动抵挡勇者打出的【禁足封锁令】/【送回起点】或奇遇坐牢各 1 次；但若勇者同一轮内连环打出第 2 张控制卡即可破盾生效，鼓励联盟集火配合！',
+              },
+              {
+                title: '⚔️ 红星 2v1 围殴 & 破甲重创赏金',
+                status: isBoss ? '内置核心机制' : '仅魔王围猎',
+                active: isBoss,
+                desc: '勇者踩红星或用战帖挑战魔王时，只要联盟有 ≥2 名在场持骑勇者，系统自动拉取最优协同盟友组成 2v1 阵型（勇者双骰各自 ×50 且同点数对子暴击 +300，魔王单骰 ×100 + 固有威压）。勇者胜出触发「破甲重创」：魔王赔付屠魔赏金（350×参战勇者数 均分，同一大轮限触发 1 次）、本命兽王虚弱 -250 攻至魔王下回合结束，参战勇者坐骑全员永久 +100 攻。魔王主动踩红星则为 1v1 猎杀（若勇者只有 1 只动物不夺骑，改为罚 250 金且魔王 +50 攻）。',
+              },
+              {
+                title: '🛡️ 勇者联盟协作、初始坐骑 & 经济模式',
+                status: isBoss
+                  ? `${TEAM_ECONOMY_MODE_META[cfg.teamEconomyMode ?? 'emergency_aid'].shortLabel} · ${
+                      cfg.bossStarterMounts !== false ? '送初始骑' : '无初始骑'
+                    }`
+                  : '仅魔王围猎',
+                active: isBoss,
+                desc: '勇者互踩领地免路费、共享拼字进度与奖金、支持代出【无懈可击】与 0 元保释；可选「各自核算 / 紧急输血（默认）/ 联合金库」（选联合金库将自动给魔王追加 +0.4x 初始资金）；开启「初始坐骑」后开局送每位勇者 220~360 攻坐骑；开启「幽灵助威 & 1v2复活」后破产勇者自动每轮为队友随机提供加攻/免租/现金祝福，1v2 局还可付金复活队友 1 次。模式内置棋盘 ≥60 只动物并过滤「劫富济贫」奇遇。',
+              },
+              {
+                title: '🏆 魔王围猎胜负与强制限时守擂',
+                status: `强制限时 ${cfg.maxRounds || 20} 轮`,
+                active: isBoss,
+                desc: '本赛制不可选择「不限轮数」（可选 18 / 20 / 22 / 24 / 30 轮）。勇者联盟满足任一条件即立刻共同获胜：① 讨伐导致魔王现金归零且无资产可卖而破产；② 在限定轮数内存活成员合计集齐目标动物数且累计破甲魔王次数同时达标。魔王将所有勇者淘汰破产则立即独胜；若第 N 轮结束时勇者仍未破产魔王且未完成「动物数 + 破甲」双达标，直接判定大魔王守擂获胜！',
+              },
+            ],
+          },
         ];
 
         const visibleSections =
@@ -2742,21 +3207,24 @@ export function LobbyView({
                 </button>
               </div>
 
-              <div className="shrink-0 border-b border-amber-200/70 bg-amber-50/70 px-4 py-2 sm:px-5">
-                <div className="grid grid-cols-4 gap-1.5 rounded-2xl border border-amber-200 bg-white/80 p-1">
+              <div className="shrink-0 border-b border-amber-200/70 bg-amber-50/70 px-3 py-2 sm:px-5">
+                <div className="grid grid-cols-5 gap-1 rounded-2xl border border-amber-200 bg-white/80 p-1">
                   {[
                     { id: 'all' as const, label: '全部选项' },
-                    { id: 'base' as const, label: '⚙️ 基础赛制' },
-                    { id: 'modules' as const, label: '✨ 玩法模组' },
-                    { id: 'team' as const, label: '🤝 2v2专属' },
+                    { id: 'base' as const, label: '⚙️ 基础' },
+                    { id: 'modules' as const, label: '✨ 模组' },
+                    { id: 'team' as const, label: '🤝 2v2' },
+                    { id: 'boss' as const, label: '👹 魔王' },
                   ].map((tab) => (
                     <button
                       key={tab.id}
                       type="button"
                       onClick={() => setConfigGuideTab(tab.id)}
-                      className={`rounded-xl py-1.5 text-[11px] font-black transition sm:text-xs ${
+                      className={`rounded-xl py-1.5 text-[10.5px] font-black transition sm:text-xs ${
                         configGuideTab === tab.id
-                          ? 'bg-amber-500 text-white shadow-xs'
+                          ? tab.id === 'boss'
+                            ? 'bg-purple-600 text-white shadow-xs'
+                            : 'bg-amber-500 text-white shadow-xs'
                           : 'text-slate-600 hover:bg-amber-50 hover:text-slate-900'
                       }`}
                     >
@@ -2769,11 +3237,16 @@ export function LobbyView({
               <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4 sm:p-5">
                 {visibleSections.map((sec) => (
                   <div key={sec.key} className="space-y-2">
-                    <div className="flex items-center justify-between">
+                    <div className="flex items-center justify-between gap-2">
                       <h4 className="text-xs font-black text-slate-800 sm:text-sm">{sec.heading}</h4>
                       {sec.key === 'team' && !isTeam && (
-                        <span className="rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                        <span className="shrink-0 rounded-full bg-slate-200 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                           切至「固定组队 2v2」赛制生效
+                        </span>
+                      )}
+                      {sec.key === 'boss' && !isBoss && (
+                        <span className="shrink-0 rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                          切至「👹 魔王围猎」赛制生效
                         </span>
                       )}
                     </div>

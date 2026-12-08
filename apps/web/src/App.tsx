@@ -369,6 +369,11 @@ export function App() {
     if (next) setRoom(next);
   };
 
+  const handleSetBossSlot = async (slotId: string) => {
+    const next = await runSafe(() => socketService.setBossSlot(slotId));
+    if (next) setRoom(next);
+  };
+
   const handleAddSlot = async (kind: 'ai' | 'local', name?: string) => {
     const next = await runSafe(() => socketService.addSlot(kind, name));
     if (next) setRoom(next);
@@ -504,6 +509,7 @@ export function App() {
           onCycleAIPersonality={handleCycleAIPersonality}
           onAssignTeam={handleAssignTeam}
           onRandomizeTeams={handleRandomizeTeams}
+          onSetBossSlot={handleSetBossSlot}
           onAddSlot={handleAddSlot}
           onRemoveSlot={handleRemoveSlot}
           onUpdateConfig={handleUpdateConfig}

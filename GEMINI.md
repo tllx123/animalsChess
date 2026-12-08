@@ -1,18 +1,22 @@
 # 🦁 动物大富翁 · 项目开发与玩法速查指南 (`GEMINI.md`)
 
-> 本文件用于沉淀项目结构索引、核心玩法规则与高频代码定位，**修改或排查问题前请先查阅本表并直接按路径/行号局部读取**，避免全目录盲搜消耗上下文额度。
+> 本文件用于沉淀项目结构索引、核心玩法规则与高频符号定位，**修改或排查问题前请先查阅本表锁定文件路径与核心符号名，再获取实时行号局部读取**，避免盲读旧行号或全目录盲搜消耗上下文额度。
 
 ---
 
 ## 1. 高效检索与工程约定
 
-- **检索代码优先走 `code-review-graph` MCP（禁止无过滤全仓扫描）**：
-  - 仓库已注册并配置 `.code-review-graphignore`（屏蔽 `node_modules/`、`dist/`、`apps/web/public/`、`apps/server/data/`、`*.png`、`pnpm-lock.yaml` 等），图谱索引覆盖全部 `apps/` 与 `packages/` 源码及单测。
-  - **标准省 Token 检索链路**：
-    1. 复杂任务先调用 `get_minimal_context_tool`（`repo_root: "f:/practiceDemo/animalsChess"`）获取紧凑上下文与建议工具；
-    2. 查符号/文件优先用 `semantic_search_nodes_tool`（已配置本地向量语义检索 `sentence-transformers` + `all-MiniLM-L6-v2`，支持语义与 FTS5 混合检索，`detail_level: "minimal"`）或 `query_graph_tool`（`callers_of` / `callees_of` / `tests_for` / `file_summary`，`detail_level: "minimal"`）；
-    3. 需要正则/字面量精确行号时，用 `git grep -n -E "..." -- apps/ packages/`，再用 `read_file` 按起止行号局部读取。
-  - **图谱增量维护**：代码大改或拉取更新后，执行 `code-review-graph update && code-review-graph embed`（或依次调用 `build_or_update_graph_tool` 与 `embed_graph_tool`）同步增量结构图谱与本地向量语义索引。
+- **三层省 Token 检索分流策略（禁止无过滤全仓扫描）**：
+  - 仓库已配置 `.code-review-graphignore`（屏蔽 `node_modules/`、`dist/`、`apps/web/public/`、`apps/server/data/`、`*.png`、`pnpm-lock.yaml` 等）与本地向量模型（`sentence-transformers` + `all-MiniLM-L6-v2`），索引覆盖全部 `apps/` 与 `packages/` 源码及单测。
+  - **第 1 层（导航表定文件与符号）**：已知高频模块先查本文第 2 节导航表锁定文件路径与精确函数/阶段名（导航表故意不写易漂移的静态行号），再用单文件 `git grep -n "<符号>" -- <具体文件>` 或 MCP 获取实时行号后局部 `read_file`。
+  - **第 2 层（语义定位 / 调用链 / 影响面 / 代码审查 → 直接调 `code-review-graph` MCP）**：不知道确切代码命名、跨文件追调用关系、评估改动波及范围或做代码审查时，**直接调用 MCP**，禁止靠猜词连跑多次 `git grep`。
+  - **第 3 层（精确字面量 / 枚举 / 样式 / 超大组件内部 JSX 分支 → 直接 `git grep -n`）**：已知准确标识、中文文案、CSS 类名，或在 `ActionModals.tsx` / `GameView.tsx` 等超大单组件函数内部找具体分支行号时，直接用 `git grep -n -E "..." -- apps/ packages/` 再局部 `read_file`，不强行绕 AST 图谱。
+- **常用 MCP 直调参数速查**（`ServerName: "code-review-graph"`，直接调用 `call_mcp_tool` 无需额外读 `.json` schema）：
+  - `semantic_search_nodes_tool`：`{"query":"...","detail_level":"minimal","limit":10,"repo_root":"f:/practiceDemo/animalsChess"}`（语义/关键词找符号或文件）
+  - `query_graph_tool`：`{"pattern":"callers_of|callees_of|tests_for|file_summary","target":"<符号或相对路径>","detail_level":"minimal","repo_root":"f:/practiceDemo/animalsChess"}`（查调用链、关联单测、文件结构）
+  - `get_impact_radius_tool`：`{"changed_files":["..."],"detail_level":"minimal","repo_root":"f:/practiceDemo/animalsChess"}`（查改动影响半径）
+  - `get_review_context_tool`：`{"detail_level":"minimal","repo_root":"f:/practiceDemo/animalsChess"}`（代码审查上下文）
+- **图谱增量维护**：代码大改或拉取更新后，执行 `code-review-graph update && code-review-graph embed`（或依次调用 `build_or_update_graph_tool` 与 `embed_graph_tool`）同步增量结构图谱与本地向量语义索引。
 - **修改共享包后必须先编共享包**：修改 `packages/shared` 后需先运行 `pnpm --filter @animal-monopoly/shared build`（或直接 `pnpm build`），否则 `apps/server` 和 `apps/web` 会读取旧的 `dist/` 产物或报错。
 - **Windows 下避免并发构建**：`pnpm build`（含 Vite 清理 `apps/web/dist`）不要和另一个 `build` 进程同时运行，以免触发 `ENOTEMPTY` 目录占用报错。
 - **常用命令**：
@@ -27,23 +31,24 @@
 
 项目采用 `pnpm` workspace：`packages/shared`（共享类型/数据）、`apps/server`（Node + Express + Socket.IO 引擎）、`apps/web`（React 19 + Vite + TailwindCSS 4）。
 
-| 模块 / 文件 | 职责与核心定位（按块读取，勿整文件通读） |
+| 模块 / 文件 | 职责与核心符号索引（先取实时行号再按块读取，勿整文件通读） |
 | :--- | :--- |
-| [packages/shared/src/types.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/types.ts) | 领域模型与协议：<br>• `TEAM_META`（~L306）、`PlayerState`（~L353）、`TurnPhase`（~L473）<br>• `PendingAction` 各阶段结构（~L498–L905）<br>• `GameConfig` & `sanitizeGameConfig`（~L1150–L1310）<br>• `battleSummary`（~L1493）、`GameActionPayload`（~L1760）<br>• 领地颜色/标签/组队排名聚合工具函数（~L1878–L2006） |
+| [packages/shared/src/types.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/types.ts) | 领域模型与协议：<br>• `TEAM_META`、`PlayerState`、`TurnPhase`<br>• `PendingAction` 各阶段结构、`TeamBondUltimateSummary`<br>• `GameConfig` & `sanitizeGameConfig`<br>• `battleSummary`、`GameActionPayload`<br>• 领地颜色/标签/组队排名聚合工具函数 |
 | [packages/shared/src/data/teamDuel.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/data/teamDuel.ts) | 固定组队分队校验 (`validateFixed2v2Roster`)、福祸相依拆账 (`splitFateBondGain`/`Pay`)、2v2 协同羁绊与鼠象破防 (`evaluateTeamDuelSide`) |
 | [packages/shared/src/data/strategyCards.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/data/strategyCards.ts) | 16 种策略手牌元数据 `STRATEGY_CARD_META` |
-| [packages/shared/src/data/chanceCards.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/data/chanceCards.ts) | 奇遇卡池与加权抽取 `pickChanceCardByMode`（~L1298） |
-| [apps/server/src/engine/GameEngine.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/GameEngine.ts) | 后端核心裁判引擎（~8000 行，务必按函数定位读取）：<br>• 组队判断/敌队构建/坐骑人数校验：`isFixedTeamMode` (~L125)、`buildTeamCandidatesForStarRed` (~L230)、`countTeamMountedFighters` (~L2935)<br>• 策略卡：`handleUseStrategyCard` (~L945)、`executeTargetedStrategyCard` (~L1214)、`handleCounterResponse` (~L1529)<br>• 移动与落点：`handleRollDice` (~L1621)、`resolveLandingTile` (~L1936)<br>• 星格与决斗：`resolveStarTile` (~L2653)、`handleStarRedChoose` (~L2984)、`startFixedTeamRedDuel` (~L3165)、`startTeamRedDuel` (~L3248)、`initiateRedDuelBetween` (~L3338)、`handleStarRedDuelRoll` (~L3403)、`resolveStarRedBattleOutcome` (~L3462)、`handleStarRedTeamDuelRoll` (~L3605)、`resolveTeamRedBattleOutcome` (~L3746)<br>• 蓝/黄/黑星：`handleStarBlueConfirm` (~L4058)、`handleStarYellowConfirm` (~L4127)、`handleStarBlackChoose` (~L4224)<br>• 奇遇/抵债/破产/坐牢/拼字：`resolveChanceTile` (~L4302)、`handleChanceConfirm` (~L5684)、`handleDebtSellAnimals` (~L6340)、`handleBankruptBuybackDecision` (~L7395)、`handleJailDecision` (~L7517)、`handleWordCoopPropose` (~L7697) |
-| [apps/server/src/engine/AIController.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/AIController.ts) | AI 决策：`STAR_RED_SELECT` (~L283)、`STAR_RED_TEAM_PICK` (~L382)、`STAR_RED_DUEL_ROLL` (~L424) 及策略卡出牌 |
+| [packages/shared/src/data/chanceCards.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/data/chanceCards.ts) | 奇遇卡池与加权抽取 `pickChanceCardByMode` |
+| [apps/server/src/engine/GameEngine.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/GameEngine.ts) | 后端核心裁判引擎（大文件，务必按函数定位读取）：<br>• 组队判断/敌队构建/坐骑人数校验：`isFixedTeamMode`、`buildTeamCandidatesForStarRed`、`countTeamMountedFighters`、`handleUseTeamBondUltimate`<br>• 策略卡：`handleUseStrategyCard`、`executeTargetedStrategyCard`、`handleCounterResponse`<br>• 移动与落点：`handleRollDice`、`resolveLandingTile`<br>• 星格与决斗：`resolveStarTile`、`handleStarRedChoose`、`startFixedTeamRedDuel`、`startTeamRedDuel`、`initiateRedDuelBetween`、`handleStarRedDuelRoll`、`resolveStarRedBattleOutcome`、`handleStarRedTeamDuelRoll`、`resolveTeamRedBattleOutcome`<br>• 蓝/黄/黑星：`handleStarBlueConfirm`、`handleStarYellowConfirm`、`handleStarBlackChoose`<br>• 奇遇/抵债/破产/坐牢/拼字：`resolveChanceTile`、`handleChanceConfirm`、`handleDebtSellAnimals`、`handleBankruptBuybackDecision`、`handleJailDecision`、`handleWordCoopPropose` |
+| [apps/server/src/engine/AIController.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/AIController.ts) | AI 决策：`STAR_RED_SELECT`、`STAR_RED_TEAM_PICK`、`STAR_RED_DUEL_ROLL`、`STAR_BLACK_SELECT`、合体技及策略卡出牌 |
 | [apps/server/src/rooms/RoomManager.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/rooms/RoomManager.ts) | 房间配置互斥（`fixed_2v2` 与 `redStarTeamDuel`）、换队/随机分队、断线重连与回合超时托管 |
-| [apps/web/src/components/BoardCanvas.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/BoardCanvas.tsx) | 棋盘渲染（3D/2D 切换、天气氛围、领地格配色、~L2740 起棋子立牌与队伍色铭牌、~L2900 起缩略小地图） |
+| [apps/web/src/components/BoardCanvas.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/BoardCanvas.tsx) | 棋盘渲染（3D/2D 切换、天气氛围、领地格配色、棋子立牌与队伍色铭牌、缩略小地图） |
 | [apps/web/src/components/FlightEffectsLayer.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/FlightEffectsLayer.tsx) | 飞跃/放逐/换位抛物线飞行动画与飞行棋子队伍色标识 |
-| [apps/web/src/components/ActionModals.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/ActionModals.tsx) | 全屏互动弹窗：<br>• `hasActiveTeamDuelModal` 2v2 拼点与骰台 (~L1233–L1914)<br>• `hasActiveDuelModal` 1v1 拼点与骰台 (~L1917–L2400)<br>• `STAR_RED_SELECT` 红星选敌 (~L3366–L3715)、`STAR_RED_TEAM_PICK` 蛇形点将 (~L3716)<br>• `STAR_BLACK_SELECT` 黑星换乘 (~L4025)、`CHANCE_DRAW` 抽奖转盘 (~L4417)、`GAME_OVER` 结算 (~L746) |
-| [apps/web/src/components/PublicBroadcastOverlay.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/PublicBroadcastOverlay.tsx) | 3D 大事件舞台：`getTeam3DTheme` (~L32)、1v1 `BattleFighterCard` (~L391)、2v2 `TeamBattleSideCard` (~L833)、`BattleStage3D` (~L1096)、觉醒/掠夺/破产/暗箭等 3D 播报舞台 |
+| [apps/web/src/components/ActionModals.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/ActionModals.tsx) | 全屏互动弹窗：<br>• `hasActiveTeamDuelModal`（2v2 拼点与骰台）、`hasActiveDuelModal`（1v1 拼点与骰台）<br>• `STAR_RED_SELECT`（红星选敌）、`STAR_RED_TEAM_PICK`（蛇形点将）<br>• `STAR_BLACK_SELECT`（黑星换乘）、`CHANCE_DRAW`（抽奖转盘）、`GAME_OVER`（结算） |
+| [apps/web/src/components/PublicBroadcastOverlay.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/PublicBroadcastOverlay.tsx) | 3D 大事件舞台与合体技路由：`getTeam3DTheme`、1v1 `BattleFighterCard`、2v2 `TeamBattleSideCard`、`BattleStage3D`、觉醒/掠夺/破产/暗箭等 3D 播报舞台 |
+| [apps/web/src/components/TeamBondUltimateStage.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/TeamBondUltimateStage.tsx) | 固定组队 2v2 全屏合体技演出舞台：`AssaultUltimateStage`、`AegisUltimateStage`、`DividendUltimateStage` |
 | [apps/web/src/components/StrategyCardModal.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/StrategyCardModal.tsx) | 策略手牌槽弹窗（含固定组队战帖卡的单/双打锁定逻辑） |
 | [apps/web/src/components/DiceOverlay.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/DiceOverlay.tsx) | 立体点阵骰子 `DiceFace`（支持 `accentColor`）与常规移动掷骰浮层 `DiceOverlay` |
-| [apps/web/src/components/GameView.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/GameView.tsx) | 局内主视图、动画队列调度、`duelOutro` 衔接 (~L591–L636)、底部操作栏 (~L2800) |
-| [apps/web/src/components/LobbyView.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/LobbyView.tsx) | 房间大厅：玩家槽/固定分队 (~L1125–L1345)、赛制与规则配置 (~L1390–L1780)、历史积分战绩 |
+| [apps/web/src/components/GameView.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/GameView.tsx) | 局内主视图、动画队列调度、`duelOutro` 衔接、`pendingPostUltimateBroadcastRef` 合体技串联、底部操作栏 |
+| [apps/web/src/components/LobbyView.tsx](file:///f:/practiceDemo/animalsChess/apps/web/src/components/LobbyView.tsx) | 房间大厅：玩家槽/固定分队、赛制与规则配置、历史积分战绩 |
 
 ---
 

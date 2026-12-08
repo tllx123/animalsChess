@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
 import {
+  BOSS_HUNT_DICE_MULTIPLIER,
   TEAM_META,
   getAnimalDef,
+  getBossAllianceTeamMeta,
   type CashRaidSummary,
   type ControlEffectKind,
   type ControlEffectSummary,
@@ -244,6 +246,7 @@ function FighterCardSurface({
   power,
   basePower,
   diceValue,
+  diceMult = 50,
   bondAssaultBonus,
   mySlotId,
 }: {
@@ -261,6 +264,7 @@ function FighterCardSurface({
   power: number;
   basePower?: number;
   diceValue?: number;
+  diceMult?: number;
   bondAssaultBonus?: number;
   mySlotId: string | null;
 }) {
@@ -383,7 +387,7 @@ function FighterCardSurface({
       </div>
       {diceValue !== undefined && basePower !== undefined && (
         <div className="relative z-10 mt-1 rounded bg-white/10 px-1.5 py-0.5 text-[10px] font-bold text-amber-100/90">
-          {basePower} + 🎲{diceValue}(+{diceValue * 50})
+          {basePower} + 🎲{diceValue}(+{diceValue * diceMult})
         </div>
       )}
       {bondAssaultBonus && bondAssaultBonus > 0 ? (
@@ -409,6 +413,7 @@ function BattleFighterCard({
   power,
   basePower,
   diceValue,
+  diceMult = 50,
   bondAssaultBonus,
   outcome,
   mySlotId = null,
@@ -425,6 +430,7 @@ function BattleFighterCard({
   power: number;
   basePower?: number;
   diceValue?: number;
+  diceMult?: number;
   bondAssaultBonus?: number;
   outcome: 'win' | 'lose' | 'tie';
   mySlotId?: string | null;
@@ -472,6 +478,7 @@ function BattleFighterCard({
     power,
     basePower,
     diceValue,
+    diceMult,
     bondAssaultBonus,
     mySlotId,
   };
@@ -606,6 +613,11 @@ interface TeamSideSurfaceProps {
   isWinner: boolean;
   isLoser: boolean;
   teamId?: TeamId;
+  isBossHuntDuel?: boolean;
+  bossAllianceTeamId?: TeamId;
+  bossCracked?: boolean;
+  bossCrackRewardSuppressed?: boolean;
+  diceMult?: number;
   members: Array<{
     roleLabel: string;
     player?: GameState['players'][number];
@@ -634,6 +646,11 @@ function TeamSideSurface({
   isWinner,
   isLoser,
   teamId,
+  isBossHuntDuel = false,
+  bossAllianceTeamId,
+  bossCracked = false,
+  bossCrackRewardSuppressed = false,
+  diceMult = 50,
   members,
   totalPower,
   synergyLabels,
@@ -711,7 +728,21 @@ function TeamSideSurface({
               · {isLeft ? '进攻' : '防守'}
             </span>
           </span>
-        ) : (
+        ) : isBossHuntDuel ? (() => {
+          const allianceMeta = isLeft ? getBossAllianceTeamMeta(bossAllianceTeamId) : null;
+          return (
+            <span
+              className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-black tracking-wide shadow-sm sm:text-xs"
+              style={
+                allianceMeta
+                  ? { backgroundColor: allianceMeta.color, color: allianceMeta.solidTextColor }
+                  : { backgroundColor: '#9333EA', color: '#FFFFFF' }
+              }
+            >
+              {isLeft ? '🛡️ 勇者讨伐联盟' : '👑 大魔王本尊'}
+            </span>
+          );
+        })() : (
           <span className="text-[11px] font-black tracking-wide text-amber-200 sm:text-xs">
             {isLeft ? '🔥 进攻双打队' : '🛡️ 防守双打队'}
           </span>
@@ -788,7 +819,7 @@ function TeamSideSurface({
                 <div className="mt-0.5 text-[10px] font-bold whitespace-nowrap text-slate-300 sm:text-[10.5px]">
                   攻 {member.basePower}
                   {member.dice !== undefined && (
-                    <span className="ml-1 text-amber-300">+{member.dice * 50}</span>
+                    <span className="ml-1 text-amber-300">+{member.dice * diceMult}</span>
                   )}
                 </div>
               </div>
@@ -796,15 +827,28 @@ function TeamSideSurface({
 
             {member.isMainLoser && (
               <div className="mt-1 rounded-md bg-rose-700/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white">
-                💥 被夺走
+                {isBossHuntDuel && !isLeft && bossCracked
+                  ? '💔 破甲重创(-250攻)'
+                  : isBossHuntDuel && isLeft
+                    ? '⚔️ 败退(-250)'
+                    : '💥 被夺走'}
               </div>
             )}
-            {isWinner && (isBalanceExhibition || member.roleLabel === '副将') && (
+            {isWinner && isBossHuntDuel && isLeft && (
+              <div className="mt-1 rounded-md bg-emerald-600/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white whitespace-nowrap">
+                {bossCrackRewardSuppressed
+                  ? `⚔️+${allyBonusAttack} (本轮已领赏)`
+                  : allyRewardCash > 0
+                    ? `💰+${allyRewardCash} ⚔️+${allyBonusAttack}`
+                    : `⚔️+${allyBonusAttack}`}
+              </div>
+            )}
+            {isWinner && !isBossHuntDuel && (isBalanceExhibition || member.roleLabel === '副将') && (
               <div className="mt-1 rounded-md bg-emerald-600/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white whitespace-nowrap">
                 {allyRewardCash > 0 ? `💰+${allyRewardCash} ` : ''}⚔️+{allyBonusAttack}
               </div>
             )}
-            {isLoser && !isBalanceExhibition && member.roleLabel === '副将' && allyRewardCash > 0 && (
+            {isLoser && !isBalanceExhibition && !isBossHuntDuel && member.roleLabel === '副将' && allyRewardCash > 0 && (
               <div className="mt-1 rounded-md bg-amber-700/95 px-1.5 py-0.5 text-center text-[9.5px] font-black text-white">
                 💸 赔{allyRewardCash}
               </div>
@@ -867,6 +911,11 @@ function TeamBattleSideCard({
   allyRewardCash = 0,
   allyBonusAttack = 100,
   isBalanceExhibition = false,
+  isBossHuntDuel = false,
+  bossAllianceTeamId,
+  bossCracked = false,
+  bossCrackRewardSuppressed = false,
+  diceMult = 50,
   outcome,
   mySlotId,
 }: {
@@ -895,6 +944,11 @@ function TeamBattleSideCard({
   allyRewardCash?: number;
   allyBonusAttack?: number;
   isBalanceExhibition?: boolean;
+  isBossHuntDuel?: boolean;
+  bossAllianceTeamId?: TeamId;
+  bossCracked?: boolean;
+  bossCrackRewardSuppressed?: boolean;
+  diceMult?: number;
   outcome: 'win' | 'lose' | 'tie';
   mySlotId?: string | null;
 }) {
@@ -965,6 +1019,11 @@ function TeamBattleSideCard({
     isWinner,
     isLoser,
     teamId,
+    isBossHuntDuel,
+    bossAllianceTeamId,
+    bossCracked,
+    bossCrackRewardSuppressed,
+    diceMult,
     members,
     totalPower,
     synergyLabels,
@@ -1120,15 +1179,24 @@ function BattleStage3D({
   const attacker = players.find((p) => p.id === battle.attackerId);
   const defender = players.find((p) => p.id === battle.defenderId);
   const tb = battle.teamBattle;
+  const isBossHunt = teamMode === 'boss_hunt' || Boolean(tb?.isBossHuntDuel);
   const isFixedTeam = teamMode === 'fixed_2v2' || Boolean(tb?.isFixedTeamDuel);
-  const attackerTeamId =
-    tb?.attackerTeamId ??
-    battle.attackerTeamId ??
-    (isFixedTeam ? attacker?.teamId : undefined);
-  const defenderTeamId =
-    tb?.defenderTeamId ??
-    battle.defenderTeamId ??
-    (isFixedTeam ? defender?.teamId : undefined);
+  const attackerTeamId = isBossHunt
+    ? undefined
+    : tb?.attackerTeamId ??
+      battle.attackerTeamId ??
+      (isFixedTeam ? attacker?.teamId : undefined);
+  const defenderTeamId = isBossHunt
+    ? undefined
+    : tb?.defenderTeamId ??
+      battle.defenderTeamId ??
+      (isFixedTeam ? defender?.teamId : undefined);
+  const atkDiceMult =
+    battle.attackerDiceMult ??
+    (attacker?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
+  const defDiceMult =
+    battle.defenderDiceMult ??
+    (defender?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
   const atkTeamTheme = getTeam3DTheme(attackerTeamId);
   const defTeamTheme = getTeam3DTheme(defenderTeamId);
   const stageGlowBg =
@@ -1177,9 +1245,11 @@ function BattleStage3D({
                 <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5" />{' '}
                 {tb.isBalanceExhibition
                   ? '🎭 3D 混双大乱斗'
-                  : tb.isFixedTeamDuel
-                    ? '🤝 3D 固定组队兽王擂台'
-                    : '3D 2v2 双打兽王擂台'}
+                  : isBossHunt
+                    ? '👹 3D 魔王围猎 2v1 讨伐'
+                    : tb.isFixedTeamDuel
+                      ? '🤝 3D 固定组队兽王擂台'
+                      : '3D 2v2 双打兽王擂台'}
               </span>
               <span
                 className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-black sm:px-2.5 sm:text-[11px] ${
@@ -1192,7 +1262,13 @@ function BattleStage3D({
                   ? '🤝 旗鼓相当 · 各自归位'
                   : tb.isBalanceExhibition
                     ? '🏆 胜队 +300 金币 · +100 攻'
-                    : '🏆 主将夺兽 · 副将获赏加攻！'}
+                    : isBossHunt
+                      ? attackerWon
+                        ? tb.bossCrackRewardSuppressed
+                          ? '⚔️ 勇者破甲！+100 攻（本轮赏金冷却）'
+                          : `⚔️ 破甲成功！赏金 +${tb.bossCrackBountyTotal ?? 700} · +100 攻`
+                        : '👑 魔王威压守擂成功！'
+                      : '🏆 主将夺兽 · 副将获赏加攻！'}
               </span>
             </div>
 
@@ -1227,6 +1303,11 @@ function BattleStage3D({
                 allyRewardCash={tb.allyRewardCash}
                 allyBonusAttack={tb.allyBonusAttack}
                 isBalanceExhibition={tb.isBalanceExhibition}
+                isBossHuntDuel={isBossHunt}
+                bossAllianceTeamId={tb?.attackerTeamId ?? attacker?.teamId}
+                bossCracked={tb.bossCracked}
+                bossCrackRewardSuppressed={tb.bossCrackRewardSuppressed}
+                diceMult={atkDiceMult}
                 outcome={atkOutcome}
                 mySlotId={mySlotId}
               />
@@ -1257,8 +1338,8 @@ function BattleStage3D({
                 teamId={defenderTeamId}
                 mainPlayer={defender}
                 mainFallbackId={battle.defenderId}
-                mainFallbackName="防守主将"
-                mainFallbackEmoji="🐾"
+                mainFallbackName={isBossHunt ? '大魔王' : '防守主将'}
+                mainFallbackEmoji={isBossHunt ? '👑' : '🐾'}
                 mainAnimalId={battle.defenderAnimalId}
                 mainBasePower={battle.defenderBasePower ?? battle.defenderPower}
                 mainDice={battle.defenderDice}
@@ -1277,6 +1358,11 @@ function BattleStage3D({
                 allyRewardCash={tb.allyRewardCash}
                 allyBonusAttack={tb.allyBonusAttack}
                 isBalanceExhibition={tb.isBalanceExhibition}
+                isBossHuntDuel={isBossHunt}
+                bossAllianceTeamId={tb?.attackerTeamId ?? attacker?.teamId}
+                bossCracked={tb.bossCracked}
+                bossCrackRewardSuppressed={tb.bossCrackRewardSuppressed}
+                diceMult={defDiceMult}
                 outcome={defOutcome}
                 mySlotId={mySlotId}
               />
@@ -1348,6 +1434,7 @@ function BattleStage3D({
               power={battle.attackerPower}
               basePower={battle.attackerBasePower}
               diceValue={battle.attackerDice}
+              diceMult={atkDiceMult}
               bondAssaultBonus={battle.bondAssaultBonus}
               outcome={atkOutcome}
               mySlotId={mySlotId}
@@ -1383,6 +1470,7 @@ function BattleStage3D({
               power={battle.defenderPower}
               basePower={battle.defenderBasePower}
               diceValue={battle.defenderDice}
+              diceMult={defDiceMult}
               outcome={defOutcome}
               mySlotId={mySlotId}
             />

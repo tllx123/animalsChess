@@ -1294,18 +1294,22 @@ function pickWeightedItem<T>(items: T[], weights: number[], rng: () => number): 
   return items[items.length - 1];
 }
 
-/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌、红星双打、固定组队黑星提升与暗夜狩猎季分层战斗强化 */
+/** 按选定的抽奖卡模式（classic / hardcore / chaos / welfare）加权抽卡，支持策略手牌、红星双打、固定组队黑星提升、魔王围猎过滤与暗夜狩猎季分层战斗强化 */
 export function pickChanceCardByMode(
   mode: ChanceCardMode = 'classic',
   rng: () => number = Math.random,
   enableStrategyCards = false,
   weatherId?: EcoWeatherId | null,
   enableTeamDuel = false,
-  isFixedTeam = false
+  isFixedTeam = false,
+  isBossHunt = false
 ): ChanceCardDef {
   const rawBasePool =
     mode === 'welfare' ? CHANCE_CARDS.filter((c) => !c.hardcoreOnly) : CHANCE_CARDS;
-  const basePool = enableTeamDuel ? [...rawBasePool, ...TEAM_DUEL_CHANCE_CARDS] : rawBasePool;
+  const filteredBase = isBossHunt
+    ? rawBasePool.filter((c) => c.effect.kind !== 'redistribute_wealth')
+    : rawBasePool;
+  const basePool = enableTeamDuel ? [...filteredBase, ...TEAM_DUEL_CHANCE_CARDS] : filteredBase;
   const activeStrategyChanceCards = enableTeamDuel
     ? STRATEGY_CHANCE_CARDS
     : STRATEGY_CHANCE_CARDS.filter(

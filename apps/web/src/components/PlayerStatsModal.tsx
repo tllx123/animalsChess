@@ -3,8 +3,10 @@ import {
   ACHIEVEMENT_DEFS,
   ANIMALS,
   TEAM_META,
+  getBossAllianceTeamMeta,
   getRankRewardList,
   getTeamRankRewardList,
+  groupRankingsByBossFaction,
   groupRankingsByTeam,
   type MatchDetailRecord,
   type MatchHighlightsPage,
@@ -82,6 +84,27 @@ function MatchPlayerDetailCard({
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
               <span className="truncate">{p.playerName}</span>
+              {p.factionRole && (() => {
+                const aMeta =
+                  p.factionRole === 'alliance'
+                    ? getBossAllianceTeamMeta(p.teamId ?? 'blue')
+                    : null;
+                return (
+                  <span
+                    className="rounded px-1.5 py-0.5 text-[10px] font-black"
+                    style={
+                      p.factionRole === 'boss'
+                        ? { backgroundColor: '#9333EA', color: '#FFFFFF' }
+                        : {
+                            backgroundColor: aMeta?.color ?? '#2563EB',
+                            color: aMeta?.solidTextColor ?? '#FFFFFF',
+                          }
+                    }
+                  >
+                    {p.factionRole === 'boss' ? '👹 魔王' : '🛡️ 勇者'}
+                  </span>
+                );
+              })()}
               {p.isAI && (
                 <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
                   AI
@@ -482,6 +505,11 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                                 🤝 固定组队
                               </span>
                             )}
+                            {m.teamMode === 'boss_hunt' && (
+                              <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-black text-purple-800">
+                                👹 魔王围猎
+                              </span>
+                            )}
                             <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
                               第 {m.roundCount} 轮 · {m.playerCount}人局
                             </span>
@@ -535,12 +563,28 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
             </div>
           ) : matchDetail ? (() => {
             const isFixedTeamDetail = matchDetail.teamMode === 'fixed_2v2';
+            const isBossHuntDetail = matchDetail.teamMode === 'boss_hunt';
             const groupedTeams = isFixedTeamDetail
               ? groupRankingsByTeam(matchDetail.players)
+              : [];
+            const groupedBossFactions = isBossHuntDetail
+              ? groupRankingsByBossFaction(matchDetail.players)
               : [];
             const championTeam = groupedTeams[0];
             const championTeamMeta =
               championTeam?.teamId ? TEAM_META[championTeam.teamId] : null;
+            const bossChampionFaction = isBossHuntDetail ? groupedBossFactions[0] : null;
+            const bossAllianceGroup = isBossHuntDetail
+              ? groupedBossFactions.find((f) => f.factionRole === 'alliance')
+              : null;
+            const bossAllianceMeta = isBossHuntDetail
+              ? getBossAllianceTeamMeta(bossAllianceGroup?.teamId ?? 'blue')
+              : null;
+            const bossAllyCount = isBossHuntDetail
+              ? Math.max(2, bossAllianceGroup?.members.length ?? Math.max(2, matchDetail.playerCount - 1))
+              : 0;
+            const bossWinScore = isBossHuntDetail ? Math.min(8, bossAllyCount + 3) : 0;
+            const allyWinScore = isBossHuntDetail ? Math.min(6, bossAllyCount + 1) : 0;
             const rewardScopeCount = isFixedTeamDetail
               ? groupedTeams.length || Math.max(2, Math.round(matchDetail.playerCount / 2))
               : matchDetail.playerCount;
@@ -566,21 +610,33 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                           🤝 固定组队 2v2
                         </span>
                       )}
+                      {isBossHuntDetail && (
+                        <span className="rounded-full bg-purple-100 px-2.5 py-0.5 text-[11px] font-black text-purple-800">
+                          👹 魔王围猎 1v{bossAllyCount}
+                        </span>
+                      )}
                       <span className="inline-flex items-center gap-1 text-amber-700">
                         <Crown className="h-4 w-4" />{' '}
                         {championTeamMeta
                           ? `冠军队伍：${championTeamMeta.emoji} ${championTeamMeta.name}`
-                          : `本局冠军：${matchDetail.winnerName ?? '-'}`}
+                          : isBossHuntDetail
+                            ? bossChampionFaction?.factionRole === 'boss'
+                              ? `魔王胜出：👹 ${bossChampionFaction.members[0]?.playerName ?? matchDetail.winnerName ?? '-'}`
+                              : `勇者胜出：${bossAllianceMeta?.emoji ?? '🛡️'} 勇者讨伐联盟`
+                            : `本局冠军：${matchDetail.winnerName ?? '-'}`}
                       </span>
                       <span className="inline-flex items-center gap-1">
                         <Users className="h-3.5 w-3.5 text-slate-400" />{' '}
                         {isFixedTeamDetail
                           ? `${groupedTeams.length} 支队伍 (${matchDetail.playerCount} 人)`
-                          : `${matchDetail.playerCount} 名选手`}{' '}
+                          : isBossHuntDetail
+                            ? `2 大阵营 (1魔王 vs ${bossAllyCount}勇者)`
+                            : `${matchDetail.playerCount} 名选手`}{' '}
                         · 共 {matchDetail.roundCount} 轮
                       </span>
                       <span className="rounded-full bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
-                        目标：{isFixedTeamDetail ? '全队' : ''}集齐 {matchDetail.winAnimalCount} 只动物
+                        目标：{isFixedTeamDetail ? '全队' : isBossHuntDetail ? '勇者' : ''}集齐{' '}
+                        {matchDetail.winAnimalCount} 只动物{isBossHuntDetail ? '并破甲' : ''}
                       </span>
                     </div>
                     {highlightsTotal > 0 && (
@@ -623,25 +679,246 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                     </span>
                   </div>
                   <div className="flex flex-wrap items-center gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[11px]">
-                    <span className="font-extrabold text-slate-600">
-                      🏅 积分规则（{isFixedTeamDetail ? `${rewardScopeCount} 队 / ${matchDetail.playerCount} 人 · 同队共享` : `${rewardScopeCount} 人局`}）：
-                    </span>
-                    {rewardList.map(({ rank, score }) => (
-                      <span
-                        key={rank}
-                        className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-black text-amber-800"
-                      >
-                        {isFixedTeamDetail ? `第${rank}队` : `第${rank}名`} +{score}
-                      </span>
-                    ))}
-                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
-                      {isFixedTeamDetail ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
-                    </span>
+                    {isBossHuntDetail ? (
+                      <>
+                        <span className="font-extrabold text-slate-600">
+                          👹 积分规则（1v{bossAllyCount} 阵营结算）：
+                        </span>
+                        <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10.5px] font-black text-purple-800">
+                          👹 魔王胜 +{bossWinScore}
+                        </span>
+                        <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-black text-amber-800">
+                          🛡️ 勇者胜存活 +{allyWinScore}（破产 +1）
+                        </span>
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
+                          败方阵营 +0
+                        </span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-extrabold text-slate-600">
+                          🏅 积分规则（{isFixedTeamDetail ? `${rewardScopeCount} 队 / ${matchDetail.playerCount} 人 · 同队共享` : `${rewardScopeCount} 人局`}）：
+                        </span>
+                        {rewardList.map(({ rank, score }) => (
+                          <span
+                            key={rank}
+                            className="rounded-full bg-amber-100 px-2 py-0.5 text-[10.5px] font-black text-amber-800"
+                          >
+                            {isFixedTeamDetail ? `第${rank}队` : `第${rank}名`} +{score}
+                          </span>
+                        ))}
+                        <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10.5px] font-bold text-slate-500">
+                          {isFixedTeamDetail ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
+                        </span>
+                      </>
+                    )}
                   </div>
                 </div>
 
-                {/* 全员 / 分队排名与动物阵容明细 */}
-                {isFixedTeamDetail ? (
+                {/* 全员 / 分队 / 魔王围猎阵营排名与动物阵容明细 */}
+                {isBossHuntDetail ? (
+                  <div className="space-y-3">
+                    {groupedBossFactions.map((faction) => {
+                      const isBossFaction = faction.factionRole === 'boss';
+                      const hasTargetMember = faction.members.some(
+                        (m) => m.playerName === playerName
+                      );
+                      const cardKey = `boss_${faction.factionKey}`;
+                      const isExpanded = Boolean(expandedTeamKeys[cardKey]);
+                      const bossMember = isBossFaction ? faction.members[0] : null;
+                      return (
+                        <div
+                          key={faction.factionKey}
+                          className={`rounded-2xl border-2 p-3 transition sm:p-4 ${
+                            hasTargetMember
+                              ? isBossFaction
+                                ? 'border-purple-400 bg-purple-50/75 shadow-sm'
+                                : 'border-amber-400 bg-amber-50/75 shadow-sm'
+                              : faction.isWinner
+                                ? isBossFaction
+                                  ? 'border-purple-300 bg-white'
+                                  : 'border-amber-200 bg-white'
+                                : faction.allBankrupt
+                                  ? 'border-slate-200 bg-slate-100/80 opacity-80'
+                                  : 'border-slate-200/80 bg-white'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2.5">
+                            <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                              <RankCrownBadge rank={faction.rank} />
+                              {isBossFaction && bossMember ? (
+                                <div className="relative shrink-0">
+                                  <div className="flex h-10 w-10 items-center justify-center overflow-hidden rounded-full border-2 border-purple-600 bg-white">
+                                    <PlayerAvatar
+                                      avatarEmoji={bossMember.avatarEmoji}
+                                      avatarImage={bossMember.avatarImage}
+                                      alt={bossMember.playerName}
+                                      className="h-full w-full"
+                                      emojiClassName="text-xl"
+                                    />
+                                  </div>
+                                  <span
+                                    className="absolute -left-1 -top-1 flex h-4.5 w-4.5 items-center justify-center rounded-full bg-purple-600 text-[10px] shadow ring-1 ring-white"
+                                    title="大魔王"
+                                  >
+                                    👹
+                                  </span>
+                                </div>
+                              ) : (
+                                <div
+                                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-full border-2 bg-white text-lg shadow-2xs"
+                                  style={{
+                                    borderColor: bossAllianceMeta?.color ?? '#2563EB',
+                                  }}
+                                >
+                                  🛡️
+                                </div>
+                              )}
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <span className="text-xs font-black text-slate-500">
+                                    {faction.isWinner ? '胜方阵营' : '败方阵营'}
+                                  </span>
+                                  {isBossFaction ? (
+                                    <span className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-2 py-0.5 text-[11px] font-black text-white">
+                                      <span>👹</span>
+                                      <span>👑 大魔王</span>
+                                    </span>
+                                  ) : (
+                                    <span
+                                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-black"
+                                      style={{
+                                        backgroundColor: bossAllianceMeta?.color ?? '#2563EB',
+                                        color: bossAllianceMeta?.solidTextColor ?? '#FFFFFF',
+                                      }}
+                                    >
+                                      <span>🛡️</span>
+                                      <span>勇者讨伐联盟 ({faction.members.length}人)</span>
+                                    </span>
+                                  )}
+                                  {hasTargetMember && (
+                                    <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-black text-white">
+                                      {isBossFaction ? '当前查看' : '所在阵营'}
+                                    </span>
+                                  )}
+                                  {faction.allBankrupt && (
+                                    <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                      {isBossFaction ? '魔王破产' : '全盟破产'}
+                                    </span>
+                                  )}
+                                </div>
+
+                                {/* 成员头像与昵称一行摘要 */}
+                                <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-black text-slate-900">
+                                  {faction.members.map((m, idx) => (
+                                    <span
+                                      key={m.playerId}
+                                      className="inline-flex items-center gap-1"
+                                    >
+                                      {idx > 0 && <span className="text-slate-300">&</span>}
+                                      <PlayerAvatar
+                                        avatarEmoji={m.avatarEmoji}
+                                        avatarImage={m.avatarImage}
+                                        alt={m.playerName}
+                                        className="h-4 w-4 shrink-0 border bg-white"
+                                        emojiClassName="text-[10px]"
+                                      />
+                                      <span
+                                        className={`max-w-[90px] truncate ${
+                                          m.playerName === playerName ? 'text-amber-700' : ''
+                                        }`}
+                                      >
+                                        {m.playerName}
+                                      </span>
+                                      {m.isAI && (
+                                        <span className="rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-bold text-indigo-700">
+                                          AI
+                                        </span>
+                                      )}
+                                      {m.bankrupt && (
+                                        <span className="rounded bg-rose-100 px-1 py-0.2 text-[9px] font-bold text-rose-700">
+                                          破产
+                                        </span>
+                                      )}
+                                    </span>
+                                  ))}
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="shrink-0 text-right">
+                              <div className="text-[11px] font-semibold text-slate-400">
+                                {isBossFaction ? '魔王总资产' : '联盟总资产'}
+                              </div>
+                              <div className="text-lg font-black text-amber-700">
+                                {faction.totalAssets}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 汇总数据条 + 点开查看详情开关 */}
+                          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-dashed border-amber-200/80 pt-2 text-[11px] font-semibold">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-extrabold text-emerald-700">
+                                🐾 {isBossFaction ? '魔王' : '联盟'} {faction.totalAnimals} 只 · 折算{' '}
+                                {faction.totalAnimalValue}
+                              </span>
+                              <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">
+                                💰 现金 {faction.totalCash}
+                              </span>
+                              {faction.scoreEarned > 0 && (
+                                <span className="rounded-full bg-gradient-to-r from-amber-400 to-orange-500 px-2 py-0.5 text-[10px] font-black text-white">
+                                  +{faction.scoreEarned} 积分{isBossFaction ? '' : '/人'}
+                                </span>
+                              )}
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedTeamKeys((prev) => ({
+                                  ...prev,
+                                  [cardKey]: !prev[cardKey],
+                                }))
+                              }
+                              className={`inline-flex shrink-0 items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-black transition active:scale-95 ${
+                                isBossFaction
+                                  ? 'border-purple-300 bg-purple-50 text-purple-900 hover:bg-purple-100'
+                                  : 'border-amber-300 bg-amber-50 text-amber-900 hover:bg-amber-100'
+                              }`}
+                            >
+                              <span>
+                                {isExpanded
+                                  ? '收起详情'
+                                  : isBossFaction
+                                    ? '查看魔王详情'
+                                    : `查看勇者详情 (${faction.members.length})`}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </button>
+                          </div>
+
+                          {/* 点开后查看魔王/勇者完整数据及动物阵容 */}
+                          {isExpanded && (
+                            <div className="mt-2.5 space-y-2 border-t border-amber-200/70 pt-2.5">
+                              {faction.members.map((p) => (
+                                <MatchPlayerDetailCard
+                                  key={p.playerId}
+                                  p={p}
+                                  targetPlayerName={playerName}
+                                  nested
+                                />
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : isFixedTeamDetail ? (
                   <div className="space-y-3">
                     {groupedTeams.map((team) => {
                       const teamMeta = team.teamId ? TEAM_META[team.teamId] : null;

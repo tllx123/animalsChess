@@ -3,6 +3,7 @@ import {
   BANKRUPT_BUYBACK_MAX_PER_TURN,
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
+  BOSS_HUNT_DICE_MULTIPLIER,
   CHANCE_CARDS,
   CHANCE_MODE_LABELS,
   ECO_WEATHER_META,
@@ -28,6 +29,7 @@ import {
   evaluateDebtSellOptions,
   evaluateTeamDuelSide,
   getAnimalDef,
+  getBossAllianceTeamMeta,
   getOwnerEffectiveBiomeCounts,
   getOwnerPassiveDuelAttackBonus,
   getPendingActorId,
@@ -38,6 +40,7 @@ import {
   getTerritoryColor,
   getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
+  groupRankingsByBossFaction,
   groupRankingsByTeam,
   resolveChanceWheelCategory,
   type ChanceCardDef,
@@ -234,6 +237,7 @@ export interface DuelOutroState {
   attackerBasePower: number;
   attackerDice: number;
   attackerDiceRerollFrom?: number;
+  attackerDiceMult?: number;
   defenderId: string;
   defenderName: string;
   defenderEmoji: string;
@@ -244,6 +248,7 @@ export interface DuelOutroState {
   defenderBasePower: number;
   defenderDice: number;
   defenderDiceRerollFrom?: number;
+  defenderDiceMult?: number;
   attackerPower?: number;
   defenderPower?: number;
   bondAssaultBonus?: number;
@@ -831,7 +836,11 @@ export function ActionModals({
   if (game.phase === 'GAME_OVER' && game.rankings && !suppressGameOver) {
     const winner = game.rankings[0];
     const isFixedTeamOver = game.config.teamMode === 'fixed_2v2';
+    const isBossHuntOver = game.config.teamMode === 'boss_hunt';
     const isRoundLimitOver = game.winReason === 'round_limit';
+    const bossWinnerIsBoss =
+      isBossHuntOver &&
+      game.players.find((p) => p.id === winner?.playerId)?.factionRole === 'boss';
     const winnerTeamMeta =
       isFixedTeamOver && (game.winnerTeamId || winner?.teamId)
         ? TEAM_META[(game.winnerTeamId ?? winner?.teamId)!]
@@ -845,6 +854,13 @@ export function ActionModals({
 
     // 固定组队模式下按队伍归并（保留原始队伍排名顺序），默认收起队员明细
     const groupedTeams = isFixedTeamOver ? groupRankingsByTeam(game.rankings) : [];
+    // 魔王围猎模式下按「大魔王」与「勇者讨伐联盟」两个阵营归并，默认收起队员与动物详情
+    const groupedBossFactions = isBossHuntOver ? groupRankingsByBossFaction(game.rankings) : [];
+    const bossAllianceCount = isBossHuntOver
+      ? Math.max(2, game.players.filter((p) => p.factionRole === 'alliance').length)
+      : 0;
+    const bossWinReward = isBossHuntOver ? Math.min(8, bossAllianceCount + 3) : 0;
+    const allyWinReward = isBossHuntOver ? Math.min(6, bossAllianceCount + 1) : 0;
 
     const rewardScopeCount = isFixedTeamOver
       ? groupedTeams.length || 2
@@ -892,10 +908,18 @@ export function ActionModals({
                     {isRoundLimitOver
                       ? isFixedTeamOver
                         ? '⏱️ 限时积分赛 · 2v2 终局结算'
-                        : '⏱️ 限时回合积分赛 · 终局结算'
+                        : isBossHuntOver
+                          ? bossWinnerIsBoss
+                            ? '⏱️ 魔王围猎 · 大魔王守擂成功！'
+                            : '⏱️ 魔王围猎 · 勇者限时讨伐成功！'
+                          : '⏱️ 限时回合积分赛 · 终局结算'
                       : isFixedTeamOver
                         ? '动物大富翁 · 2v2 组队终局结算'
-                        : '动物大富翁 · 终局结算'}
+                        : isBossHuntOver
+                          ? bossWinnerIsBoss
+                            ? '👹 魔王围猎 · 魔王统治胜利！'
+                            : '🛡️ 魔王围猎 · 勇者讨伐成功！'
+                          : '动物大富翁 · 终局结算'}
                   </span>
                 </h2>
                 {winnerTeamMeta ? (
@@ -920,6 +944,14 @@ export function ActionModals({
                           0
                         )} 分夺冠！`
                       : `以 ${teamTotalAnimals} 只动物夺得冠军！`}
+                  </p>
+                ) : isBossHuntOver ? (
+                  <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-50 sm:text-sm">
+                    {isRoundLimitOver && bossWinnerIsBoss
+                      ? `第 ${game.config.maxRounds} 轮回合已尽，勇者未能在限期内达成动物与破甲双达标，👑 大魔王 ${winner?.playerName ?? ''} 成功守擂获胜！`
+                      : bossWinnerIsBoss
+                        ? `👑 大魔王 ${winner?.playerName ?? ''} 成功守住霸主宝座（本局勇者累计破甲魔王 ${game.bossHuntState?.crackCount ?? 0} 次）！`
+                        : `⚔️ 勇者联盟讨伐成功（破甲魔王 ${game.bossHuntState?.crackCount ?? 0}/${game.bossHuntState?.requiredCracks ?? 1} 次）！恭喜勇者阵营全员胜利！`}
                   </p>
                 ) : (
                   <p className="mt-0.5 text-[11px] font-semibold leading-snug text-amber-50 sm:text-sm">
@@ -970,31 +1002,383 @@ export function ActionModals({
             )}
             <div className="mb-2.5 space-y-1 text-[10.5px] font-semibold text-slate-500 sm:mb-3 sm:space-y-1.5 sm:text-xs">
               <p className="leading-snug">
-                {isRoundLimitOver
-                  ? `已达第 ${game.config.maxRounds} 轮上限，按综合积分（资产 + 生态套装×400 + 拼字×300 + 决斗胜场×200）排名`
-                  : isFixedTeamOver
-                    ? `固定组队 2v2 除冠军队外按全队「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
-                    : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
+                {isBossHuntOver
+                  ? isRoundLimitOver
+                    ? `已达第 ${game.config.maxRounds} 轮限时上限（勇者破甲 ${game.bossHuntState?.crackCount ?? 0}/${game.bossHuntState?.requiredCracks ?? 1} 次 · 目标 ${game.bossHuntState?.animalGoal ?? 16} 只动物），点击阵营卡片可展开查看完整成员与动物详情`
+                    : `魔王围猎 1v${bossAllianceCount} 按「大魔王」与「勇者讨伐联盟」阵营结算，点击卡片右侧按钮可展开查看详情`
+                  : isRoundLimitOver
+                    ? `已达第 ${game.config.maxRounds} 轮上限，按综合积分（资产 + 生态套装×400 + 拼字×300 + 决斗胜场×200）排名`
+                    : isFixedTeamOver
+                      ? `固定组队 2v2 除冠军队外按全队「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${rewardScopeCount} 支队伍，目标 ${game.config.teamWinAnimalCount ?? TEAM_MODE_DEFAULT_WIN_ANIMALS} 只）`
+                      : `其余玩家按「现金 + 持有动物原价(攻击力)」总资产排名（本局 ${game.players.length} 人）`}
               </p>
               <div className="flex flex-wrap gap-1">
-                {(isFixedTeamOver
-                  ? getTeamRankRewardList(rewardScopeCount)
-                  : getRankRewardList(rewardScopeCount)
-                ).map(({ rank, score }) => (
-                  <span
-                    key={rank}
-                    className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
-                  >
-                    {isFixedTeamOver ? `第${rank}队` : `第${rank}名`} +{score}
-                  </span>
-                ))}
-                <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
-                  {isFixedTeamOver ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
-                </span>
+                {isBossHuntOver ? (
+                  <>
+                    <span className="rounded-full bg-purple-100 px-2 py-0.5 text-[10px] font-bold text-purple-800">
+                      👹 魔王胜 +{bossWinReward} 积分
+                    </span>
+                    <span className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">
+                      🛡️ 勇者胜存活 +{allyWinReward} 积分（破产 +1）
+                    </span>
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                      败方阵营 +0
+                    </span>
+                  </>
+                ) : (
+                  <>
+                    {(isFixedTeamOver
+                      ? getTeamRankRewardList(rewardScopeCount)
+                      : getRankRewardList(rewardScopeCount)
+                    ).map(({ rank, score }) => (
+                      <span
+                        key={rank}
+                        className="rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800"
+                      >
+                        {isFixedTeamOver ? `第${rank}队` : `第${rank}名`} +{score}
+                      </span>
+                    ))}
+                    <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-bold text-slate-600">
+                      {isFixedTeamOver ? '其余队 / 全队破产 +0' : '其余名次 / 破产 +0'}
+                    </span>
+                  </>
+                )}
               </div>
             </div>
 
-            {isFixedTeamOver ? (
+            {isBossHuntOver ? (
+              <div className="space-y-2.5">
+                {groupedBossFactions.map((faction) => {
+                  const isBossFaction = faction.factionRole === 'boss';
+                  const st = rankStyle(faction.rank);
+                  const allianceMeta = !isBossFaction
+                    ? getBossAllianceTeamMeta(faction.teamId ?? game.config.bossAllianceTeamColor)
+                    : null;
+                  const cardKey = `boss_faction_${faction.factionKey}`;
+                  const isExpanded = Boolean(expandedGameOverTeams[cardKey]);
+                  const bossMember = isBossFaction ? faction.members[0] : null;
+                  const bossPlayer = bossMember
+                    ? game.players.find((p) => p.id === bossMember.playerId)
+                    : null;
+
+                  return (
+                    <div
+                      key={faction.factionKey}
+                      className={`rounded-2xl border-2 p-2.5 transition sm:p-3 ${
+                        faction.isWinner
+                          ? isBossFaction
+                            ? 'border-purple-400 bg-gradient-to-br from-purple-50 to-fuchsia-50 shadow-[0_4px_14px_rgba(147,51,234,0.18)]'
+                            : 'border-amber-400 bg-gradient-to-br from-amber-50 to-yellow-50 shadow-[0_4px_14px_rgba(245,158,11,0.18)]'
+                          : faction.allBankrupt
+                            ? 'border-slate-200 bg-slate-100 opacity-75'
+                            : isBossFaction
+                              ? 'border-purple-200/80 bg-white'
+                              : 'border-amber-200/70 bg-white'
+                      }`}
+                    >
+                      {/* 阵营汇总行 */}
+                      <div className="flex items-center gap-2.5 sm:gap-3">
+                        <div className="relative shrink-0">
+                          <div
+                            className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white text-xl shadow-2xs sm:h-12 sm:w-12 sm:text-2xl"
+                            style={{
+                              borderColor: isBossFaction
+                                ? '#9333EA'
+                                : (allianceMeta?.color ?? st.ring),
+                            }}
+                          >
+                            {isBossFaction && bossMember ? (
+                              <PlayerAvatar
+                                avatarEmoji={bossMember.avatarEmoji}
+                                avatarImage={bossMember.avatarImage}
+                                alt={bossMember.playerName}
+                                className="h-full w-full"
+                                emojiClassName="text-xl sm:text-2xl"
+                              />
+                            ) : (
+                              <span>{allianceMeta?.emoji ?? '🛡️'}</span>
+                            )}
+                          </div>
+                          {isBossFaction && (
+                            <span
+                              className="absolute -left-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full bg-purple-600 text-[11px] shadow ring-2 ring-white"
+                              title="大魔王"
+                            >
+                              👹
+                            </span>
+                          )}
+                          {!isBossFaction && (
+                            <span
+                              className="absolute -left-1 -top-1 flex h-5 w-5 items-center justify-center rounded-full text-[11px] shadow ring-2 ring-white"
+                              style={{
+                                backgroundColor: allianceMeta?.color ?? '#2563EB',
+                                color: allianceMeta?.solidTextColor ?? '#FFFFFF',
+                              }}
+                              title="勇者讨伐联盟"
+                            >
+                              🛡️
+                            </span>
+                          )}
+                          <span
+                            className={`absolute -bottom-1 -right-1 flex h-5 min-w-5 items-center justify-center rounded-full bg-gradient-to-br px-1 text-[10px] font-black shadow ring-2 ring-white ${st.medal}`}
+                          >
+                            {faction.rank}
+                          </span>
+                        </div>
+
+                        <div className="min-w-0 flex-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="inline-flex items-center gap-0.5 text-[11px] font-black text-slate-500">
+                              {st.label && <span className="text-sm leading-none">{st.label}</span>}
+                              {faction.isWinner ? '胜方阵营' : '败方阵营'}
+                            </span>
+                            {isBossFaction ? (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-purple-600 px-1.5 py-0.5 text-[10.5px] font-black text-white">
+                                <span>👹</span>
+                                <span>👑 大魔王</span>
+                              </span>
+                            ) : (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] font-black"
+                                style={{
+                                  backgroundColor: allianceMeta?.color ?? '#2563EB',
+                                  color: allianceMeta?.solidTextColor ?? '#FFFFFF',
+                                }}
+                              >
+                                <span>🛡️</span>
+                                <span>勇者讨伐联盟 ({faction.members.length}人)</span>
+                              </span>
+                            )}
+                            {faction.allBankrupt && (
+                              <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700">
+                                {isBossFaction ? '魔王破产' : '全盟破产'}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs font-black text-slate-900">
+                            {faction.members.map((m, idx) => (
+                              <span key={m.playerId} className="inline-flex items-center gap-1">
+                                {idx > 0 && <span className="text-slate-300">&</span>}
+                                <PlayerAvatar
+                                  avatarEmoji={m.avatarEmoji}
+                                  avatarImage={m.avatarImage}
+                                  alt={m.playerName}
+                                  className="h-4 w-4 shrink-0 border bg-white"
+                                  emojiClassName="text-[10px]"
+                                />
+                                <PlayerNameTag
+                                  playerId={m.playerId}
+                                  playerName={m.playerName}
+                                  mySlotId={mySlotId}
+                                  className="max-w-[90px] truncate text-xs font-black"
+                                />
+                                {m.isAI && (
+                                  <span className="rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-bold text-indigo-700">
+                                    AI
+                                  </span>
+                                )}
+                                {m.bankrupt && (
+                                  <span className="rounded bg-rose-100 px-1 py-0.2 text-[9px] font-bold text-rose-700">
+                                    破产
+                                  </span>
+                                )}
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+
+                        <div className="shrink-0 text-right">
+                          <div className="text-[10px] font-semibold text-slate-400">
+                            {isBossFaction ? '魔王总资产' : '联盟总资产'}
+                          </div>
+                          <div className="text-lg font-black leading-tight text-amber-700 sm:text-xl">
+                            {faction.totalAssets}
+                          </div>
+                        </div>
+                      </div>
+
+                      {/* 汇总数据条 + 点开查看详情按钮 */}
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 border-t border-dashed border-amber-200/80 pt-2 text-[10.5px] font-semibold sm:text-[11px]">
+                        <div className="flex flex-wrap items-center gap-1">
+                          <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-extrabold text-emerald-700">
+                            🐾 {isBossFaction ? '魔王' : '联盟'} {faction.totalAnimals} 只 · 折算{' '}
+                            {faction.totalAnimalValue}
+                          </span>
+                          <span className="rounded-lg bg-sky-50 px-2 py-0.5 text-sky-700">
+                            {!isBossFaction && game.config.teamEconomyMode === 'shared_wallet'
+                              ? `🏦 联合金库 ${faction.totalCash}`
+                              : `💰 现金 ${faction.totalCash}`}
+                          </span>
+                          {isBossFaction && game.bossHuntState && (
+                            <span className="rounded-lg bg-purple-50 px-2 py-0.5 font-bold text-purple-700">
+                              💥 被破甲 {game.bossHuntState.crackCount}/{game.bossHuntState.requiredCracks} 次
+                            </span>
+                          )}
+                          {faction.scoreEarned > 0 && (
+                            <span className="rounded-lg bg-gradient-to-r from-amber-400 to-orange-400 px-2 py-0.5 font-black text-white">
+                              +{faction.scoreEarned} 积分{isBossFaction ? '' : '/人'}
+                            </span>
+                          )}
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setExpandedGameOverTeams((prev) => ({
+                              ...prev,
+                              [cardKey]: !prev[cardKey],
+                            }))
+                          }
+                          className={`inline-flex shrink-0 items-center gap-0.5 rounded-lg border px-2 py-0.5 text-[10.5px] font-black transition active:scale-95 ${
+                            isBossFaction
+                              ? 'border-purple-300 bg-purple-50/90 text-purple-900 hover:bg-purple-100'
+                              : 'border-amber-300 bg-amber-50/90 text-amber-900 hover:bg-amber-100'
+                          }`}
+                        >
+                          <span>
+                            {isExpanded
+                              ? '收起详情'
+                              : isBossFaction
+                                ? '查看魔王详情'
+                                : `查看勇者 (${faction.members.length})`}
+                          </span>
+                          {isExpanded ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                      </div>
+
+                      {/* 展开后的阵营成员与动物阵容明细 */}
+                      {isExpanded && (
+                        <div className="mt-2 space-y-1.5 border-t border-amber-200/70 pt-2">
+                          {faction.members.map((r) => {
+                            const memberPlayer =
+                              (isBossFaction ? bossPlayer : null) ??
+                              game.players.find((p) => p.id === r.playerId);
+                            const memberEarned = r.scoreEarned ?? 0;
+                            const ridingAnimal = memberPlayer?.ridingAnimalId
+                              ? memberPlayer.animals.find(
+                                  (a) => a.instanceId === memberPlayer.ridingAnimalId
+                                )
+                              : memberPlayer?.animals[0];
+                            const ridingName = ridingAnimal
+                              ? getAnimalDef(ridingAnimal.animalId).name
+                              : null;
+
+                            return (
+                              <div
+                                key={r.playerId}
+                                className={`rounded-xl border p-2 ${
+                                  r.bankrupt
+                                    ? 'border-slate-200 bg-slate-100/80 opacity-75'
+                                    : isBossFaction
+                                      ? 'border-purple-200/80 bg-white/95'
+                                      : 'border-amber-200/70 bg-white/95'
+                                }`}
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <PlayerAvatar
+                                      avatarEmoji={r.avatarEmoji}
+                                      avatarImage={r.avatarImage}
+                                      alt={r.playerName}
+                                      className="h-7 w-7 shrink-0 border bg-white"
+                                      emojiClassName="text-sm"
+                                    />
+                                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                                      <span className="text-[11px]">
+                                        {isBossFaction ? '👹' : '🛡️'}
+                                      </span>
+                                      <PlayerNameTag
+                                        playerId={r.playerId}
+                                        playerName={r.playerName}
+                                        mySlotId={mySlotId}
+                                        className="truncate text-xs font-black text-slate-900"
+                                      />
+                                      {r.isAI && (
+                                        <span className="shrink-0 rounded bg-indigo-100 px-1 py-0.2 text-[9px] font-bold text-indigo-700">
+                                          AI
+                                        </span>
+                                      )}
+                                      {r.bankrupt && (
+                                        <span className="shrink-0 rounded bg-rose-100 px-1 py-0.2 text-[9px] font-bold text-rose-700">
+                                          破产
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+                                  <div className="shrink-0 text-right">
+                                    <span className="text-[10px] font-semibold text-slate-400">
+                                      个人资产{' '}
+                                    </span>
+                                    <span className="text-sm font-black text-amber-700">
+                                      {r.totalAssets}
+                                    </span>
+                                  </div>
+                                </div>
+                                <div className="mt-1.5 flex flex-wrap items-center gap-1 text-[10px] font-semibold">
+                                  <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-emerald-700">
+                                    🐾 动物 {r.animalCount} 只 · 折算 {r.animalValue}
+                                  </span>
+                                  <span className="rounded bg-sky-50 px-1.5 py-0.5 text-sky-700">
+                                    {!isBossFaction && game.config.teamEconomyMode === 'shared_wallet'
+                                      ? faction.members.filter((m) => !m.bankrupt).length <= 1
+                                        ? `🏦 联合金库 ${r.cash}`
+                                        : `🏦 金库分摊 ${r.cash}`
+                                      : `💰 现金 ${r.cash}`}
+                                  </span>
+                                  {ridingName && (
+                                    <span className="rounded bg-purple-50 px-1.5 py-0.5 font-bold text-purple-700">
+                                      {isBossFaction ? '👑 本命：' : '🐾 坐骑：'}
+                                      {ridingName}
+                                    </span>
+                                  )}
+                                  {memberEarned > 0 && (
+                                    <span className="rounded bg-amber-500 px-1.5 py-0.5 font-black text-white">
+                                      +{memberEarned} 积分
+                                    </span>
+                                  )}
+                                  {r.totalScore !== undefined && (
+                                    <span className="rounded bg-amber-100 px-1.5 py-0.5 font-bold text-amber-800">
+                                      历史总分 {r.totalScore}
+                                    </span>
+                                  )}
+                                </div>
+                                {memberPlayer && memberPlayer.animals.length > 0 && (
+                                  <div className="mt-1.5 flex flex-wrap gap-1 border-t border-slate-100 pt-1.5">
+                                    {memberPlayer.animals.map((a) => {
+                                      const def = getAnimalDef(a.animalId);
+                                      const effAtk = Math.max(0, def.attack + (a.bonusAttack ?? 0));
+                                      const isStarterMount = a.tileId.startsWith('starter_boss_');
+                                      return (
+                                        <span
+                                          key={a.instanceId}
+                                          className={`inline-flex items-center gap-1 rounded-lg border px-1.5 py-0.5 text-[10px] font-bold ${
+                                            isStarterMount
+                                              ? 'border-purple-300 bg-purple-50 text-purple-900'
+                                              : 'border-amber-200/80 bg-[#FAF6ED] text-slate-700'
+                                          }`}
+                                        >
+                                          <span>{isStarterMount ? '👑' : def.emoji}</span>
+                                          <span>{def.name}</span>
+                                          <span className="text-rose-600">{effAtk}</span>
+                                        </span>
+                                      );
+                                    })}
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            ) : isFixedTeamOver ? (
               <div className="space-y-2.5">
                 {groupedTeams.map((team) => {
                   const st = rankStyle(team.rank);
@@ -1246,6 +1630,8 @@ export function ActionModals({
               <div className="space-y-2.5">
                 {game.rankings.map((r) => {
                   const st = rankStyle(r.rank);
+                  const rPlayer = game.players.find((p) => p.id === r.playerId);
+                  const rBossRole = isBossHuntOver ? rPlayer?.factionRole : undefined;
                   return (
                     <div
                       key={r.playerId}
@@ -1291,6 +1677,27 @@ export function ActionModals({
                               mySlotId={mySlotId}
                               className="truncate text-sm font-black text-slate-900 sm:text-base"
                             />
+                            {rBossRole && (() => {
+                              const aMeta =
+                                rBossRole === 'alliance'
+                                  ? getBossAllianceTeamMeta(rPlayer?.teamId ?? game.config.bossAllianceTeamColor)
+                                  : null;
+                              return (
+                                <span
+                                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black"
+                                  style={
+                                    rBossRole === 'boss'
+                                      ? { backgroundColor: '#9333EA', color: '#FFFFFF' }
+                                      : {
+                                          backgroundColor: aMeta?.color ?? '#2563EB',
+                                          color: aMeta?.solidTextColor ?? '#FFFFFF',
+                                        }
+                                  }
+                                >
+                                  {rBossRole === 'boss' ? '👑 魔王' : '🛡️ 勇者'}
+                                </span>
+                              );
+                            })()}
                             {r.isAI && (
                               <span className="shrink-0 rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700">
                                 AI
@@ -1592,13 +1999,28 @@ export function ActionModals({
               ? TEAM_DUEL_PAIR_BONUS
               : 0;
 
+          const isBossHunt2v1 =
+            game.config.teamMode === 'boss_hunt' &&
+            Boolean(
+              duelOutro?.teamBattle?.isBossHuntDuel ||
+                (pending?.type === 'STAR_RED_TEAM_DUEL_ROLL' && pending.isBossHuntDuel)
+            );
+          const atkLeaderPlayer = game.players.find((p) => p.id === tbData.attacker.playerId);
+          const defLeaderPlayer = game.players.find((p) => p.id === tbData.defender.playerId);
+          const atkDiceMult =
+            (duelOutro ? duelOutro.attackerDiceMult : undefined) ??
+            (atkLeaderPlayer?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
+          const defDiceMult =
+            (duelOutro ? duelOutro.defenderDiceMult : undefined) ??
+            (defLeaderPlayer?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
+
           const atkTotal =
             tbData.attacker.basePower +
             (tbData.attackerAlly?.basePower ?? 0) +
             tbData.attackerSynergyBonus -
             tbData.attackerMousePenalty +
-            (atkVisibleDice ? atkVisibleDice * 50 : 0) +
-            (atkAllyVisibleDice ? atkAllyVisibleDice * 50 : 0) +
+            (atkVisibleDice ? atkVisibleDice * atkDiceMult : 0) +
+            (atkAllyVisibleDice ? atkAllyVisibleDice * atkDiceMult : 0) +
             atkPairBonus;
 
           const defTotal =
@@ -1606,8 +2028,8 @@ export function ActionModals({
             (tbData.defenderAlly?.basePower ?? 0) +
             tbData.defenderSynergyBonus -
             tbData.defenderMousePenalty +
-            (defVisibleDice ? defVisibleDice * 50 : 0) +
-            (defAllyVisibleDice ? defAllyVisibleDice * 50 : 0) +
+            (defVisibleDice ? defVisibleDice * defDiceMult : 0) +
+            (defAllyVisibleDice ? defAllyVisibleDice * defDiceMult : 0) +
             defPairBonus;
 
           const lastDefVisible = tbData.defenderAlly ? defAllyVisibleDice : defVisibleDice;
@@ -1674,20 +2096,28 @@ export function ActionModals({
           return (
             <div className="p-3 sm:p-5">
               <div className="flex items-center justify-between gap-1.5">
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-rose-600 px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm sm:px-3 sm:py-1 sm:text-xs">
-                  <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5" /> 组队决斗 · 依次拼点
+                <span
+                  className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black text-white shadow-sm sm:px-3 sm:py-1 sm:text-xs ${
+                    isBossHunt2v1 ? 'bg-gradient-to-r from-purple-700 to-rose-600' : 'bg-rose-600'
+                  }`}
+                >
+                  <Swords className="h-3 w-3 sm:h-3.5 sm:w-3.5" />
+                  {isBossHunt2v1 ? '魔王围猎 2v1 · 依次拼点' : '组队决斗 · 依次拼点'}
                 </span>
                 <span className="truncate rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-extrabold text-amber-800 sm:px-2.5 sm:text-[11px]">
-                  🎲 点数×50 · 对子+{TEAM_DUEL_PAIR_BONUS}
+                  {isBossHunt2v1
+                    ? `🎲 勇者×50(对子+${TEAM_DUEL_PAIR_BONUS}) · 魔王×${BOSS_HUNT_DICE_MULTIPLIER}`
+                    : `🎲 点数×50 · 对子+${TEAM_DUEL_PAIR_BONUS}`}
                 </span>
               </div>
 
               <div className="mt-2 grid grid-cols-1 gap-1.5 sm:mt-3 sm:grid-cols-2 sm:gap-2.5">
                 {[
                   {
-                    title: '🔥 进攻阵营',
-                    sideLabel: '🔥 进攻',
+                    title: isBossHunt2v1 ? '🛡️ 勇者讨伐阵营' : '🔥 进攻阵营',
+                    sideLabel: isBossHunt2v1 ? '🛡️ 勇者' : '🔥 进攻',
                     tone: 'rose' as const,
+                    diceMult: atkDiceMult,
                     teamMeta: atkTeamMeta,
                     outcome: atkOutcome,
                     members: [
@@ -1714,15 +2144,16 @@ export function ActionModals({
                     total: atkTotal,
                   },
                   {
-                    title: '🛡️ 防守阵营',
-                    sideLabel: '🛡️ 防守',
+                    title: isBossHunt2v1 ? '👑 魔王本尊阵营' : '🛡️ 防守阵营',
+                    sideLabel: isBossHunt2v1 ? '👑 大魔王' : '🛡️ 防守',
                     tone: 'sky' as const,
+                    diceMult: defDiceMult,
                     teamMeta: defTeamMeta,
                     outcome: defOutcome,
                     members: [
                       {
                         ...tbData.defender,
-                        roleTag: '主将',
+                        roleTag: isBossHunt2v1 ? '大魔王' : '主将',
                         roleKey: 'defender' as const,
                         visibleDice: defVisibleDice,
                       },
@@ -1818,7 +2249,11 @@ export function ActionModals({
                       </span>
                     </div>
 
-                    <div className="mt-1.5 grid grid-cols-2 gap-1.5 sm:mt-2">
+                    <div
+                      className={`mt-1.5 grid gap-1.5 sm:mt-2 ${
+                        side.members.length === 1 ? 'grid-cols-1' : 'grid-cols-2'
+                      }`}
+                    >
                       {side.members.map((m) => {
                         const aDef = getAnimalDef(m.animalId);
                         const isAnimRollingThis =
@@ -1907,7 +2342,7 @@ export function ActionModals({
                                       sidePalette ? '' : side.tone === 'rose' ? 'bg-rose-600' : 'bg-sky-600'
                                     }`}
                                   >
-                                    🎲 {m.visibleDice} (+{m.visibleDice * 50})
+                                    🎲 {m.visibleDice} (+{m.visibleDice * side.diceMult})
                                   </div>
                                   {m.rerolledFrom !== undefined && (
                                     <span className="rounded bg-violet-100 px-1 py-0.2 text-[8.5px] font-black text-violet-700">
@@ -2065,7 +2500,12 @@ export function ActionModals({
                           </span>
                         )}
                         <span>
-                          {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                          {animActor?.playerName} 掷出了 {duelRollAnim.finalDice} 点！（+
+                          {duelRollAnim.finalDice *
+                            (duelRollAnim.role === 'attacker' || duelRollAnim.role === 'attackerAlly'
+                              ? atkDiceMult
+                              : defDiceMult)}{' '}
+                          战力）
                         </span>
                         {duelRollAnim.rerolledFrom !== undefined && (
                           <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-black text-violet-800">
@@ -2076,7 +2516,8 @@ export function ActionModals({
                     )
                   ) : duelOutro ? (
                     <div className="font-black text-amber-900">
-                      ⚔️ 2v2 拼点已定！{atkTeamMeta ? `${atkTeamMeta.shortName} ` : '攻 '}
+                      ⚔️ {isBossHunt2v1 ? '2v1' : '2v2'} 拼点已定！
+                      {atkTeamMeta ? `${atkTeamMeta.shortName} ` : '攻 '}
                       {atkTotal} VS {defTeamMeta ? `${defTeamMeta.shortName} ` : '守 '}
                       {defTotal}
                     </div>
@@ -2189,6 +2630,7 @@ export function ActionModals({
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
                 attackerDiceRerollFrom: duelOutro.attackerDiceRerollFrom,
+                attackerDiceMult: duelOutro.attackerDiceMult,
                 bondAssaultBonus: duelOutro.bondAssaultBonus,
                 defenderId: duelOutro.defenderId,
                 defenderName: duelOutro.defenderName,
@@ -2203,6 +2645,7 @@ export function ActionModals({
                 defenderBasePower: duelOutro.defenderBasePower,
                 defenderDice: duelOutro.defenderDice as number | undefined,
                 defenderDiceRerollFrom: duelOutro.defenderDiceRerollFrom,
+                defenderDiceMult: duelOutro.defenderDiceMult,
                 turnRole: 'defender' as const,
               }
             : pending?.type === 'STAR_RED_DUEL_ROLL'
@@ -2220,6 +2663,7 @@ export function ActionModals({
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
                   attackerDiceRerollFrom: pending.attackerDiceRerollFrom,
+                  attackerDiceMult: pending.attackerDiceMult,
                   bondAssaultBonus: pending.bondAssaultBonus,
                   defenderId: pending.defenderId,
                   defenderName: pending.defenderName,
@@ -2234,6 +2678,7 @@ export function ActionModals({
                   defenderBasePower: pending.defenderBasePower,
                   defenderDice: undefined,
                   defenderDiceRerollFrom: undefined as number | undefined,
+                  defenderDiceMult: pending.defenderDiceMult,
                   turnRole: pending.turnRole,
                 }
               : null;
@@ -2256,6 +2701,16 @@ export function ActionModals({
               : defPalette
             : activeRollerPalette;
 
+          const atkPlayerObj = game.players.find((p) => p.id === d.attackerId);
+          const defPlayerObj = game.players.find((p) => p.id === d.defenderId);
+          const atkDiceMult =
+            d.attackerDiceMult ??
+            (atkPlayerObj?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
+          const defDiceMult =
+            d.defenderDiceMult ??
+            (defPlayerObj?.factionRole === 'boss' ? BOSS_HUNT_DICE_MULTIPLIER : 50);
+          const animDiceMult = duelRollAnim?.role === 'attacker' ? atkDiceMult : defDiceMult;
+
           const atkAnimalDef = getAnimalDef(d.attackerAnimalId);
           const defAnimalDef = getAnimalDef(d.defenderAnimalId);
           const atkDiceVisible =
@@ -2266,8 +2721,8 @@ export function ActionModals({
             duelRollAnim?.role === 'defender' && duelRollAnim.stage !== 'result'
               ? undefined
               : d.defenderDice;
-          const atkTotal = d.attackerBasePower + (atkDiceVisible ? atkDiceVisible * 50 : 0);
-          const defTotal = d.defenderBasePower + (defDiceVisible ? defDiceVisible * 50 : 0);
+          const atkTotal = d.attackerBasePower + (atkDiceVisible ? atkDiceVisible * atkDiceMult : 0);
+          const defTotal = d.defenderBasePower + (defDiceVisible ? defDiceVisible * defDiceMult : 0);
           const outroResolved = Boolean(duelOutro && defDiceVisible !== undefined);
           const atkOutroOutcome = outroResolved
             ? atkTotal > defTotal
@@ -2291,16 +2746,16 @@ export function ActionModals({
           let defenderNeedHint: string | null = null;
           if (!duelOutro && d.turnRole === 'defender' && atkDiceVisible !== undefined && duelRollAnim === null) {
             const gap = atkTotal - d.defenderBasePower;
-            const tieDice = gap >= 0 && gap % 50 === 0 ? gap / 50 : null;
-            const winDice = Math.floor(gap / 50) + 1;
+            const tieDice = gap >= 0 && gap % defDiceMult === 0 ? gap / defDiceMult : null;
+            const winDice = Math.floor(gap / defDiceMult) + 1;
             if (winDice <= 1) {
               defenderNeedHint = '💪 守方只需投出 ≥ 1 点即可反超获胜！';
             } else if (winDice <= 6) {
-              defenderNeedHint = `🔥 守方投出 ≥ ${winDice} 点（+${winDice * 50}）即可反杀！${
+              defenderNeedHint = `🔥 守方投出 ≥ ${winDice} 点（+${winDice * defDiceMult}）即可反杀！${
                 tieDice && tieDice >= 1 && tieDice <= 6 ? `（投 ${tieDice} 点平局）` : ''
               }`;
             } else if (tieDice === 6) {
-              defenderNeedHint = '⚖️ 守方投出 6 点（+300）可打成平局保全坐骑！';
+              defenderNeedHint = `⚖️ 守方投出 6 点（+${6 * defDiceMult}）可打成平局保全坐骑！`;
             } else {
               defenderNeedHint = '⚠️ 守方即使投出 6 点仍略逊一筹，放手一搏吧！';
             }
@@ -2313,7 +2768,9 @@ export function ActionModals({
                   <Swords className="h-3.5 w-3.5" /> 红星决斗 · 轮流扔骰拼点
                 </span>
                 <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-extrabold text-amber-800">
-                  🎲 点数 × 50 加入战力
+                  {atkDiceMult === defDiceMult
+                    ? `🎲 点数 × ${atkDiceMult} 加入战力`
+                    : `🎲 攻×${atkDiceMult} · 守×${defDiceMult}`}
                 </span>
               </div>
 
@@ -2419,7 +2876,7 @@ export function ActionModals({
                           atkPalette ? '' : 'bg-rose-600'
                         }`}
                       >
-                        🎲 {atkDiceVisible} (+{atkDiceVisible * 50}) → {atkTotal}
+                        🎲 {atkDiceVisible} (+{atkDiceVisible * atkDiceMult}) → {atkTotal}
                       </div>
                       {d.attackerDiceRerollFrom !== undefined && (
                         <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9.5px] font-black text-violet-800">
@@ -2551,7 +3008,7 @@ export function ActionModals({
                           defPalette ? '' : 'bg-sky-600'
                         }`}
                       >
-                        🎲 {defDiceVisible} (+{defDiceVisible * 50}) → {defTotal}
+                        🎲 {defDiceVisible} (+{defDiceVisible * defDiceMult}) → {defTotal}
                       </div>
                       {d.defenderDiceRerollFrom !== undefined && (
                         <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[9.5px] font-black text-violet-800">
@@ -2656,7 +3113,7 @@ export function ActionModals({
                             </span>
                           )}
                           <span>
-                            🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * 50} 战力）
+                            🎲 {animActorName} 掷出了 {duelRollAnim.finalDice} 点！（+{duelRollAnim.finalDice * animDiceMult} 战力）
                           </span>
                           {duelRollAnim.rerolledFrom !== undefined && (
                             <span className="rounded-full bg-violet-100 px-2 py-0.5 text-[10.5px] font-black text-violet-800">
@@ -2779,6 +3236,99 @@ export function ActionModals({
 
         {!duelOutro && pending && currentPlayer && (
           <>
+        {/* -1. 魔王围猎：魔王回合前战术二选一（双骰狂飙 vs 暗影摸牌） */}
+        {pending.type === 'BOSS_TURN_CHOICE' && (() => {
+          const coreMount = currentPlayer.animals.find((a) => a.isBossCore) ?? currentPlayer.animals[0];
+          const coreDef = coreMount ? getAnimalDef(coreMount.animalId) : null;
+          return (
+            <div className="p-5 sm:p-6">
+              <div className="flex items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-purple-700 to-fuchsia-600 px-3 py-1 text-xs font-black text-white shadow-sm">
+                  👑 大魔王回合抉择
+                </span>
+                <div className="flex items-center gap-1.5 text-[11px] font-extrabold">
+                  {Boolean(currentPlayer.bossTenacity) && (
+                    <span className="rounded-full bg-fuchsia-100 px-2 py-0.5 text-fuchsia-800">
+                      💠 韧性盾已充能
+                    </span>
+                  )}
+                  {(currentPlayer.bossWeakenTurns ?? 0) > 0 && (
+                    <span className="rounded-full bg-rose-100 px-2 py-0.5 text-rose-800">
+                      💔 破甲虚弱中(-250)
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <h3 className="mt-3 text-lg font-black text-slate-900 sm:text-xl">
+                选择本回合魔王行动战术
+              </h3>
+              <p className="mt-1 text-xs font-semibold text-slate-600">
+                本命兽王：{coreDef ? `${coreDef.name}（攻 ${coreDef.attack + (coreMount?.bonusAttack ?? 0)}）` : '蓄势待发'} · 策略手牌 {pending.handCount}/{pending.handLimit} 张
+              </p>
+
+              <div className="mt-4 grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    send({ type: 'BOSS_TURN_CHOICE_DECISION', choice: 'double_dice' });
+                  }}
+                  className="group flex flex-col items-start rounded-2xl border-2 border-purple-400 bg-gradient-to-br from-purple-600 to-fuchsia-700 p-4 text-left text-white shadow-md transition hover:brightness-110 active:scale-[0.99]"
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <span className="text-base font-black">🚀 魔步狂飙</span>
+                    <span className="rounded-full bg-white/20 px-2 py-0.5 text-[10px] font-black">
+                      无冷却
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs font-semibold leading-relaxed text-purple-100">
+                    本回合投掷 <b>2 颗骰子</b> 移动（2~12 步），极速圈地与跨越勇者高租雷区！
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!pending.canShadowDraw}
+                  onClick={() => {
+                    send({ type: 'BOSS_TURN_CHOICE_DECISION', choice: 'shadow_draw' });
+                  }}
+                  className={`flex flex-col items-start rounded-2xl border-2 p-4 text-left transition ${
+                    pending.canShadowDraw
+                      ? 'border-indigo-400 bg-gradient-to-br from-indigo-50 via-violet-50 to-purple-50 text-slate-900 shadow-sm hover:border-indigo-600 hover:bg-indigo-100/70'
+                      : 'cursor-not-allowed border-slate-200 bg-slate-100 text-slate-400 opacity-75'
+                  }`}
+                >
+                  <div className="flex w-full items-center justify-between">
+                    <span className="text-base font-black">🃏 暗影摸牌</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-black ${
+                        pending.canShadowDraw
+                          ? 'bg-indigo-600 text-white'
+                          : 'bg-slate-200 text-slate-500'
+                      }`}
+                    >
+                      {pending.canShadowDraw ? '可发动' : '冷却/已满'}
+                    </span>
+                  </div>
+                  <p className="mt-1.5 text-xs font-semibold leading-relaxed">
+                    本回合改为 <b>单骰移动</b>，但立即额外抽取 <b>1 张策略卡</b>！
+                  </p>
+                  {pending.shadowDrawCooldownReason && (
+                    <div className="mt-1.5 rounded-lg bg-rose-100/90 px-2 py-1 text-[10.5px] font-extrabold text-rose-700">
+                      ⏳ {pending.shadowDrawCooldownReason}
+                    </div>
+                  )}
+                  {pending.handFull && !pending.shadowDrawCooldownReason && (
+                    <div className="mt-1.5 rounded-lg bg-amber-100 px-2 py-1 text-[10.5px] font-extrabold text-amber-800">
+                      ⚠️ 手牌已满（{pending.handCount}/{pending.handLimit}），将跳过抽牌
+                    </div>
+                  )}
+                </button>
+              </div>
+            </div>
+          );
+        })()}
+
         {/* 0. 幸运 5/6 点自选出发角 */}
         {pending.type === 'START_CORNER_PICK' && (
           <div className="p-6">
@@ -3382,6 +3932,11 @@ export function ActionModals({
                     game.config.teamMode === 'fixed_2v2' &&
                     currentPlayer.teamId &&
                     p.teamId === currentPlayer.teamId
+                  ) &&
+                  !(
+                    game.config.teamMode === 'boss_hunt' &&
+                    currentPlayer.factionRole &&
+                    p.factionRole === currentPlayer.factionRole
                   ) &&
                   getOwnerEffectiveBiomeCounts(p, game.players, game.config)[buyDef.biome] ===
                     ECOSYSTEM_SYNERGY_THRESHOLD - 1
@@ -5573,8 +6128,9 @@ export function ActionModals({
 
             {!canEverAfford && currentPlayer.animals.length > 0 && (
               <div className="mt-2.5 rounded-xl border border-rose-300 bg-rose-100/80 px-3 py-2 text-[11px] font-extrabold text-rose-800">
-                ⚠️ 即使全部动物一起变卖（共可凑 {currentPlayer.cash + maxSellRefund} 金币）仍不足偿还{' '}
-                {pending.amountOwed}，只能点击下方宣布破产淘汰。
+                {adviceList.length === 0 && currentPlayer.animals.some((a) => a.isBossCore)
+                  ? '👑 本命兽王受霸体契约保护不可变卖；当前无其他可卖动物，现金不足将触发破产清盘！'
+                  : `⚠️ 即使全部动物一起变卖（共可凑 ${currentPlayer.cash + maxSellRefund} 金币）仍不足偿还 ${pending.amountOwed}，只能点击下方宣布破产淘汰。`}
               </div>
             )}
 

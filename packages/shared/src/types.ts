@@ -43,6 +43,8 @@ export interface OwnedAnimal {
   tileId: string;       // 对应的地图格子 ID
   bonusAttack: number;  // 绿星叠加攻击力 (+200/次)
   acquiredRound: number;
+  /** 魔王围猎模式下魔王的随身本命兽王标记（不可变卖、不可抢夺、免疫掉包与致死） */
+  isBossCore?: boolean;
 }
 
 export type StarColor = 'red' | 'green' | 'blue' | 'yellow' | 'black';
@@ -379,8 +381,18 @@ export interface PlayerState {
   /** 玩家上传的自定义静态头像 DataURL（可选，展示优先于 avatarEmoji） */
   avatarImage?: string;
   color: string;
-  /** 固定组队 2v2 模式下的所属队伍 */
+  /** 固定组队 2v2 模式下的所属队伍（魔王围猎下勇者统一使用 'blue' 以复用联盟共享钱包） */
   teamId?: TeamId;
+  /** 魔王围猎赛制下的阵营角色：boss（大魔王） / alliance（勇者讨伐联盟） */
+  factionRole?: 'boss' | 'alliance';
+  /** 魔王霸体韧性护盾：true 表示当前可抵挡 1 次控制/流放/坐牢 */
+  bossTenacity?: boolean;
+  /** 下次自动刷新魔王霸体韧性的大轮次 */
+  bossTenacityNextRound?: number;
+  /** 魔王被破甲后剩余的虚弱回合数（>0 时本命兽王决斗攻击力 -250） */
+  bossWeakenTurns?: number;
+  /** 魔王上一次选择「暗影摸牌」的大轮次（冷却间隔 1 轮） */
+  bossLastDrawRound?: number;
   isAI: boolean;
   isLocalHuman: boolean; // 是否为房主本机热座操作玩家
   ownerSocketId: string | null;
@@ -536,6 +548,7 @@ export type TurnPhase =
   | 'START_CORNER_PICK'  // 开局投出 5/6 点：自由任选一个出发角
   | 'TEAM_ROLE_PICK'     // 开局固定组队双人职业分工选择
   | 'LORD_TALENT_PICK'   // 开局领主天赋三选一
+  | 'BOSS_TURN_CHOICE'   // 魔王围猎：魔王回合前战术二选一（双骰狂飙 vs 暗影摸牌）
   | 'JAIL_TURN'          // 坐牢回合决策：用自有券 / 花500买别人券 / 蹲牢停1回合
   | 'JAIL_PASS_OFFER'    // 购买出狱券请求等待卖家同意或拒绝
   | 'WORD_COOP_OFFER'    // 集字合作拼字请求等待搭档同意或拒绝
@@ -822,6 +835,10 @@ export interface PendingStarRedTeamDuelRoll {
   defenderTeamId?: TeamId;
   /** 组队合体技「联合突袭」额外战力加成 */
   bondAssaultBonus?: number;
+  /** 魔王围猎 2v1 围殴标记 */
+  isBossHuntDuel?: boolean;
+  /** 魔王围猎固有威压加攻 */
+  bossPressureAtk?: number;
 }
 
 export interface PendingStarRedDuelRoll {
@@ -850,6 +867,10 @@ export interface PendingStarRedDuelRoll {
   resumeWaitRollAfterDuel?: boolean;
   /** 组队合体技「联合突袭」1v1 残阵兜底战力加成 */
   bondAssaultBonus?: number;
+  /** 攻方拼点骰倍率（默认 50，魔王为 100） */
+  attackerDiceMult?: number;
+  /** 守方拼点骰倍率（默认 50，魔王为 100） */
+  defenderDiceMult?: number;
 }
 
 export interface StarScanPlan {
@@ -1031,6 +1052,16 @@ export interface PendingTeamGhostSupport {
   tollDiscountPercent: number;
 }
 
+export interface PendingBossTurnChoice {
+  type: 'BOSS_TURN_CHOICE';
+  playerId: string;
+  canShadowDraw: boolean;
+  shadowDrawCooldownReason?: string;
+  handCount: number;
+  handLimit: number;
+  handFull: boolean;
+}
+
 export interface PendingStartCornerRoll {
   type: 'START_CORNER_ROLL';
   playerId: string;
@@ -1139,6 +1170,7 @@ export type PendingAction =
   | PendingStartCornerPick
   | PendingTeamRolePick
   | PendingLordTalentPick
+  | PendingBossTurnChoice
   | PendingJailTurn
   | PendingJailPassOffer
   | PendingWordCoopOffer
@@ -1187,6 +1219,8 @@ export interface RankingEntry {
   color: string;
   /** 固定组队 2v2 模式下的所属队伍 */
   teamId?: TeamId;
+  /** 魔王围猎模式下的阵营角色 */
+  factionRole?: 'boss' | 'alliance';
   animalCount: number;
   cash: number;
   animalValue: number;
@@ -1270,7 +1304,7 @@ export type LeaderboardPeriod =
 export type LeaderboardSortBy = 'score' | 'wins' | 'winRate' | 'avgScore' | 'games';
 
 /** 排行榜赛制筛选范围 */
-export type LeaderboardTeamMode = 'all' | 'ffa' | 'fixed_2v2';
+export type LeaderboardTeamMode = 'all' | 'ffa' | 'fixed_2v2' | 'boss_hunt';
 
 /** 排行榜赛制筛选展示选项 */
 export const LEADERBOARD_TEAM_MODE_OPTIONS: Array<{
@@ -1280,6 +1314,7 @@ export const LEADERBOARD_TEAM_MODE_OPTIONS: Array<{
   { value: 'all', label: '全部' },
   { value: 'ffa', label: '个人混战' },
   { value: 'fixed_2v2', label: '固定组队' },
+  { value: 'boss_hunt', label: '魔王围猎' },
 ];
 
 /** 排行榜时间筛选展示选项 */
@@ -1404,7 +1439,7 @@ export interface PlayerMatchSummary {
   roomId: string;
   roundCount: number;
   playerCount: number;
-  teamMode?: 'ffa' | 'fixed_2v2';
+  teamMode?: 'ffa' | 'fixed_2v2' | 'boss_hunt';
   winnerName: string | null;
   /** 本局开始时间戳（ms，旧局可能无记录） */
   startedAt?: number | null;
@@ -1428,7 +1463,7 @@ export interface MatchDetailRecord {
   roundCount: number;
   winAnimalCount: number;
   playerCount: number;
-  teamMode?: 'ffa' | 'fixed_2v2';
+  teamMode?: 'ffa' | 'fixed_2v2' | 'boss_hunt';
   winnerName: string | null;
   /** 本局开始时间戳（ms，旧局可能无记录） */
   startedAt?: number | null;
@@ -1509,7 +1544,7 @@ export interface GameConfig {
   redStarDuelDice?: boolean;   // 默认 false：启用红星决斗拼点波动（双方各投D6×50战力）
   redStarTeamDuel?: boolean;   // 默认 false：启用红星双打组队擂台（2v2，仅 >4 人局生效，与固定组队模式互斥）
   redStarTeamMode?: 'player_choice' | 'random'; // 默认 'player_choice'：玩家自选或系统随机决定单挑/双打
-  teamMode?: 'ffa' | 'fixed_2v2'; // 默认 'ffa'：个人混战；'fixed_2v2' 为 4/6/8 人固定 2v2 组队赛
+  teamMode?: 'ffa' | 'fixed_2v2' | 'boss_hunt'; // 默认 'ffa'：个人混战；'fixed_2v2' 为 4/6/8 人固定 2v2 组队赛；'boss_hunt' 为 3~6 人魔王围猎
   teamWinAnimalCount?: number; // 固定组队 2v2 模式下的全队获胜目标动物数（默认 16，房主可自设 6~40）
   strategyCards?: boolean;     // 默认 false：启用策略手牌槽（奇遇可获得主动策略卡，每回合投骰前限用1张）
   ecoWeather?: boolean;        // 默认 false：启用全图周期「生态天气/季度事件」（每5轮换季，盘活15种生物标签）
@@ -1538,6 +1573,14 @@ export interface GameConfig {
   animalAuction?: boolean;
   /** 默认 false：盲盒迷雾探险（开局隐藏无主动物真容，首探翻牌享 8 折） */
   fogExploration?: boolean;
+  /** 魔王围猎专属：默认 true，勇者开局配发 1 只低阶初始坐骑（220~360 攻） */
+  bossStarterMounts?: boolean;
+  /** 魔王围猎专属：默认 true，破产勇者回合自动幽灵祝福盟友且 1v2 支持付金复活 1 次 */
+  bossGhostSupport?: boolean;
+  /** 魔王围猎专属：默认 true，魔王高攻霸体防护（锁本命兽王/同轮限破甲1次/25%减租封顶900） */
+  bossArmorShield?: boolean;
+  /** 魔王围猎专属：勇者联盟队色（默认 'blue'，可选蓝/红/黄/绿，与魔王暗紫区分） */
+  bossAllianceTeamColor?: TeamId;
 }
 
 /** 悬赏通缉模式局内状态 */
@@ -1636,13 +1679,20 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   teamRoles: false,
   animalAuction: false,
   fogExploration: false,
+  bossStarterMounts: true,
+  bossGhostSupport: true,
+  bossArmorShield: true,
+  bossAllianceTeamColor: 'blue',
 };
 
 const VALID_CHANCE_MODES = new Set<ChanceCardMode>(['classic', 'hardcore', 'chaos', 'welfare']);
 const VALID_TOLL_MULTIPLIERS = new Set([0.5, 1, 1.5, 2]);
 const VALID_AI_SPEEDS = new Set([1, 1.5, 2, 3]);
 const VALID_TIMEOUTS = new Set([0, 30, 45, 60]);
-const VALID_MAX_ROUNDS = new Set([0, 15, 20, 30]);
+const VALID_MAX_ROUNDS = new Set([0, 15, 18, 20, 22, 24, 30]);
+/** 魔王围猎模式下允许的限时轮数档位（禁止选择不限轮数） */
+export const BOSS_HUNT_VALID_MAX_ROUNDS = [18, 20, 22, 24, 30] as const;
+const VALID_BOSS_HUNT_MAX_ROUNDS = new Set<number>(BOSS_HUNT_VALID_MAX_ROUNDS);
 const VALID_TEAM_ECONOMY_MODES = new Set<TeamEconomyMode>([
   'separate',
   'emergency_aid',
@@ -1665,27 +1715,49 @@ export function sanitizeGameConfig(
   const nextSpeed = Number(src.aiSpeed ?? base.aiSpeed ?? 1);
   const nextTimeout = Number(src.turnTimeoutSeconds ?? base.turnTimeoutSeconds ?? 0);
   const nextMaxRounds = Number(src.maxRounds ?? base.maxRounds ?? 0);
-  const nextTeamMode =
-    (src.teamMode ?? base.teamMode) === 'fixed_2v2' ? 'fixed_2v2' : 'ffa';
+  const rawTeamMode = src.teamMode ?? base.teamMode;
+  const nextTeamMode: GameConfig['teamMode'] =
+    rawTeamMode === 'fixed_2v2' || rawTeamMode === 'boss_hunt' ? rawTeamMode : 'ffa';
+  const isBossHunt = nextTeamMode === 'boss_hunt';
+  const isFixedTeam = nextTeamMode === 'fixed_2v2';
+  // 魔王围猎禁止选择不限轮数，必须从 18/20/22/24/30 轮中选择（切入时默认 20 轮，由房间再按人数对齐推荐值；切出时若未显式指定则归位 0 不限）
+  const sanitizedMaxRounds = isBossHunt
+    ? src.teamMode === 'boss_hunt' && base.teamMode !== 'boss_hunt' && src.maxRounds === undefined
+      ? 20
+      : VALID_BOSS_HUNT_MAX_ROUNDS.has(nextMaxRounds)
+        ? nextMaxRounds
+        : 20
+    : base.teamMode === 'boss_hunt' && src.teamMode && src.teamMode !== 'boss_hunt' && src.maxRounds === undefined
+      ? 0
+      : VALID_MAX_ROUNDS.has(nextMaxRounds)
+        ? nextMaxRounds
+        : 0;
   const rawTeamEconomyMode = (src.teamEconomyMode ?? base.teamEconomyMode ?? 'separate') as TeamEconomyMode;
-  const nextTeamEconomyMode: TeamEconomyMode =
-    nextTeamMode === 'fixed_2v2' && VALID_TEAM_ECONOMY_MODES.has(rawTeamEconomyMode)
+  // 从其他赛制切入魔王围猎时默认启用紧急输血；切回混战时归位各自核算
+  const nextTeamEconomyMode: TeamEconomyMode = isBossHunt
+    ? src.teamMode === 'boss_hunt' && base.teamMode !== 'boss_hunt' && !src.teamEconomyMode
+      ? 'emergency_aid'
+      : VALID_TEAM_ECONOMY_MODES.has(rawTeamEconomyMode)
+        ? rawTeamEconomyMode
+        : 'emergency_aid'
+    : isFixedTeam && VALID_TEAM_ECONOMY_MODES.has(rawTeamEconomyMode)
       ? rawTeamEconomyMode
       : 'separate';
   const nextEcosystemSynergy = Boolean(src.ecosystemSynergy ?? base.ecosystemSynergy ?? false);
   const nextTeamRoles =
-    nextTeamMode === 'fixed_2v2'
+    isFixedTeam
       ? Boolean(src.teamRoles ?? base.teamRoles ?? false)
       : false;
   const nextTeamBondUltimate =
-    nextTeamMode === 'fixed_2v2'
+    isFixedTeam
       ? Boolean(src.teamBondUltimate ?? base.teamBondUltimate ?? false)
       : false;
-  // 固定 2v2 开启队内双人职业分工时自动关闭开局领主天赋三选一，避免叠加膨胀
+  // 固定 2v2 开启队内双人职业分工或处于魔王围猎赛制时，自动关闭开局领主天赋三选一
   const nextLordTalents =
-    nextTeamMode === 'fixed_2v2' && nextTeamRoles
+    isBossHunt || (isFixedTeam && nextTeamRoles)
       ? false
       : Boolean(src.lordTalents ?? base.lordTalents ?? false);
+  const minBoardAnimals = isBossHunt ? 60 : 30;
 
   const sanitized: GameConfig = {
     ...base,
@@ -1701,7 +1773,7 @@ export function sanitizeGameConfig(
       ? Math.max(6, Math.min(40, Math.round(teamWinAnimalRaw)))
       : (DEFAULT_GAME_CONFIG.teamWinAnimalCount ?? 16),
     boardAnimalCount: Number.isFinite(boardAnimalRaw)
-      ? Math.max(30, Math.min(90, Math.round(boardAnimalRaw)))
+      ? Math.max(minBoardAnimals, Math.min(90, Math.round(boardAnimalRaw)))
       : 90,
     jailTurns: Number.isFinite(jailTurnsRaw)
       ? Math.max(1, Math.min(5, Math.round(jailTurnsRaw)))
@@ -1716,34 +1788,44 @@ export function sanitizeGameConfig(
     homeTileBonus: Boolean(src.homeTileBonus ?? base.homeTileBonus ?? false),
     ecosystemSynergy: nextEcosystemSynergy,
     redStarDuelDice: Boolean(src.redStarDuelDice ?? base.redStarDuelDice ?? false),
-    // 固定组队 2v2 下默认直接整队对战，与混战红星双打开关互斥
+    // 固定组队 2v2 与魔王围猎下默认直接按阵营对战，与混战红星双打开关互斥
     redStarTeamDuel:
-      nextTeamMode === 'fixed_2v2'
+      isFixedTeam || isBossHunt
         ? false
         : Boolean(src.redStarTeamDuel ?? base.redStarTeamDuel ?? false),
     redStarTeamMode:
       (src.redStarTeamMode ?? base.redStarTeamMode) === 'random' ? 'random' : 'player_choice',
-    strategyCards: Boolean(src.strategyCards ?? base.strategyCards ?? false),
+    // 魔王围猎依赖魔王回合暗影摸牌与战术博弈，默认强制开启策略手牌
+    strategyCards: isBossHunt ? true : Boolean(src.strategyCards ?? base.strategyCards ?? false),
     ecoWeather: Boolean(src.ecoWeather ?? base.ecoWeather ?? false),
     ecoWeatherRandom: (src.ecoWeatherRandom ?? base.ecoWeatherRandom ?? true) !== false,
     bankruptBuyback: Boolean(src.bankruptBuyback ?? base.bankruptBuyback ?? false),
     enableCashEffectAnim: Boolean(
       src.enableCashEffectAnim ?? base.enableCashEffectAnim ?? false
     ),
-    maxRounds: VALID_MAX_ROUNDS.has(nextMaxRounds) ? nextMaxRounds : 0,
-    bountyHunt: Boolean(src.bountyHunt ?? base.bountyHunt ?? false),
+    maxRounds: sanitizedMaxRounds,
+    // 魔王围猎自动关闭悬赏通缉，避免单 Boss 常驻通缉送钱
+    bountyHunt: isBossHunt ? false : Boolean(src.bountyHunt ?? base.bountyHunt ?? false),
     // 共享生态套装羁绊依赖生态套装总开关，总开关关闭时同步关闭避免误导界面
     teamSharedSynergy: nextEcosystemSynergy
       ? Boolean(src.teamSharedSynergy ?? base.teamSharedSynergy ?? false)
       : false,
     teamEconomyMode: nextTeamEconomyMode,
-    teamAllyStation: Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false),
+    teamAllyStation: isFixedTeam ? Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false) : false,
     teamReviveOrGhost: Boolean(src.teamReviveOrGhost ?? base.teamReviveOrGhost ?? false),
     teamBondUltimate: nextTeamBondUltimate,
     lordTalents: nextLordTalents,
     teamRoles: nextTeamRoles,
     animalAuction: Boolean(src.animalAuction ?? base.animalAuction ?? false),
     fogExploration: Boolean(src.fogExploration ?? base.fogExploration ?? false),
+    bossStarterMounts: (src.bossStarterMounts ?? base.bossStarterMounts ?? true) !== false,
+    bossGhostSupport: (src.bossGhostSupport ?? base.bossGhostSupport ?? true) !== false,
+    bossArmorShield: (src.bossArmorShield ?? base.bossArmorShield ?? true) !== false,
+    bossAllianceTeamColor: TEAM_IDS.includes(
+      (src.bossAllianceTeamColor ?? base.bossAllianceTeamColor ?? 'blue') as TeamId
+    )
+      ? ((src.bossAllianceTeamColor ?? base.bossAllianceTeamColor ?? 'blue') as TeamId)
+      : 'blue',
     aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
     turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
   };
@@ -1999,8 +2081,10 @@ export interface LastStepResult {
     defenderBasePower?: number;
     attackerDice?: number;
     attackerDiceRerollFrom?: number;
+    attackerDiceMult?: number;
     defenderDice?: number;
     defenderDiceRerollFrom?: number;
+    defenderDiceMult?: number;
     bondAssaultBonus?: number;
     passiveRewards?: BattlePassiveReward[];
     teamBattle?: {
@@ -2038,6 +2122,12 @@ export interface LastStepResult {
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
       bondAssaultBonus?: number;
+      /** 魔王围猎 2v1 决斗专属标识 */
+      isBossHuntDuel?: boolean;
+      bossPressureAtk?: number;
+      bossCracked?: boolean;
+      bossCrackBountyTotal?: number;
+      bossCrackRewardSuppressed?: boolean;
     };
   };
   floatingNotice?: {
@@ -2287,6 +2377,19 @@ export interface PublicBroadcast {
   teamBondUltimateSummary?: TeamBondUltimateSummary;
 }
 
+export interface BossHuntRuntimeState {
+  /** 勇者联盟已成功破甲击败魔王的累计次数 */
+  crackCount: number;
+  /** 上一次触发破甲赏金的大轮次（同一大轮内至多触发 1 次破甲吐赏金） */
+  lastCrackRound: number;
+  /** 合围夺冠所需的最低破甲次数 */
+  requiredCracks: number;
+  /** 勇者联盟合围夺冠所需的合计动物数 */
+  animalGoal: number;
+  /** 本局 2v1 决斗中魔王享有的固有威压加攻 */
+  pressureAtk: number;
+}
+
 export interface GameState {
   roomId: string;
   round: number;
@@ -2294,10 +2397,12 @@ export interface GameState {
   phase: TurnPhase;
   config: GameConfig;
   players: PlayerState[];
-  /** 固定组队 2v2 联合金库模式下每队的实时共享资金池 */
+  /** 固定组队 2v2 联合金库模式下每队的实时共享资金池（魔王围猎共享金库亦复用 'blue' 池） */
   teamWallets?: Partial<Record<TeamId, number>>;
   /** 固定组队 2v2 羁绊能量槽与合体技状态 */
   teamBondStates?: Partial<Record<TeamId, TeamBondTeamState>>;
+  /** 魔王围猎模式局内进度与破甲状态 */
+  bossHuntState?: BossHuntRuntimeState;
   mapNodes?: MapNode[]; // 每局动态生成的棋盘节点拓扑（为空时兜底使用全局 MAP_NODES）
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;
@@ -2333,6 +2438,8 @@ export interface LobbyPlayerSlot {
   color: string;
   /** 固定组队 2v2 模式下的大厅分队 */
   teamId?: TeamId;
+  /** 魔王围猎模式下是否被指定为大魔王 */
+  isBoss?: boolean;
   isAI: boolean;
   isLocalHuman: boolean;
   aiPersonality?: AIPersonality;
@@ -2403,7 +2510,8 @@ export type GameActionPayload =
   | { type: 'TEAM_TINKER_SKILL'; mode: 'slow' | 'sabotage'; targetPlayerId: string }
   | { type: 'TEAM_ASTROLOGER_SKILL'; targetPlayerId: string }
   | { type: 'ASTROLOGER_STEP_DECISION'; delta: -1 | 0 | 1 }
-  | { type: 'USE_TEAM_BOND_ULTIMATE'; kind: TeamBondUltimateKind; targetTeamId?: TeamId };
+  | { type: 'USE_TEAM_BOND_ULTIMATE'; kind: TeamBondUltimateKind; targetTeamId?: TeamId }
+  | { type: 'BOSS_TURN_CHOICE_DECISION'; choice: 'double_dice' | 'shadow_draw' };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',
@@ -2505,6 +2613,9 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
   if (game.phase === 'LORD_TALENT_PICK' && game.pendingAction?.type === 'LORD_TALENT_PICK') {
     return game.pendingAction.playerId;
   }
+  if (game.phase === 'BOSS_TURN_CHOICE' && game.pendingAction?.type === 'BOSS_TURN_CHOICE') {
+    return game.pendingAction.playerId;
+  }
   if (game.phase === 'ANIMAL_AUCTION' && game.pendingAction?.type === 'ANIMAL_AUCTION') {
     return game.pendingAction.currentBidderId;
   }
@@ -2568,13 +2679,21 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
 
 /**
  * 获取动物领地展示颜色：
- * 固定组队（fixed_2v2）模式下优先使用所属队伍颜色；个人混战模式下沿用玩家棋子颜色。
+ * 固定组队（fixed_2v2）模式下优先使用所属队伍颜色；
+ * 魔王围猎（boss_hunt）模式下魔王统一使用暗紫（#9333EA）、勇者使用所选联盟队色（默认苍蓝）；
+ * 个人混战模式下沿用玩家棋子颜色。
  */
 export function getTerritoryColor(
-  owner: Pick<PlayerState, 'color' | 'teamId'> | null | undefined,
+  owner: Pick<PlayerState, 'color' | 'teamId' | 'factionRole'> | null | undefined,
   teamMode?: GameConfig['teamMode']
 ): string | undefined {
   if (!owner) return undefined;
+  if (teamMode === 'boss_hunt') {
+    if (owner.factionRole === 'boss') return '#9333EA';
+    if (owner.factionRole === 'alliance') {
+      return owner.teamId ? (TEAM_META[owner.teamId]?.color ?? '#2563EB') : '#2563EB';
+    }
+  }
   if (teamMode === 'fixed_2v2' && owner.teamId) {
     return TEAM_META[owner.teamId]?.color ?? owner.color;
   }
@@ -2583,13 +2702,18 @@ export function getTerritoryColor(
 
 /**
  * 拼接动物领地归属展示文案：
- * 固定组队模式下在名字前附带队伍徽章与简称；个人混战模式下直接返回玩家展示名。
+ * 固定组队模式下在名字前附带队伍徽章与简称；
+ * 魔王围猎模式下在名字前附带魔王/勇者阵营徽章；
+ * 个人混战模式下直接返回玩家展示名。
  */
 export function getTerritoryOwnerLabel(
-  owner: Pick<PlayerState, 'teamId'> | null | undefined,
+  owner: Pick<PlayerState, 'teamId' | 'factionRole'> | null | undefined,
   teamMode: GameConfig['teamMode'] | undefined,
   displayName: string
 ): string {
+  if (teamMode === 'boss_hunt' && owner?.factionRole) {
+    return owner.factionRole === 'boss' ? `👑魔王 · ${displayName}` : `🛡️勇者 · ${displayName}`;
+  }
   if (teamMode === 'fixed_2v2' && owner?.teamId) {
     const meta = TEAM_META[owner.teamId];
     if (meta) return `${meta.emoji}${meta.shortName} · ${displayName}`;
@@ -2650,6 +2774,70 @@ export function groupRankingsByTeam<T extends RankingEntry>(
     group.totalAssets += r.totalAssets;
     if ((r.scoreEarned ?? 0) > group.earnedPerMember) {
       group.earnedPerMember = r.scoreEarned ?? 0;
+    }
+  }
+  return Array.from(map.values()).sort((a, b) => a.rank - b.rank);
+}
+
+export interface GroupedBossFactionRanking<T extends RankingEntry = RankingEntry> {
+  factionKey: 'boss' | 'alliance';
+  factionRole: 'boss' | 'alliance';
+  /** 勇者联盟使用的队伍色 ID；大魔王为 null */
+  teamId: TeamId | null;
+  rank: number;
+  isWinner: boolean;
+  allBankrupt: boolean;
+  members: T[];
+  totalAnimals: number;
+  totalAnimalValue: number;
+  totalCash: number;
+  totalAssets: number;
+  scoreEarned: number;
+}
+
+/**
+ * 将魔王围猎（boss_hunt）的终局/历史结算条目按「大魔王」与「勇者讨伐联盟」两个阵营归并汇总，
+ * 供局内终局结算弹窗与大厅历史战绩详单共用。
+ */
+export function groupRankingsByBossFaction<T extends RankingEntry>(
+  rankings: T[]
+): Array<GroupedBossFactionRanking<T>> {
+  const map = new Map<'boss' | 'alliance', GroupedBossFactionRanking<T>>();
+  for (const r of rankings) {
+    const role: 'boss' | 'alliance' = r.factionRole ?? (r.teamId ? 'alliance' : 'boss');
+    let group = map.get(role);
+    if (!group) {
+      group = {
+        factionKey: role,
+        factionRole: role,
+        teamId: role === 'alliance' ? (r.teamId ?? 'blue') : null,
+        rank: r.rank,
+        isWinner: Boolean(r.isWinner),
+        allBankrupt: true,
+        members: [],
+        totalAnimals: 0,
+        totalAnimalValue: 0,
+        totalCash: 0,
+        totalAssets: 0,
+        scoreEarned: r.scoreEarned ?? 0,
+      };
+      map.set(role, group);
+    }
+    group.members.push(r);
+    group.rank = Math.min(group.rank, r.rank);
+    if (r.isWinner) group.isWinner = true;
+    if (role === 'alliance' && !group.teamId && r.teamId) {
+      group.teamId = r.teamId;
+    }
+    if (!r.bankrupt) {
+      group.allBankrupt = false;
+      group.totalAnimals += r.animalCount;
+    }
+    group.totalAnimalValue += r.animalValue;
+    group.totalCash += r.cash;
+    group.totalAssets += r.totalAssets;
+    if ((r.scoreEarned ?? 0) > group.scoreEarned) {
+      group.scoreEarned = r.scoreEarned ?? 0;
     }
   }
   return Array.from(map.values()).sort((a, b) => a.rank - b.rank);

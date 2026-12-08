@@ -139,15 +139,26 @@ export function evaluateDebtSellOptions(
 ): DebtAnimalSellAdvice[] {
   const nodes = game.mapNodes ?? MAP_NODES;
   const nodeMap: Record<string, MapNode> = Object.fromEntries(nodes.map((n) => [n.id, n]));
-  // 仅统计当前未破产且未在监狱服刑的活跃对手
+  // 仅统计当前未破产、未坐牢且非同阵营队友的活跃对手
+  const isMate = (p: PlayerState) => {
+    if (p.id === debtor.id) return true;
+    if (game.config.teamMode === 'fixed_2v2') {
+      return Boolean(debtor.teamId && p.teamId && debtor.teamId === p.teamId);
+    }
+    if (game.config.teamMode === 'boss_hunt') {
+      return debtor.factionRole === 'alliance' && p.factionRole === 'alliance';
+    }
+    return false;
+  };
   const activeOpponents = game.players.filter(
-    (p) => p.id !== debtor.id && !p.bankrupt && p.jailTurnsLeft === 0
+    (p) => !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0
   );
   const biomeCounts = game.config.ecosystemSynergy
     ? getOwnerEffectiveBiomeCounts(debtor, game.players, game.config)
     : null;
 
-  const list = debtor.animals.map((owned: OwnedAnimal): DebtAnimalSellAdvice => {
+  const sellableAnimals = debtor.animals.filter((owned) => !owned.isBossCore);
+  const list = sellableAnimals.map((owned: OwnedAnimal): DebtAnimalSellAdvice => {
     const def = getAnimalDef(owned.animalId);
     const sellRefund = Math.floor(def.attack * getPlayerSellRefundRate(debtor, game.config));
     const isRiding = debtor.ridingAnimalId === owned.instanceId;

@@ -21,6 +21,7 @@ import {
   calcEffectiveAnimalToll,
   calcWeatherTollAdjust,
   getAnimalDef,
+  getBossAllianceTeamMeta,
   getOwnerEffectiveBiomeCounts,
   getOwnerPassiveTollConfig,
   getTerritoryColor,
@@ -2851,7 +2852,17 @@ export function BoardCanvas({
             : 260;
           const teamMeta =
             game.config.teamMode === 'fixed_2v2' && p.teamId ? TEAM_META[p.teamId] : null;
-          const pieceColor = teamMeta ? teamMeta.color : p.color;
+          const bossRole =
+            game.config.teamMode === 'boss_hunt' ? p.factionRole : undefined;
+          const bossAllianceMeta =
+            bossRole === 'alliance' ? getBossAllianceTeamMeta(p.teamId ?? game.config.bossAllianceTeamColor) : null;
+          const pieceColor = teamMeta
+            ? teamMeta.color
+            : bossRole === 'boss'
+              ? '#9333EA'
+              : bossAllianceMeta
+                ? bossAllianceMeta.color
+                : p.color;
           const isBountyTarget = Boolean(
             game.config.bountyHunt &&
               game.bounty &&
@@ -3023,9 +3034,20 @@ export function BoardCanvas({
                     {teamMeta.shortName}
                   </span>
                 )}
+                {!teamMeta && bossRole && (
+                  <span
+                    className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
+                    style={{
+                      backgroundColor: bossRole === 'boss' ? '#9333EA' : (bossAllianceMeta?.color ?? '#2563EB'),
+                      color: bossRole === 'boss' ? '#FFFFFF' : (bossAllianceMeta?.solidTextColor ?? '#FFFFFF'),
+                    }}
+                  >
+                    {bossRole === 'boss' ? '👑魔王' : '🛡️勇者'}
+                  </span>
+                )}
                 {is3D && (
                   <div
-                    className={`${teamMeta ? 'mt-0.5' : '-mt-1'} h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
+                    className={`${teamMeta || bossRole ? 'mt-0.5' : '-mt-1'} h-2 w-6 opacity-75 blur-[1px] ${p.isAI ? 'rounded-sm' : 'rounded-full'}`}
                     style={{ backgroundColor: pieceColor }}
                   />
                 )}
@@ -3121,7 +3143,12 @@ export function BoardCanvas({
               const miniTeamColor =
                 game.config.teamMode === 'fixed_2v2' && p.teamId
                   ? TEAM_META[p.teamId].color
-                  : p.color;
+                  : game.config.teamMode === 'boss_hunt' && p.factionRole
+                    ? p.factionRole === 'boss'
+                      ? '#9333EA'
+                      : getBossAllianceTeamMeta(p.teamId ?? game.config.bossAllianceTeamColor).color
+                    : p.color;
+              const isMiniBoss = game.config.teamMode === 'boss_hunt' && p.factionRole === 'boss';
               const isMiniBounty = Boolean(
                 game.config.bountyHunt &&
                   game.bounty &&
@@ -3146,9 +3173,9 @@ export function BoardCanvas({
                   <circle
                     cx={n.x}
                     cy={n.y}
-                    r="52"
+                    r={isMiniBoss ? '62' : '52'}
                     fill={miniTeamColor}
-                    stroke="#FFFFFF"
+                    stroke={isMiniBoss ? '#FDE047' : '#FFFFFF'}
                     strokeWidth="16"
                   />
                 </g>
