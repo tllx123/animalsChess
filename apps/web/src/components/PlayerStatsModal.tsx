@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ACHIEVEMENT_DEFS,
   ANIMALS,
@@ -7,6 +7,7 @@ import {
   getTeamRankRewardList,
   groupRankingsByTeam,
   type MatchDetailRecord,
+  type MatchHighlightsPage,
   type MatchPlayerDetail,
   type PlayerDexProgress,
   type PlayerHistoryRecord,
@@ -177,26 +178,40 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
   const [selectedMatchId, setSelectedMatchId] = useState<number | null>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
   const [matchDetail, setMatchDetail] = useState<MatchDetailRecord | null>(null);
+  const [highlightsItems, setHighlightsItems] = useState<string[]>([]);
+  const [highlightsTotal, setHighlightsTotal] = useState(0);
+  const [hasMoreHighlights, setHasMoreHighlights] = useState(false);
+  const [loadingMoreHighlights, setLoadingMoreHighlights] = useState(false);
+  const [highlightsError, setHighlightsError] = useState<string | null>(null);
   const [expandedTeamKeys, setExpandedTeamKeys] = useState<Record<string, boolean>>({});
   const [errorText, setErrorText] = useState<string | null>(null);
+  const detailReqSeqRef = useRef(0);
+  const highlightsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  const resetMatchDetailState = () => {
+    detailReqSeqRef.current += 1;
+    setSelectedMatchId(null);
+    setMatchDetail(null);
+    setHighlightsItems([]);
+    setHighlightsTotal(0);
+    setHasMoreHighlights(false);
+    setLoadingMoreHighlights(false);
+    setHighlightsError(null);
+    setExpandedTeamKeys({});
+    setErrorText(null);
+  };
 
   useEffect(() => {
     if (!playerName) {
       setHistory(null);
       setMatches([]);
       setDex(null);
-      setSelectedMatchId(null);
-      setMatchDetail(null);
-      setExpandedTeamKeys({});
-      setErrorText(null);
+      resetMatchDetailState();
       return;
     }
 
     let cancelled = false;
-    setSelectedMatchId(null);
-    setMatchDetail(null);
-    setExpandedTeamKeys({});
-    setErrorText(null);
+    resetMatchDetailState();
     setLoadingList(true);
 
     fetch(`/api/players/${encodeURIComponent(playerName)}/matches`)
@@ -228,25 +243,70 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
   }, [playerName]);
 
   const openMatchDetail = (matchId: number) => {
+    const reqSeq = detailReqSeqRef.current + 1;
+    detailReqSeqRef.current = reqSeq;
     setSelectedMatchId(matchId);
     setMatchDetail(null);
+    setHighlightsItems([]);
+    setHighlightsTotal(0);
+    setHasMoreHighlights(false);
+    setLoadingMoreHighlights(false);
+    setHighlightsError(null);
     setExpandedTeamKeys({});
     setErrorText(null);
     setLoadingDetail(true);
 
-    fetch(`/api/matches/${matchId}`)
+    fetch(`/api/matches/${matchId}?highlightsLimit=20`)
       .then(async (res) => {
         if (!res.ok) throw new Error('未找到该局详细战报');
         return (await res.json()) as { match: MatchDetailRecord };
       })
       .then((data) => {
+        if (reqSeq !== detailReqSeqRef.current) return;
+        const initialHighlights = data.match.highlights ?? [];
+        const total = data.match.highlightsTotal ?? initialHighlights.length;
         setMatchDetail(data.match);
+        setHighlightsItems(initialHighlights);
+        setHighlightsTotal(total);
+        setHasMoreHighlights(
+          Boolean(data.match.hasMoreHighlights ?? total > initialHighlights.length)
+        );
       })
       .catch((err) => {
+        if (reqSeq !== detailReqSeqRef.current) return;
         setErrorText(err instanceof Error ? err.message : '加载单局详情失败');
       })
       .finally(() => {
+        if (reqSeq !== detailReqSeqRef.current) return;
         setLoadingDetail(false);
+      });
+  };
+
+  const loadMoreHighlights = () => {
+    if (!selectedMatchId || !hasMoreHighlights || loadingMoreHighlights) return;
+    const reqSeq = detailReqSeqRef.current;
+    const offset = highlightsItems.length;
+    setLoadingMoreHighlights(true);
+    setHighlightsError(null);
+
+    fetch(`/api/matches/${selectedMatchId}/highlights?offset=${offset}&limit=20`)
+      .then(async (res) => {
+        if (!res.ok) throw new Error('加载更多战报失败');
+        return (await res.json()) as MatchHighlightsPage;
+      })
+      .then((page) => {
+        if (reqSeq !== detailReqSeqRef.current) return;
+        setHighlightsItems((prev) => [...prev, ...(page.items ?? [])]);
+        setHighlightsTotal(page.total);
+        setHasMoreHighlights(Boolean(page.hasMore));
+      })
+      .catch((err) => {
+        if (reqSeq !== detailReqSeqRef.current) return;
+        setHighlightsError(err instanceof Error ? err.message : '加载更多战报失败');
+      })
+      .finally(() => {
+        if (reqSeq !== detailReqSeqRef.current) return;
+        setLoadingMoreHighlights(false);
       });
   };
 
@@ -266,12 +326,7 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
           <div className="flex min-w-0 items-center gap-2.5">
             {selectedMatchId ? (
               <button
-                onClick={() => {
-                  setSelectedMatchId(null);
-                  setMatchDetail(null);
-                  setExpandedTeamKeys({});
-                  setErrorText(null);
-                }}
+                onClick={resetMatchDetailState}
                 className="inline-flex items-center gap-1 rounded-xl bg-white/20 px-2.5 py-1.5 text-xs font-black text-white transition hover:bg-white/30"
               >
                 <ArrowLeft className="h-3.5 w-3.5" /> 返回列表
@@ -528,6 +583,21 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                         目标：{isFixedTeamDetail ? '全队' : ''}集齐 {matchDetail.winAnimalCount} 只动物
                       </span>
                     </div>
+                    {highlightsTotal > 0 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          highlightsSectionRef.current?.scrollIntoView({
+                            behavior: 'smooth',
+                            block: 'start',
+                          })
+                        }
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-black text-amber-800 transition hover:bg-amber-100 active:scale-95"
+                      >
+                        <ScrollText className="h-3 w-3 text-amber-600" />
+                        直达战报 ({highlightsTotal}条)
+                      </button>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] font-semibold text-slate-500">
                     <span className="inline-flex items-center gap-1">
@@ -739,18 +809,65 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                   </div>
                 )}
 
-                {/* 关键战报回放摘录 */}
-                {matchDetail.highlights.length > 0 && (
-                  <div className="rounded-2xl border border-amber-200/80 bg-white p-4">
-                    <div className="mb-2 flex items-center gap-1.5 text-xs font-black text-slate-800">
-                      <ScrollText className="h-4 w-4 text-amber-600" /> 本局终局战报摘录
+                {/* 关键战报回放摘录（支持滚动下拉加载更多） */}
+                {highlightsItems.length > 0 && (
+                  <div
+                    ref={highlightsSectionRef}
+                    className="rounded-2xl border border-amber-200/80 bg-white p-4"
+                  >
+                    <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 text-xs font-black text-slate-800">
+                        <ScrollText className="h-4 w-4 text-amber-600" /> 本局终局战报摘录
+                      </div>
+                      <span className="text-[11px] font-bold text-slate-400">
+                        {hasMoreHighlights
+                          ? `已加载 ${highlightsItems.length} / ${highlightsTotal} 条`
+                          : `共 ${highlightsTotal} 条`}
+                      </span>
                     </div>
-                    <div className="max-h-44 space-y-1 overflow-y-auto text-[11px] leading-relaxed text-slate-600">
-                      {matchDetail.highlights.map((line, i) => (
+                    <div
+                      onScroll={(e) => {
+                        const el = e.currentTarget;
+                        if (el.scrollHeight - el.scrollTop - el.clientHeight <= 36) {
+                          loadMoreHighlights();
+                        }
+                      }}
+                      className="max-h-60 space-y-1 overflow-y-auto pr-1 text-[11px] leading-relaxed text-slate-600 sm:max-h-72"
+                    >
+                      {highlightsItems.map((line, i) => (
                         <div key={i} className="rounded-lg bg-slate-50 px-2.5 py-1">
                           {line}
                         </div>
                       ))}
+
+                      <div className="pt-1.5 text-center">
+                        {loadingMoreHighlights ? (
+                          <div className="rounded-lg bg-amber-50/70 py-1.5 text-[11px] font-bold text-amber-700">
+                            正在加载更多战报...
+                          </div>
+                        ) : highlightsError ? (
+                          <button
+                            type="button"
+                            onClick={loadMoreHighlights}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-200 bg-rose-50 px-3 py-1 text-[11px] font-bold text-rose-700 transition hover:bg-rose-100"
+                          >
+                            {highlightsError}，点击重试
+                          </button>
+                        ) : hasMoreHighlights ? (
+                          <button
+                            type="button"
+                            onClick={loadMoreHighlights}
+                            className="w-full rounded-lg border border-amber-200/80 bg-amber-50/70 py-1.5 text-[11px] font-bold text-amber-800 transition hover:bg-amber-100"
+                          >
+                            继续下拉或点击加载更多（剩余{' '}
+                            {Math.max(0, highlightsTotal - highlightsItems.length)} 条）
+                          </button>
+                        ) : (
+                          <div className="py-1 text-[10.5px] font-semibold text-slate-400">
+                            已加载全部 {highlightsTotal} 条战报
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}

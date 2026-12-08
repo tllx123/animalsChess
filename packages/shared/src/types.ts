@@ -1384,6 +1384,20 @@ export interface MatchDetailRecord {
   durationMs?: number | null;
   players: MatchPlayerDetail[];
   highlights: string[];
+  /** 本局战报总条数 */
+  highlightsTotal?: number;
+  /** 是否还有更多未加载的战报记录 */
+  hasMoreHighlights?: boolean;
+}
+
+/** 单局战报分页查询响应 */
+export interface MatchHighlightsPage {
+  matchId: number;
+  items: string[];
+  total: number;
+  offset: number;
+  limit: number;
+  hasMore: boolean;
 }
 
 /** 固定组队 2v2 经济模式（三选一） */

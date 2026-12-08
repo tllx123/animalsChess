@@ -91,6 +91,8 @@ export class RoomManager {
   private lastBountyIssuedSeqByRoom = new Map<string, number>();
   private lastScheduledActorByRoom = new Map<string, string>();
   private recordedFinishedRooms = new Set<string>();
+  private archivedLogsByRoom = new Map<string, { seenIds: Set<string>; lines: string[] }>();
+  private static readonly MAX_ARCHIVED_HIGHLIGHTS = 1000;
   private engine = new GameEngine();
   private aiController = new AIController();
   private slotReconnectTokens = new Map<string, string>();
@@ -652,6 +654,8 @@ export class RoomManager {
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
+    this.archivedLogsByRoom.delete(room.roomId);
+    this.syncArchivedLogs(room);
     this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
     return room;
@@ -673,6 +677,7 @@ export class RoomManager {
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
+    this.archivedLogsByRoom.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
     this.onRoomUpdated(room);
@@ -733,7 +738,8 @@ export class RoomManager {
         : `🎮 ${gp.avatarEmoji} ${gp.name} 已取消托管，恢复手动操作`,
       timestamp: Date.now(),
     });
-    if (room.game.logs.length > 80) room.game.logs.length = 80;
+    if (room.game.logs.length > 120) room.game.logs.length = 120;
+    this.syncArchivedLogs(room);
 
     this.scheduleAIIfNeeded(room);
     this.onRoomUpdated(room);
@@ -774,6 +780,7 @@ export class RoomManager {
     room.game.turnDeadlineAt = null;
 
     this.engine.applyAction(room.game, actorPlayerId, action);
+    this.syncArchivedLogs(room);
     if (room.game.phase === 'GAME_OVER') {
       this.finalizeGameIfNeeded(room);
       this.clearAITimer(room.roomId);
@@ -921,6 +928,7 @@ export class RoomManager {
     this.lastBountyIssuedSeqByRoom.delete(room.roomId);
     this.lastScheduledActorByRoom.delete(room.roomId);
     this.recordedFinishedRooms.delete(room.roomId);
+    this.archivedLogsByRoom.delete(room.roomId);
     this.deleteRoomTokens(room.roomId);
     this.rooms.delete(room.roomId);
 
@@ -1265,6 +1273,7 @@ export class RoomManager {
       const activePlayer = room.game.players.find((p) => p.id === expectedId);
       if (!activePlayer) return;
       const updated = this.engine.applyAction(room.game, activePlayer.id, action);
+      this.syncArchivedLogs(room);
       if (activePlayer.isAI && this.onRoomEmote) {
         const line = getAIPersonalityLine(activePlayer.aiPersonality, action.type);
         if (line && Math.random() < 0.55) {
@@ -1334,11 +1343,13 @@ export class RoomManager {
         message: `⏰ ${actor.avatarEmoji} ${actor.name} 操作超时，已自动切换为 AI 托管代打！`,
         timestamp: Date.now(),
       });
-      if (game.logs.length > 80) game.logs.length = 80;
+      if (game.logs.length > 120) game.logs.length = 120;
+      this.syncArchivedLogs(room);
 
       const action = this.aiController.decideAction(game);
       if (action) {
         const updated = this.engine.applyAction(game, actor.id, action);
+        this.syncArchivedLogs(room);
         if (updated.phase === 'GAME_OVER') {
           this.finalizeGameIfNeeded(room);
           this.clearTurnTimeoutTimer(room.roomId);
@@ -1353,13 +1364,38 @@ export class RoomManager {
     this.turnTimeoutTimers.set(room.roomId, timer);
   }
 
+  /** 增量归档房间全量战报文本（最新在前），避免 GameState.logs 超过 120 条被截断后丢失历史战报 */
+  private syncArchivedLogs(room: RoomState): void {
+    if (!room.game || !room.game.logs?.length) return;
+    let bucket = this.archivedLogsByRoom.get(room.roomId);
+    if (!bucket) {
+      bucket = { seenIds: new Set<string>(), lines: [] };
+      this.archivedLogsByRoom.set(room.roomId, bucket);
+    }
+
+    const newLines: string[] = [];
+    for (const entry of room.game.logs) {
+      if (bucket.seenIds.has(entry.id)) continue;
+      bucket.seenIds.add(entry.id);
+      newLines.push(`[第${entry.round}轮] ${entry.message}`);
+    }
+    if (newLines.length === 0) return;
+
+    bucket.lines.unshift(...newLines);
+    if (bucket.lines.length > RoomManager.MAX_ARCHIVED_HIGHLIGHTS) {
+      bucket.lines.length = RoomManager.MAX_ARCHIVED_HIGHLIGHTS;
+    }
+  }
+
   /** 结算终局并按名次写入历史积分榜（每局仅结算一次，防重入） */
   private finalizeGameIfNeeded(room: RoomState): void {
     if (!room.game || room.game.phase !== 'GAME_OVER') return;
     room.status = 'finished';
     if (this.recordedFinishedRooms.has(room.roomId)) return;
     this.recordedFinishedRooms.add(room.roomId);
-    this.profileStore.recordGameResult(room.game);
+    this.syncArchivedLogs(room);
+    const archivedLines = this.archivedLogsByRoom.get(room.roomId)?.lines;
+    this.profileStore.recordGameResult(room.game, archivedLines);
   }
 
   private clearAITimer(roomId: string): void {

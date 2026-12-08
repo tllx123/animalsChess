@@ -289,6 +289,51 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
       );
       expect(detail?.players[0].ridingAnimalName).toBeDefined();
       expect(detail?.highlights[0]).toContain('霸气虎王率先集齐');
+      expect(detail?.highlightsTotal).toBe(1);
+      expect(detail?.hasMoreHighlights).toBe(false);
+
+      // 校验 45 条战报归档与分页下拉加载接口
+      const manyLogs = Array.from({ length: 45 }, (_, idx) => ({
+        id: `hl_${idx}`,
+        round: 45 - idx,
+        timestamp: 1000 + idx,
+        type: 'system' as const,
+        message: `战报事件#${idx + 1}`,
+      }));
+      const mockManyLogsGame = {
+        ...mockGame,
+        roomId: 'RANK_HL_45',
+        logs: manyLogs,
+      } as GameState;
+      reloaded.recordGameResult(mockManyLogsGame);
+      const storeHighlights = new ProfileStore(tmp.filePath);
+      try {
+        const latestMatches = storeHighlights.getPlayerMatches('霸气虎王');
+        const hlMatchId = latestMatches.matches.find((m) => m.roomId === 'RANK_HL_45')!.matchId;
+        const hlDetail = storeHighlights.getMatchDetail(hlMatchId);
+        expect(hlDetail?.highlights).toHaveLength(20);
+        expect(hlDetail?.highlightsTotal).toBe(45);
+        expect(hlDetail?.hasMoreHighlights).toBe(true);
+        expect(hlDetail?.highlights[0]).toContain('战报事件#1');
+
+        const page2 = storeHighlights.getMatchHighlights(hlMatchId, 20, 20);
+        expect(page2).not.toBeNull();
+        expect(page2?.items).toHaveLength(20);
+        expect(page2?.items[0]).toContain('战报事件#21');
+        expect(page2?.items[19]).toContain('战报事件#40');
+        expect(page2?.total).toBe(45);
+        expect(page2?.hasMore).toBe(true);
+
+        const page3 = storeHighlights.getMatchHighlights(hlMatchId, 40, 20);
+        expect(page3?.items).toHaveLength(5);
+        expect(page3?.items[0]).toContain('战报事件#41');
+        expect(page3?.items[4]).toContain('战报事件#45');
+        expect(page3?.hasMore).toBe(false);
+
+        expect(storeHighlights.getMatchHighlights(999999, 0, 20)).toBeNull();
+      } finally {
+        storeHighlights.close();
+      }
     } finally {
       try {
         storeAfter?.close();

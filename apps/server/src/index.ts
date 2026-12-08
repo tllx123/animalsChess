@@ -185,19 +185,42 @@ app.get('/api/players/:name/dex', (req, res) => {
   res.json({ dex: profileStore.getPlayerDexProgress(playerName) });
 });
 
-// 查询单局完整详细数据（全员资产、动物清单与战报摘录）
+// 查询单局完整详细数据（全员资产、动物清单与首屏战报摘录）
 app.get('/api/matches/:matchId', (req, res) => {
   const matchId = Number(req.params.matchId);
   if (!Number.isInteger(matchId) || matchId <= 0) {
     res.status(400).json({ error: '无效的对局 ID' });
     return;
   }
-  const match = profileStore.getMatchDetail(matchId);
+  const limitRaw = Number(req.query.highlightsLimit ?? 20);
+  const highlightsLimit = Number.isFinite(limitRaw)
+    ? Math.max(1, Math.min(200, Math.floor(limitRaw)))
+    : 20;
+  const match = profileStore.getMatchDetail(matchId, highlightsLimit);
   if (!match) {
     res.status(404).json({ error: '未找到该局详细战报' });
     return;
   }
   res.json({ match });
+});
+
+// 分页查询单局战报摘录列表
+app.get('/api/matches/:matchId/highlights', (req, res) => {
+  const matchId = Number(req.params.matchId);
+  if (!Number.isInteger(matchId) || matchId <= 0) {
+    res.status(400).json({ error: '无效的对局 ID' });
+    return;
+  }
+  const offsetRaw = Number(req.query.offset ?? 0);
+  const limitRaw = Number(req.query.limit ?? 20);
+  const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+  const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 20;
+  const page = profileStore.getMatchHighlights(matchId, offset, limit);
+  if (!page) {
+    res.status(404).json({ error: '未找到该局详细战报' });
+    return;
+  }
+  res.json(page);
 });
 
 // 生产环境若前端已打包，自动托管静态文件

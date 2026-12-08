@@ -17,6 +17,7 @@ import {
   type LeaderboardTeamMode,
   type MatchAnimalSnapshot,
   type MatchDetailRecord,
+  type MatchHighlightsPage,
   type MatchPlayerDetail,
   type PlayerDexProgress,
   type PlayerHistoryRecord,
@@ -733,7 +734,7 @@ export class ProfileStore {
    * - 真人玩家与 AI 均按昵称累计写入 player_leaderboard；
    * - 写入 match_history（包含每位玩家详细动物列表、资产与核心战报）及 match_participants 索引。
    */
-  public recordGameResult(game: GameState): void {
+  public recordGameResult(game: GameState, archivedHighlights?: string[]): void {
     if (game.phase !== 'GAME_OVER' || !game.rankings) return;
 
     const playerById = new Map(game.players.map((p) => [p.id, p]));
@@ -963,7 +964,10 @@ export class ProfileStore {
         matchTeamMode === 'fixed_2v2'
           ? (game.config?.teamWinAnimalCount ?? 16)
           : (game.config?.winAnimalCount ?? 10);
-      const highlights = (game.logs ?? []).slice(0, 15).map((l) => `[第${l.round}轮] ${l.message}`);
+      const highlights =
+        archivedHighlights && archivedHighlights.length > 0
+          ? archivedHighlights.slice(0, 1000)
+          : (game.logs ?? []).slice(0, 1000).map((l) => `[第${l.round}轮] ${l.message}`);
 
       const res = insertMatch.run(
         game.roomId,
@@ -1283,8 +1287,8 @@ export class ProfileStore {
     };
   }
 
-  /** 根据单局 ID 查询某一局的完整详细战报数据 */
-  public getMatchDetail(matchId: number): MatchDetailRecord | null {
+  /** 根据单局 ID 查询某一局的完整详细战报数据（战报摘录默认返回首屏 20 条，可配合 getMatchHighlights 分页加载） */
+  public getMatchDetail(matchId: number, highlightsLimit = 20): MatchDetailRecord | null {
     const row = this.db
       .prepare(
         `SELECT id, room_id, round_count, win_animal_count, player_count, team_mode, winner_name, rankings_json, players_json, highlights_json, started_at, duration_ms, finished_at
@@ -1302,14 +1306,22 @@ export class ProfileStore {
       players = [];
     }
 
-    let highlights: string[] = [];
+    let allHighlights: string[] = [];
     try {
       if (row.highlights_json) {
-        highlights = JSON.parse(row.highlights_json) as string[];
+        const parsed = JSON.parse(row.highlights_json);
+        if (Array.isArray(parsed)) {
+          allHighlights = parsed as string[];
+        }
       }
     } catch {
-      highlights = [];
+      allHighlights = [];
     }
+
+    const safeLimit = Number.isFinite(highlightsLimit)
+      ? Math.max(1, Math.min(200, Math.floor(highlightsLimit)))
+      : 20;
+    const highlights = allHighlights.slice(0, safeLimit);
 
     return {
       id: row.id,
@@ -1326,6 +1338,48 @@ export class ProfileStore {
         (row.started_at != null ? Math.max(0, row.finished_at - row.started_at) : null),
       players,
       highlights,
+      highlightsTotal: allHighlights.length,
+      hasMoreHighlights: allHighlights.length > highlights.length,
+    };
+  }
+
+  /** 分页查询某一局的战报摘录记录 */
+  public getMatchHighlights(
+    matchId: number,
+    offset = 0,
+    limit = 20
+  ): MatchHighlightsPage | null {
+    const row = this.db
+      .prepare('SELECT id, highlights_json FROM match_history WHERE id = ?')
+      .get(matchId) as unknown as { id: number; highlights_json: string | null } | undefined;
+
+    if (!row) return null;
+
+    let allHighlights: string[] = [];
+    try {
+      if (row.highlights_json) {
+        const parsed = JSON.parse(row.highlights_json);
+        if (Array.isArray(parsed)) {
+          allHighlights = parsed as string[];
+        }
+      }
+    } catch {
+      allHighlights = [];
+    }
+
+    const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
+    const safeLimit = Number.isFinite(limit)
+      ? Math.max(1, Math.min(100, Math.floor(limit)))
+      : 20;
+    const items = allHighlights.slice(safeOffset, safeOffset + safeLimit);
+
+    return {
+      matchId: row.id,
+      items,
+      total: allHighlights.length,
+      offset: safeOffset,
+      limit: safeLimit,
+      hasMore: safeOffset + items.length < allHighlights.length,
     };
   }
 
