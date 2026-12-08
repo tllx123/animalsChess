@@ -1418,22 +1418,26 @@ export function ActionModals({
 
   const send = (action: GameActionPayload) =>
     onAction(getPendingActorId(game) ?? currentPlayer?.id ?? '', action);
+  const isStarBlackModal = !hasActiveDuelModal && pending?.type === 'STAR_BLACK_SELECT';
 
   return (
     <div className="fixed inset-0 z-40 flex items-center justify-center bg-slate-950/50 p-2 backdrop-blur-[2px] sm:p-4">
       <div
-        className={`max-h-[94dvh] w-full ${
-          pending?.type === 'LORD_TALENT_PICK' ||
-          pending?.type === 'TEAM_ROLE_PICK' ||
-          pending?.type === 'ASTROLOGER_STEP_CHOICE'
-            ? 'max-w-2xl'
-            : pending?.type === 'STAR_BLACK_SELECT' ||
-                pending?.type === 'STAR_RED_TEAM_PICK' ||
-                pending?.type === 'ANIMAL_AUCTION' ||
-                hasActiveTeamDuelModal
-              ? 'max-w-xl'
-              : 'max-w-lg'
-        } overflow-y-auto rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:rounded-3xl`}
+        className={`w-full rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:rounded-3xl ${
+          isStarBlackModal
+            ? 'flex max-h-[92dvh] max-w-xl flex-col overflow-hidden sm:max-h-[90dvh] sm:max-w-2xl md:max-w-4xl lg:max-w-5xl'
+            : `max-h-[94dvh] overflow-y-auto ${
+                pending?.type === 'LORD_TALENT_PICK' ||
+                pending?.type === 'TEAM_ROLE_PICK' ||
+                pending?.type === 'ASTROLOGER_STEP_CHOICE'
+                  ? 'max-w-2xl'
+                  : pending?.type === 'STAR_RED_TEAM_PICK' ||
+                      pending?.type === 'ANIMAL_AUCTION' ||
+                      hasActiveTeamDuelModal
+                    ? 'max-w-xl'
+                    : 'max-w-lg'
+              }`
+        }`}
       >
         {/* 红星 2v2 双打拼点波动（四人依次投掷拼点骰界面，含立体骰子动画） */}
         {hasActiveTeamDuelModal && (() => {
@@ -4591,353 +4595,385 @@ export function ActionModals({
           );
 
           return (
-            <div className="p-4 sm:p-6">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-lg font-black text-slate-900 sm:text-xl">
-                  ⚫ 黑星 · 更换骑行坐骑
-                </h3>
-                {activeWeatherMeta && (
-                  <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-800">
-                    {activeWeatherMeta.emoji} {activeWeatherMeta.name}战力已计入
-                  </span>
-                )}
-              </div>
-              <p className="mt-1 text-xs leading-relaxed text-slate-600">
-                {teammate
-                  ? '可先对照下方队友与各敌方玩家的当前骑行动物，点选你的动物预览队友协同与对敌战力压制后再确认换骑：'
-                  : '可先对照下方场上各玩家的当前骑行动物，点选你的动物预览战力压制效果后再确认换骑（将用于红星战斗与绿星 +200 强化）：'}
-              </p>
-
-              {/* 场上队友与各对手当前骑行动物情报区（支持点击右上角图标收起/展开） */}
-              <div className="mt-3 rounded-2xl border border-slate-200 bg-slate-100/80 p-3">
-                <div className="flex items-center justify-between gap-2 text-[11px] font-black text-slate-700">
-                  <span className="min-w-0 truncate">
-                    🔭{' '}
-                    {teammate
-                      ? `场上队友与对手坐骑（队友1 + 对手${enemies.length}）`
-                      : `场上对手当前骑行坐骑（${enemies.length} 位）`}
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setBlackIntelCollapsed((v) => !v)}
-                    aria-expanded={!blackIntelCollapsed}
-                    title={blackIntelCollapsed ? '展开场上坐骑情报' : '收起场上坐骑情报'}
-                    className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-300/80 bg-white px-2 py-0.5 text-[10.5px] font-extrabold text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
-                  >
-                    {blackIntelCollapsed ? (
-                      <>
-                        <span>展开</span>
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      </>
-                    ) : (
-                      <>
-                        <span>收起</span>
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      </>
-                    )}
-                  </button>
-                </div>
-                {selectedCombat && (
-                  <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                    <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-900">
-                      预览我方：{selectedCombat.def.name}（攻 {selectedCombat.totalPower}）
+            <div className="flex min-h-0 flex-1 flex-col">
+              {/* 顶部固定 Header：保留完整标题、天气说明与规则提示 */}
+              <div className="shrink-0 border-b border-amber-200/80 bg-[#FAF6ED] px-3.5 pt-3.5 pb-2.5 sm:px-5 sm:pt-4 sm:pb-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-base font-black text-slate-900 sm:text-xl">
+                    ⚫ 黑星 · 更换骑行坐骑
+                  </h3>
+                  {activeWeatherMeta && (
+                    <span className="rounded-full bg-violet-100 px-2.5 py-0.5 text-[11px] font-black text-violet-800">
+                      {activeWeatherMeta.emoji} {activeWeatherMeta.name}战力已计入
                     </span>
-                  </div>
-                )}
+                  )}
+                </div>
+                <p className="mt-1 text-[11px] leading-snug text-slate-600 sm:text-xs sm:leading-relaxed">
+                  {teammate
+                    ? '可先对照下方队友与各敌方玩家的当前骑行动物，点选你的动物预览队友协同与对敌战力压制后再确认换骑：'
+                    : '可先对照下方场上各玩家的当前骑行动物，点选你的动物预览战力压制效果后再确认换骑（将用于红星战斗与绿星 +200 强化）：'}
+                </p>
+              </div>
 
-                {!blackIntelCollapsed && (
-                  <div className="mt-2 grid max-h-40 grid-cols-1 gap-1.5 overflow-y-auto pr-0.5 sm:grid-cols-2">
-                    {orderedIntelPlayers.map((opp) => {
-                      const isMate = Boolean(teammate && opp.id === teammate.id);
-                      const oppTeamMeta =
-                        isFixedTeam && opp.teamId ? TEAM_META[opp.teamId] : null;
-                      const oppRiding = opp.ridingAnimalId
-                        ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
-                        : undefined;
-                      const oppCombat = oppRiding
-                        ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId, game.config)
-                        : null;
-                      const mateSynergy =
-                        isMate &&
-                        selectedCombat &&
-                        oppCombat &&
-                        !opp.bankrupt &&
-                        opp.jailTurnsLeft === 0
-                          ? evaluateTeamDuelSide(selectedCombat.def.id, oppCombat.def.id, [])
-                          : null;
-                      const matchup =
-                        !isMate &&
-                        selectedCombat &&
-                        oppCombat &&
-                        !opp.bankrupt &&
-                        opp.jailTurnsLeft === 0
-                          ? getDuelMatchupBadge(
-                              selectedCombat.totalPower,
-                              oppCombat.totalPower,
-                              game.config.redStarDuelDice
-                            )
-                          : null;
-
-                      return (
-                        <div
-                          key={opp.id}
-                          className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
-                            opp.bankrupt
-                              ? 'border-slate-200 bg-slate-50/70 opacity-60'
-                              : isMate
-                                ? 'border-indigo-300 bg-indigo-50/70 shadow-2xs'
-                                : opp.jailTurnsLeft > 0
-                                  ? 'border-amber-200/80 bg-amber-50/50'
-                                  : 'border-white bg-white shadow-2xs'
-                          }`}
+              {/* 中间自适应主体：手机端统一纵向滚动，大于手机端拆为左右分栏各自独立滚动 */}
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-2.5 sm:px-5 sm:py-3 md:flex md:flex-col md:overflow-hidden md:px-5 md:py-3.5">
+                <div
+                  className={
+                    !blackIntelCollapsed
+                      ? 'flex flex-col gap-2.5 sm:gap-3 md:grid md:min-h-0 md:flex-1 md:grid-cols-[minmax(270px,0.9fr)_minmax(0,1.45fr)] md:gap-4'
+                      : 'flex flex-col gap-2.5 sm:gap-3 md:flex md:min-h-0 md:flex-1 md:flex-col md:gap-3'
+                  }
+                >
+                  {/* 场上队友与各对手当前骑行动物情报区（支持点击右上角图标收起/展开） */}
+                  <div
+                    className={`flex flex-col rounded-2xl border border-slate-200 bg-slate-100/80 p-2.5 sm:p-3 ${
+                      !blackIntelCollapsed ? 'md:min-h-0' : 'md:shrink-0'
+                    }`}
+                  >
+                    <div className="shrink-0">
+                      <div className="flex items-center justify-between gap-2 text-[11px] font-black text-slate-700">
+                        <span className="min-w-0 truncate">
+                          🔭{' '}
+                          {teammate
+                            ? `场上队友与对手坐骑（队友1 + 对手${enemies.length}）`
+                            : `场上对手当前骑行坐骑（${enemies.length} 位）`}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setBlackIntelCollapsed((v) => !v)}
+                          aria-expanded={!blackIntelCollapsed}
+                          title={blackIntelCollapsed ? '展开场上坐骑情报' : '收起场上坐骑情报'}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-slate-300/80 bg-white px-2 py-0.5 text-[10.5px] font-extrabold text-slate-600 shadow-2xs transition hover:bg-slate-50 hover:text-slate-900"
                         >
-                          <div className="flex min-w-0 items-center gap-2">
-                            <span
-                              className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white"
-                              style={{ borderColor: opp.color }}
+                          {blackIntelCollapsed ? (
+                            <>
+                              <span>展开</span>
+                              <ChevronDown className="h-3.5 w-3.5" />
+                            </>
+                          ) : (
+                            <>
+                              <span>收起</span>
+                              <ChevronUp className="h-3.5 w-3.5" />
+                            </>
+                          )}
+                        </button>
+                      </div>
+                      {selectedCombat && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                          <span className="rounded-full bg-amber-100 px-2.5 py-0.5 text-[11px] font-black text-amber-900">
+                            预览我方：{selectedCombat.def.name}（攻 {selectedCombat.totalPower}）
+                          </span>
+                        </div>
+                      )}
+                    </div>
+
+                    {!blackIntelCollapsed && (
+                      <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2 md:min-h-0 md:flex-1 md:grid-cols-1 md:content-start md:overflow-y-auto md:overscroll-contain md:pr-1">
+                        {orderedIntelPlayers.map((opp) => {
+                          const isMate = Boolean(teammate && opp.id === teammate.id);
+                          const oppTeamMeta =
+                            isFixedTeam && opp.teamId ? TEAM_META[opp.teamId] : null;
+                          const oppRiding = opp.ridingAnimalId
+                            ? opp.animals.find((a) => a.instanceId === opp.ridingAnimalId)
+                            : undefined;
+                          const oppCombat = oppRiding
+                            ? calcMountCombatPower(oppRiding, opp, 'defender', activeWeatherId, game.config)
+                            : null;
+                          const mateSynergy =
+                            isMate &&
+                            selectedCombat &&
+                            oppCombat &&
+                            !opp.bankrupt &&
+                            opp.jailTurnsLeft === 0
+                              ? evaluateTeamDuelSide(selectedCombat.def.id, oppCombat.def.id, [])
+                              : null;
+                          const matchup =
+                            !isMate &&
+                            selectedCombat &&
+                            oppCombat &&
+                            !opp.bankrupt &&
+                            opp.jailTurnsLeft === 0
+                              ? getDuelMatchupBadge(
+                                  selectedCombat.totalPower,
+                                  oppCombat.totalPower,
+                                  game.config.redStarDuelDice
+                                )
+                              : null;
+
+                          return (
+                            <div
+                              key={opp.id}
+                              className={`flex items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 ${
+                                opp.bankrupt
+                                  ? 'border-slate-200 bg-slate-50/70 opacity-60'
+                                  : isMate
+                                    ? 'border-indigo-300 bg-indigo-50/70 shadow-2xs'
+                                    : opp.jailTurnsLeft > 0
+                                      ? 'border-amber-200/80 bg-amber-50/50'
+                                      : 'border-white bg-white shadow-2xs'
+                              }`}
                             >
-                              <PlayerAvatar
-                                avatarEmoji={opp.avatarEmoji}
-                                avatarImage={opp.avatarImage}
-                                alt={opp.name}
-                                className="h-full w-full"
-                                emojiClassName="text-xs"
-                              />
-                            </span>
-                            <div className="min-w-0">
-                              <div className="flex flex-wrap items-center gap-1 text-[11px] font-extrabold text-slate-900">
-                                <PlayerNameTag
-                                  playerId={opp.id}
-                                  playerName={opp.name}
-                                  mySlotId={mySlotId}
-                                  className="max-w-[78px] truncate"
-                                />
-                                {isMate && (
-                                  <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-0.2 text-[9px] font-black text-white">
-                                    🤝 队友
-                                  </span>
-                                )}
-                                {oppTeamMeta && (
-                                  <span
-                                    className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-black"
-                                    style={{
-                                      backgroundColor: oppTeamMeta.badgeBg,
-                                      borderColor: oppTeamMeta.borderTint,
-                                      color: oppTeamMeta.textColor,
-                                    }}
-                                  >
-                                    {oppTeamMeta.emoji}
-                                    {oppTeamMeta.shortName}
-                                  </span>
-                                )}
-                                {opp.bankrupt ? (
-                                  <span className="shrink-0 rounded bg-slate-200 px-1 text-[9px] font-bold text-slate-600">
-                                    破产
-                                  </span>
-                                ) : opp.jailTurnsLeft > 0 ? (
-                                  <span className="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
-                                    ⛓️狱中{opp.jailTurnsLeft}
-                                  </span>
-                                ) : null}
-                              </div>
-                              {oppCombat ? (
-                                <div className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-slate-600">
-                                  <AnimalAvatar
-                                    animalId={oppCombat.def.id}
-                                    className="h-4 w-4 shrink-0"
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className="flex h-6 w-6 shrink-0 items-center justify-center overflow-hidden rounded-full border bg-white"
+                                  style={{ borderColor: opp.color }}
+                                >
+                                  <PlayerAvatar
+                                    avatarEmoji={opp.avatarEmoji}
+                                    avatarImage={opp.avatarImage}
+                                    alt={opp.name}
+                                    className="h-full w-full"
                                     emojiClassName="text-xs"
                                   />
-                                  <span className="truncate text-slate-800">{oppCombat.def.name}</span>
-                                  <span className="shrink-0 text-rose-600">攻 {oppCombat.totalPower}</span>
-                                  {oppCombat.weather.climbDefendBonus > 0 && (
-                                    <span
-                                      title="暗夜狩猎季【会爬树】迎战+100已计入"
-                                      className="shrink-0 text-[9px] text-violet-700"
-                                    >
-                                      🌙+{oppCombat.weather.climbDefendBonus}
-                                    </span>
+                                </span>
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1 text-[11px] font-extrabold text-slate-900">
+                                    <PlayerNameTag
+                                      playerId={opp.id}
+                                      playerName={opp.name}
+                                      mySlotId={mySlotId}
+                                      className="max-w-[88px] truncate md:max-w-[120px]"
+                                    />
+                                    {isMate && (
+                                      <span className="shrink-0 rounded bg-indigo-600 px-1.5 py-0.2 text-[9px] font-black text-white">
+                                        🤝 队友
+                                      </span>
+                                    )}
+                                    {oppTeamMeta && (
+                                      <span
+                                        className="inline-flex shrink-0 items-center gap-0.5 rounded border px-1 py-0.2 text-[9px] font-black"
+                                        style={{
+                                          backgroundColor: oppTeamMeta.badgeBg,
+                                          borderColor: oppTeamMeta.borderTint,
+                                          color: oppTeamMeta.textColor,
+                                        }}
+                                      >
+                                        {oppTeamMeta.emoji}
+                                        {oppTeamMeta.shortName}
+                                      </span>
+                                    )}
+                                    {opp.bankrupt ? (
+                                      <span className="shrink-0 rounded bg-slate-200 px-1 text-[9px] font-bold text-slate-600">
+                                        破产
+                                      </span>
+                                    ) : opp.jailTurnsLeft > 0 ? (
+                                      <span className="shrink-0 rounded bg-amber-100 px-1 text-[9px] font-bold text-amber-800">
+                                        ⛓️狱中{opp.jailTurnsLeft}
+                                      </span>
+                                    ) : null}
+                                  </div>
+                                  {oppCombat ? (
+                                    <div className="mt-0.5 flex items-center gap-1 text-[10px] font-bold text-slate-600">
+                                      <AnimalAvatar
+                                        animalId={oppCombat.def.id}
+                                        className="h-4 w-4 shrink-0"
+                                        emojiClassName="text-xs"
+                                      />
+                                      <span className="truncate text-slate-800">{oppCombat.def.name}</span>
+                                      <span className="shrink-0 text-rose-600">攻 {oppCombat.totalPower}</span>
+                                      {oppCombat.weather.climbDefendBonus > 0 && (
+                                        <span
+                                          title="暗夜狩猎季【会爬树】迎战+100已计入"
+                                          className="shrink-0 text-[9px] text-violet-700"
+                                        >
+                                          🌙+{oppCombat.weather.climbDefendBonus}
+                                        </span>
+                                      )}
+                                    </div>
+                                  ) : (
+                                    <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
+                                      {opp.bankrupt ? '已退场' : '未骑行动物'}
+                                    </div>
                                   )}
                                 </div>
+                              </div>
+
+                              {isMate ? (
+                                !opp.bankrupt && opp.jailTurnsLeft === 0 ? (
+                                  mateSynergy && mateSynergy.synergyBonus > 0 ? (
+                                    <span
+                                      title={mateSynergy.synergyLabels.join(' / ')}
+                                      className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-2 py-0.5 text-[9.5px] font-black text-white"
+                                    >
+                                      ✨ 协同+{mateSynergy.synergyBonus}
+                                    </span>
+                                  ) : (
+                                    <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-100 px-2 py-0.5 text-[9.5px] font-black text-indigo-700">
+                                      {oppCombat ? '🤝 同队搭档' : '待配坐骑'}
+                                    </span>
+                                  )
+                                ) : null
                               ) : (
-                                <div className="mt-0.5 text-[10px] font-semibold text-slate-400">
-                                  {opp.bankrupt ? '已退场' : '未骑行动物'}
-                                </div>
+                                matchup && (
+                                  <span
+                                    className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-black ${matchup.cls}`}
+                                  >
+                                    {matchup.label}
+                                  </span>
+                                )
                               )}
                             </div>
-                          </div>
-
-                          {isMate ? (
-                            !opp.bankrupt && opp.jailTurnsLeft === 0 ? (
-                              mateSynergy && mateSynergy.synergyBonus > 0 ? (
-                                <span
-                                  title={mateSynergy.synergyLabels.join(' / ')}
-                                  className="shrink-0 whitespace-nowrap rounded-full bg-indigo-600 px-2 py-0.5 text-[9.5px] font-black text-white"
-                                >
-                                  ✨ 协同+{mateSynergy.synergyBonus}
-                                </span>
-                              ) : (
-                                <span className="shrink-0 whitespace-nowrap rounded-full bg-indigo-100 px-2 py-0.5 text-[9.5px] font-black text-indigo-700">
-                                  {oppCombat ? '🤝 同队搭档' : '待配坐骑'}
-                                </span>
-                              )
-                            ) : null
-                          ) : (
-                            matchup && (
-                              <span
-                                className={`shrink-0 whitespace-nowrap rounded-full px-1.5 py-0.5 text-[10px] font-black ${matchup.cls}`}
-                              >
-                                {matchup.label}
-                              </span>
-                            )
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
-              </div>
-
-              {/* 我的动物选择列表（点选预览，底部确认） */}
-              <div className="mt-3 flex flex-col gap-0.5 text-[11px] font-black text-slate-700 sm:flex-row sm:items-center sm:justify-between">
-                <span className="whitespace-nowrap">
-                  🐎 选择我的出战坐骑（{pending.animals.length} 只可选）
-                </span>
-                {activeMountedOpponents.length > 0 && (
-                  <span className="text-[10px] font-bold text-slate-500">
-                    显示攻方实战战力与可胜在场对手数
-                  </span>
-                )}
-              </div>
-              <div className="mt-2 grid max-h-64 grid-cols-1 gap-2 overflow-y-auto p-0.5 sm:grid-cols-2">
-                {pending.animals.map((a) => {
-                  const isRiding = a.instanceId === pending.currentRidingId;
-                  const isSelected = a.instanceId === selectedBlackRidingId;
-                  const selfCombat = calcMountCombatPower(
-                    a,
-                    currentPlayer,
-                    'attacker',
-                    activeWeatherId,
-                    game.config
-                  );
-                  const beatCount = activeMountedOpponents.filter(
-                    (oppPow) => selfCombat.totalPower > oppPow
-                  ).length;
-                  const mateSynergyEval = teammateRiding
-                    ? evaluateTeamDuelSide(selfCombat.def.id, teammateRiding.animalId, [])
-                    : null;
-                  const specialAtkDelta = selfCombat.tempBoost + selfCombat.weather.totalBonus;
-                  const hasSpecialAtkDelta = specialAtkDelta !== 0;
-
-                  return (
-                    <div
-                      key={a.instanceId}
-                      className={`rounded-2xl border-2 p-1.5 transition ${
-                        isSelected
-                          ? 'border-slate-900 bg-amber-50/90 shadow-md'
-                          : 'border-transparent bg-white/60 hover:border-slate-300'
-                      }`}
-                    >
-                      <div className="mb-1 flex items-center justify-between gap-1 px-1 text-[10px] font-extrabold">
-                        <div className="flex flex-wrap items-center gap-1">
-                          <span className="text-rose-600">
-                            ⚔️ 攻 {selfCombat.totalPower}
-                          </span>
-                          {hasSpecialAtkDelta && (
-                            <span
-                              className={`rounded px-1 text-[9px] ${
-                                specialAtkDelta > 0
-                                  ? 'bg-violet-100 text-violet-800'
-                                  : 'bg-amber-100 text-amber-800'
-                              }`}
-                            >
-                              {specialAtkDelta > 0
-                                ? `含加成+${specialAtkDelta}`
-                                : `缺水${specialAtkDelta}`}
-                            </span>
-                          )}
-                          {activeMountedOpponents.length > 0 && (
-                            <span
-                              className={`rounded-full px-1.5 py-0.5 ${
-                                beatCount === activeMountedOpponents.length
-                                  ? 'bg-emerald-100 text-emerald-700'
-                                  : beatCount > 0
-                                    ? 'bg-amber-100 text-amber-800'
-                                    : 'bg-slate-200 text-slate-600'
-                              }`}
-                            >
-                              可压制 {beatCount}/{activeMountedOpponents.length}
-                            </span>
-                          )}
-                          {mateSynergyEval && mateSynergyEval.synergyBonus > 0 && (
-                            <span
-                              title={mateSynergyEval.synergyLabels.join(' / ')}
-                              className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-black text-indigo-700"
-                            >
-                              ✨ 协同+{mateSynergyEval.synergyBonus}
-                            </span>
-                          )}
-                        </div>
-                        {isSelected && (
-                          <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[9px] font-black text-white">
-                            ✓ 已选中
-                          </span>
-                        )}
+                          );
+                        })}
                       </div>
-                      <AnimalCard
-                        animalId={a.animalId}
-                        bonusAttack={a.bonusAttack}
-                        tempAttackBoost={selfCombat.tempBoost}
-                        weatherAttackExtra={selfCombat.weather.totalBonus}
-                        weatherAttackDefendExtra={
-                          activeWeatherId
-                            ? getWeatherDuelBonusBreakdown(
-                                selfCombat.def.tags,
-                                'defender',
-                                activeWeatherId
-                              ).climbDefendBonus
-                            : 0
-                        }
-                        weatherLabel={
-                          activeWeatherId
-                            ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
-                            : undefined
-                        }
-                        isRiding={isRiding}
-                        compact
-                        onClick={() => setSelectedBlackRidingId(a.instanceId)}
-                      />
+                    )}
+                  </div>
+
+                  {/* 我的动物选择列表（点选预览，底部确认） */}
+                  <div className="flex flex-col md:min-h-0 md:flex-1">
+                    <div className="flex shrink-0 flex-col gap-0.5 text-[11px] font-black text-slate-700 sm:flex-row sm:items-center sm:justify-between">
+                      <span className="whitespace-nowrap">
+                        🐎 选择我的出战坐骑（{pending.animals.length} 只可选）
+                      </span>
+                      {activeMountedOpponents.length > 0 && (
+                        <span className="text-[10px] font-bold text-slate-500">
+                          显示攻方实战战力与可胜在场对手数
+                        </span>
+                      )}
                     </div>
-                  );
-                })}
+                    <div
+                      className={`mt-2 grid grid-cols-1 gap-2 p-0.5 sm:grid-cols-2 ${
+                        blackIntelCollapsed ? 'md:grid-cols-3' : 'md:grid-cols-2'
+                      } md:min-h-0 md:flex-1 md:content-start md:overflow-y-auto md:overscroll-contain md:pr-1`}
+                    >
+                      {pending.animals.map((a) => {
+                        const isRiding = a.instanceId === pending.currentRidingId;
+                        const isSelected = a.instanceId === selectedBlackRidingId;
+                        const selfCombat = calcMountCombatPower(
+                          a,
+                          currentPlayer,
+                          'attacker',
+                          activeWeatherId,
+                          game.config
+                        );
+                        const beatCount = activeMountedOpponents.filter(
+                          (oppPow) => selfCombat.totalPower > oppPow
+                        ).length;
+                        const mateSynergyEval = teammateRiding
+                          ? evaluateTeamDuelSide(selfCombat.def.id, teammateRiding.animalId, [])
+                          : null;
+                        const specialAtkDelta = selfCombat.tempBoost + selfCombat.weather.totalBonus;
+                        const hasSpecialAtkDelta = specialAtkDelta !== 0;
+
+                        return (
+                          <button
+                            key={a.instanceId}
+                            type="button"
+                            onClick={() => setSelectedBlackRidingId(a.instanceId)}
+                            className={`w-full cursor-pointer rounded-2xl border-2 p-1.5 text-left transition ${
+                              isSelected
+                                ? 'border-slate-900 bg-amber-50/95 shadow-md ring-2 ring-amber-400/50'
+                                : isRiding
+                                  ? 'border-amber-300/80 bg-white/85 hover:border-slate-400 hover:bg-white'
+                                  : 'border-slate-200/80 bg-white/75 hover:border-slate-400 hover:bg-white'
+                            }`}
+                          >
+                            <div className="mb-1 flex items-center justify-between gap-1 px-1 text-[10px] font-extrabold">
+                              <div className="flex flex-wrap items-center gap-1">
+                                <span className="text-rose-600">
+                                  ⚔️ 攻 {selfCombat.totalPower}
+                                </span>
+                                {hasSpecialAtkDelta && (
+                                  <span
+                                    className={`rounded px-1 text-[9px] ${
+                                      specialAtkDelta > 0
+                                        ? 'bg-violet-100 text-violet-800'
+                                        : 'bg-amber-100 text-amber-800'
+                                    }`}
+                                  >
+                                    {specialAtkDelta > 0
+                                      ? `含加成+${specialAtkDelta}`
+                                      : `缺水${specialAtkDelta}`}
+                                  </span>
+                                )}
+                                {activeMountedOpponents.length > 0 && (
+                                  <span
+                                    className={`rounded-full px-1.5 py-0.5 ${
+                                      beatCount === activeMountedOpponents.length
+                                        ? 'bg-emerald-100 text-emerald-700'
+                                        : beatCount > 0
+                                          ? 'bg-amber-100 text-amber-800'
+                                          : 'bg-slate-200 text-slate-600'
+                                    }`}
+                                  >
+                                    可压制 {beatCount}/{activeMountedOpponents.length}
+                                  </span>
+                                )}
+                                {mateSynergyEval && mateSynergyEval.synergyBonus > 0 && (
+                                  <span
+                                    title={mateSynergyEval.synergyLabels.join(' / ')}
+                                    className="rounded-full bg-indigo-100 px-1.5 py-0.5 text-[9.5px] font-black text-indigo-700"
+                                  >
+                                    ✨ 协同+{mateSynergyEval.synergyBonus}
+                                  </span>
+                                )}
+                              </div>
+                              {isSelected && (
+                                <span className="shrink-0 rounded-full bg-slate-900 px-1.5 py-0.5 text-[9px] font-black text-white">
+                                  ✓ 已选中
+                                </span>
+                              )}
+                            </div>
+                            <AnimalCard
+                              animalId={a.animalId}
+                              bonusAttack={a.bonusAttack}
+                              tempAttackBoost={selfCombat.tempBoost}
+                              weatherAttackExtra={selfCombat.weather.totalBonus}
+                              weatherAttackDefendExtra={
+                                activeWeatherId
+                                  ? getWeatherDuelBonusBreakdown(
+                                      selfCombat.def.tags,
+                                      'defender',
+                                      activeWeatherId
+                                    ).climbDefendBonus
+                                  : 0
+                              }
+                              weatherLabel={
+                                activeWeatherId
+                                  ? `${ECO_WEATHER_META[activeWeatherId].emoji}${ECO_WEATHER_META[activeWeatherId].shortTag}`
+                                  : undefined
+                              }
+                              isRiding={isRiding}
+                              compact
+                            />
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                </div>
               </div>
 
-              <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                <button
-                  type="button"
-                  disabled={!selectedAnimal}
-                  onClick={() => {
-                    if (!selectedAnimal) return;
-                    soundService.playStar();
-                    send({
-                      type: 'STAR_BLACK_CHOOSE',
-                      animalInstanceId: isKeepingCurrent ? null : selectedAnimal.instanceId,
-                    });
-                  }}
-                  className="flex-[1.5] rounded-2xl bg-gradient-to-r from-slate-800 to-slate-950 py-3 text-sm font-black text-white shadow-lg transition hover:brightness-110 disabled:cursor-not-allowed disabled:bg-slate-300 disabled:bg-none disabled:text-slate-500 disabled:shadow-none"
-                >
-                  {selectedAnimal && selectedCombat
-                    ? isKeepingCurrent
-                      ? `👌 维持骑行【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
-                      : `🐎 确认改骑【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
-                    : '请先点选上方 1 只动物'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => send({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: null })}
-                  className="flex-1 rounded-2xl border border-slate-300 bg-white py-3 text-xs font-bold text-slate-600 hover:bg-slate-50"
-                >
-                  保持原样跳过
-                </button>
+              {/* 底部固定操作栏：始终位于滚动区域之外，确保任何尺寸下无需滚动即可点击 */}
+              <div className="shrink-0 border-t border-amber-200/80 bg-[#F5EFE1] px-3.5 py-2.5 sm:px-5 sm:py-3">
+                <div className="flex items-stretch gap-2 sm:gap-3">
+                  <button
+                    type="button"
+                    disabled={!selectedAnimal}
+                    onClick={() => {
+                      if (!selectedAnimal) return;
+                      soundService.playStar();
+                      send({
+                        type: 'STAR_BLACK_CHOOSE',
+                        animalInstanceId: isKeepingCurrent ? null : selectedAnimal.instanceId,
+                      });
+                    }}
+                    className="min-w-0 flex-1 rounded-xl bg-gradient-to-r from-slate-800 to-slate-950 px-3 py-2.5 text-xs leading-snug font-black text-white shadow-lg transition hover:brightness-110 active:scale-[0.99] disabled:cursor-not-allowed disabled:bg-slate-300 disabled:bg-none disabled:text-slate-500 disabled:shadow-none sm:flex-[1.6] sm:rounded-2xl sm:px-4 sm:py-3 sm:text-sm"
+                  >
+                    {selectedAnimal && selectedCombat
+                      ? isKeepingCurrent
+                        ? `👌 维持骑行【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
+                        : `🐎 确认改骑【${selectedCombat.def.name}】（攻 ${selectedCombat.totalPower}）`
+                      : '请先点选上方 1 只动物'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => send({ type: 'STAR_BLACK_CHOOSE', animalInstanceId: null })}
+                    className="shrink-0 whitespace-nowrap rounded-xl border border-slate-300 bg-white px-3 py-2.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50 active:scale-[0.99] sm:flex-1 sm:rounded-2xl sm:px-4 sm:py-3 sm:text-sm"
+                  >
+                    保持原样跳过
+                  </button>
+                </div>
               </div>
             </div>
           );
