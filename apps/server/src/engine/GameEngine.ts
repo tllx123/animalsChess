@@ -81,6 +81,28 @@ import {
   TINKER_TOLL_SABOTAGE_MAX_DISCOUNT,
   TINKER_TOLL_SABOTAGE_RATE,
   TEAM_TYCOON_ALLY_SUPPLY,
+  TEAM_BOND_AEGIS_EMPTY_REFUND,
+  TEAM_BOND_ASSAULT_BONUS_1V1,
+  TEAM_BOND_ASSAULT_BONUS_2V2,
+  TEAM_BOND_ASSAULT_FAIL_REFUND,
+  TEAM_BOND_COOLDOWN_ROUNDS,
+  TEAM_BOND_DIVIDEND_CAP,
+  TEAM_BOND_EMERGENCY_AID_MIN_AMOUNT,
+  TEAM_BOND_GAIN_ALLY_BAIL,
+  TEAM_BOND_GAIN_ALLY_NULLIFY,
+  TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
+  TEAM_BOND_GAIN_ALLY_TILE,
+  TEAM_BOND_GAIN_DUEL_JOIN,
+  TEAM_BOND_GAIN_DUEL_PAIR,
+  TEAM_BOND_GAIN_DUEL_WIN,
+  TEAM_BOND_GAIN_EMERGENCY_AID,
+  TEAM_BOND_GAIN_GHOST_SUPPORT,
+  TEAM_BOND_GAIN_REVIVE,
+  TEAM_BOND_GAIN_ROLE_ASSIST,
+  TEAM_BOND_GAIN_WORD_COOP,
+  TEAM_BOND_GAIN_WORD_SOLO,
+  TEAM_BOND_MAX_ENERGY,
+  TEAM_BOND_ROUND_GAIN_CAP,
   VANGUARD_WIN_CASH_BONUS,
   VANGUARD_BUY_MARKUP,
   WORD_SETS,
@@ -91,6 +113,7 @@ import {
   calcBankruptBuybackQuote,
   calcDiscountedBuyPrice,
   calcEffectiveAnimalToll,
+  calcTeamBondDividend,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
@@ -113,9 +136,11 @@ import {
   getPlayerStrategyHandLimit,
   getRankRewardScore,
   getSequentialNextEcoWeatherId,
+  getTeamBondAssaultCandidates,
   getTeamRankRewardScore,
   hasWeatherSlipImmunity,
   hasWeatherWindImmunity,
+  isTeamAegisActive,
   isTeamRoleSelectable,
   pickChanceCardByMode,
   pickNextEcoWeatherId,
@@ -157,6 +182,10 @@ import {
   type StarScanStepResult,
   type TeamDuelFighter,
   type TeamDuelTeamCandidate,
+  type TeamBondTeamState,
+  type TeamBondUltimateKind,
+  type TeamBondUltimateMember,
+  type TeamBondUltimateSummary,
   type TeamId,
   type TeamRoleId,
   type TollPassiveTag,
@@ -195,15 +224,26 @@ export class GameEngine {
   private recordPassiveTrigger(
     player: PlayerState,
     sourceKind: PassiveTriggerSourceKind,
-    sourceId: LordTalentId | TeamRoleId,
+    sourceId: LordTalentId | TeamRoleId | 'team_bond' | TeamBondUltimateKind,
     effectText: string,
     displayMode: 'toast' | 'inline_only' = 'toast',
     target?: PlayerState
   ): void {
+    const teamBondMetaMap: Record<
+      'team_bond' | TeamBondUltimateKind,
+      { emoji: string; name: string; accentColor: string }
+    > = {
+      team_bond: { emoji: '⚡', name: '羁绊能量', accentColor: '#F59E0B' },
+      assault: { emoji: '🔥', name: '联合突袭', accentColor: '#EF4444' },
+      aegis: { emoji: '🛡️', name: '绝对防线', accentColor: '#0EA5E9' },
+      dividend: { emoji: '💎', name: '领地分红', accentColor: '#10B981' },
+    };
     const meta =
       sourceKind === 'lord_talent'
         ? LORD_TALENT_META[sourceId as LordTalentId]
-        : TEAM_ROLE_META[sourceId as TeamRoleId];
+        : sourceKind === 'team_bond'
+          ? teamBondMetaMap[sourceId as 'team_bond' | TeamBondUltimateKind]
+          : TEAM_ROLE_META[sourceId as TeamRoleId];
     this.turnPassiveTriggers.push({
       id: uid('pt'),
       sourceKind,
@@ -255,6 +295,142 @@ export class GameEngine {
 
   private isEmergencyAidMode(state: GameState): boolean {
     return this.isFixedTeamMode(state) && state.config.teamEconomyMode === 'emergency_aid';
+  }
+
+  private isTeamBondEnabled(state: GameState): boolean {
+    return this.isFixedTeamMode(state) && Boolean(state.config.teamBondUltimate);
+  }
+
+  private getOrInitTeamBondState(state: GameState, teamId: TeamId): TeamBondTeamState {
+    if (!state.teamBondStates) {
+      state.teamBondStates = {};
+    }
+    let tb = state.teamBondStates[teamId];
+    if (!tb) {
+      tb = { energy: 0 };
+      state.teamBondStates[teamId] = tb;
+    }
+    return tb;
+  }
+
+  /**
+   * 为指定队伍累积（或返还）羁绊能量：
+   * - 非返还能受「释放冷却期内不接收充能」与「单大轮上限 40 点」约束（复活队友可绕过单轮上限）
+   * - 总能量封顶 100
+   */
+  private addTeamBondEnergy(
+    state: GameState,
+    teamId: TeamId | undefined | null,
+    amount: number,
+    reason: string,
+    actorPlayer?: PlayerState,
+    options?: {
+      bypassRoundCap?: boolean;
+      bypassCooldown?: boolean;
+      isRefund?: boolean;
+    }
+  ): number {
+    if (!this.isTeamBondEnabled(state) || !teamId || amount <= 0) {
+      return 0;
+    }
+    const aliveMember = state.players.find((p) => !p.bankrupt && p.teamId === teamId);
+    if (!aliveMember) {
+      return 0;
+    }
+    const tb = this.getOrInitTeamBondState(state, teamId);
+    if (!options?.bypassCooldown && state.round < (tb.cooldownUntilRound ?? 0)) {
+      return 0;
+    }
+    if (tb.energy >= TEAM_BOND_MAX_ENERGY) {
+      return 0;
+    }
+    if (tb.roundGainRound !== state.round) {
+      tb.roundGainRound = state.round;
+      tb.roundGainTotal = 0;
+    }
+    const roomLeft = TEAM_BOND_MAX_ENERGY - tb.energy;
+    let delta = Math.min(amount, roomLeft);
+    if (!options?.bypassRoundCap) {
+      const capLeft = Math.max(0, TEAM_BOND_ROUND_GAIN_CAP - (tb.roundGainTotal ?? 0));
+      delta = Math.min(delta, capLeft);
+      if (delta <= 0) {
+        return 0;
+      }
+      tb.roundGainTotal = (tb.roundGainTotal ?? 0) + delta;
+    }
+    if (delta <= 0) {
+      return 0;
+    }
+    tb.energy = Math.min(TEAM_BOND_MAX_ENERGY, tb.energy + delta);
+    const teamName = TEAM_META[teamId]?.name ?? teamId;
+    const readyHint = tb.energy >= TEAM_BOND_MAX_ENERGY ? '（⚡ 合体技已充能就绪！）' : '';
+    this.addLog(
+      state,
+      'system',
+      `⚡ [${teamName}] ${reason}：羁绊能量 +${delta}%（当前 ${tb.energy}%）${readyHint}`
+    );
+    const displayPlayer = actorPlayer && !actorPlayer.bankrupt ? actorPlayer : aliveMember;
+    this.recordPassiveTrigger(
+      displayPlayer,
+      'team_bond',
+      'team_bond',
+      `${reason} +${delta}% (${tb.energy}%)${tb.energy >= TEAM_BOND_MAX_ENERGY ? ' ⚡满槽!' : ''}`,
+      'toast'
+    );
+    return delta;
+  }
+
+  /** 记录【绝对防线】护盾成功拦截一次敌方威胁 */
+  private recordTeamAegisBlock(
+    state: GameState,
+    teamId: TeamId,
+    reason: string,
+    defender?: PlayerState
+  ): void {
+    if (!this.isTeamBondEnabled(state)) return;
+    const tb = this.getOrInitTeamBondState(state, teamId);
+    if (!tb.aegisActive) return;
+    tb.aegisBlockedCount = (tb.aegisBlockedCount ?? 0) + 1;
+    const displayPlayer =
+      defender && !defender.bankrupt
+        ? defender
+        : state.players.find((p) => !p.bankrupt && p.teamId === teamId);
+    if (displayPlayer) {
+      this.recordPassiveTrigger(displayPlayer, 'team_bond', 'aegis', `绝对防线拦截：${reason}`, 'toast');
+    }
+  }
+
+  /** 在【绝对防线】释放者下次行动开始前（或破产时）解除防线，若全程空防则返还 30% 能量 */
+  private expireTeamAegisIfNeeded(
+    state: GameState,
+    ownerPlayer: PlayerState,
+    isBankruptClear = false
+  ): void {
+    if (!this.isTeamBondEnabled(state) || !ownerPlayer.teamId) return;
+    const tb = state.teamBondStates?.[ownerPlayer.teamId];
+    if (!tb?.aegisActive || tb.aegisOwnerPlayerId !== ownerPlayer.id) return;
+
+    const blockedCount = tb.aegisBlockedCount ?? 0;
+    tb.aegisActive = false;
+    tb.aegisOwnerPlayerId = undefined;
+    tb.aegisBlockedCount = 0;
+
+    const teamName = TEAM_META[ownerPlayer.teamId]?.name ?? ownerPlayer.teamId;
+    this.addLog(
+      state,
+      'system',
+      `🛡️ [${teamName}] 的【绝对防线】持续 1 轮已结束（本轮共拦截 ${blockedCount} 次敌方威胁）。`
+    );
+    if (!isBankruptClear && blockedCount === 0) {
+      this.addTeamBondEnergy(
+        state,
+        ownerPlayer.teamId,
+        TEAM_BOND_AEGIS_EMPTY_REFUND,
+        '🛡️ 绝对防线空防返能',
+        ownerPlayer,
+        { bypassRoundCap: true, bypassCooldown: true, isRefund: true }
+      );
+    }
   }
 
   private getTeamActiveMemberCount(state: GameState, teamId?: TeamId | null): number {
@@ -530,17 +706,27 @@ export class GameEngine {
         // 消耗凑齐一套所需的字符：触发者先出已持有的字，缺口由队友补齐，保留多余重复字
         const needed = new Set(setDef.chars);
         const nextMy: string[] = [];
+        let playerUsedCount = 0;
         for (const c of owned) {
-          if (needed.has(c)) needed.delete(c);
-          else nextMy.push(c);
+          if (needed.has(c)) {
+            needed.delete(c);
+            playerUsedCount += 1;
+          } else nextMy.push(c);
         }
         const nextAlly: string[] = [];
+        let allyUsedCount = 0;
         for (const c of allyOwned) {
-          if (needed.has(c)) needed.delete(c);
-          else nextAlly.push(c);
+          if (needed.has(c)) {
+            needed.delete(c);
+            allyUsedCount += 1;
+          } else nextAlly.push(c);
         }
         player.wordProgress[setDef.id] = nextMy;
         ally.wordProgress[setDef.id] = nextAlly;
+
+        const isCoopWordSuccess = playerUsedCount > 0 && allyUsedCount > 0;
+        const wordBondGain = isCoopWordSuccess ? TEAM_BOND_GAIN_WORD_COOP : TEAM_BOND_GAIN_WORD_SOLO;
+        const wordBondReason = isCoopWordSuccess ? '联合拼字成功' : '同队字牌凑齐';
 
         if (this.isSharedWalletMode(state)) {
           this.grantChanceReward(
@@ -557,6 +743,7 @@ export class GameEngine {
             'chance',
             `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，全额 +${setDef.reward} 金币注入联合金库！`
           );
+          this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player);
           return {
             completed: true,
             playerReward: setDef.reward,
@@ -591,6 +778,7 @@ export class GameEngine {
           'chance',
           `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，平分 ${setDef.reward} 金币（各获 +${myShare}${allyShare !== myShare ? `/+${allyShare}` : ''} 金币）！`
         );
+        this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player);
         return {
           completed: true,
           playerReward: myShare,
@@ -610,6 +798,9 @@ export class GameEngine {
       );
       player.wordProgress[setDef.id] = [];
       player.completedWordSets += 1;
+      if (this.isFixedTeamMode(state) && player.teamId) {
+        this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_WORD_SOLO, '字牌凑齐', player);
+      }
       return {
         completed: true,
         playerReward: setDef.reward,
@@ -643,6 +834,7 @@ export class GameEngine {
       cashRaidSummary?: PublicBroadcast['cashRaidSummary'];
       controlEffectSummary?: PublicBroadcast['controlEffectSummary'];
       mountSwitchSummary?: PublicBroadcast['mountSwitchSummary'];
+      teamBondUltimateSummary?: PublicBroadcast['teamBondUltimateSummary'];
     }
   ): void {
     // 全场看到“他”，当事人本人视角保留“你”
@@ -667,6 +859,7 @@ export class GameEngine {
       cashRaidSummary: extra?.cashRaidSummary,
       controlEffectSummary: extra?.controlEffectSummary,
       mountSwitchSummary: extra?.mountSwitchSummary,
+      teamBondUltimateSummary: extra?.teamBondUltimateSummary,
     };
   }
 
@@ -807,6 +1000,15 @@ export class GameEngine {
     const isTeamMode = config.teamMode === 'fixed_2v2';
     const isSharedWallet = isTeamMode && config.teamEconomyMode === 'shared_wallet';
     const teamWallets: Partial<Record<TeamId, number>> | undefined = isSharedWallet ? {} : undefined;
+    const teamBondStates: Partial<Record<TeamId, TeamBondTeamState>> | undefined =
+      isTeamMode && config.teamBondUltimate ? {} : undefined;
+    if (teamBondStates) {
+      for (const slot of orderedSlots) {
+        if (slot.teamId && !teamBondStates[slot.teamId]) {
+          teamBondStates[slot.teamId] = { energy: 0 };
+        }
+      }
+    }
     if (isSharedWallet && teamWallets) {
       const teamCounts = new Map<TeamId, number>();
       for (const slot of orderedSlots) {
@@ -903,6 +1105,7 @@ export class GameEngine {
       config: { ...config },
       players,
       ...(teamWallets ? { teamWallets } : {}),
+      ...(teamBondStates ? { teamBondStates } : {}),
       mapNodes,
       board,
       pendingAction: useCornerRoll
@@ -1135,6 +1338,8 @@ export class GameEngine {
         );
       case 'TEAM_ASTROLOGER_SKILL':
         return this.handleTeamAstrologerSkill(state, currentPlayer, action.targetPlayerId);
+      case 'USE_TEAM_BOND_ULTIMATE':
+        return this.handleUseTeamBondUltimate(state, currentPlayer, action.kind, action.targetTeamId);
       default:
         throw new Error('未知操作类型');
     }
@@ -1419,6 +1624,9 @@ export class GameEngine {
       }
       if (this.isTeammate(state, player, target)) {
         throw new Error(`不能对同队队友施放【${meta.name}】`);
+      }
+      if (isTeamAegisActive(state, target.teamId)) {
+        throw new Error(`${target.name} 正处于【绝对防线】庇护中，免疫敌方单点策略卡！`);
       }
 
       if (action.cardKind === 'freeze_turn' && (target.skipTurnsLeft ?? 0) > 0) {
@@ -1893,6 +2101,15 @@ export class GameEngine {
       );
 
       // 军师策士：成功打出【无懈可击】挡刀后，若手牌未满则自动反抽 1 张策略卡；替队友挡刀再奖 +80 金币
+      if (isAllyRescue && player.teamId) {
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_ALLY_NULLIFY,
+          `代出无懈可击护航 ${victim.name}`,
+          player
+        );
+      }
       if (player.teamRole === 'strategist' && state.config.strategyCards) {
         const limit = getPlayerStrategyHandLimit(player);
         const curHand = [...(player.strategyCards ?? [])];
@@ -3053,6 +3270,20 @@ export class GameEngine {
       // 他人动物：固定组队下若为同队队友，免缴过路费并友好休憩（领地大亨发放补给；若启用友军补给站则进入互动选项）
       const owner = this.getPlayer(state, tile.ownerId);
       if (this.isTeammate(state, player, owner)) {
+        if (this.isTeamBondEnabled(state) && !owner.bankrupt && player.teamId) {
+          const tb = this.getOrInitTeamBondState(state, player.teamId);
+          if (!tb.allyTileGainByPlayer) tb.allyTileGainByPlayer = {};
+          if (tb.allyTileGainByPlayer[player.id] !== state.round) {
+            tb.allyTileGainByPlayer[player.id] = state.round;
+            this.addTeamBondEnergy(
+              state,
+              player.teamId,
+              TEAM_BOND_GAIN_ALLY_TILE,
+              `互踩队友(${owner.name})领地`,
+              player
+            );
+          }
+        }
         if (owner.teamRole === 'tycoon' && !owner.bankrupt && owner.jailTurnsLeft === 0) {
           this.changeCash(
             player,
@@ -3134,6 +3365,27 @@ export class GameEngine {
           `主人狱中服刑 · 免缴过路费！`,
           'good',
           `${player.name} 踏入 ${owner.name} 的【${animal.name}】（对方在狱·免路费）`
+        );
+        return this.endTurn(state);
+      }
+      if (isTeamAegisActive(state, player.teamId)) {
+        this.recordTeamAegisBlock(
+          state,
+          player.teamId!,
+          `免缴 ${owner.name}（${animal.name}）过路费`,
+          player
+        );
+        this.addLog(
+          state,
+          'toll',
+          `🛡️ 【绝对防线】生效！${player.avatarEmoji} ${player.name} 踏入 ${owner.name} 的【${animal.name}】，全队防线护盾挡下全部过路费！`
+        );
+        this.setActorFloatingNotice(
+          state,
+          player,
+          `🛡️ 绝对防线 · 免疫过路费！`,
+          'good',
+          `${player.name} 触发【绝对防线】免缴 ${owner.name} 过路费`
         );
         return this.endTurn(state);
       }
@@ -4526,7 +4778,8 @@ export class GameEngine {
     attacker: PlayerState,
     defenderTeamId: TeamId,
     resumeWaitRollAfterDuel: boolean,
-    preferredDefenderId?: string
+    preferredDefenderId?: string,
+    bondAssaultBonus?: number
   ): GameState {
     const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
     const myTeamId = attacker.teamId ?? TEAM_IDS[0];
@@ -4575,13 +4828,22 @@ export class GameEngine {
         'battle',
         `⚔️ 固定组队出战人数不足双人（我方 ${myMembers.length} 人 vs ${TEAM_META[defenderTeamId].name} ${enemyMembers.length} 人），直接按【${atkMain.name} VS ${defMain.name}】1v1 主将单挑结算！`
       );
+      const singleAssaultBonus = bondAssaultBonus ? TEAM_BOND_ASSAULT_BONUS_1V1 : 0;
+      const explicitAtkPower =
+        singleAssaultBonus > 0
+          ? this.getEffectiveAnimalPower(atkAnimal, atkMain, weatherId, 'attacker', state.config) +
+            singleAssaultBonus
+          : undefined;
       return this.initiateRedDuelBetween(
         state,
         atkMain,
         atkAnimal,
         defMain,
         defAnimal,
-        resumeWaitRollAfterDuel
+        resumeWaitRollAfterDuel,
+        explicitAtkPower,
+        undefined,
+        singleAssaultBonus || undefined
       );
     }
 
@@ -4600,6 +4862,7 @@ export class GameEngine {
         isFixedTeamDuel: true,
         attackerTeamId: myTeamId,
         defenderTeamId,
+        ...(bondAssaultBonus ? { bondAssaultBonus: TEAM_BOND_ASSAULT_BONUS_2V2 } : {}),
       }
     );
   }
@@ -4616,6 +4879,7 @@ export class GameEngine {
       isFixedTeamDuel?: boolean;
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
+      bondAssaultBonus?: number;
     }
   ): GameState {
     const atkFighters = attackerAlly ? [attacker, attackerAlly] : [attacker];
@@ -4623,8 +4887,12 @@ export class GameEngine {
     const atkEval = this.evaluateSideSynergy(atkFighters, defFighters);
     const defEval = this.evaluateSideSynergy(defFighters, atkFighters);
 
-    const attackerSynergyBonus = atkEval.synergyBonus;
-    const attackerSynergyLabels = atkEval.synergyLabels;
+    const assaultBonus = fixedMeta?.bondAssaultBonus ?? 0;
+    const attackerSynergyBonus = atkEval.synergyBonus + assaultBonus;
+    const attackerSynergyLabels =
+      assaultBonus > 0
+        ? [...atkEval.synergyLabels, `⚡ 联合突袭 +${assaultBonus}`]
+        : atkEval.synergyLabels;
     const defenderSynergyBonus = defEval.synergyBonus;
     const defenderSynergyLabels = defEval.synergyLabels;
     const attackerMousePenalty = defEval.enemyMousePenalty;
@@ -4652,6 +4920,7 @@ export class GameEngine {
               isFixedTeamDuel: true,
               attackerTeamId: fixedMeta.attackerTeamId,
               defenderTeamId: fixedMeta.defenderTeamId,
+              ...(assaultBonus > 0 ? { bondAssaultBonus: assaultBonus } : {}),
             }
           : {}),
       };
@@ -4702,7 +4971,8 @@ export class GameEngine {
     targetAnimal: OwnedAnimal,
     resumeWaitRollAfterDuel: boolean,
     explicitMyPower?: number,
-    explicitTargetPower?: number
+    explicitTargetPower?: number,
+    bondAssaultBonus?: number
   ): GameState {
     const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
     const myBasePower =
@@ -4735,6 +5005,7 @@ export class GameEngine {
         defenderBasePower: targetBasePower,
         turnRole: 'attacker',
         resumeWaitRollAfterDuel: resumeWaitRollAfterDuel || undefined,
+        ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
       };
       this.addLog(
         state,
@@ -4755,7 +5026,9 @@ export class GameEngine {
       targetBasePower,
       undefined,
       undefined,
-      resumeWaitRollAfterDuel
+      resumeWaitRollAfterDuel,
+      undefined,
+      bondAssaultBonus
     );
   }
 
@@ -4808,6 +5081,7 @@ export class GameEngine {
     const attackerDiceRerollFrom = pending.attackerDiceRerollFrom;
     const defenderDiceRerollFrom = defRoll.rerolledFrom;
     const resumeWaitRoll = Boolean(pending.resumeWaitRollAfterDuel);
+    const bondAssaultBonus = pending.bondAssaultBonus;
     state.pendingAction = null;
 
     return this.resolveStarRedBattleOutcome(
@@ -4821,8 +5095,38 @@ export class GameEngine {
       attackerDice,
       defenderDice,
       resumeWaitRoll,
-      { attackerDiceRerollFrom, defenderDiceRerollFrom }
+      { attackerDiceRerollFrom, defenderDiceRerollFrom },
+      bondAssaultBonus
     );
+  }
+
+  private applySingleDuelTeamBondEnergy(
+    state: GameState,
+    attacker: PlayerState,
+    defender: PlayerState,
+    winnerId: string | null,
+    bondAssaultBonus?: number
+  ): void {
+    if (!this.isTeamBondEnabled(state)) return;
+    if (attacker.teamId && defender.teamId && attacker.teamId !== defender.teamId) {
+      this.addTeamBondEnergy(state, attacker.teamId, TEAM_BOND_GAIN_DUEL_JOIN, '红星决斗参战', attacker);
+      this.addTeamBondEnergy(state, defender.teamId, TEAM_BOND_GAIN_DUEL_JOIN, '红星决斗参战', defender);
+      if (winnerId === attacker.id) {
+        this.addTeamBondEnergy(state, attacker.teamId, TEAM_BOND_GAIN_DUEL_WIN, '红星决斗胜出', attacker);
+      } else if (winnerId === defender.id) {
+        this.addTeamBondEnergy(state, defender.teamId, TEAM_BOND_GAIN_DUEL_WIN, '红星决斗胜出', defender);
+      }
+    }
+    if (bondAssaultBonus && winnerId !== attacker.id && attacker.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        attacker.teamId,
+        TEAM_BOND_ASSAULT_FAIL_REFUND,
+        '🔥 联合突袭失利返能',
+        attacker,
+        { bypassRoundCap: true, bypassCooldown: true, isRefund: true }
+      );
+    }
   }
 
   /** 统一结算红星决斗（支持纯基础攻对比或攻守双拼点后战力对比） */
@@ -4840,7 +5144,8 @@ export class GameEngine {
     rerollMeta?: {
       attackerDiceRerollFrom?: number;
       defenderDiceRerollFrom?: number;
-    }
+    },
+    bondAssaultBonus?: number
   ): GameState {
     const myDef = getAnimalDef(myAnimal.animalId);
     const targetDef = getAnimalDef(targetAnimal.animalId);
@@ -4881,6 +5186,7 @@ export class GameEngine {
         ...(rerollMeta?.defenderDiceRerollFrom !== undefined
           ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
           : {}),
+        ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
       };
       state.lastStep = {
         ...state.lastStep,
@@ -4898,6 +5204,7 @@ export class GameEngine {
         'battle',
         `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— 势均力敌平局，无事发生！`
       );
+      this.applySingleDuelTeamBondEnergy(state, player, targetPlayer, null, bondAssaultBonus);
       if (resumeWaitRollAfterDuel) {
         state.phase = 'WAIT_ROLL';
         state.pendingAction = null;
@@ -4934,6 +5241,7 @@ export class GameEngine {
       ...(rerollMeta?.defenderDiceRerollFrom !== undefined
         ? { defenderDiceRerollFrom: rerollMeta.defenderDiceRerollFrom }
         : {}),
+      ...(bondAssaultBonus ? { bondAssaultBonus } : {}),
       ...(passiveRewards.length > 0 ? { passiveRewards } : {}),
     };
     state.lastStep = {
@@ -4953,6 +5261,7 @@ export class GameEngine {
       'battle',
       `⚔️ 红星决斗：${player.name}【${myDef.name}(${myPower})】VS ${targetPlayer.name}【${targetDef.name}(${targetPower})】${diceDetail} —— ${winner.name} 获胜，免费夺走了 ${loser.name} 的【${loserDef.name}】！`
     );
+    this.applySingleDuelTeamBondEnergy(state, player, targetPlayer, winner.id, bondAssaultBonus);
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -4963,6 +5272,53 @@ export class GameEngine {
       return state;
     }
     return this.endTurn(state);
+  }
+
+  private applyFixedTeamDuelBondEnergy(
+    state: GameState,
+    atkPlayer: PlayerState,
+    defPlayer: PlayerState,
+    winningSide: 'attacker' | 'defender' | null,
+    attackerPairBonus: number,
+    defenderPairBonus: number,
+    fixedMeta?: {
+      isFixedTeamDuel?: boolean;
+      attackerTeamId?: TeamId;
+      defenderTeamId?: TeamId;
+      bondAssaultBonus?: number;
+    }
+  ): void {
+    if (!this.isTeamBondEnabled(state) || !fixedMeta?.isFixedTeamDuel) return;
+    const atkTeam = fixedMeta.attackerTeamId ?? atkPlayer.teamId;
+    const defTeam = fixedMeta.defenderTeamId ?? defPlayer.teamId;
+    if (atkTeam) {
+      this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_JOIN, '2v2 决斗参战', atkPlayer);
+      if (winningSide === 'attacker') {
+        this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_WIN, '2v2 决斗胜出', atkPlayer);
+      }
+      if (attackerPairBonus > 0) {
+        this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', atkPlayer);
+      }
+      if (fixedMeta.bondAssaultBonus && winningSide !== 'attacker') {
+        this.addTeamBondEnergy(
+          state,
+          atkTeam,
+          TEAM_BOND_ASSAULT_FAIL_REFUND,
+          '🔥 联合突袭失利返能',
+          atkPlayer,
+          { bypassRoundCap: true, bypassCooldown: true, isRefund: true }
+        );
+      }
+    }
+    if (defTeam && defTeam !== atkTeam) {
+      this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_JOIN, '2v2 决斗参战', defPlayer);
+      if (winningSide === 'defender') {
+        this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_WIN, '2v2 决斗胜出', defPlayer);
+      }
+      if (defenderPairBonus > 0) {
+        this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', defPlayer);
+      }
+    }
   }
 
   private transferDuelAnimalToWinner(
@@ -5005,6 +5361,7 @@ export class GameEngine {
           isFixedTeamDuel: true,
           attackerTeamId: pending.attackerTeamId,
           defenderTeamId: pending.defenderTeamId,
+          ...(pending.bondAssaultBonus ? { bondAssaultBonus: pending.bondAssaultBonus } : {}),
         }
       : undefined;
 
@@ -5180,6 +5537,7 @@ export class GameEngine {
       isFixedTeamDuel?: boolean;
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
+      bondAssaultBonus?: number;
     },
     rerollMeta?: {
       attackerDiceRerollFrom?: number;
@@ -5303,6 +5661,7 @@ export class GameEngine {
       isFixedTeamDuel: fixedMeta?.isFixedTeamDuel || undefined,
       attackerTeamId: fixedMeta?.attackerTeamId,
       defenderTeamId: fixedMeta?.defenderTeamId,
+      ...(fixedMeta?.bondAssaultBonus ? { bondAssaultBonus: fixedMeta.bondAssaultBonus } : {}),
     };
 
     const atkSideLabel =
@@ -5349,6 +5708,15 @@ export class GameEngine {
         battleSummary: summary,
       });
       this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
+      this.applyFixedTeamDuelBondEnergy(
+        state,
+        atkPlayer,
+        defPlayer,
+        null,
+        attackerPairBonus,
+        defenderPairBonus,
+        fixedMeta
+      );
       if (resumeWaitRollAfterDuel) {
         state.phase = 'WAIT_ROLL';
         state.pendingAction = null;
@@ -5497,6 +5865,15 @@ export class GameEngine {
       battleSummary: summary,
     });
     this.addLog(state, 'battle', `${battleHeadline}：${detail}`);
+    this.applyFixedTeamDuelBondEnergy(
+      state,
+      atkPlayer,
+      defPlayer,
+      winningSide,
+      attackerPairBonus,
+      defenderPairBonus,
+      fixedMeta
+    );
 
     if (this.checkWinAndFinish(state)) {
       return state;
@@ -7533,33 +7910,49 @@ export class GameEngine {
 
     if (pending.pendingTargetKind) {
       const targetKind = pending.pendingTargetKind;
-      const candidates = this.getActiveOpponents(state, player)
-        .filter((p) => {
-          if (targetKind === 'swap_riding' || targetKind === 'debuff_riding') {
-            return p.ridingAnimalId
-              ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
-              : p.animals.length > 0;
-          }
-          return true;
-        })
-        .map((p) => {
-          const mount = p.ridingAnimalId
-            ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
-            : p.animals[0];
-          const mDef = mount ? getAnimalDef(mount.animalId) : null;
-          return {
-            playerId: p.id,
-            playerName: p.name,
-            avatarEmoji: p.avatarEmoji,
-            avatarImage: p.avatarImage,
-            color: p.color,
-            cash: p.cash,
-            animalCount: p.animals.length,
-            ridingAnimalId: mount?.animalId ?? null,
-            ridingAnimalName: mDef?.name ?? null,
-            ridingPower: mount ? this.getAnimalPower(mount) : 0,
-          };
-        });
+      const rawTargets = this.getActiveOpponents(state, player).filter((p) => {
+        if (targetKind === 'swap_riding' || targetKind === 'debuff_riding') {
+          return p.ridingAnimalId
+            ? p.animals.some((a) => a.instanceId === p.ridingAnimalId)
+            : p.animals.length > 0;
+        }
+        return true;
+      });
+      const blockedTeams = new Set<TeamId>();
+      const eligibleTargets = rawTargets.filter((p) => {
+        if (p.teamId && isTeamAegisActive(state, p.teamId)) {
+          blockedTeams.add(p.teamId);
+          return false;
+        }
+        return true;
+      });
+      for (const tid of blockedTeams) {
+        const defender = rawTargets.find((p) => p.teamId === tid);
+        this.recordTeamAegisBlock(state, tid, `免疫奇遇【${pending.card.title}】`, defender);
+        this.addLog(
+          state,
+          'chance',
+          `🛡️ [${TEAM_META[tid].name}] 正处于【绝对防线】庇护中，免疫了 ${player.name} 的奇遇【${pending.card.title}】锁定！`
+        );
+      }
+      const candidates = eligibleTargets.map((p) => {
+        const mount = p.ridingAnimalId
+          ? p.animals.find((a) => a.instanceId === p.ridingAnimalId)
+          : p.animals[0];
+        const mDef = mount ? getAnimalDef(mount.animalId) : null;
+        return {
+          playerId: p.id,
+          playerName: p.name,
+          avatarEmoji: p.avatarEmoji,
+          avatarImage: p.avatarImage,
+          color: p.color,
+          cash: p.cash,
+          animalCount: p.animals.length,
+          ridingAnimalId: mount?.animalId ?? null,
+          ridingAnimalName: mDef?.name ?? null,
+          ridingPower: mount ? this.getAnimalPower(mount) : 0,
+        };
+      });
 
       if (candidates.length > 0) {
         state.phase = 'CHANCE_TARGET_SELECT';
@@ -7709,6 +8102,9 @@ export class GameEngine {
     }
 
     const target = this.getPlayer(state, targetPlayerId);
+    if (isTeamAegisActive(state, target.teamId)) {
+      throw new Error(`${target.name} 正处于【绝对防线】庇护中，免疫奇遇单点锁定！`);
+    }
     state.pendingAction = null;
 
     const nullifyPick = this.findNullifyResponder(state, target);
@@ -8141,6 +8537,7 @@ export class GameEngine {
     if (this.isSharedWalletMode(state)) {
       player.cash = 0;
     }
+    this.expireTeamAegisIfNeeded(state, player, true);
     this.clearPlayerFateBond(state, player, false);
     const alreadyBankruptCount = state.players.filter((p) => p.bankrupt).length;
     player.bankruptOrder = alreadyBankruptCount;
@@ -8972,6 +9369,7 @@ export class GameEngine {
       candidate.tempAttackBoost = 0;
       candidate.tempTollBoostRate = 0;
       candidate.declinedWordCoopTargets = undefined;
+      this.expireTeamAegisIfNeeded(state, candidate, false);
       if (candidate.fateBond?.ownerPlayerId === candidate.id) {
         this.clearPlayerFateBond(state, candidate, true);
       }
@@ -9389,6 +9787,15 @@ export class GameEngine {
         'good'
       );
       this.grantJailBreakerReleaseBonus(state, buyer);
+      if (isTeammate && price === 0 && seller.teamId) {
+        this.addTeamBondEnergy(
+          state,
+          seller.teamId,
+          TEAM_BOND_GAIN_ALLY_BAIL,
+          `0元保释队友 ${buyer.name}`,
+          seller
+        );
+      }
       return this.enterWaitRollOrBuyback(state, buyer);
     }
 
@@ -9765,6 +10172,19 @@ export class GameEngine {
         `你向队友 ${debtor.name} 支援了 ${amount} 金币共渡难关！`,
         'good'
       );
+      if (this.isTeamBondEnabled(state) && amount >= TEAM_BOND_EMERGENCY_AID_MIN_AMOUNT && helper.teamId) {
+        const tb = this.getOrInitTeamBondState(state, helper.teamId);
+        if (tb.emergencyAidGainRound !== state.round) {
+          tb.emergencyAidGainRound = state.round;
+          this.addTeamBondEnergy(
+            state,
+            helper.teamId,
+            TEAM_BOND_GAIN_EMERGENCY_AID,
+            `紧急输血队友 ${debtor.name}`,
+            helper
+          );
+        }
+      }
     } else {
       this.addLog(
         state,
@@ -9864,6 +10284,15 @@ export class GameEngine {
         'good',
         `${player.name} 联合特训队友【${def.name}】攻+${pending.trainAtkBonus}`
       );
+      if (player.teamId) {
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
+          '补给站联合特训',
+          player
+        );
+      }
       return this.endTurn(state);
     }
 
@@ -9889,6 +10318,15 @@ export class GameEngine {
         'good',
         `${player.name} 借调队友的【${def.name}】上阵`
       );
+      if (player.teamId) {
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
+          '补给站借调坐骑',
+          player
+        );
+      }
       return this.endTurn(state);
     }
 
@@ -9975,6 +10413,15 @@ export class GameEngine {
         `${ghost.name} 为 ${ally.name} 施加下次路费 -${pending.tollDiscountPercent}% 护盾`
       );
     }
+    if (ghost.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        ghost.teamId,
+        TEAM_BOND_GAIN_GHOST_SUPPORT,
+        '幽灵军师支援队友',
+        ally
+      );
+    }
 
     return this.endTurn(state);
   }
@@ -10047,6 +10494,16 @@ export class GameEngine {
         : `${player.name} 豪掷 ${reviveCost} 金币复活了队友 ${mate.name}，携带 ${TEAM_REVIVE_START_CASH} 金币重归战局！`,
       'good'
     );
+    if (player.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        player.teamId,
+        TEAM_BOND_GAIN_REVIVE,
+        `付金复活队友 ${mate.name}`,
+        player,
+        { bypassRoundCap: true }
+      );
+    }
     return state;
   }
 
@@ -10698,6 +11155,15 @@ export class GameEngine {
       'toast',
       payer
     );
+    if (guardianMate.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        guardianMate.teamId,
+        TEAM_BOND_GAIN_ROLE_ASSIST,
+        '铁壁卫士触发队友保险',
+        guardianMate
+      );
+    }
   }
 
   /** 驯兽导师联动：绿星强化或决斗胜出时，顺带强化同队存活未坐牢队友的骑行坐骑（无坐骑则补金币） */
@@ -10979,6 +11445,15 @@ export class GameEngine {
       'inline_only',
       isSelf ? undefined : target
     );
+    if (!isSelf && actor.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        actor.teamId,
+        TEAM_BOND_GAIN_ROLE_ASSIST,
+        `疾风神行协助 ${target.name}`,
+        actor
+      );
+    }
     return state;
   }
 
@@ -11052,6 +11527,15 @@ export class GameEngine {
         'toast',
         target
       );
+      if (actor.teamId) {
+        this.addTeamBondEnergy(
+          state,
+          actor.teamId,
+          TEAM_BOND_GAIN_ROLE_ASSIST,
+          `军令传策协助 ${target.name}`,
+          actor
+        );
+      }
       return state;
     }
 
@@ -11151,6 +11635,9 @@ export class GameEngine {
     }
     if (target.bankrupt || target.jailTurnsLeft > 0) {
       throw new Error('目标当前已破产或正在坐牢，无法施加干扰');
+    }
+    if (isTeamAegisActive(state, target.teamId)) {
+      throw new Error(`${target.name} 正处于【绝对防线】庇护中，免疫战术干扰！`);
     }
 
     if (mode === 'slow') {
@@ -11270,7 +11757,272 @@ export class GameEngine {
       'inline_only',
       isSelf ? undefined : target
     );
+    if (!isSelf && actor.teamId) {
+      this.addTeamBondEnergy(
+        state,
+        actor.teamId,
+        TEAM_BOND_GAIN_ROLE_ASSIST,
+        `星轨微调协助 ${target.name}`,
+        actor
+      );
+    }
     return state;
+  }
+
+  /** 固定组队 2v2：投骰前释放满 100% 羁绊合体技（联合突袭 / 绝对防线 / 领地分红） */
+  private handleUseTeamBondUltimate(
+    state: GameState,
+    player: PlayerState,
+    kind: TeamBondUltimateKind,
+    targetTeamId?: TeamId
+  ): GameState {
+    if (!this.isTeamBondEnabled(state)) {
+      throw new Error('当前对局未开启组队「羁绊能量槽 & 合体技」');
+    }
+    if (state.phase !== 'WAIT_ROLL') {
+      throw new Error('只能在投骰前的等待阶段释放合体技');
+    }
+    if (player.pendingForkBranch) {
+      throw new Error('当前处于岔路口二次掷骰中，请先完成移动');
+    }
+    if (player.bankrupt || player.jailTurnsLeft > 0 || !player.teamId) {
+      throw new Error('当前状态无法释放合体技');
+    }
+    const tb = this.getOrInitTeamBondState(state, player.teamId);
+    if (state.round < (tb.cooldownUntilRound ?? 0)) {
+      throw new Error(`合体技冷却中，还需等待至第 ${tb.cooldownUntilRound} 轮`);
+    }
+    if (tb.energy < TEAM_BOND_MAX_ENERGY) {
+      throw new Error(`羁绊能量尚未攒满（当前 ${tb.energy}% / ${TEAM_BOND_MAX_ENERGY}%）`);
+    }
+
+    const teamName = TEAM_META[player.teamId]?.name ?? player.teamId;
+    const toUltimateMember = (
+      member: PlayerState,
+      cashDelta?: number
+    ): TeamBondUltimateMember => {
+      const ridingAnimal = member.ridingAnimalId
+        ? member.animals.find((a) => a.instanceId === member.ridingAnimalId)
+        : undefined;
+      return {
+        playerId: member.id,
+        name: member.name,
+        avatarEmoji: member.avatarEmoji,
+        avatarImage: member.avatarImage,
+        color: member.color,
+        ...(ridingAnimal ? { animalId: ridingAnimal.animalId } : {}),
+        ...(cashDelta !== undefined ? { cashDelta } : {}),
+      };
+    };
+
+    if (kind === 'assault') {
+      const candidates = getTeamBondAssaultCandidates(state, player.teamId);
+      const validTargets = candidates.filter((c) => c.canTarget);
+      if (validTargets.length === 0) {
+        const hasMyMount = state.players.some(
+          (p) =>
+            p.teamId === player.teamId &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.ridingAnimalId !== null
+        );
+        throw new Error(
+          hasMyMount
+            ? '当前没有可突袭的敌方队伍（均无在场坐骑或受绝对防线庇护）'
+            : '我方当前没有在场骑行动物，无法发动【联合突袭】'
+        );
+      }
+      const chosen = targetTeamId
+        ? validTargets.find((c) => c.teamId === targetTeamId)
+        : validTargets.length === 1
+          ? validTargets[0]
+          : undefined;
+      if (!chosen) {
+        throw new Error(
+          targetTeamId
+            ? '选中的敌方队伍当前不可突袭（可能无在场坐骑或处于绝对防线中）'
+            : '请选择要突袭的敌方队伍'
+        );
+      }
+
+      const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+      const myMountedMembers = state.players
+        .filter(
+          (p) =>
+            p.teamId === player.teamId &&
+            this.isActiveOnBoard(p) &&
+            p.ridingAnimalId !== null
+        )
+        .sort((a, b) => (a.id === player.id ? -1 : b.id === player.id ? 1 : 0));
+      const enemyMountedMembers = state.players
+        .filter(
+          (p) =>
+            p.teamId === chosen.teamId &&
+            this.isActiveOnBoard(p) &&
+            p.ridingAnimalId !== null
+        )
+        .sort((a, b) => {
+          const aRiding = a.animals.find((x) => x.instanceId === a.ridingAnimalId);
+          const bRiding = b.animals.find((x) => x.instanceId === b.ridingAnimalId);
+          const aPow = aRiding
+            ? this.getEffectiveAnimalPower(aRiding, a, weatherId, 'defender', state.config)
+            : 0;
+          const bPow = bRiding
+            ? this.getEffectiveAnimalPower(bRiding, b, weatherId, 'defender', state.config)
+            : 0;
+          return bPow - aPow;
+        });
+      const assaultUltimateSummary: TeamBondUltimateSummary = {
+        kind: 'assault',
+        teamId: player.teamId,
+        members: myMountedMembers.map((m) => toUltimateMember(m)),
+        targetTeamId: chosen.teamId,
+        targetMembers: enemyMountedMembers.map((m) => toUltimateMember(m)),
+        assaultFormat: chosen.format,
+        assaultBonus: chosen.bonus,
+      };
+
+      tb.energy = 0;
+      tb.cooldownUntilRound = state.round + TEAM_BOND_COOLDOWN_ROUNDS;
+
+      const enemyTeamName = TEAM_META[chosen.teamId]?.name ?? chosen.teamId;
+      this.addLog(
+        state,
+        'battle',
+        `🔥⚡ [${teamName}] ${player.avatarEmoji} ${player.name} 消耗 100% 羁绊能量发动合体技【联合突袭】！锁定 [${enemyTeamName}] 发起 ${chosen.format} 决斗（全队 +${chosen.bonus} 战力，败/平返 35% 能量）！`
+      );
+      this.recordPassiveTrigger(
+        player,
+        'team_bond',
+        'assault',
+        `联合突袭 [${enemyTeamName}] +${chosen.bonus}战力`,
+        'toast'
+      );
+      const nextState = this.startFixedTeamRedDuel(
+        state,
+        player,
+        chosen.teamId,
+        true,
+        undefined,
+        chosen.bonus
+      );
+      // 开启红星拼点时先展示合体技全屏突袭秀；关闭拼点直结时则挂载到同一条播报中，前端先播大招再无缝切入 3D 决斗结果舞台
+      if (this.turnBroadcast) {
+        this.turnBroadcast.teamBondUltimateSummary = assaultUltimateSummary;
+      } else {
+        this.setBroadcast(
+          player,
+          '🔥 合体技 · 联合突袭！',
+          `[${teamName}] 锁定 [${enemyTeamName}] 发动 ${chosen.format} 联合突袭（全队 +${chosen.bonus} 战力）！`,
+          'battle',
+          { teamBondUltimateSummary: assaultUltimateSummary }
+        );
+      }
+      return nextState;
+    }
+
+    if (kind === 'aegis') {
+      if (tb.aegisActive) {
+        throw new Error('我方已开启【绝对防线】，无需重复释放');
+      }
+      tb.energy = 0;
+      tb.cooldownUntilRound = state.round + TEAM_BOND_COOLDOWN_ROUNDS;
+      tb.aegisActive = true;
+      tb.aegisOwnerPlayerId = player.id;
+      tb.aegisBlockedCount = 0;
+
+      const aliveTeamMembers = state.players
+        .filter((p) => !p.bankrupt && p.teamId === player.teamId)
+        .sort((a, b) => (a.id === player.id ? -1 : b.id === player.id ? 1 : 0));
+      const aegisUltimateSummary: TeamBondUltimateSummary = {
+        kind: 'aegis',
+        teamId: player.teamId,
+        members: aliveTeamMembers.map((m) => toUltimateMember(m)),
+        aegisDurationLabel: '至下回合开始前',
+      };
+
+      this.addLog(
+        state,
+        'system',
+        `🛡️⚡ [${teamName}] ${player.avatarEmoji} ${player.name} 发动合体技【绝对防线】！持续至其下回合开始前，全队免疫敌方过路费与单点策略/狙击/干扰/突袭（全程空防返 30% 能量）！`
+      );
+      this.setBroadcast(
+        player,
+        '🛡️ 合体技 · 绝对防线展开！',
+        `[${teamName}] 全队获得 1 轮绝对防线庇护：免疫敌方过路费、单点策略卡、奇遇狙击、战术干扰与联合突袭！`,
+        'good',
+        { teamBondUltimateSummary: aegisUltimateSummary }
+      );
+      this.recordPassiveTrigger(player, 'team_bond', 'aegis', '展开 1 轮绝对防线', 'toast');
+      return state;
+    }
+
+    if (kind === 'dividend') {
+      const dividend = calcTeamBondDividend(player.teamId, state.players);
+      tb.energy = 0;
+      tb.cooldownUntilRound = state.round + TEAM_BOND_COOLDOWN_ROUNDS;
+
+      const ally = this.getTeammate(state, player, true);
+      const isSharedWallet = this.isSharedWalletMode(state);
+      let cashDetail = '';
+      const dividendMembers: TeamBondUltimateMember[] = [];
+      if (isSharedWallet) {
+        this.changeCash(player, dividend.totalAmount, '💎 合体技【领地分红】（注入联合金库）');
+        cashDetail = `全额 +${dividend.totalAmount} 金币注入联合金库`;
+        dividendMembers.push(toUltimateMember(player));
+        if (ally) dividendMembers.push(toUltimateMember(ally));
+      } else if (ally) {
+        const myShare = splitFateBondGain(dividend.totalAmount, 'initiator');
+        const allyShare = splitFateBondGain(dividend.totalAmount, 'partner');
+        this.changeCash(player, myShare, '💎 合体技【领地分红】');
+        if (allyShare > 0) {
+          this.changeCash(ally, allyShare, `💎 合体技【领地分红】（${player.name} 触发）`);
+        }
+        cashDetail = `${player.name} +${myShare} / ${ally.name} +${allyShare} 金币`;
+        dividendMembers.push(toUltimateMember(player, myShare));
+        dividendMembers.push(toUltimateMember(ally, allyShare));
+      } else {
+        this.changeCash(player, dividend.totalAmount, '💎 合体技【领地分红】（独狼70%折算）');
+        cashDetail = `${player.name} 独享 +${dividend.totalAmount} 金币（独狼 70% 折算）`;
+        dividendMembers.push(toUltimateMember(player, dividend.totalAmount));
+      }
+
+      const dividendUltimateSummary: TeamBondUltimateSummary = {
+        kind: 'dividend',
+        teamId: player.teamId,
+        members: dividendMembers,
+        dividendTotal: dividend.totalAmount,
+        dividendAnimalCount: dividend.animalCount,
+        dividendEcoSetCount: dividend.ecoSetCount,
+        dividendIsSharedWallet: isSharedWallet,
+        dividendIsSoloAdjusted: dividend.isSoloAdjusted,
+        dividendCapped: dividend.rawAmount > TEAM_BOND_DIVIDEND_CAP,
+      };
+
+      const capHint = dividend.rawAmount > TEAM_BOND_DIVIDEND_CAP ? '（触发 1200 封顶）' : '';
+      this.addLog(
+        state,
+        'buy',
+        `💎⚡ [${teamName}] ${player.avatarEmoji} ${player.name} 发动合体技【领地分红】！凭全队 ${dividend.animalCount} 只动物 + ${dividend.ecoSetCount} 套生态${capHint}，结算 +${dividend.totalAmount} 金币（${cashDetail}）！`
+      );
+      this.setBroadcast(
+        player,
+        '💎 合体技 · 领地分红！',
+        `[${teamName}] 凭借 ${dividend.animalCount} 只动物与 ${dividend.ecoSetCount} 套生态结算 +${dividend.totalAmount} 金币（${cashDetail}）！`,
+        'good',
+        { teamBondUltimateSummary: dividendUltimateSummary }
+      );
+      this.recordPassiveTrigger(
+        player,
+        'team_bond',
+        'dividend',
+        `领地分红 +${dividend.totalAmount}金`,
+        'toast'
+      );
+      return state;
+    }
+
+    throw new Error('未知合体技类型');
   }
 
   private maybeStartAnimalAuction(

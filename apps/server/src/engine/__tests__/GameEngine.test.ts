@@ -18,6 +18,23 @@ import {
   STRATEGIST_ALLY_NULLIFY_BONUS_CASH,
   TAG_LABELS,
   TEAM_ASTROLOGER_SKILL_COOLDOWN,
+  TEAM_BOND_AEGIS_EMPTY_REFUND,
+  TEAM_BOND_ASSAULT_BONUS_1V1,
+  TEAM_BOND_ASSAULT_BONUS_2V2,
+  TEAM_BOND_ASSAULT_FAIL_REFUND,
+  TEAM_BOND_DIVIDEND_CAP,
+  TEAM_BOND_GAIN_ALLY_BAIL,
+  TEAM_BOND_GAIN_ALLY_NULLIFY,
+  TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
+  TEAM_BOND_GAIN_ALLY_TILE,
+  TEAM_BOND_GAIN_DUEL_JOIN,
+  TEAM_BOND_GAIN_DUEL_PAIR,
+  TEAM_BOND_GAIN_DUEL_WIN,
+  TEAM_BOND_GAIN_REVIVE,
+  TEAM_BOND_GAIN_WORD_COOP,
+  TEAM_BOND_GAIN_WORD_SOLO,
+  TEAM_BOND_MAX_ENERGY,
+  TEAM_BOND_ROUND_GAIN_CAP,
   TEAM_COURIER_SKILL_COOLDOWN,
   TEAM_DUEL_CHANCE_CARDS,
   TEAM_REVIVE_COST,
@@ -37,6 +54,7 @@ import {
   calcDefense,
   calcEffectiveAnimalToll,
   calcDiscountedBuyPrice,
+  calcTeamBondDividend,
   calcWeatherBuyDiscountPrice,
   calcWeatherDuelPowerBonus,
   getWeatherDuelBonusBreakdown,
@@ -56,7 +74,9 @@ import {
   getPendingActorId,
   getPlayerSellRefundRate,
   getPlayerStrategyHandLimit,
+  getTeamBondAssaultCandidates,
   groupRankingsByTeam,
+  isTeamAegisActive,
   pickChanceCardByMode,
   resolveChanceWheelCategory,
   sanitizeGameConfig,
@@ -7799,3 +7819,675 @@ function getMapNodeFromList(state: GameState, startId: string, steps: number): s
   }
   return cur;
 }
+
+describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
+  const makeBond2v2Slots = (): LobbyPlayerSlot[] => [
+    {
+      id: 'p1',
+      name: '蓝一',
+      avatarEmoji: '🦊',
+      color: '#3B82F6',
+      teamId: 'blue',
+      isAI: false,
+      isLocalHuman: true,
+      socketId: null,
+      ready: true,
+      connected: true,
+    },
+    {
+      id: 'p2',
+      name: '蓝二',
+      avatarEmoji: '🐼',
+      color: '#3B82F6',
+      teamId: 'blue',
+      isAI: false,
+      isLocalHuman: true,
+      socketId: null,
+      ready: true,
+      connected: true,
+    },
+    {
+      id: 'p3',
+      name: '红一',
+      avatarEmoji: '🦁',
+      color: '#EF4444',
+      teamId: 'red',
+      isAI: false,
+      isLocalHuman: true,
+      socketId: null,
+      ready: true,
+      connected: true,
+    },
+    {
+      id: 'p4',
+      name: '红二',
+      avatarEmoji: '🐯',
+      color: '#EF4444',
+      teamId: 'red',
+      isAI: false,
+      isLocalHuman: true,
+      socketId: null,
+      ready: true,
+      connected: true,
+    },
+  ];
+
+  it('sanitizeGameConfig：个人混战强制关闭 teamBondUltimate，固定组队允许开启', () => {
+    const ffaCfg = sanitizeGameConfig({ teamMode: 'ffa', teamBondUltimate: true });
+    expect(ffaCfg.teamBondUltimate).toBe(false);
+
+    const teamCfg = sanitizeGameConfig({ teamMode: 'fixed_2v2', teamBondUltimate: true });
+    expect(teamCfg.teamBondUltimate).toBe(true);
+  });
+
+  it('充能防刷与冷却：互踩+15(每轮每人限1次)、补给站特训+5、单轮常规上限40、复活+40破上限、释放后冷却1轮', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰1点
+    const state = engine.createInitialGameState('r_bond_charge', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      strategyCards: true,
+      teamAllyStation: true,
+      teamReviveOrGhost: true,
+      startingCash: 4000,
+    });
+    const [p1, p2, p3, p4] = state.players;
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+    expect(state.teamBondStates?.red?.energy).toBe(0);
+
+    // 将 seg_forest_1 后一格设为队友 p2 的动物，p1 踩入触发互踩(+15)与友军补给站特训(+5)
+    const nextNodeId = getMapNodeFromList(state, 'seg_forest_1', 1);
+    state.board[nextNodeId] = { nodeId: nextNodeId, animalId: 'm_wolf', ownerId: p2.id };
+    p2.animals = [
+      { instanceId: 'a_p2_1', animalId: 'm_wolf', tileId: nextNodeId, bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p2.ridingAnimalId = 'a_p2_1';
+
+    state.round = 2;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    p1.position = 'seg_forest_1';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('TEAM_ALLY_STATION');
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_ALLY_TILE); // 15
+
+    engine.applyAction(state, p1.id, { type: 'TEAM_ALLY_STATION_DECISION', choice: 'train' });
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_ALLY_TILE + TEAM_BOND_GAIN_ALLY_STATION_EXTRA
+    ); // 20
+
+    // 同一大轮内 p1 再次踩中 p2 领地不再触发互踩充能
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    p1.position = 'seg_forest_1';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.teamBondStates?.blue?.energy).toBe(20);
+    engine.applyAction(state, p1.id, { type: 'TEAM_ALLY_STATION_DECISION', choice: 'supply' });
+    expect(state.teamBondStates?.blue?.energy).toBe(20);
+
+    // p2 同大轮内踩中 p1 领地可获 +15（20 -> 35）
+    const p1TileNode = MAP_NODES.find((n) => n.type === 'animal' && n.id !== nextNodeId)!;
+    const p1Tile = p1TileNode.id;
+    const prevToP1Tile = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === p1Tile)!;
+    state.board[p1Tile] = { nodeId: p1Tile, animalId: 'm_cat', ownerId: p1.id };
+    p1.animals = [
+      { instanceId: 'a_p1_1', animalId: 'm_cat', tileId: p1Tile, bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p1.ridingAnimalId = 'a_p1_1';
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    p2.position = prevToP1Tile.id;
+    engine.applyAction(state, p2.id, { type: 'ROLL_DICE' });
+    expect(state.teamBondStates?.blue?.energy).toBe(35);
+    engine.applyAction(state, p2.id, { type: 'TEAM_ALLY_STATION_DECISION', choice: 'supply' });
+
+    // 本轮常规充能已 35，单大轮上限 40；若本轮 p2 替 p1 代出无懈(+30)只再涨 5 到 40
+    state.round = 2;
+    p2.strategyCards = ['nullify'];
+    p3.strategyCards = ['slow_curse'];
+    p3.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, p3.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'slow_curse',
+      targetPlayerId: p1.id,
+    });
+    expect(state.phase).toBe('COUNTER_OFFER');
+    engine.applyAction(state, p2.id, { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ROUND_GAIN_CAP); // 40
+
+    // 付金复活队友(+40)绕过单大轮 40 上限 -> 40 + 40 = 80
+    p2.bankrupt = true;
+    p2.revivedCount = 0;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    p1.cash = 3000;
+    engine.applyAction(state, p1.id, { type: 'TEAM_REVIVE_ALLY' });
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_ROUND_GAIN_CAP + TEAM_BOND_GAIN_REVIVE
+    ); // 80
+
+    // 进入第 3 轮，释放【领地分红】需先攒到 100；释放后进入 1 轮冷却（第 3 轮内不接收常规充能）
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    state.round = 3;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' });
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+    expect(state.teamBondStates?.blue?.cooldownUntilRound).toBe(4);
+
+    // 冷却期内代出无懈(+30)被忽略
+    p2.strategyCards = ['nullify'];
+    p4.strategyCards = ['slow_curse'];
+    p4.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 3;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p4.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'slow_curse',
+      targetPlayerId: p1.id,
+    });
+    engine.applyAction(state, p2.id, { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+
+    // 第 4 轮冷却结束恢复充能
+    state.round = 4;
+    p2.strategyCards = ['nullify'];
+    p3.strategyCards = ['cash_raid'];
+    p3.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p3.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cash_raid',
+      targetPlayerId: p1.id,
+    });
+    engine.applyAction(state, p2.id, { type: 'COUNTER_RESPONSE', nullify: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_ALLY_NULLIFY); // 30
+  });
+
+  it('高光充能：0元保释+30、联合拼字+35 vs 单人+15、2v2参战+10/胜+10/对子+25', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰恒 1 点（双方同为 1/1 必出对子）
+    const state = engine.createInitialGameState('r_bond_highlights', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      redStarDuelDice: true,
+      startingCash: 3000,
+    });
+    const [p1, p2, p3, p4] = state.players;
+    state.round = 2;
+
+    // 1) 0 元免费保释队友 +30
+    p1.jailTurnsLeft = 2;
+    p2.jailFreeCards = 1;
+    state.phase = 'JAIL_PASS_OFFER';
+    state.pendingAction = {
+      type: 'JAIL_PASS_OFFER',
+      buyerId: p1.id,
+      buyerName: p1.name,
+      buyerEmoji: p1.avatarEmoji,
+      sellerId: p2.id,
+      sellerName: p2.name,
+      sellerEmoji: p2.avatarEmoji,
+      jailTurnsLeft: 2,
+      sellerCardCount: 1,
+      cardPrice: 0,
+      isTeammate: true,
+      declinedSellerIds: [],
+    };
+    engine.applyAction(state, p2.id, { type: 'JAIL_PASS_RESPONSE', accept: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_ALLY_BAIL); // 30
+
+    // 2) 联合拼字成功（双方均有字牌贡献 -> +35）
+    const colIdx = CHANCE_CARDS.findIndex((c) => c.id === 'c_col_12');
+    const wordEngine = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    state.round = 3;
+    state.teamBondStates!.blue!.energy = 0;
+    p1.wordProgress = { set_forest_king: ['森', '林'] };
+    p2.wordProgress = { set_forest_king: ['之'] };
+    p1.position = 'seg_forest_2'; // 下一步为 seg_forest_3 (chance)
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    wordEngine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('CHANCE_DRAW');
+    wordEngine.applyAction(state, p1.id, { type: 'CHANCE_DRAW' });
+    expect(state.phase).toBe('CHANCE_DISPLAY');
+    wordEngine.applyAction(state, p1.id, { type: 'CHANCE_CONFIRM' });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_WORD_COOP); // 35
+
+    // 3) 单人独凑全套字牌（无队友贡献）-> +15
+    state.round = 4;
+    state.teamBondStates!.blue!.energy = 0;
+    p1.wordProgress = { set_forest_king: ['森', '林', '之'] };
+    p2.wordProgress = {};
+    p1.position = 'seg_forest_2';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const wordEngineSolo = new GameEngine(fixedRng([0.01, (colIdx + 0.5) / CHANCE_CARDS.length, 0.01]));
+    wordEngineSolo.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    wordEngineSolo.applyAction(state, p1.id, { type: 'CHANCE_DRAW' });
+    wordEngineSolo.applyAction(state, p1.id, { type: 'CHANCE_CONFIRM' });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_WORD_SOLO); // 15
+
+    // 4) 2v2 红星拼点出对子：参战(+10) + 对子(+25) + 胜(+10) = 45（单轮上限截断至 40）
+    state.round = 5;
+    state.teamBondStates!.blue!.energy = 0;
+    state.teamBondStates!.red!.energy = 0;
+    const giveMount = (pl: typeof p1, animalId: string, tileId: string) => {
+      pl.animals = [{ instanceId: `m_${pl.id}`, animalId, tileId, bonusAttack: 0, acquiredRound: 1 }];
+      pl.ridingAnimalId = `m_${pl.id}`;
+    };
+    giveMount(p1, 'm_lion', 'seg_savanna_1'); // 600
+    giveMount(p2, 'm_tiger', 'seg_forest_1'); // 700
+    giveMount(p3, 'm_wolf', 'seg_forest_2'); // 300
+    giveMount(p4, 'm_fox', 'seg_forest_3'); // 240
+
+    const redStarNode = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'red')!;
+    const prevToRed = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === redStarNode.id)!;
+    p1.position = prevToRed.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_RED_TEAM_DUEL_ROLL');
+    engine.applyAction(state, p1.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, p2.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, p3.id, { type: 'STAR_RED_DUEL_ROLL' });
+    engine.applyAction(state, p4.id, { type: 'STAR_RED_DUEL_ROLL' });
+
+    // 蓝队参战10+胜10+对子25=45 -> 被单轮40上限截断为40；红队参战10+对子25=35
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ROUND_GAIN_CAP);
+    expect(state.teamBondStates?.red?.energy).toBe(
+      TEAM_BOND_GAIN_DUEL_JOIN + TEAM_BOND_GAIN_DUEL_PAIR
+    ); // 35
+  });
+
+  it('🔥 联合突袭：2v2 +200逆转胜并回到WAIT_ROLL、1v1残阵+120、败北返35%能量、禁锁防线敌队', () => {
+    const engine = new GameEngine(() => 0.0);
+    const state = engine.createInitialGameState('r_bond_assault', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      redStarDuelDice: false,
+      startingCash: 3000,
+    });
+    const [p1, p2, p3, p4] = state.players;
+    const giveMount = (pl: typeof p1, animalId: string, tileId: string) => {
+      pl.animals = [{ instanceId: `m_${pl.id}`, animalId, tileId, bonusAttack: 0, acquiredRound: 1 }];
+      pl.ridingAnimalId = `m_${pl.id}`;
+    };
+
+    // 1) 2v2 战力：蓝队 320+150=470 vs 红队 400+150=550，开联合突袭 +200 -> 670 逆转胜！且回到 WAIT_ROLL
+    giveMount(p1, 'm_cat', 'seg_forest_1'); // 320
+    giveMount(p2, 'm_mouse', 'seg_forest_2'); // 150 (无非洲象)
+    giveMount(p3, 'm_dog', 'seg_savanna_1'); // 400
+    giveMount(p4, 'm_mouse', 'seg_savanna_2'); // 150 -> 蓝470 vs 红550
+    state.round = 3;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+
+    const afterAssault = engine.applyAction(state, p1.id, {
+      type: 'USE_TEAM_BOND_ULTIMATE',
+      kind: 'assault',
+      targetTeamId: 'red',
+    });
+    expect(afterAssault.phase).toBe('WAIT_ROLL');
+    expect(afterAssault.lastStep?.battleSummary?.winnerId).toBe(p1.id);
+    expect(afterAssault.lastStep?.battleSummary?.teamBattle?.bondAssaultBonus).toBe(
+      TEAM_BOND_ASSAULT_BONUS_2V2
+    );
+    // 关闭拼点直结时，publicBroadcast 应同时保留合体技全屏摘要与 3D 决斗结果摘要以支持前端串联播放
+    expect(afterAssault.publicBroadcast?.teamBondUltimateSummary?.kind).toBe('assault');
+    expect(afterAssault.publicBroadcast?.teamBondUltimateSummary?.targetTeamId).toBe('red');
+    expect(afterAssault.publicBroadcast?.teamBondUltimateSummary?.assaultFormat).toBe('2v2');
+    expect(afterAssault.publicBroadcast?.teamBondUltimateSummary?.assaultBonus).toBe(
+      TEAM_BOND_ASSAULT_BONUS_2V2
+    );
+    expect(afterAssault.publicBroadcast?.battleSummary?.winnerId).toBe(p1.id);
+    expect(p1.animals.length).toBe(2); // 夺走主将坐骑
+
+    // 2) 若红队正开启【绝对防线】，不能锁定突袭
+    state.teamBondStates!.red!.aegisActive = true;
+    state.teamBondStates!.red!.aegisOwnerPlayerId = p3.id;
+    state.round = 6;
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    const cands = getTeamBondAssaultCandidates(state, 'blue');
+    expect(cands[0].canTarget).toBe(false);
+    expect(cands[0].isAegisProtected).toBe(true);
+    expect(() =>
+      engine.applyAction(state, p1.id, {
+        type: 'USE_TEAM_BOND_ULTIMATE',
+        kind: 'assault',
+        targetTeamId: 'red',
+      })
+    ).toThrow();
+
+    // 3) 1v1 残阵兜底(+120) 且战败返 35% 能量
+    state.teamBondStates!.red!.aegisActive = false;
+    p2.jailTurnsLeft = 2; // 蓝队仅 p1 在场，强制降为 1v1
+    giveMount(p1, 'm_cat', 'seg_forest_1'); // 320 + 120 = 440
+    giveMount(p3, 'm_wolf', 'seg_mountain_1'); // 700 -> 蓝队败北
+    state.round = 8;
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    const afterSingleFail = engine.applyAction(state, p1.id, {
+      type: 'USE_TEAM_BOND_ULTIMATE',
+      kind: 'assault',
+      targetTeamId: 'red',
+    });
+    expect(afterSingleFail.lastStep?.battleSummary?.bondAssaultBonus).toBe(
+      TEAM_BOND_ASSAULT_BONUS_1V1
+    );
+    expect(afterSingleFail.lastStep?.battleSummary?.attackerPower).toBe(
+      getAnimalDef('m_cat').attack + TEAM_BOND_ASSAULT_BONUS_1V1
+    );
+    expect(afterSingleFail.lastStep?.battleSummary?.winnerId).toBe(p3.id);
+    expect(afterSingleFail.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ASSAULT_FAIL_REFUND); // 35
+  });
+
+  it('🛡️ 绝对防线：免敌方过路费(不耗护身符)、拦截策略/奇遇/巧匠、1轮到期解除及空防返30%能量', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰1点
+    const state = engine.createInitialGameState('r_bond_aegis', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      strategyCards: true,
+      teamRoles: true,
+      startingCash: 3000,
+    });
+    pickRoleForTest(engine, state, 'p1', 'vanguard');
+    pickRoleForTest(engine, state, 'p2', 'guardian');
+    pickRoleForTest(engine, state, 'p3', 'tinker');
+    pickRoleForTest(engine, state, 'p4', 'tycoon');
+
+    const [p1, p2, p3, p4] = state.players;
+    state.round = 2;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+
+    // p1 展开【绝对防线】
+    engine.applyAction(state, p1.id, { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'aegis' });
+    expect(isTeamAegisActive(state, 'blue')).toBe(true);
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.kind).toBe('aegis');
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.members.length).toBe(2);
+
+    // A. p1 踩中 p3 高价领地且手里有免路费护身符 -> 直接 0 元免疫且不消耗护身符
+    const enemyTile = getMapNodeFromList(state, 'seg_forest_1', 1);
+    state.board[enemyTile] = { nodeId: enemyTile, animalId: 'm_elephant', ownerId: p3.id };
+    p3.animals = [
+      { instanceId: 'a_ele', animalId: 'm_elephant', tileId: enemyTile, bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p1.freeTollCharges = 1;
+    p1.position = 'seg_forest_1';
+    const p1CashBefore = p1.cash;
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(p1.cash).toBe(p1CashBefore);
+    expect(p1.freeTollCharges).toBe(1);
+    expect(state.teamBondStates?.blue?.aegisBlockedCount).toBe(1);
+
+    // B. 敌方单点策略卡 & 机关巧匠战术干扰均无法锁定蓝队
+    p3.strategyCards = ['cash_raid'];
+    p3.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    expect(() =>
+      engine.applyAction(state, p3.id, {
+        type: 'USE_STRATEGY_CARD',
+        cardKind: 'cash_raid',
+        targetPlayerId: p2.id,
+      })
+    ).toThrow();
+    expect(() =>
+      engine.applyAction(state, p3.id, {
+        type: 'TEAM_TINKER_SKILL',
+        mode: 'slow',
+        targetPlayerId: p2.id,
+      })
+    ).toThrow();
+
+    // C. 奇遇单点狙击：只剩蓝队处于防线时，不卡死在 CHANCE_TARGET_SELECT，自动免疫并跳过
+    p3.position = 'seg_forest_1';
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: p3.id,
+      card: {
+        id: 'test_chance_steal',
+        title: '劫富奇遇',
+        description: '测试奇遇狙击',
+        category: 'interact',
+        effect: { kind: 'steal_cash_target', amount: 300 },
+      },
+      outcomeText: '选择狙击对象',
+      cashDelta: 0,
+      pendingTargetKind: 'steal_cash',
+      pendingTargetAmount: 300,
+    };
+    const afterChance = engine.applyAction(state, p3.id, { type: 'CHANCE_CONFIRM' });
+    expect(afterChance.phase).toBe('WAIT_ROLL');
+    expect(state.teamBondStates?.blue?.aegisBlockedCount).toBe(2);
+
+    // D. 回到 p1 回合开始时自动解除，因为拦截过(>=1)所以不返能
+    state.currentPlayerIndex = 3;
+    p4.position = 'seg_forest_1';
+    state.phase = 'WAIT_ROLL';
+    state.pendingAction = null;
+    const afterP4Roll = engine.applyAction(state, p4.id, { type: 'ROLL_DICE' });
+    if (afterP4Roll.phase === 'BUY_PROMPT') {
+      engine.applyAction(state, p4.id, { type: 'BUY_DECISION', buy: false });
+    }
+    expect(isTeamAegisActive(state, 'blue')).toBe(false);
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+
+    // E. 全程空防(0次拦截)解除时自动返还 30% 能量
+    state.round = 6;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    engine.applyAction(state, p1.id, { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'aegis' });
+    expect(isTeamAegisActive(state, 'blue')).toBe(true);
+    for (const tid of Object.keys(state.board)) {
+      if (state.board[tid]) state.board[tid].ownerId = null;
+    }
+    for (const pl of [p1, p2, p3, p4]) {
+      pl.position = 'seg_forest_1';
+      const rolled = engine.applyAction(state, pl.id, { type: 'ROLL_DICE' });
+      if (rolled.phase === 'BUY_PROMPT') {
+        engine.applyAction(state, pl.id, { type: 'BUY_DECISION', buy: false });
+      }
+    }
+    expect(isTeamAegisActive(state, 'blue')).toBe(false);
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_AEGIS_EMPTY_REFUND); // 30
+  });
+
+  it('💎 领地分红：精确公式、1200封顶、各自核算ceil/floor拆分、联合金库入库与独狼70%折算', () => {
+    const engine = new GameEngine(() => 0.0);
+
+    // 1) 各自核算 + 合并生态套数（即使未开 ecosystemSynergy 也按全队合并生态算）
+    const state = engine.createInitialGameState('r_bond_div', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      ecosystemSynergy: false,
+      teamEconomyMode: 'separate',
+      startingCash: 1000,
+    });
+    const [p1, p2] = state.players;
+    // p1 2只森林 + p2 1只森林 + 3只草原 = 6只动物 + 2套生态 -> 200 + 300 + 300 = 800
+    p1.animals = [
+      { instanceId: 'd1', animalId: 'm_cat', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 }, // forest
+      { instanceId: 'd2', animalId: 'm_mouse', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 }, // forest
+    ];
+    p2.animals = [
+      { instanceId: 'd3', animalId: 'm_panda', tileId: 'seg_forest_3', bonusAttack: 0, acquiredRound: 1 }, // forest (凑第1套)
+      { instanceId: 'd4', animalId: 'm_dog', tileId: 'seg_savanna_1', bonusAttack: 0, acquiredRound: 1 }, // savanna
+      { instanceId: 'd5', animalId: 'm_hyena', tileId: 'seg_savanna_2', bonusAttack: 0, acquiredRound: 1 }, // savanna
+      { instanceId: 'd6', animalId: 'm_giraffe', tileId: 'seg_savanna_3', bonusAttack: 0, acquiredRound: 1 }, // savanna (凑第2套)
+    ];
+    const preview = calcTeamBondDividend('blue', state.players);
+    expect(preview.animalCount).toBe(6);
+    expect(preview.ecoSetCount).toBe(2);
+    expect(preview.totalAmount).toBe(800);
+
+    state.round = 2;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    engine.applyAction(state, p1.id, { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' });
+    expect(p1.cash).toBe(1400);
+    expect(p2.cash).toBe(1400);
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.kind).toBe('dividend');
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.dividendTotal).toBe(800);
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.dividendAnimalCount).toBe(6);
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.dividendEcoSetCount).toBe(2);
+    expect(state.publicBroadcast?.teamBondUltimateSummary?.members.map((m) => m.cashDelta)).toEqual([
+      400,
+      400,
+    ]);
+
+    // 2) 1200 封顶与独狼 70% 折算（保底 300、封顶 850）
+    p1.animals = Array.from({ length: 18 }, (_, i) => ({
+      instanceId: `cap_${i}`,
+      animalId: 'm_wolf',
+      tileId: `t_${i}`,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    }));
+    const cappedDiv = calcTeamBondDividend('blue', state.players);
+    expect(cappedDiv.rawAmount).toBeGreaterThan(TEAM_BOND_DIVIDEND_CAP);
+    expect(cappedDiv.totalAmount).toBe(TEAM_BOND_DIVIDEND_CAP); // 1200
+
+    p2.bankrupt = true;
+    const soloDiv = calcTeamBondDividend('blue', state.players);
+    expect(soloDiv.isSoloAdjusted).toBe(true);
+    expect(soloDiv.totalAmount).toBe(840); // round(1200 * 0.7) = 840
+
+    // 3) 联合金库模式全额入库
+    const sharedState = engine.createInitialGameState('r_bond_shared', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      teamEconomyMode: 'shared_wallet',
+      startingCash: 1000,
+    });
+    sharedState.round = 2;
+    sharedState.currentPlayerIndex = 0;
+    sharedState.phase = 'WAIT_ROLL';
+    sharedState.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    // 无动物基础底薪 200
+    engine.applyAction(sharedState, sharedState.players[0].id, {
+      type: 'USE_TEAM_BOND_ULTIMATE',
+      kind: 'dividend',
+    });
+    expect(sharedState.teamWallets?.blue).toBe(2200);
+    expect(sharedState.players[0].cash).toBe(2200);
+    expect(sharedState.players[1].cash).toBe(2200);
+  });
+
+  it('AI 决策：满 100% 羁绊能量在 WAIT_ROLL 自动释放合体技并正常推进对局', () => {
+    const engine = new GameEngine(() => 0.25);
+    const ai = new AIController();
+    const state = engine.createInitialGameState('r_bond_ai', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      startingCash: 400, // 低现金引导 AI 选领地分红或合体技
+    });
+    state.round = 3;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.players[0].isAI = true;
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    state.players[0].animals = [
+      { instanceId: 'ai_1', animalId: 'm_wolf', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'ai_2', animalId: 'm_fox', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    state.players[1].animals = [
+      { instanceId: 'ai_3', animalId: 'm_bear', tileId: 'seg_forest_3', bonusAttack: 0, acquiredRound: 1 },
+    ];
+
+    const act = ai.decideAction(state);
+    expect(act?.type).toBe('USE_TEAM_BOND_ULTIMATE');
+    expect(() => engine.applyAction(state, state.players[0].id, act!)).not.toThrow();
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+  });
+
+  it('🔥 联合突袭在开启红星拼点时仍应独立产出 teamBondUltimateSummary 供前端先播全屏大招', () => {
+    const engine = new GameEngine(() => 0.5);
+    const state = engine.createInitialGameState('r_bond_assault_dice', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      redStarDuelDice: true,
+      startingCash: 3000,
+    });
+    const [p1, p2, p3, p4] = state.players;
+    const giveMount = (pl: typeof p1, animalId: string, tileId: string) => {
+      pl.animals = [{ instanceId: `d_${pl.id}`, animalId, tileId, bonusAttack: 0, acquiredRound: 1 }];
+      pl.ridingAnimalId = `d_${pl.id}`;
+    };
+    giveMount(p1, 'm_cat', 'seg_forest_1');
+    giveMount(p2, 'm_fox', 'seg_forest_2');
+    giveMount(p3, 'm_dog', 'seg_savanna_1');
+    giveMount(p4, 'm_wolf', 'seg_savanna_2');
+    state.round = 3;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+
+    const next = engine.applyAction(state, p1.id, {
+      type: 'USE_TEAM_BOND_ULTIMATE',
+      kind: 'assault',
+      targetTeamId: 'red',
+    });
+    expect(next.phase).toBe('STAR_RED_TEAM_DUEL_ROLL');
+    expect(next.publicBroadcast?.teamBondUltimateSummary?.kind).toBe('assault');
+    expect(next.publicBroadcast?.teamBondUltimateSummary?.targetTeamId).toBe('red');
+    expect(next.publicBroadcast?.teamBondUltimateSummary?.members.length).toBe(2);
+    expect(next.publicBroadcast?.teamBondUltimateSummary?.targetMembers?.length).toBe(2);
+    expect(next.publicBroadcast?.battleSummary).toBeUndefined();
+  });
+});

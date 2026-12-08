@@ -4,10 +4,12 @@ import {
   MAP_NODE_MAP,
   START_CORNERS,
   TEAM_DUEL_MIN_ACTIVE_RIDING,
+  TEAM_BOND_MAX_ENERGY,
   TEAM_REVIVE_COST,
   TEAM_REVIVE_MAX_PER_PLAYER,
   TEAM_SHARED_WALLET_REVIVE_COST,
   calcBankruptBuybackAnimalCap,
+  calcTeamBondDividend,
   calcWeatherDuelPowerBonus,
   calcWeatherMoveDelta,
   evaluateDebtSellOptions,
@@ -19,7 +21,9 @@ import {
   getPendingActorId,
   getPlayerSellRefundRate,
   getPlayerStrategyHandLimit,
+  getTeamBondAssaultCandidates,
   hasWeatherWindImmunity,
+  isTeamAegisActive,
   type GameActionPayload,
   type GameState,
   type LordTalentId,
@@ -202,7 +206,8 @@ export class AIController {
               !p.bankrupt &&
               p.jailTurnsLeft === 0 &&
               p.id !== currentPlayer.id &&
-              (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId)
+              (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId) &&
+              !isTeamAegisActive(state, p.teamId)
           );
           if (enemies.length > 0) {
             const sabotageTargets = enemies
@@ -249,6 +254,8 @@ export class AIController {
             return { type: 'TEAM_ASTROLOGER_SKILL', targetPlayerId: bestTarget.id };
           }
         }
+        const bondAction = this.maybeUseTeamBondUltimate(state, currentPlayer);
+        if (bondAction) return bondAction;
         const coopAction = this.maybeProposeWordCoop(state, currentPlayer);
         if (coopAction) return coopAction;
         const stratAction = this.maybeUseStrategyCard(state, currentPlayer);
@@ -985,6 +992,8 @@ export class AIController {
     const isMate = (other: PlayerState) =>
       state.config.teamMode === 'fixed_2v2' &&
       Boolean(player.teamId && other.teamId && player.teamId === other.teamId);
+    const isProtectedEnemy = (other: PlayerState) =>
+      isMate(other) || isTeamAegisActive(state, other.teamId);
 
     const nodeMap = new Map<string, MapNode>(
       (state.mapNodes ?? Object.values(MAP_NODE_MAP)).map((n) => [n.id, n])
@@ -1044,7 +1053,7 @@ export class AIController {
         .filter(
           (p) =>
             p.id !== player.id &&
-            !isMate(p) &&
+            !isProtectedEnemy(p) &&
             !p.bankrupt &&
             p.jailTurnsLeft === 0 &&
             p.animals.length > 0
@@ -1060,7 +1069,12 @@ export class AIController {
       const myPow = getEffPower(player);
       const bestSwap = state.players
         .filter(
-          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+          (p) =>
+            p.id !== player.id &&
+            !isProtectedEnemy(p) &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.ridingAnimalId
         )
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => x.pow >= myPow + 200)
@@ -1076,7 +1090,7 @@ export class AIController {
         .filter(
           (p) =>
             p.id !== player.id &&
-            !isMate(p) &&
+            !isProtectedEnemy(p) &&
             !p.bankrupt &&
             p.jailTurnsLeft === 0 &&
             !p.position.startsWith('branch_c2_')
@@ -1106,7 +1120,7 @@ export class AIController {
     // 2. 移形换影卡：困在魔鬼转盘或落后较多时，与最领先且非入狱的对手互换
     if (hand.includes('swap_position')) {
       const nonJailOthers = state.players.filter(
-        (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0
+        (p) => p.id !== player.id && !isProtectedEnemy(p) && !p.bankrupt && p.jailTurnsLeft === 0
       );
       const inLoop = player.position.startsWith('branch_c2_');
       const leader = [...nonJailOthers].sort((a, b) => b.animals.length - a.animals.length)[0];
@@ -1125,7 +1139,12 @@ export class AIController {
       const margin = state.config.redStarDuelDice ? 100 : 1;
       const target = state.players
         .filter(
-          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+          (p) =>
+            p.id !== player.id &&
+            !isProtectedEnemy(p) &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.ridingAnimalId
         )
         .map((p) => ({ p, pow: getEffPower(p) }))
         .filter((x) => myPow >= x.pow + margin)
@@ -1154,7 +1173,7 @@ export class AIController {
       if (canTrigger) {
         const myPow = getEffPower(player);
         const candidates = mountPlayers
-          .filter((p) => p.id !== player.id && !isMate(p))
+          .filter((p) => p.id !== player.id && !isProtectedEnemy(p))
           .map((p) => ({ p, pow: getEffPower(p) }))
           .sort((a, b) => b.pow - a.pow);
         // 优先挑战能吃下的较强对手，或自己战力偏低时挑战最强对手借队友翻盘
@@ -1176,7 +1195,7 @@ export class AIController {
         .filter(
           (p) =>
             p.id !== player.id &&
-            !isMate(p) &&
+            !isProtectedEnemy(p) &&
             !p.bankrupt &&
             p.jailTurnsLeft === 0 &&
             (p.skipTurnsLeft ?? 0) === 0
@@ -1198,7 +1217,12 @@ export class AIController {
     if (hand.includes('slow_curse')) {
       const threat = state.players
         .filter(
-          (p) => p.id !== player.id && !isMate(p) && !p.bankrupt && !p.tempSlowCurse && p.jailTurnsLeft === 0
+          (p) =>
+            p.id !== player.id &&
+            !isProtectedEnemy(p) &&
+            !p.bankrupt &&
+            !p.tempSlowCurse &&
+            p.jailTurnsLeft === 0
         )
         .sort((a, b) => b.animals.length - a.animals.length || b.cash - a.cash)[0];
       if (threat) {
@@ -1209,7 +1233,14 @@ export class AIController {
     // 8. 劫富掠夺令：现金最充裕的对手 >= 800 或自身现金偏紧 (<1400) 时主动出手掠夺
     if (hand.includes('cash_raid')) {
       const richTarget = state.players
-        .filter((p) => p.id !== player.id && !isMate(p) && !p.bankrupt && p.jailTurnsLeft === 0 && p.cash > 0)
+        .filter(
+          (p) =>
+            p.id !== player.id &&
+            !isProtectedEnemy(p) &&
+            !p.bankrupt &&
+            p.jailTurnsLeft === 0 &&
+            p.cash > 0
+        )
         .sort((a, b) => b.cash - a.cash)[0];
       if (richTarget && (richTarget.cash >= 800 || player.cash < 1400)) {
         return { type: 'USE_STRATEGY_CARD', cardKind: 'cash_raid', targetPlayerId: richTarget.id };
@@ -1274,5 +1305,103 @@ export class AIController {
       targetPlayerId: picked.partnerId,
       setId: picked.setId,
     };
+  }
+
+  /**
+   * 固定组队 2v2：满 100% 羁绊能量时在投骰前自动择优释放三选一合体技
+   */
+  private maybeUseTeamBondUltimate(state: GameState, player: PlayerState): GameActionPayload | null {
+    if (
+      state.config.teamMode !== 'fixed_2v2' ||
+      !state.config.teamBondUltimate ||
+      player.pendingForkBranch ||
+      player.bankrupt ||
+      player.jailTurnsLeft > 0 ||
+      !player.teamId
+    ) {
+      return null;
+    }
+    const tb = state.teamBondStates?.[player.teamId];
+    if (!tb || tb.energy < TEAM_BOND_MAX_ENERGY || state.round < (tb.cooldownUntilRound ?? 0)) {
+      return null;
+    }
+
+    const weatherId = state.config.ecoWeather ? state.ecoWeather?.currentId : null;
+    const getMountPow = (p: PlayerState, role: 'attacker' | 'defender') => {
+      if (!p.ridingAnimalId) return 0;
+      const m = p.animals.find((a) => a.instanceId === p.ridingAnimalId);
+      if (!m) return 0;
+      return (
+        getAnimalDef(m.animalId).attack +
+        m.bonusAttack +
+        Math.max(0, p.tempAttackBoost ?? 0) +
+        Math.max(0, p.ghostAttackBoost ?? 0) +
+        getOwnerPassiveDuelAttackBonus(p, state.config) +
+        (weatherId ? calcWeatherDuelPowerBonus(getAnimalDef(m.animalId).tags, role, weatherId) : 0)
+      );
+    };
+
+    const assaultCandidates = getTeamBondAssaultCandidates(state, player.teamId).filter(
+      (c) => c.canTarget
+    );
+    const myMounted = state.players.filter(
+      (p) => p.teamId === player.teamId && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+    );
+    const myTeamBasePow = myMounted.reduce((s, p) => s + getMountPow(p, 'attacker'), 0);
+
+    let bestAssault: { teamId: typeof player.teamId; edge: number; topEnemyPow: number } | null = null;
+    for (const cand of assaultCandidates) {
+      const enemies = state.players.filter(
+        (p) => p.teamId === cand.teamId && !p.bankrupt && p.jailTurnsLeft === 0 && p.ridingAnimalId
+      );
+      const enemyPows = enemies.map((e) => getMountPow(e, 'defender'));
+      const enemyTeamPow =
+        cand.format === '2v2'
+          ? enemyPows.reduce((s, v) => s + v, 0)
+          : Math.max(0, ...enemyPows);
+      const mySoloFighter = myMounted.find((p) => p.id === player.id) ?? myMounted[0];
+      const myPow =
+        cand.format === '2v2'
+          ? myTeamBasePow + cand.bonus
+          : (mySoloFighter ? getMountPow(mySoloFighter, 'attacker') : 0) + cand.bonus;
+      const edge = myPow - enemyTeamPow;
+      const topEnemyPow = Math.max(0, ...enemyPows);
+      if (edge >= 80 && topEnemyPow >= 300) {
+        if (!bestAssault || edge > bestAssault.edge) {
+          bestAssault = { teamId: cand.teamId, edge, topEnemyPow };
+        }
+      }
+    }
+    if (bestAssault) {
+      return {
+        type: 'USE_TEAM_BOND_ULTIMATE',
+        kind: 'assault',
+        targetTeamId: bestAssault.teamId,
+      };
+    }
+
+    const dividend = calcTeamBondDividend(player.teamId, state.players);
+    const ally = state.players.find(
+      (p) => p.id !== player.id && p.teamId === player.teamId && !p.bankrupt
+    );
+    const minTeamCash = ally ? Math.min(player.cash, ally.cash) : player.cash;
+    if (dividend.totalAmount >= 850 || (minTeamCash < 600 && dividend.totalAmount >= 500)) {
+      return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' };
+    }
+
+    const enemyAnimals = state.players
+      .filter((p) => !p.bankrupt && p.teamId !== player.teamId)
+      .reduce((sum, p) => sum + p.animals.length, 0);
+    if (!tb.aegisActive && enemyAnimals >= 6) {
+      return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'aegis' };
+    }
+
+    if (dividend.totalAmount >= 650) {
+      return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' };
+    }
+    if (!tb.aegisActive) {
+      return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'aegis' };
+    }
+    return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' };
   }
 }

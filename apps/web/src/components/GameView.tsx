@@ -17,6 +17,7 @@ import {
   START_CORNER_MAP,
   STRATEGY_CARD_META,
   TAG_LABELS,
+  TEAM_BOND_MAX_ENERGY,
   TEAM_META,
   TEAM_MODE_DEFAULT_WIN_ANIMALS,
   TEAM_REVIVE_COST,
@@ -42,6 +43,7 @@ import {
   getTerritoryOwnerLabel,
   getWeatherDuelBonusBreakdown,
   hasWeatherWindImmunity,
+  isTeamAegisActive,
   type BiomeType,
   type BountyState,
   type CashChangeItem,
@@ -112,6 +114,9 @@ const PublicBroadcastOverlay = lazy(() =>
 const StrategyCardModal = lazy(() =>
   import('./StrategyCardModal').then((m) => ({ default: m.StrategyCardModal }))
 );
+const TeamBondUltimateModal = lazy(() =>
+  import('./TeamBondUltimateModal').then((m) => ({ default: m.TeamBondUltimateModal }))
+);
 const WordCoopModal = lazy(() =>
   import('./WordCoopModal').then((m) => ({ default: m.WordCoopModal }))
 );
@@ -119,7 +124,8 @@ const WordCoopModal = lazy(() =>
 function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
   return Boolean(
     b &&
-      (b.battleSummary ||
+      (b.teamBondUltimateSummary ||
+        b.battleSummary ||
         b.powerUpSummary ||
         b.stealAnimalSummary ||
         b.killMountSummary ||
@@ -179,13 +185,15 @@ export function GameView({
   const [tinkerPickerOpen, setTinkerPickerOpen] = useState(false);
   const [tinkerMode, setTinkerMode] = useState<'slow' | 'sabotage'>('slow');
   const [astrologerPickerOpen, setAstrologerPickerOpen] = useState(false);
+  const [teamBondModalOpen, setTeamBondModalOpen] = useState(false);
 
-  // 回合阶段或行动玩家切换时自动收起职业主动技菜单
+  // 回合阶段或行动玩家切换时自动收起职业主动技菜单与合体技面板
   useEffect(() => {
     setScoutPickerOpen(false);
     setCourierPickerOpen(false);
     setTinkerPickerOpen(false);
     setAstrologerPickerOpen(false);
+    setTeamBondModalOpen(false);
   }, [game.phase, game.currentPlayerIndex]);
   const [focusTarget, setFocusTarget] = useState<{ nodeId: string; seq: number } | null>(null);
   const focusSeqRef = useRef(1);
@@ -361,6 +369,7 @@ export function GameView({
   const tollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lossOverlayTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingPostUltimateBroadcastRef = useRef<PublicBroadcast | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const passiveToastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
   const passiveBadgeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
@@ -651,6 +660,7 @@ export function GameView({
       clearTimeout(duelOutroTimerRef.current);
       duelOutroTimerRef.current = null;
     }
+    pendingPostUltimateBroadcastRef.current = null;
     isBigStagePlayingRef.current = false;
     setDuelOutro(null);
     setActiveBroadcast(null);
@@ -675,7 +685,15 @@ export function GameView({
       isBigStagePlayingRef.current = true;
     }
     setActiveBroadcast(b);
-    if (b.battleSummary) {
+    if (b.teamBondUltimateSummary) {
+      if (b.teamBondUltimateSummary.kind === 'assault') {
+        soundService.playUltimateAssault();
+      } else if (b.teamBondUltimateSummary.kind === 'aegis') {
+        soundService.playUltimateAegis();
+      } else {
+        soundService.playUltimateDividend();
+      }
+    } else if (b.battleSummary) {
       const bs = b.battleSummary;
       if (bs.winnerId === null) {
         soundService.playStar();
@@ -729,6 +747,18 @@ export function GameView({
   };
 
   const showPublicBroadcast = (b: PublicBroadcast) => {
+    // 若同时带有合体技全屏秀与决斗结果（如无拼点联合突袭），先播合体技大招，再无缝切入 3D 决斗结果舞台
+    if (b.teamBondUltimateSummary && b.battleSummary) {
+      pendingPostUltimateBroadcastRef.current = {
+        ...b,
+        teamBondUltimateSummary: undefined,
+      };
+      presentBroadcastNow({
+        ...b,
+        battleSummary: undefined,
+      });
+      return;
+    }
     const bs = b.battleSummary;
     if (
       bs &&
@@ -772,6 +802,7 @@ export function GameView({
         defenderDiceRerollFrom: bs.defenderDiceRerollFrom,
         attackerPower: bs.attackerPower,
         defenderPower: bs.defenderPower,
+        bondAssaultBonus: bs.bondAssaultBonus,
         teamBattle: bs.teamBattle,
       });
       // 先在拼点台播完守方真骰子翻滚 + 定格对比（若最后投骰者触发了赌神重掷则延长演出时间），再拉起 3D 决斗结果大舞台
@@ -786,6 +817,21 @@ export function GameView({
       return;
     }
     presentBroadcastNow(b);
+  };
+
+  const dismissActiveBroadcast = () => {
+    if (broadcastTimerRef.current) {
+      clearTimeout(broadcastTimerRef.current);
+      broadcastTimerRef.current = null;
+    }
+    const chained = pendingPostUltimateBroadcastRef.current;
+    if (chained) {
+      pendingPostUltimateBroadcastRef.current = null;
+      showPublicBroadcast(chained);
+      return;
+    }
+    isBigStagePlayingRef.current = false;
+    setActiveBroadcast(null);
   };
 
   // 组件卸载时统一清理定时器与队列
@@ -809,6 +855,7 @@ export function GameView({
       deferredCashRef.current = [];
       deferredPassiveTriggersRef.current = [];
       deferredBroadcastRef.current = null;
+      pendingPostUltimateBroadcastRef.current = null;
       deferredLogsRef.current = [];
       frozenLogsRef.current = null;
       currentPlayingRef.current = null;
@@ -1808,16 +1855,23 @@ export function GameView({
     if (!activeBroadcast) return;
     if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     const has3DStage = isBigStageBroadcast(activeBroadcast);
+    const hasTeamUltimate = Boolean(activeBroadcast.teamBondUltimateSummary);
+    const hasChainedBattle = Boolean(pendingPostUltimateBroadcastRef.current);
+    const durationMs = hasTeamUltimate
+      ? hasChainedBattle
+        ? 3100
+        : 3500
+      : has3DStage
+        ? 3800
+        : 2600;
     broadcastTimerRef.current = setTimeout(() => {
-      if (has3DStage) {
-        isBigStagePlayingRef.current = false;
-      }
-      setActiveBroadcast(null);
-    }, has3DStage ? 3800 : 2600);
+      dismissActiveBroadcast();
+    }, durationMs);
     return () => {
       if (broadcastTimerRef.current) clearTimeout(broadcastTimerRef.current);
     };
-  }, [activeBroadcast?.seq]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [activeBroadcast?.seq, activeBroadcast?.teamBondUltimateSummary?.kind]);
 
   // 当 3D 擂台等大舞台演出关闭且走步动画全部结束时，再统一释放暂存的扣款/进账提示
   useEffect(() => {
@@ -2704,7 +2758,7 @@ export function GameView({
             {visibleBroadcast && (
               <Suspense fallback={null}>
                 <PublicBroadcastOverlay
-                  key={visibleBroadcast.seq}
+                  key={`${visibleBroadcast.seq}-${visibleBroadcast.teamBondUltimateSummary ? 'ult' : 'main'}`}
                   broadcast={visibleBroadcast}
                   players={game.players}
                   mySlotId={mySlotId}
@@ -3483,7 +3537,9 @@ export function GameView({
                           (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId)
                       );
                       const hasAnyTarget = enemies.some(
-                        (e) => !e.tinkerSlowByPlayerId || !e.tinkerTollSabotage
+                        (e) =>
+                          !isTeamAegisActive(game, e.teamId) &&
+                          (!e.tinkerSlowByPlayerId || !e.tinkerTollSabotage)
                       );
                       const canCast = isReady && hasAnyTarget;
                       return (
@@ -3549,6 +3605,7 @@ export function GameView({
                               </div>
                               <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
                                 {enemies.map((e) => {
+                                  const aegisProtected = isTeamAegisActive(game, e.teamId);
                                   const alreadyMarked =
                                     tinkerMode === 'slow'
                                       ? Boolean(e.tinkerSlowByPlayerId)
@@ -3557,7 +3614,7 @@ export function GameView({
                                     <button
                                       key={e.id}
                                       type="button"
-                                      disabled={isActionPending || alreadyMarked}
+                                      disabled={isActionPending || alreadyMarked || aegisProtected}
                                       onClick={() => {
                                         setTinkerPickerOpen(false);
                                         void dispatchAction(currentPlayer.id, {
@@ -3572,11 +3629,13 @@ export function GameView({
                                         {e.avatarEmoji} {e.name}
                                       </span>
                                       <span className="text-[10px] text-orange-700">
-                                        {alreadyMarked
-                                          ? '已施加'
-                                          : tinkerMode === 'slow'
-                                            ? '双骰取小'
-                                            : `兽${e.animals.length}只`}
+                                        {aegisProtected
+                                          ? '🛡️ 绝对防线'
+                                          : alreadyMarked
+                                            ? '已施加'
+                                            : tinkerMode === 'slow'
+                                              ? '双骰取小'
+                                              : `兽${e.animals.length}只`}
                                       </span>
                                     </button>
                                   );
@@ -3662,6 +3721,51 @@ export function GameView({
                             </div>
                           )}
                         </div>
+                      );
+                    })()}
+                  {game.config.teamMode === 'fixed_2v2' &&
+                    game.config.teamBondUltimate &&
+                    !currentPlayer.bankrupt &&
+                    (() => {
+                      const tb = currentPlayer.teamId
+                        ? game.teamBondStates?.[currentPlayer.teamId]
+                        : undefined;
+                      const energy = tb?.energy ?? 0;
+                      const cooldownUntil = tb?.cooldownUntilRound ?? 0;
+                      const inCooldown = game.round < cooldownUntil;
+                      const isReady =
+                        energy >= TEAM_BOND_MAX_ENERGY &&
+                        !inCooldown &&
+                        !currentPlayer.pendingForkBranch;
+                      return (
+                        <button
+                          type="button"
+                          disabled={isActionPending}
+                          onClick={() => setTeamBondModalOpen(true)}
+                          title={
+                            isReady
+                              ? '羁绊能量已满 100%！点击释放三选一全队合体技（联合突袭 / 绝对防线 / 领地分红）'
+                              : inCooldown
+                                ? `合体技冷却中（第 ${cooldownUntil} 轮恢复充能与释放），点击可查看详情`
+                                : `全队羁绊能量 ${energy}% / ${TEAM_BOND_MAX_ENERGY}%（点击查看充能与三选一预览）`
+                          }
+                          className={`inline-flex items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:rounded-2xl sm:px-3.5 sm:py-2.5 ${
+                            isReady
+                              ? 'animate-pulse border-amber-300 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white hover:brightness-110'
+                              : inCooldown
+                                ? 'border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200'
+                                : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                          }`}
+                        >
+                          <span>⚡</span>
+                          <span>
+                            {isReady
+                              ? '释放合体技'
+                              : inCooldown
+                                ? `冷却(${cooldownUntil}轮)`
+                                : `羁绊 ${energy}%`}
+                          </span>
+                        </button>
                       );
                     })()}
                   {game.config.strategyCards && (() => {
@@ -3972,6 +4076,8 @@ export function GameView({
                     eliminatedLabel: string;
                     isSelf?: boolean;
                     tooltip?: string;
+                    teamBondEnergy?: number;
+                    teamAegisActive?: boolean;
                     members?: SummaryMemberRow[];
                     onClick?: () => void;
                   }
@@ -4029,6 +4135,8 @@ export function GameView({
                           bankrupt: Boolean(m.bankrupt),
                           isSelf: m.id === mySlotId,
                         }));
+                        const tb =
+                          game.config.teamBondUltimate ? game.teamBondStates?.[tid] : undefined;
                         return {
                           key: tid,
                           label: `${meta.emoji} ${meta.name}`,
@@ -4041,6 +4149,8 @@ export function GameView({
                           eliminated: allEliminated,
                           eliminatedLabel: '全灭',
                           isSelf: isSelfTeam,
+                          teamBondEnergy: game.config.teamBondUltimate ? (tb?.energy ?? 0) : undefined,
+                          teamAegisActive: isTeamAegisActive(game, tid),
                           members: memberRows,
                           tooltip: `点击展开/收起：${meta.name}队员明细（${detailTip}）`,
                           onClick: () =>
@@ -4221,6 +4331,37 @@ export function GameView({
                                   style={{ width: `${pct}%`, backgroundColor: row.accentColor }}
                                 />
                               </div>
+                              {isTeamMode &&
+                                game.config.teamBondUltimate &&
+                                row.teamBondEnergy !== undefined &&
+                                !row.eliminated && (
+                                  <div className="mt-1 flex items-center gap-1.5 text-[9.5px] font-black">
+                                    <span
+                                      className={`shrink-0 ${
+                                        row.teamBondEnergy >= TEAM_BOND_MAX_ENERGY
+                                          ? 'text-orange-600'
+                                          : 'text-amber-700'
+                                      }`}
+                                    >
+                                      ⚡{row.teamBondEnergy}%
+                                    </span>
+                                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-amber-100">
+                                      <div
+                                        className={`h-full rounded-full transition-all ${
+                                          row.teamBondEnergy >= TEAM_BOND_MAX_ENERGY
+                                            ? 'bg-gradient-to-r from-amber-500 to-rose-500'
+                                            : 'bg-amber-400'
+                                        }`}
+                                        style={{ width: `${Math.min(100, row.teamBondEnergy)}%` }}
+                                      />
+                                    </div>
+                                    {row.teamAegisActive && (
+                                      <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.2 text-[9px] font-black text-sky-700 ring-1 ring-sky-300">
+                                        🛡️防线中
+                                      </span>
+                                    )}
+                                  </div>
+                                )}
                               {isTeamExpanded && row.members && (
                                 <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
                                   {row.members.map((m) => (
@@ -5419,6 +5560,33 @@ export function GameView({
               onUseCard={(act) => {
                 setStrategyModalOpen(false);
                 void dispatchAction(currentPlayer.id, act);
+              }}
+            />
+          </Suspense>
+        )}
+
+      {/* 固定组队 2v2：羁绊合体技三选一弹窗 */}
+      {game.config.teamMode === 'fixed_2v2' &&
+        game.config.teamBondUltimate &&
+        currentPlayer &&
+        teamBondModalOpen &&
+        game.phase === 'WAIT_ROLL' &&
+        canOperateCurrent &&
+        !effectiveIsAnimating && (
+          <Suspense fallback={null}>
+            <TeamBondUltimateModal
+              open
+              game={game}
+              player={currentPlayer}
+              disabled={isActionPending || effectiveIsAnimating}
+              onClose={() => setTeamBondModalOpen(false)}
+              onCast={(kind, targetTeamId) => {
+                setTeamBondModalOpen(false);
+                void dispatchAction(currentPlayer.id, {
+                  type: 'USE_TEAM_BOND_ULTIMATE',
+                  kind,
+                  targetTeamId,
+                });
               }}
             />
           </Suspense>

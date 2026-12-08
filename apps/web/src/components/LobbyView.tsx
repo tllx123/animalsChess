@@ -2051,7 +2051,7 @@ export function LobbyView({
                           />
                         </label>
                         <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-indigo-200/80 bg-white/80 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
-                          <span>🛡️ 队内双人职业分工（6职业2选互补，开启将关闭领主天赋）</span>
+                          <span>🛡️ 队内双人职业分工（9职业抽6互补，开启将关闭领主天赋）</span>
                           <input
                             type="checkbox"
                             disabled={!isHost}
@@ -2064,6 +2064,18 @@ export function LobbyView({
                               )
                             }
                             className="h-3.5 w-3.5 shrink-0 accent-indigo-600"
+                          />
+                        </label>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-amber-200/90 bg-amber-50/75 px-2.5 py-1.5 text-[11px] font-bold text-slate-700">
+                          <span>⚡ 羁绊能量槽 &amp; 合体技（互助充能满100%放三选一大招）</span>
+                          <input
+                            type="checkbox"
+                            disabled={!isHost}
+                            checked={Boolean(room.config.teamBondUltimate)}
+                            onChange={(e) =>
+                              onUpdateConfig({ teamBondUltimate: e.target.checked })
+                            }
+                            className="h-3.5 w-3.5 shrink-0 accent-amber-600"
                           />
                         </label>
                       </div>
@@ -2684,6 +2696,12 @@ export function LobbyView({
                 status: cfg.teamRoles ? '已开启' : '未开启',
                 active: Boolean(cfg.teamRoles),
                 desc: '开局固定 2v2 同队两人依次从总计 9 个职业池中每次随机抽取 6 个（自动剔除队友已选职业）认领专属职业（开启将自动关闭领主天赋三选一）：① 破阵先锋（决斗 +100 攻、胜场 +100 金，买兽贵 10%）；② 领地大亨（买兽 9 折顶省 100、路费 +10% 上限 +120、队友踩自家地 +100 金，决斗 -50 攻）；③ 军师策士（仅开策略卡进池：手牌上限升至 4 张、开局必送【无懈可击】、过/停起点手牌 ≤1 张补抽 1 张、无懈挡刀成功反抽 1 张且救队友额外 +80 金）；④ 疾风斥候（过/停起点 +150 金，每 3 轮可发动主动技令自己或队友双骰择优 +1 步）；⑤ 铁壁卫士（自己路费减免 15% 顶减 150，队友实付路费 ≥300 银行补 +100 每轮限 1 次，过/停起点 -100 金）；⑥ 驯兽导师（2v2 协同 +80 战力且绿星/决斗胜顺带给在场队友坐骑 +40 攻或 +80 金，抵债卖兽折现 -10%）；⑦ 锦囊信使（仅开策略卡进池：开局送 1 张随机卡，每 3 轮可发动主动技【锦囊调度】传 1 张给队友并自抽 1 张，或弃 1 张重抽新卡）；⑧ 机关巧匠（每 3 轮可干扰敌方：双骰取小或 1 轮内路费 -25% 顶减 150，迟滞结算或队友踩拆台领地获 +50 金赏金）；⑨ 占星祭司（自己踩棋盘五色星格队友 +40 金，每 4 轮可令己方下次普通掷骰后 ±1 步三选一，自身决斗战力 -60）。',
+              },
+              {
+                title: '⚡ 组队羁绊能量槽 & 合体技',
+                status: cfg.teamBondUltimate ? '已开启' : '未开启',
+                active: Boolean(cfg.teamBondUltimate),
+                desc: '固定 2v2 专属团队大招系统！通过互踩队友领地(+15%)、2v2决斗参战/胜(+10%/+10%)、拼点出对子(+25%)、代出无懈/0元保释(+30%)、联合拼字(+35%)及补给站/输血/复活/职业互助累积全队羁绊能量（0~100%，单大轮常规上限 40%）。攒满 100% 后任意队员投骰前可三选一释放：① 🔥联合突袭（立刻发起 +200 战力 2v2 决斗，残阵 1v1 +120，败/平返 35% 能量）；② 🛡️绝对防线（1 轮内全队免敌方过路费与单点策略/狙击/干扰/突袭，空防返 30% 能量）；③ 💎领地分红（立刻按 200+50×全队动物+150×合并生态套 领现金，封顶 1200 金）。',
               },
             ],
           },

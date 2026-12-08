@@ -1336,6 +1336,425 @@
   animation: passiveBadgePulse 0.9s ease-in-out infinite;
 }
 
+/* ==================== 固定组队 2v2 羁绊合体技：全屏必杀演出动效 ==================== */
+
+@keyframes ultBackdropIn {
+  0% {
+    opacity: 0;
+    transform: scale(1.06);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ultFlashWhite {
+  0%, 38% {
+    opacity: 0;
+  }
+  46% {
+    opacity: 0.72;
+  }
+  62% {
+    opacity: 0.18;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes ultTitleSlam {
+  0% {
+    opacity: 0;
+    transform: perspective(900px) translateZ(180px) scale(2.1) skewX(-8deg);
+    filter: blur(8px);
+  }
+  58% {
+    opacity: 1;
+    transform: perspective(900px) translateZ(0px) scale(0.95) skewX(-6deg);
+    filter: blur(0px);
+  }
+  78% {
+    transform: perspective(900px) translateZ(12px) scale(1.04) skewX(-6deg);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(900px) translateZ(0px) scale(1) skewX(-6deg);
+  }
+}
+
+@keyframes ultSubtitleFade {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.95);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+/* --- 1. 联合突袭（烈焰雷霆 · 裂空双斩 Cut-in） --- */
+@keyframes ultAssaultShake {
+  0%, 36%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  42% {
+    transform: translate3d(-12px, 8px, 0) rotate(-0.6deg);
+  }
+  48% {
+    transform: translate3d(14px, -10px, 0) rotate(0.7deg);
+  }
+  54% {
+    transform: translate3d(-10px, -6px, 0) rotate(-0.4deg);
+  }
+  60% {
+    transform: translate3d(8px, 6px, 0) rotate(0.3deg);
+  }
+  68% {
+    transform: translate3d(-4px, 2px, 0);
+  }
+}
+
+@keyframes ultCutinLeft {
+  0% {
+    opacity: 0;
+    transform: translate3d(-115%, 12px, 0);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(3%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ultCutinRight {
+  0% {
+    opacity: 0;
+    transform: translate3d(115%, -12px, 0);
+  }
+  68% {
+    opacity: 1;
+    transform: translate3d(-3%, 0, 0);
+  }
+  100% {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ultSlashDiagonal {
+  0%, 34% {
+    opacity: 0;
+    stroke-dashoffset: 1600;
+    transform: scale(0.92);
+  }
+  46% {
+    opacity: 1;
+    stroke-dashoffset: 0;
+    transform: scale(1.03);
+  }
+  64% {
+    opacity: 0.92;
+    stroke-dashoffset: 0;
+  }
+  100% {
+    opacity: 0;
+    stroke-dashoffset: -400;
+    transform: scale(1.06);
+  }
+}
+
+@keyframes ultSpeedLine {
+  0% {
+    opacity: 0;
+    transform: translate3d(40vw, -16vh, 0);
+  }
+  20% {
+    opacity: 0.78;
+  }
+  80% {
+    opacity: 0.75;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(-120vw, 24vh, 0);
+  }
+}
+
+@keyframes ultEmberFly {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 20px, 0) scale(0.5);
+  }
+  20% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--ex, 90px), var(--ey, -160px), 0) scale(1.3);
+  }
+}
+
+@keyframes ultLockReticle {
+  0% {
+    opacity: 0;
+    transform: scale(2.2) rotate(-90deg);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(0.92) rotate(10deg);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) rotate(0deg);
+  }
+}
+
+/* --- 2. 绝对防线（星穹六边形 · 苍穹结界） --- */
+@keyframes ultHexWave {
+  0%, 100% {
+    opacity: 0.28;
+    transform: scale(0.99);
+  }
+  50% {
+    opacity: 0.72;
+    transform: scale(1.02);
+  }
+}
+
+@keyframes ultShieldDrop {
+  0% {
+    opacity: 0;
+    transform: perspective(1000px) translateY(-90px) translateZ(140px) scale(1.45);
+  }
+  58% {
+    opacity: 1;
+    transform: perspective(1000px) translateY(6px) translateZ(0px) scale(0.96);
+  }
+  78% {
+    transform: perspective(1000px) translateY(-4px) translateZ(16px) scale(1.02);
+  }
+  100% {
+    opacity: 1;
+    transform: perspective(1000px) translateY(0px) translateZ(0px) scale(1);
+  }
+}
+
+@keyframes ultDomeShockwave {
+  0% {
+    opacity: 0.92;
+    transform: scale(0.12);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(2.6);
+  }
+}
+
+@keyframes ultRuneOrbit {
+  0% {
+    transform: rotateX(62deg) rotateZ(0deg);
+  }
+  100% {
+    transform: rotateX(62deg) rotateZ(360deg);
+  }
+}
+
+@keyframes ultRuneOrbitRev {
+  0% {
+    transform: rotateX(58deg) rotateZ(360deg);
+  }
+  100% {
+    transform: rotateX(58deg) rotateZ(0deg);
+  }
+}
+
+@keyframes ultShieldScan {
+  0% {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.85;
+  }
+  80% {
+    opacity: 0.85;
+  }
+  100% {
+    transform: translateY(100%);
+    opacity: 0;
+  }
+}
+
+@keyframes ultPrismFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 40px, 0) rotate(0deg) scale(0.6);
+  }
+  25% {
+    opacity: 0.9;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--px, 24px), -140px, 0) rotate(220deg) scale(1.1);
+  }
+}
+
+@keyframes ultBondLinkFlow {
+  0% {
+    background-position: 0% 50%;
+  }
+  100% {
+    background-position: 200% 50%;
+  }
+}
+
+/* --- 3. 领地分红（黄金盛世 · 漫天金雨） --- */
+@keyframes ultGoldRaysSpin {
+  0% {
+    transform: rotate(0deg) scale(1.05);
+  }
+  100% {
+    transform: rotate(360deg) scale(1.05);
+  }
+}
+
+@keyframes ultCoinRainFall {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, -14vh, 0) rotateY(0deg) rotateZ(0deg) scale(0.75);
+  }
+  12% {
+    opacity: 1;
+  }
+  88% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--cx, 28px), 108vh, 0) rotateY(720deg) rotateZ(180deg) scale(1.1);
+  }
+}
+
+@keyframes ultCounterBurst {
+  0% {
+    transform: scale(0.82);
+    filter: brightness(0.95);
+  }
+  70% {
+    transform: scale(1.09);
+    filter: brightness(1.3);
+  }
+  100% {
+    transform: scale(1);
+    filter: brightness(1);
+  }
+}
+
+@keyframes ultGoldFountain {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 0, 0) scale(0.6);
+  }
+  25% {
+    opacity: 0.95;
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(var(--fx, 0px), -45vh, 0) scale(1.25);
+  }
+}
+
+@keyframes ultShineSweep {
+  0% {
+    transform: translateX(-140%) skewX(-22deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-22deg);
+  }
+}
+
+.animate-ult-backdrop-in {
+  animation: ultBackdropIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.animate-ult-flash-white {
+  animation: ultFlashWhite 0.85s ease-out forwards;
+}
+.animate-ult-title-slam {
+  animation: ultTitleSlam 0.56s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.animate-ult-subtitle-fade {
+  opacity: 0;
+  animation: ultSubtitleFade 0.44s cubic-bezier(0.22, 1, 0.36, 1) 0.38s forwards;
+}
+.animate-ult-assault-shake {
+  animation: ultAssaultShake 0.88s cubic-bezier(0.36, 0.07, 0.19, 0.97) forwards;
+}
+.animate-ult-cutin-left {
+  animation: ultCutinLeft 0.44s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.animate-ult-cutin-right {
+  animation: ultCutinRight 0.44s cubic-bezier(0.16, 1, 0.3, 1) 0.06s both;
+}
+.animate-ult-slash-diagonal {
+  stroke-dasharray: 1600;
+  animation: ultSlashDiagonal 0.95s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+.animate-ult-speed-line {
+  animation: ultSpeedLine 0.72s linear infinite;
+}
+.animate-ult-ember-fly {
+  animation: ultEmberFly 1.4s ease-out infinite;
+}
+.animate-ult-lock-reticle {
+  animation: ultLockReticle 0.52s cubic-bezier(0.22, 1, 0.36, 1) 0.45s both;
+}
+.animate-ult-hex-wave {
+  animation: ultHexWave 2.4s ease-in-out infinite;
+}
+.animate-ult-shield-drop {
+  animation: ultShieldDrop 0.65s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.animate-ult-dome-shockwave {
+  animation: ultDomeShockwave 1.5s cubic-bezier(0.16, 1, 0.3, 1) infinite;
+}
+.animate-ult-rune-orbit {
+  animation: ultRuneOrbit 12s linear infinite;
+}
+.animate-ult-rune-orbit-rev {
+  animation: ultRuneOrbitRev 9s linear infinite;
+}
+.animate-ult-shield-scan {
+  animation: ultShieldScan 1.9s ease-in-out infinite;
+}
+.animate-ult-prism-float {
+  animation: ultPrismFloat 2.1s ease-out infinite;
+}
+.animate-ult-bond-link-flow {
+  background-size: 200% 100%;
+  animation: ultBondLinkFlow 1.4s linear infinite;
+}
+.animate-ult-gold-rays {
+  animation: ultGoldRaysSpin 18s linear infinite;
+}
+.animate-ult-coin-rain {
+  animation: ultCoinRainFall 2.3s linear infinite;
+}
+.animate-ult-counter-burst {
+  animation: ultCounterBurst 1.18s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+.animate-ult-gold-fountain {
+  animation: ultGoldFountain 1.8s ease-out infinite;
+}
+.animate-ult-shine-sweep {
+  animation: ultShineSweep 1.7s ease-in-out infinite;
+}
+
 /* 自定义细滚动条 */
 ::-webkit-scrollbar {
   width: 6px;

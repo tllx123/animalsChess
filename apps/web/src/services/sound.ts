@@ -138,6 +138,84 @@ class SoundService {
     this.playTone(987, 0.1, 'sine', 0.075, 0.48);
     this.playTone(1318, 0.24, 'sine', 0.085, 0.58);
   }
+
+  /** 合体技【联合突袭】专属音效：低频蓄力电鸣 -> 0.42s 高频裂空斩击 -> 0.56s 重低音爆震 + 激昂战鼓三连音 */
+  public playUltimateAssault() {
+    const ctx = this.ensureCtx();
+    if (ctx) {
+      const now = ctx.currentTime;
+      const chargeOsc = ctx.createOscillator();
+      const chargeGain = ctx.createGain();
+      chargeOsc.type = 'sawtooth';
+      chargeOsc.frequency.setValueAtTime(120, now);
+      chargeOsc.frequency.exponentialRampToValueAtTime(240, now + 0.38);
+      chargeGain.gain.setValueAtTime(0.03, now);
+      chargeGain.gain.linearRampToValueAtTime(0.095, now + 0.34);
+      chargeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.41);
+      chargeOsc.connect(chargeGain);
+      chargeGain.connect(ctx.destination);
+      chargeOsc.start(now);
+      chargeOsc.stop(now + 0.42);
+
+      // 0.42s 锯齿高频急降撕裂刀光
+      const slashAt = now + 0.42;
+      const slashOsc = ctx.createOscillator();
+      const slashGain = ctx.createGain();
+      slashOsc.type = 'sawtooth';
+      slashOsc.frequency.setValueAtTime(1480, slashAt);
+      slashOsc.frequency.exponentialRampToValueAtTime(195, slashAt + 0.18);
+      slashGain.gain.setValueAtTime(0.11, slashAt);
+      slashGain.gain.exponentialRampToValueAtTime(0.001, slashAt + 0.19);
+      slashOsc.connect(slashGain);
+      slashGain.connect(ctx.destination);
+      slashOsc.start(slashAt);
+      slashOsc.stop(slashAt + 0.2);
+    }
+
+    this.playShatterBurst(0.42, 0.16);
+    // 0.56s 双重重低音爆震
+    this.playTone(92, 0.28, 'triangle', 0.14, 0.56);
+    this.playTone(68, 0.34, 'sine', 0.15, 0.62);
+    this.playShatterBurst(0.58, 0.12);
+    // 激昂战鼓三连强音
+    this.playTone(440, 0.11, 'sawtooth', 0.065, 0.72);
+    this.playTone(587, 0.12, 'sawtooth', 0.075, 0.84);
+    this.playTone(880, 0.32, 'triangle', 0.11, 0.96);
+  }
+
+  /** 合体技【绝对防线】专属音效：水晶清脆上行琶音 -> 0.34s 穹顶护盾合拢共鸣 -> 0.58s 圣洁 Maj9 晶体回响 */
+  public playUltimateAegis() {
+    const arp = [523.25, 659.25, 783.99, 1046.5, 1318.5];
+    arp.forEach((n, idx) => {
+      this.playTone(n, 0.26, 'sine', 0.072, idx * 0.065);
+    });
+    // 0.34s 双失谐 triangle 低频护盾穹顶合拢共鸣
+    this.playTone(130.8, 0.55, 'triangle', 0.11, 0.34);
+    this.playTone(132.4, 0.55, 'triangle', 0.09, 0.34);
+    this.playTone(261.6, 0.48, 'sine', 0.08, 0.36);
+    // 0.58s 圣洁 Maj9 晶体长音（C5-E5-G5-B5-D6）
+    const chord = [523.25, 659.25, 783.99, 987.77, 1174.66];
+    chord.forEach((n, idx) => {
+      this.playTone(n, 0.72, 'sine', 0.055, 0.58 + idx * 0.02);
+    });
+  }
+
+  /** 合体技【领地分红】专属音效：华丽黄金竖琴上行琶音 -> 瀑布式密集金币连响 -> 1.1s 大三和弦凯旋收尾 */
+  public playUltimateDividend() {
+    const harp = [523.25, 659.25, 783.99, 987.77, 1174.66, 1567.98];
+    harp.forEach((n, idx) => {
+      this.playTone(n, 0.22, 'triangle', 0.068, idx * 0.045);
+    });
+    // 0.28s ~ 1.05s 瀑布式金币叮当连响
+    const coins = [1318, 1568, 1760, 1480, 1975, 1661, 2093, 1760, 2349, 1975];
+    coins.forEach((n, idx) => {
+      this.playTone(n, 0.12, 'sine', 0.062, 0.28 + idx * 0.075);
+    });
+    // 1.1s 辉煌大三和弦凯旋收尾
+    [523.25, 659.25, 783.99, 1046.5, 1318.5].forEach((n) => {
+      this.playTone(n, 0.45, 'triangle', 0.072, 1.1);
+    });
+  }
 }
 
 export const soundService = new SoundService();

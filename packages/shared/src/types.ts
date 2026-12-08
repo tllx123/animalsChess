@@ -820,6 +820,8 @@ export interface PendingStarRedTeamDuelRoll {
   isFixedTeamDuel?: boolean;
   attackerTeamId?: TeamId;
   defenderTeamId?: TeamId;
+  /** 组队合体技「联合突袭」额外战力加成 */
+  bondAssaultBonus?: number;
 }
 
 export interface PendingStarRedDuelRoll {
@@ -846,6 +848,8 @@ export interface PendingStarRedDuelRoll {
   attackerDiceRerollFrom?: number;
   /** 若由主动策略卡「擂台战帖」发起，决斗完是否返回当前玩家 WAIT_ROLL 继续投骰 */
   resumeWaitRollAfterDuel?: boolean;
+  /** 组队合体技「联合突袭」1v1 残阵兜底战力加成 */
+  bondAssaultBonus?: number;
 }
 
 export interface StarScanPlan {
@@ -1524,6 +1528,8 @@ export interface GameConfig {
   teamAllyStation?: boolean;
   /** 默认 false：固定组队 2v2 破产队友化为幽灵军师支援且存活队友可付金复活 */
   teamReviveOrGhost?: boolean;
+  /** 默认 false：固定组队 2v2 启用羁绊能量槽与三选一合体技 */
+  teamBondUltimate?: boolean;
   /** 默认 false：开局领主天赋三选一（轻量肉鸽常驻被动） */
   lordTalents?: boolean;
   /** 默认 false：固定组队 2v2 队内双人职业分工（先锋/大亨/策士/斥候） */
@@ -1625,6 +1631,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   teamEconomyMode: 'separate',
   teamAllyStation: false,
   teamReviveOrGhost: false,
+  teamBondUltimate: false,
   lordTalents: false,
   teamRoles: false,
   animalAuction: false,
@@ -1669,6 +1676,10 @@ export function sanitizeGameConfig(
   const nextTeamRoles =
     nextTeamMode === 'fixed_2v2'
       ? Boolean(src.teamRoles ?? base.teamRoles ?? false)
+      : false;
+  const nextTeamBondUltimate =
+    nextTeamMode === 'fixed_2v2'
+      ? Boolean(src.teamBondUltimate ?? base.teamBondUltimate ?? false)
       : false;
   // 固定 2v2 开启队内双人职业分工时自动关闭开局领主天赋三选一，避免叠加膨胀
   const nextLordTalents =
@@ -1728,6 +1739,7 @@ export function sanitizeGameConfig(
     teamEconomyMode: nextTeamEconomyMode,
     teamAllyStation: Boolean(src.teamAllyStation ?? base.teamAllyStation ?? false),
     teamReviveOrGhost: Boolean(src.teamReviveOrGhost ?? base.teamReviveOrGhost ?? false),
+    teamBondUltimate: nextTeamBondUltimate,
     lordTalents: nextLordTalents,
     teamRoles: nextTeamRoles,
     animalAuction: Boolean(src.animalAuction ?? base.animalAuction ?? false),
@@ -1989,6 +2001,7 @@ export interface LastStepResult {
     attackerDiceRerollFrom?: number;
     defenderDice?: number;
     defenderDiceRerollFrom?: number;
+    bondAssaultBonus?: number;
     passiveRewards?: BattlePassiveReward[];
     teamBattle?: {
       attackerAllyId?: string;
@@ -2024,6 +2037,7 @@ export interface LastStepResult {
       isFixedTeamDuel?: boolean;
       attackerTeamId?: TeamId;
       defenderTeamId?: TeamId;
+      bondAssaultBonus?: number;
     };
   };
   floatingNotice?: {
@@ -2057,12 +2071,35 @@ export interface RecentCashChanges {
   items: CashChangeItem[];
 }
 
-export type PassiveTriggerSourceKind = 'lord_talent' | 'team_role';
+export type TeamBondUltimateKind = 'assault' | 'aegis' | 'dividend';
+
+export interface TeamBondTeamState {
+  /** 当前羁绊能量（0 ~ 100） */
+  energy: number;
+  /** 最近累计常规充能的大轮次（用于每大轮 40 点软上限） */
+  roundGainRound?: number;
+  /** 本大轮已累计常规充能值 */
+  roundGainTotal?: number;
+  /** 每名队员最近一次触发「互踩队友领地」充能的大轮次（每人每轮限 1 次） */
+  allyTileGainByPlayer?: Record<string, number>;
+  /** 本队最近一次触发「紧急输血」充能的大轮次（每轮限 1 次） */
+  emergencyAidGainRound?: number;
+  /** 释放合体技后冷却截止大轮次（state.round < cooldownUntilRound 时不可释放且不接收常规充能） */
+  cooldownUntilRound?: number;
+  /** 【绝对防线】是否处于激活状态 */
+  aegisActive?: boolean;
+  /** 开启【绝对防线】的释放者 ID（持续至该玩家下一次回合开始前解除） */
+  aegisOwnerPlayerId?: string;
+  /** 本次【绝对防线】期间实际拦下敌方过路费/单点策略卡/狙击/干扰/突袭的次数 */
+  aegisBlockedCount?: number;
+}
+
+export type PassiveTriggerSourceKind = 'lord_talent' | 'team_role' | 'team_bond';
 
 export interface PassiveTriggerItem {
   id: string;
   sourceKind: PassiveTriggerSourceKind;
-  sourceId: LordTalentId | TeamRoleId;
+  sourceId: LordTalentId | TeamRoleId | 'team_bond' | TeamBondUltimateKind;
   playerId: string;
   playerName: string;
   playerEmoji: string;
@@ -2191,6 +2228,37 @@ export interface MountSwitchSummary {
   sourceLabel: string;
 }
 
+export interface TeamBondUltimateMember {
+  playerId: string;
+  name: string;
+  avatarEmoji: string;
+  avatarImage?: string;
+  color: string;
+  animalId?: string;
+  cashDelta?: number;
+}
+
+export interface TeamBondUltimateSummary {
+  kind: TeamBondUltimateKind;
+  teamId: TeamId;
+  /** 施法队成员（主施法者排第 1，存活队友排第 2） */
+  members: TeamBondUltimateMember[];
+  /** 联合突袭专属字段 */
+  targetTeamId?: TeamId;
+  targetMembers?: TeamBondUltimateMember[];
+  assaultFormat?: '2v2' | '1v1';
+  assaultBonus?: number;
+  /** 绝对防线专属字段 */
+  aegisDurationLabel?: string;
+  /** 领地分红专属字段 */
+  dividendTotal?: number;
+  dividendAnimalCount?: number;
+  dividendEcoSetCount?: number;
+  dividendIsSharedWallet?: boolean;
+  dividendIsSoloAdjusted?: boolean;
+  dividendCapped?: boolean;
+}
+
 export interface PublicBroadcast {
   seq: number;
   linkedActionSeq?: number;
@@ -2216,6 +2284,7 @@ export interface PublicBroadcast {
   cashRaidSummary?: CashRaidSummary;
   controlEffectSummary?: ControlEffectSummary;
   mountSwitchSummary?: MountSwitchSummary;
+  teamBondUltimateSummary?: TeamBondUltimateSummary;
 }
 
 export interface GameState {
@@ -2227,6 +2296,8 @@ export interface GameState {
   players: PlayerState[];
   /** 固定组队 2v2 联合金库模式下每队的实时共享资金池 */
   teamWallets?: Partial<Record<TeamId, number>>;
+  /** 固定组队 2v2 羁绊能量槽与合体技状态 */
+  teamBondStates?: Partial<Record<TeamId, TeamBondTeamState>>;
   mapNodes?: MapNode[]; // 每局动态生成的棋盘节点拓扑（为空时兜底使用全局 MAP_NODES）
   board: Record<string, BoardTileState>; // nodeId -> tile state
   pendingAction: PendingAction | null;
@@ -2331,7 +2402,8 @@ export type GameActionPayload =
   | { type: 'TEAM_COURIER_SKILL'; mode: 'transfer' | 'recast'; cardIndex: number; targetPlayerId?: string }
   | { type: 'TEAM_TINKER_SKILL'; mode: 'slow' | 'sabotage'; targetPlayerId: string }
   | { type: 'TEAM_ASTROLOGER_SKILL'; targetPlayerId: string }
-  | { type: 'ASTROLOGER_STEP_DECISION'; delta: -1 | 0 | 1 };
+  | { type: 'ASTROLOGER_STEP_DECISION'; delta: -1 | 0 | 1 }
+  | { type: 'USE_TEAM_BOND_ULTIMATE'; kind: TeamBondUltimateKind; targetTeamId?: TeamId };
 
 export const TAG_LABELS: Record<AnimalTag, string> = {
   douShouQi: '斗兽棋',

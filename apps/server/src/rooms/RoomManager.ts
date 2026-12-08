@@ -1080,12 +1080,17 @@ export class RoomManager {
           pb.nullifySummary ||
           pb.cashRaidSummary ||
           pb.controlEffectSummary ||
-          pb.mountSwitchSummary)
+          pb.mountSwitchSummary ||
+          pb.teamBondUltimateSummary)
     );
     const hasBattleBroadcast = Boolean(pb?.battleSummary);
     const isFreshStageSeq = broadcastSeq > lastStageSeq && !inChanceStage;
     const hasFreshNonBattle3D = hasNonBattle3DStage && isFreshStageSeq;
     const hasFreshBattle3D = hasBattleBroadcast && isFreshStageSeq;
+    // 联合突袭在无拼点直结时，会先播放全屏合体技演出再串联 3D 决斗结果舞台
+    const hasChainedUltimateBattle = Boolean(
+      pb?.teamBondUltimateSummary && pb?.battleSummary && isFreshStageSeq
+    );
     const hasFreshPlainBroadcast = Boolean(
       pb && !hasNonBattle3DStage && !hasBattleBroadcast && isFreshStageSeq
     );
@@ -1097,13 +1102,15 @@ export class RoomManager {
     const effectiveBattle = stepBattle ?? (hasFreshBattle3D ? pb?.battleSummary : undefined);
     const hasBattle = Boolean(effectiveBattle);
     const hasDuelOutro = Boolean(effectiveBattle?.defenderDice !== undefined);
-    const stageTimeoutPadMs = hasDuelOutro
-      ? 5100
-      : hasFreshNonBattle3D || hasFreshBattle3D
-        ? 3800
-        : hasFreshPlainBroadcast
-          ? 2400
-          : 0;
+    const chainedUltExtraMs = hasChainedUltimateBattle ? 3200 : 0;
+    const stageTimeoutPadMs =
+      (hasDuelOutro
+        ? 5100
+        : hasFreshNonBattle3D || hasFreshBattle3D
+          ? 3800
+          : hasFreshPlainBroadcast
+            ? 2400
+            : 0) + chainedUltExtraMs;
 
     if (huntCinematicMs > 0) {
       const currentStepSeq = room.game.lastStep?.actionSeq ?? 0;
@@ -1207,7 +1214,8 @@ export class RoomManager {
     const specialMoveFloorMs = isNewStep
       ? specialMoves.reduce((sum, m) => sum + (m.kind === 'swap' ? 3300 : 3100), 0)
       : 0;
-    const powerUpExtraMs = hasFreshNonBattle3D ? 3600 : hasFreshPlainBroadcast ? 1450 : 0;
+    const powerUpExtraMs =
+      (hasFreshNonBattle3D ? 3600 : hasFreshPlainBroadcast ? 1450 : 0) + chainedUltExtraMs;
     const bountyFloorMs = bountyCinematicMs > 0 ? 2600 : 0;
     const stageFloorMs =
       (hasDuelOutro
@@ -1216,7 +1224,9 @@ export class RoomManager {
           ? 2900
           : hasFreshPlainBroadcast
             ? 1100
-            : 0) + bountyFloorMs;
+            : 0) +
+      chainedUltExtraMs +
+      bountyFloorMs;
     const effectExtraMs =
       (hasBattle ? (hasDuelOutro ? 5000 : 3600) : hasTollEvent || hasCashLoss ? 2000 : 0) +
       starScanMs +

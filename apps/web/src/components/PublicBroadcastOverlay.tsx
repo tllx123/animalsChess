@@ -20,6 +20,7 @@ import { ArrowLeftRight, ArrowRight, Coins, Crown, Flame, Lock, Shield, Skull, S
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
 import { HighlightSelfText, PlayerNameTag } from '../utils/playerView';
+import { TeamBondUltimateStage } from './TeamBondUltimateStage';
 
 interface PublicBroadcastOverlayProps {
   broadcast: PublicBroadcast | null;
@@ -243,6 +244,7 @@ function FighterCardSurface({
   power,
   basePower,
   diceValue,
+  bondAssaultBonus,
   mySlotId,
 }: {
   isLeft: boolean;
@@ -259,6 +261,7 @@ function FighterCardSurface({
   power: number;
   basePower?: number;
   diceValue?: number;
+  bondAssaultBonus?: number;
   mySlotId: string | null;
 }) {
   const teamTheme = getTeam3DTheme(teamId);
@@ -383,6 +386,11 @@ function FighterCardSurface({
           {basePower} + 🎲{diceValue}(+{diceValue * 50})
         </div>
       )}
+      {bondAssaultBonus && bondAssaultBonus > 0 ? (
+        <div className="relative z-10 mt-1 rounded-full bg-gradient-to-r from-rose-500 to-amber-500 px-2 py-0.5 text-[9.5px] font-black text-white shadow">
+          ⚡ 联合突袭 +{bondAssaultBonus}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -401,6 +409,7 @@ function BattleFighterCard({
   power,
   basePower,
   diceValue,
+  bondAssaultBonus,
   outcome,
   mySlotId = null,
 }: {
@@ -416,6 +425,7 @@ function BattleFighterCard({
   power: number;
   basePower?: number;
   diceValue?: number;
+  bondAssaultBonus?: number;
   outcome: 'win' | 'lose' | 'tie';
   mySlotId?: string | null;
 }) {
@@ -462,6 +472,7 @@ function BattleFighterCard({
     power,
     basePower,
     diceValue,
+    bondAssaultBonus,
     mySlotId,
   };
 
@@ -1337,6 +1348,7 @@ function BattleStage3D({
               power={battle.attackerPower}
               basePower={battle.attackerBasePower}
               diceValue={battle.attackerDice}
+              bondAssaultBonus={battle.bondAssaultBonus}
               outcome={atkOutcome}
               mySlotId={mySlotId}
             />
@@ -2943,6 +2955,18 @@ export function PublicBroadcastOverlay({
   teamMode,
 }: PublicBroadcastOverlayProps) {
   if (!broadcast) return null;
+
+  // 0. 固定组队 2v2 合体技全屏必杀技大舞台（优先级最高，确保充满全屏与三种差异化氛围）
+  if (broadcast.teamBondUltimateSummary) {
+    return (
+      <TeamBondUltimateStage
+        broadcast={broadcast}
+        ultimate={broadcast.teamBondUltimateSummary}
+        players={players}
+        mySlotId={mySlotId}
+      />
+    );
+  }
 
   // 1. 红星 VS 3D 动物擂台决斗专属舞台
   if (broadcast.battleSummary) {

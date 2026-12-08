@@ -246,6 +246,7 @@ export interface DuelOutroState {
   defenderDiceRerollFrom?: number;
   attackerPower?: number;
   defenderPower?: number;
+  bondAssaultBonus?: number;
   teamBattle?: NonNullable<LastStepResult['battleSummary']>['teamBattle'];
 }
 
@@ -2184,6 +2185,7 @@ export function ActionModals({
                 attackerBasePower: duelOutro.attackerBasePower,
                 attackerDice: duelOutro.attackerDice as number | undefined,
                 attackerDiceRerollFrom: duelOutro.attackerDiceRerollFrom,
+                bondAssaultBonus: duelOutro.bondAssaultBonus,
                 defenderId: duelOutro.defenderId,
                 defenderName: duelOutro.defenderName,
                 defenderEmoji: duelOutro.defenderEmoji,
@@ -2214,6 +2216,7 @@ export function ActionModals({
                   attackerBasePower: pending.attackerBasePower,
                   attackerDice: pending.attackerDice,
                   attackerDiceRerollFrom: pending.attackerDiceRerollFrom,
+                  bondAssaultBonus: pending.bondAssaultBonus,
                   defenderId: pending.defenderId,
                   defenderName: pending.defenderName,
                   defenderEmoji: pending.defenderEmoji,
@@ -2399,6 +2402,11 @@ export function ActionModals({
                   <div className="mt-0.5 text-[11px] font-semibold text-slate-500">
                     基础攻 {d.attackerBasePower}
                   </div>
+                  {d.bondAssaultBonus && d.bondAssaultBonus > 0 ? (
+                    <span className="mt-1 inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-rose-500 to-amber-500 px-2 py-0.5 text-[9.5px] font-black text-white shadow-2xs">
+                      ⚡ 联合突袭 +{d.bondAssaultBonus}
+                    </span>
+                  ) : null}
                   {atkDiceVisible !== undefined ? (
                     <div className="mt-2 flex flex-col items-center gap-1">
                       <div

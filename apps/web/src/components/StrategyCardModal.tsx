@@ -9,6 +9,7 @@ import {
   getOwnerPassiveDuelAttackBonus,
   getPlayerStrategyHandLimit,
   getWeatherDuelBonusBreakdown,
+  isTeamAegisActive,
   type GameActionPayload,
   type GameState,
   type PlayerState,
@@ -78,7 +79,8 @@ export function StrategyCardModal({
         p.id !== player.id &&
         !p.bankrupt &&
         p.jailTurnsLeft === 0 &&
-        !(isFixedTeam && player.teamId && p.teamId && player.teamId === p.teamId)
+        !(isFixedTeam && player.teamId && p.teamId && player.teamId === p.teamId) &&
+        !isTeamAegisActive(game, p.teamId)
     );
     if (kind === 'duel_challenge' || kind === 'team_duel_challenge' || kind === 'swap_mount') {
       return others.filter((p) => p.ridingAnimalId !== null);
