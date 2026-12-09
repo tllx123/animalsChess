@@ -20,6 +20,7 @@ interface TeamBondUltimateModalProps {
   game: GameState;
   player: PlayerState;
   disabled?: boolean;
+  previewOnlyReason?: string;
   onClose: () => void;
   onCast: (kind: TeamBondUltimateKind, targetTeamId?: TeamId) => void;
 }
@@ -29,6 +30,7 @@ export function TeamBondUltimateModal({
   game,
   player,
   disabled,
+  previewOnlyReason,
   onClose,
   onCast,
 }: TeamBondUltimateModalProps) {
@@ -119,6 +121,11 @@ export function TeamBondUltimateModal({
 
         {/* 主体三选一卡片 */}
         <div className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3.5 sm:p-4">
+          {previewOnlyReason && (
+            <div className="rounded-2xl border border-indigo-200 bg-indigo-50 px-3.5 py-2 text-xs font-extrabold text-indigo-800">
+              💡 {previewOnlyReason}
+            </div>
+          )}
           {inCooldown && (
             <div className="rounded-2xl border border-amber-300 bg-amber-50 px-3.5 py-2 text-xs font-extrabold text-amber-900">
               ⏳ 羁绊合体技处于 1 轮冷却中，将于第 {cooldownUntil} 轮恢复充能与释放。

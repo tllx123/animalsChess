@@ -13410,6 +13410,7 @@ export class GameEngine {
       pending.highestBidderId = actor.id;
       pending.highestBidderName = actor.name;
       pending.highestBidderEmoji = actor.avatarEmoji;
+      pending.highestBidderAvatarImage = actor.avatarImage;
       pending.bidHistory.push({
         playerId: actor.id,
         playerName: actor.name,

@@ -74,6 +74,36 @@ import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
 import { soundService } from '../services/sound';
 
+/** 弹窗文案中内嵌的微型玩家头像与昵称标签（优先展示自定义头像） */
+function InlinePlayerBadge({
+  avatarEmoji,
+  avatarImage,
+  name,
+  className = 'font-black text-slate-900',
+  avatarClassName = 'h-4 w-4 border bg-white',
+  emojiClassName = 'text-[11px]',
+}: {
+  avatarEmoji?: string | null;
+  avatarImage?: string | null;
+  name?: string | null;
+  className?: string;
+  avatarClassName?: string;
+  emojiClassName?: string;
+}) {
+  return (
+    <span className={`inline-flex items-center gap-1 align-middle ${className}`}>
+      <PlayerAvatar
+        avatarEmoji={avatarEmoji}
+        avatarImage={avatarImage}
+        alt={name ?? ''}
+        className={`${avatarClassName} shrink-0`}
+        emojiClassName={emojiClassName}
+      />
+      <span>{name ?? ''}</span>
+    </span>
+  );
+}
+
 interface LotteryWheelSlot {
   icon: string;
   label: string;
@@ -4830,12 +4860,19 @@ export function ActionModals({
                 </div>
               </div>
 
-              <p className="mt-2 text-[11px] font-semibold leading-snug text-slate-600 sm:mt-2.5 sm:text-xs">
-                当前由{' '}
-                <b className="text-slate-900">
-                  {pickingFighter.avatarEmoji} {pickingFighter.playerName}
-                </b>{' '}
-                为「<b>{myMainAnimalDef.name}</b>（攻 {pickingFighter.basePower}）」挑助战（同生态 +150 · 共享标签 +100~150）：
+              <p className="mt-2 flex flex-wrap items-center gap-1 text-[11px] font-semibold leading-snug text-slate-600 sm:mt-2.5 sm:text-xs">
+                <span>当前由</span>
+                <InlinePlayerBadge
+                  avatarEmoji={pickingFighter.avatarEmoji}
+                  avatarImage={
+                    pickingFighter.avatarImage ??
+                    game.players.find((p) => p.id === pickingFighter.playerId)?.avatarImage
+                  }
+                  name={pickingFighter.playerName}
+                />
+                <span>
+                  为「<b>{myMainAnimalDef.name}</b>（攻 {pickingFighter.basePower}）」挑助战（同生态 +150 · 共享标签 +100~150）：
+                </span>
               </p>
 
               <div className="mt-2 max-h-[45dvh] space-y-1.5 overflow-y-auto pr-0.5 sm:mt-3 sm:space-y-2">
@@ -6391,8 +6428,19 @@ export function ActionModals({
                   <div className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-2.5 py-0.5 text-[11px] font-black text-emerald-800">
                     🏕️ 队友领地 · 友军补给站
                   </div>
-                  <h3 className="mt-1 text-base font-black text-slate-900 sm:text-lg">
-                    踏入 {pending.ownerEmoji} {pending.ownerName} 的【{def.name}】
+                  <h3 className="mt-1 flex flex-wrap items-center gap-1.5 text-base font-black text-slate-900 sm:text-lg">
+                    <span>踏入</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={pending.ownerEmoji}
+                      avatarImage={
+                        pending.ownerAvatarImage ??
+                        game.players.find((p) => p.id === pending.ownerId)?.avatarImage
+                      }
+                      name={pending.ownerName}
+                      avatarClassName="h-5 w-5 border bg-white"
+                      emojiClassName="text-xs"
+                    />
+                    <span>的【{def.name}】</span>
                   </h3>
                   <div className="mt-0.5 text-xs font-bold text-slate-500">
                     同队免缴过路费 · 该兽当前战力 {pending.animalPower}
@@ -6596,18 +6644,36 @@ export function ActionModals({
                   </span>
                 </div>
               </div>
-              <p className="mt-1.5 text-xs font-semibold text-slate-600">
+              <p className="mt-1.5 flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-600">
                 {canControlCurrent ? (
                   <>
-                    请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从本轮随机抽出的 {pending.availableRoles.length} 个职业中挑选 1 个（整局生效）：
+                    <span>请</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>从本轮随机抽出的 {pending.availableRoles.length} 个职业中挑选 1 个（整局生效）：</span>
                   </>
                 ) : actor?.isAI ? (
                   <>
-                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 从随机 {pending.availableRoles.length} 个职业中挑选分工...
+                    <span>🤖 正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor.avatarEmoji}
+                      avatarImage={actor.avatarImage}
+                      name={actor.name}
+                    />
+                    <span>从随机 {pending.availableRoles.length} 个职业中挑选分工...</span>
                   </>
                 ) : (
                   <>
-                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 从随机 {pending.availableRoles.length} 个职业中挑选分工，可点击卡片底部向 TA 推荐！
+                    <span>正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>从随机 {pending.availableRoles.length} 个职业中挑选分工，可点击卡片底部向 TA 推荐！</span>
                   </>
                 )}
               </p>
@@ -6747,18 +6813,37 @@ export function ActionModals({
                   </span>
                 </div>
               </div>
-              <p className="mt-1.5 text-xs font-semibold text-slate-600">
+              <p className="mt-1.5 flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-600">
                 {canControlCurrent ? (
                   <>
-                    {actor?.avatarEmoji} <b>{actor?.name}</b> 掷出了 <b>{pending.baseSteps}</b> 点，可微调步数后再前进（点击卡片立即出发）：
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>
+                      掷出了 <b>{pending.baseSteps}</b> 点，可微调步数后再前进（点击卡片立即出发）：
+                    </span>
                   </>
                 ) : actor?.isAI ? (
                   <>
-                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 选择【星轨微调】最终步数...
+                    <span>🤖 正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor.avatarEmoji}
+                      avatarImage={actor.avatarImage}
+                      name={actor.name}
+                    />
+                    <span>选择【星轨微调】最终步数...</span>
                   </>
                 ) : (
                   <>
-                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 选择【星轨微调】步数，可点击底部推荐！
+                    <span>正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>选择【星轨微调】步数，可点击底部推荐！</span>
                   </>
                 )}
               </p>
@@ -6888,18 +6973,36 @@ export function ActionModals({
                   </span>
                 </div>
               </div>
-              <p className="mt-1 text-xs font-semibold text-slate-600">
+              <p className="mt-1 flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-600">
                 {canControlCurrent ? (
                   <>
-                    请 {actor?.avatarEmoji} <b>{actor?.name}</b> 从以下 3 个随机天赋中挑选 1 个作为本局常驻被动：
+                    <span>请</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>从以下 3 个随机天赋中挑选 1 个作为本局常驻被动：</span>
                   </>
                 ) : actor?.isAI ? (
                   <>
-                    🤖 正在围观 {actor.avatarEmoji} <b>{actor.name}</b> 挑选本局领主天赋...
+                    <span>🤖 正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor.avatarEmoji}
+                      avatarImage={actor.avatarImage}
+                      name={actor.name}
+                    />
+                    <span>挑选本局领主天赋...</span>
                   </>
                 ) : (
                   <>
-                    正在围观 {actor?.avatarEmoji} <b>{actor?.name}</b> 挑选领主天赋，可点击卡片底部向 TA 推荐！
+                    <span>正在围观</span>
+                    <InlinePlayerBadge
+                      avatarEmoji={actor?.avatarEmoji}
+                      avatarImage={actor?.avatarImage}
+                      name={actor?.name}
+                    />
+                    <span>挑选领主天赋，可点击卡片底部向 TA 推荐！</span>
                   </>
                 )}
               </p>
@@ -7037,10 +7140,23 @@ export function ActionModals({
                   <div className="mt-0.5 text-xl font-black text-orange-600">
                     {pending.currentBid > 0 ? `${pending.currentBid} 金币` : '尚无人出价'}
                   </div>
-                  <div className="text-[11px] font-bold text-slate-600">
-                    {pending.highestBidderId
-                      ? `领跑者：${pending.highestBidderEmoji ?? ''} ${pending.highestBidderName ?? ''}`
-                      : `首位起拍价：${pending.startPrice} 金币`}
+                  <div className="flex flex-wrap items-center gap-1 text-[11px] font-bold text-slate-600">
+                    {pending.highestBidderId ? (
+                      <>
+                        <span>领跑者：</span>
+                        <InlinePlayerBadge
+                          avatarEmoji={pending.highestBidderEmoji ?? ''}
+                          avatarImage={
+                            pending.highestBidderAvatarImage ??
+                            game.players.find((p) => p.id === pending.highestBidderId)?.avatarImage
+                          }
+                          name={pending.highestBidderName ?? ''}
+                          className="font-bold text-slate-700"
+                        />
+                      </>
+                    ) : (
+                      <span>首位起拍价：{pending.startPrice} 金币</span>
+                    )}
                   </div>
                 </div>
                 <div className="border-l border-orange-200 pl-3">
@@ -7086,7 +7202,14 @@ export function ActionModals({
                               : 'border-slate-200 bg-white text-slate-700'
                       }`}
                     >
-                      {p.avatarEmoji} {p.name}
+                      <PlayerAvatar
+                        avatarEmoji={p.avatarEmoji}
+                        avatarImage={p.avatarImage}
+                        alt={p.name}
+                        className="h-4 w-4 shrink-0 border bg-white"
+                        emojiClassName="text-[10px]"
+                      />
+                      <span>{p.name}</span>
                       {isTop ? ` (${pending.currentBid})` : isTurn ? ' · 出价中' : isPassed ? ' (弃)' : ''}
                     </span>
                   );
@@ -7120,8 +7243,15 @@ export function ActionModals({
                   </button>
                 </div>
               ) : (
-                <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-center text-xs font-extrabold text-amber-800">
-                  ⏳ 等待 {curBidder?.avatarEmoji} {curBidder?.name} 决定是否加价竞拍...
+                <div className="mt-4 flex flex-wrap items-center justify-center gap-1.5 rounded-2xl border border-amber-200 bg-amber-50 px-3 py-2.5 text-center text-xs font-extrabold text-amber-800">
+                  <span>⏳ 等待</span>
+                  <InlinePlayerBadge
+                    avatarEmoji={curBidder?.avatarEmoji}
+                    avatarImage={curBidder?.avatarImage}
+                    name={curBidder?.name}
+                    className="font-extrabold text-amber-950"
+                  />
+                  <span>决定是否加价竞拍...</span>
                 </div>
               )}
             </div>

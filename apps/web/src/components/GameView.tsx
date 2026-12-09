@@ -52,6 +52,7 @@ import {
   type GameLogEntry,
   type GameState,
   type PassiveTriggerItem,
+  type PlayerState,
   type PublicBroadcast,
   type RoomEmoteEvent,
   type RoomState,
@@ -118,6 +119,9 @@ const StrategyCardModal = lazy(() =>
 const TeamBondUltimateModal = lazy(() =>
   import('./TeamBondUltimateModal').then((m) => ({ default: m.TeamBondUltimateModal }))
 );
+const TeamRoleSkillModal = lazy(() =>
+  import('./TeamRoleSkillModal').then((m) => ({ default: m.TeamRoleSkillModal }))
+);
 const WordCoopModal = lazy(() =>
   import('./WordCoopModal').then((m) => ({ default: m.WordCoopModal }))
 );
@@ -135,6 +139,106 @@ function isBigStageBroadcast(b?: PublicBroadcast | null): boolean {
         b.controlEffectSummary ||
         b.mountSwitchSummary)
   );
+}
+
+/** 固定组队 2v2 职业主动技就绪与可发动条件计算（战况卡片、卡组面板与自动弹窗共用） */
+function getTeamRoleSkillStatus(game: GameState, targetPlayer?: PlayerState | null) {
+  if (game.config.teamMode !== 'fixed_2v2' || !game.config.teamRoles || !targetPlayer || targetPlayer.bankrupt) {
+    return null;
+  }
+  const roleId = targetPlayer.teamRole;
+  if (roleId !== 'scout' && roleId !== 'courier' && roleId !== 'tinker' && roleId !== 'astrologer') {
+    return null;
+  }
+  if (roleId === 'courier' && !game.config.strategyCards) {
+    return null;
+  }
+
+  const readyRound =
+    roleId === 'scout'
+      ? (targetPlayer.scoutSkillReadyRound ?? 1)
+      : roleId === 'courier'
+        ? (targetPlayer.courierSkillReadyRound ?? 1)
+        : roleId === 'tinker'
+          ? (targetPlayer.tinkerSkillReadyRound ?? 1)
+          : (targetPlayer.astrologerSkillReadyRound ?? 1);
+  const isReady = game.round >= readyRound;
+
+  const hasRequirement =
+    roleId === 'courier'
+      ? (targetPlayer.strategyCards?.length ?? 0) > 0
+      : roleId === 'tinker'
+        ? game.players.some(
+            (p) =>
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              p.id !== targetPlayer.id &&
+              (!targetPlayer.teamId || p.teamId !== targetPlayer.teamId) &&
+              !isTeamAegisActive(game, p.teamId) &&
+              (!p.tinkerSlowByPlayerId || !p.tinkerTollSabotage)
+          )
+        : game.players.some(
+            (p) =>
+              !p.bankrupt &&
+              p.jailTurnsLeft === 0 &&
+              (roleId === 'scout' ? !p.scoutDiceBoost : !p.astrologerStepAdjust) &&
+              (p.id === targetPlayer.id || (targetPlayer.teamId && p.teamId === targetPlayer.teamId))
+          );
+
+  const canCast = isReady && hasRequirement;
+  const meta =
+    roleId === 'scout'
+      ? {
+          label: '疾风神行',
+          emoji: '🏃',
+          readyCls: 'bg-gradient-to-r from-emerald-500 to-teal-600 text-white hover:brightness-110',
+          deckRingCls: 'text-emerald-700 ring-emerald-200',
+          tip: '疾风神行：为自己或队友赋予下次普通掷骰双骰择优 +1 步（冷却 3 轮）',
+          missingReason: '已有增益',
+          deckWaitReqText: '⚠️ 【疾风神行】已就绪，己方成员均已挂增益或不可选',
+          deckReadyText: '✅ 【疾风神行】已就绪（投骰前可发动）',
+        }
+      : roleId === 'courier'
+        ? {
+            label: '锦囊调度',
+            emoji: '🎒',
+            readyCls: 'bg-gradient-to-r from-cyan-500 to-sky-600 text-white hover:brightness-110',
+            deckRingCls: 'text-cyan-700 ring-cyan-200',
+            tip: '锦囊调度：选 1 张手牌传给队友并自抽 1 张，或弃 1 张重抽新卡（冷却 3 轮）',
+            missingReason: '缺策略手牌',
+            deckWaitReqText: '⚠️ 【锦囊调度】冷却已毕，但暂无策略手牌（需≥1张才可发动）',
+            deckReadyText: '✅ 【锦囊调度】已就绪（投骰前可发动）',
+          }
+        : roleId === 'tinker'
+          ? {
+              label: '战术干扰',
+              emoji: '⚙️',
+              readyCls: 'bg-gradient-to-r from-orange-500 to-amber-600 text-white hover:brightness-110',
+              deckRingCls: 'text-orange-700 ring-orange-200',
+              tip: '战术干扰：对敌方施放迟滞绊马(双骰取小)或拆台掩护(1轮内路费-25%)（冷却 3 轮）',
+              missingReason: '无可用目标',
+              deckWaitReqText: '⚠️ 【战术干扰】已就绪，敌方暂无可干扰目标',
+              deckReadyText: '✅ 【战术干扰】已就绪（投骰前可干扰敌方）',
+            }
+          : {
+              label: '星轨微调',
+              emoji: '🔮',
+              readyCls: 'bg-gradient-to-r from-violet-500 to-purple-600 text-white hover:brightness-110',
+              deckRingCls: 'text-violet-700 ring-violet-200',
+              tip: '星轨微调：为自己或队友赋予下次普通掷骰后 ±1 步三选一（冷却 4 轮）',
+              missingReason: '已有增益',
+              deckWaitReqText: '⚠️ 【星轨微调】已就绪，己方成员均已挂增益或不可选',
+              deckReadyText: '✅ 【星轨微调】已就绪（投骰前可发动）',
+            };
+
+  return {
+    roleId,
+    readyRound,
+    isReady,
+    hasRequirement,
+    canCast,
+    ...meta,
+  };
 }
 
 interface GameViewProps {
@@ -181,21 +285,18 @@ export function GameView({
   const [mobilePanelMode, setMobilePanelMode] = useState<'collapsed' | 'compact' | 'expanded'>('compact');
   const [inspectPlayerId, setInspectPlayerId] = useState<string | null>(null);
   const [inspectTileId, setInspectTileId] = useState<string | null>(null);
-  const [scoutPickerOpen, setScoutPickerOpen] = useState(false);
-  const [courierPickerOpen, setCourierPickerOpen] = useState(false);
-  const [tinkerPickerOpen, setTinkerPickerOpen] = useState(false);
-  const [tinkerMode, setTinkerMode] = useState<'slow' | 'sabotage'>('slow');
-  const [astrologerPickerOpen, setAstrologerPickerOpen] = useState(false);
+  const [teamRoleSkillModalPlayerId, setTeamRoleSkillModalPlayerId] = useState<string | null>(null);
   const [teamBondModalOpen, setTeamBondModalOpen] = useState(false);
+  const autoPromptedRoleSkillKeyRef = useRef<string | null>(null);
+  const prevSkillTurnActiveRef = useRef(false);
 
-  // 回合阶段或行动玩家切换时自动收起职业主动技菜单与合体技面板
   useEffect(() => {
-    setScoutPickerOpen(false);
-    setCourierPickerOpen(false);
-    setTinkerPickerOpen(false);
-    setAstrologerPickerOpen(false);
-    setTeamBondModalOpen(false);
-  }, [game.phase, game.currentPlayerIndex]);
+    if (game.phase === 'GAME_OVER') {
+      setTeamBondModalOpen(false);
+      setTeamRoleSkillModalPlayerId(null);
+      autoPromptedRoleSkillKeyRef.current = null;
+    }
+  }, [game.phase]);
   const [focusTarget, setFocusTarget] = useState<{ nodeId: string; seq: number } | null>(null);
   const focusSeqRef = useRef(1);
   const [nowMs, setNowMs] = useState(() => Date.now());
@@ -2023,7 +2124,13 @@ export function GameView({
       if (tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable) {
         return;
       }
-      if (effectiveIsAnimating || isActionPending || Boolean(duelOutro) || strategyModalOpen) {
+      if (
+        effectiveIsAnimating ||
+        isActionPending ||
+        Boolean(duelOutro) ||
+        strategyModalOpen ||
+        Boolean(teamRoleSkillModalPlayerId)
+      ) {
         return;
       }
       if (game.phase === 'STAR_RED_DUEL_ROLL' || game.phase === 'STAR_RED_TEAM_DUEL_ROLL') {
@@ -2070,6 +2177,7 @@ export function GameView({
     pendingActor,
     duelOutro,
     strategyModalOpen,
+    teamRoleSkillModalPlayerId,
     game.phase,
     dispatchAction,
   ]);
@@ -2079,6 +2187,62 @@ export function GameView({
       setStrategyModalOpen(false);
     }
   }, [canOperateCurrent, game.phase]);
+
+  // 我方投骰前阶段结束时自动收起该角色的发动弹窗，但不打断非自己回合打开的预览弹窗
+  useEffect(() => {
+    const isSkillTurnActive = Boolean(
+      game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer && !currentPlayer.autoManaged
+    );
+    if (prevSkillTurnActiveRef.current && !isSkillTurnActive && currentPlayer?.id === teamRoleSkillModalPlayerId) {
+      setTeamRoleSkillModalPlayerId(null);
+    }
+    prevSkillTurnActiveRef.current = isSkillTurnActive;
+  }, [game.phase, canOperateCurrent, currentPlayer, teamRoleSkillModalPlayerId]);
+
+  // 固定组队 2v2：轮到己方可行动 WAIT_ROLL 且职业主动技满足发动条件时，自动弹出双框发动询问弹窗（每回合一次）
+  useEffect(() => {
+    if (game.config.teamMode !== 'fixed_2v2' || !game.config.teamRoles) return;
+    if (game.phase !== 'WAIT_ROLL' || !canOperateCurrent || !currentPlayer) return;
+    if (currentPlayer.bankrupt || currentPlayer.autoManaged) return;
+    if (
+      effectiveIsAnimating ||
+      hasPendingBroadcast ||
+      hasPendingCash ||
+      hasActiveFeedbackOverlay ||
+      isActionPending ||
+      Boolean(duelOutro) ||
+      strategyModalOpen ||
+      teamBondModalOpen ||
+      wordCoopModalOpen ||
+      weatherModalOpen ||
+      Boolean(teamRoleSkillModalPlayerId)
+    ) {
+      return;
+    }
+
+    const status = getTeamRoleSkillStatus(game, currentPlayer);
+    if (!status?.canCast) return;
+
+    const turnKey = `${game.round}:${game.currentPlayerIndex}:${currentPlayer.id}`;
+    if (autoPromptedRoleSkillKeyRef.current === turnKey) return;
+    autoPromptedRoleSkillKeyRef.current = turnKey;
+    setTeamRoleSkillModalPlayerId(currentPlayer.id);
+  }, [
+    game,
+    canOperateCurrent,
+    currentPlayer,
+    effectiveIsAnimating,
+    hasPendingBroadcast,
+    hasPendingCash,
+    hasActiveFeedbackOverlay,
+    isActionPending,
+    duelOutro,
+    strategyModalOpen,
+    teamBondModalOpen,
+    wordCoopModalOpen,
+    weatherModalOpen,
+    teamRoleSkillModalPlayerId,
+  ]);
 
   // 右侧“动物卡组”支持查看主动选中的玩家，未选中时优先展示当前客户端自己或正在行动的本地人类玩家
   const deckTargetPlayer = useMemo(() => {
@@ -2850,8 +3014,8 @@ export function GameView({
                   </div>
                   <div className="space-y-1">
                     {cashBannerItems.map((item) => (
-                      <div key={item.id} className="flex items-center justify-between gap-2 text-xs">
-                        <div className="flex min-w-0 items-center gap-1.5 font-bold text-slate-800">
+                      <div key={item.id} className="flex items-start justify-between gap-2 text-xs">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5 font-bold text-slate-800">
                           <PlayerAvatar
                             avatarEmoji={item.playerEmoji}
                             avatarImage={item.playerAvatarImage}
@@ -2865,7 +3029,7 @@ export function GameView({
                             mySlotId={mySlotId}
                             className="shrink-0"
                           />
-                          <span className="truncate font-semibold text-slate-500">· {item.reason}</span>
+                          <span className="font-semibold break-words text-slate-500">· {item.reason}</span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1.5">
                           <span
@@ -3312,7 +3476,7 @@ export function GameView({
                   <kbd className="hidden rounded bg-white/25 px-1.5 py-0.5 text-[10px] font-bold sm:inline">空格</kbd>
                 </button>
               ) : game.phase === 'WAIT_ROLL' && canOperateCurrent && currentPlayer ? (
-                <div className="flex w-full items-center gap-2 sm:w-auto sm:justify-end">
+                <div className="flex w-full flex-wrap items-center justify-end gap-1.5 sm:w-auto sm:flex-nowrap sm:gap-2">
                   {currentPlayer.pendingForkBranch?.forkNodeId === currentPlayer.position && (
                     <span className="hidden rounded-lg border border-amber-300 bg-amber-100 px-2.5 py-1 text-[11px] font-black text-amber-900 sm:inline">
                       🧭 已定路线：{currentPlayer.pendingForkBranch.label}
@@ -3360,7 +3524,7 @@ export function GameView({
                               : `花费 ${reviveCost} 金币复活队友 ${revivableAlly.name}（携带 800 金币重返战场）`
                             : `需要 ${reviveCost} 金币才可复活队友 ${revivableAlly.name}`
                         }
-                        className="inline-flex items-center gap-1 rounded-xl border-2 border-rose-300 bg-gradient-to-r from-rose-500 to-pink-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
+                        className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border-2 border-rose-300 bg-gradient-to-r from-rose-500 to-pink-600 px-2.5 py-1.5 text-[11.5px] font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5 sm:text-xs"
                       >
                         <span>❤️ 复活队友</span>
                         <span className="rounded bg-black/15 px-1 py-0.2 text-[10px]">
@@ -3369,449 +3533,6 @@ export function GameView({
                       </button>
                     );
                   })()}
-                  {game.config.teamMode === 'fixed_2v2' &&
-                    game.config.teamRoles &&
-                    currentPlayer.teamRole === 'scout' &&
-                    (() => {
-                      const readyRound = currentPlayer.scoutSkillReadyRound ?? 1;
-                      const isReady = game.round >= readyRound;
-                      const scoutTargets = game.players.filter(
-                        (p) =>
-                          !p.bankrupt &&
-                          p.jailTurnsLeft === 0 &&
-                          !p.scoutDiceBoost &&
-                          (p.id === currentPlayer.id ||
-                            (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
-                      );
-                      const canCast = isReady && scoutTargets.length > 0;
-                      return (
-                        <div className="relative">
-                          <button
-                            type="button"
-                            disabled={isActionPending || !canCast}
-                            onClick={() => {
-                              if (!canCast) return;
-                              if (scoutTargets.length === 1) {
-                                void dispatchAction(currentPlayer.id, {
-                                  type: 'TEAM_SCOUT_SKILL',
-                                  targetPlayerId: scoutTargets[0].id,
-                                });
-                              } else {
-                                setScoutPickerOpen((v) => !v);
-                              }
-                            }}
-                            title={
-                              isReady
-                                ? '疾风神行：为自己或存活未入狱队友赋予下次普通掷骰双骰择优 +1 步（冷却 3 轮）'
-                                : `疾风神行冷却中（第 ${readyRound} 轮就绪）`
-                            }
-                            className="inline-flex items-center gap-1 rounded-xl border-2 border-emerald-300 bg-gradient-to-r from-emerald-500 to-teal-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
-                          >
-                            <span>🏃 疾风神行</span>
-                            {!isReady && (
-                              <span className="rounded bg-black/15 px-1 text-[10px]">
-                                {readyRound}轮
-                              </span>
-                            )}
-                          </button>
-                          {scoutPickerOpen && canCast && scoutTargets.length > 1 && (
-                            <div className="absolute right-0 bottom-full z-40 mb-2 w-48 rounded-2xl border-2 border-emerald-300 bg-white p-2 shadow-xl">
-                              <div className="mb-1 px-1 text-[10.5px] font-black text-emerald-800">
-                                选择赋予【疾风神行】对象：
-                              </div>
-                              <div className="space-y-1">
-                                {scoutTargets.map((t) => (
-                                  <button
-                                    key={t.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setScoutPickerOpen(false);
-                                      void dispatchAction(currentPlayer.id, {
-                                        type: 'TEAM_SCOUT_SKILL',
-                                        targetPlayerId: t.id,
-                                      });
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-emerald-100"
-                                  >
-                                    <span>
-                                      {t.avatarEmoji}{' '}
-                                      {t.id === currentPlayer.id ? '自己' : t.name}
-                                    </span>
-                                    <span className="text-[10px] text-emerald-700">双骰+1</span>
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  {game.config.teamMode === 'fixed_2v2' &&
-                    game.config.teamRoles &&
-                    game.config.strategyCards &&
-                    currentPlayer.teamRole === 'courier' &&
-                    (() => {
-                      const readyRound = currentPlayer.courierSkillReadyRound ?? 1;
-                      const isReady = game.round >= readyRound;
-                      const hand = currentPlayer.strategyCards ?? [];
-                      const canCast = isReady && hand.length > 0;
-                      const ally = game.players.find(
-                        (p) =>
-                          p.id !== currentPlayer.id &&
-                          Boolean(currentPlayer.teamId && p.teamId === currentPlayer.teamId) &&
-                          !p.bankrupt
-                      );
-                      const allyHasRoom = Boolean(
-                        ally && (ally.strategyCards?.length ?? 0) < getPlayerStrategyHandLimit(ally)
-                      );
-                      return (
-                        <div className="relative">
-                          <button
-                            type="button"
-                            disabled={isActionPending || !canCast}
-                            onClick={() => {
-                              if (!canCast) return;
-                              setCourierPickerOpen((v) => !v);
-                            }}
-                            title={
-                              !isReady
-                                ? `锦囊调度冷却中（第 ${readyRound} 轮就绪）`
-                                : hand.length === 0
-                                  ? '暂无手牌可调度'
-                                  : '锦囊调度：选 1 张手牌传给队友并自抽 1 张，或弃 1 张重抽新卡（冷却 3 轮）'
-                            }
-                            className="inline-flex items-center gap-1 rounded-xl border-2 border-cyan-300 bg-gradient-to-r from-cyan-500 to-sky-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
-                          >
-                            <span>🎒 锦囊调度</span>
-                            {!isReady && (
-                              <span className="rounded bg-black/15 px-1 text-[10px]">
-                                {readyRound}轮
-                              </span>
-                            )}
-                          </button>
-                          {courierPickerOpen && canCast && (
-                            <div className="absolute right-0 bottom-full z-40 mb-2 w-72 rounded-2xl border-2 border-cyan-300 bg-white p-2.5 shadow-xl sm:w-80">
-                              <div className="mb-1.5 flex items-center justify-between px-1 text-[10.5px] font-black text-cyan-800">
-                                <span>选择要调度的策略手牌：</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setCourierPickerOpen(false)}
-                                  className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                              <div className="max-h-60 space-y-1.5 overflow-y-auto pr-0.5">
-                                {hand.map((cardKind, idx) => {
-                                  const meta = STRATEGY_CARD_META[cardKind];
-                                  return (
-                                    <div
-                                      key={`${cardKind}_${idx}`}
-                                      className="flex items-center justify-between gap-2 rounded-xl border border-cyan-100 bg-cyan-50/60 px-2 py-1.5"
-                                    >
-                                      <div className="min-w-0 flex-1">
-                                        <div className="truncate text-xs font-black text-slate-800">
-                                          {meta.emoji} {meta.name}
-                                        </div>
-                                        <div className="truncate text-[10px] text-slate-500">
-                                          {meta.shortHint}
-                                        </div>
-                                      </div>
-                                      <div className="flex shrink-0 items-center gap-1">
-                                        <button
-                                          type="button"
-                                          disabled={isActionPending || !allyHasRoom}
-                                          title={
-                                            !ally
-                                              ? '暂无存活队友可接收'
-                                              : !allyHasRoom
-                                                ? `队友 ${ally.name} 手牌已满`
-                                                : `将此卡传给 ${ally.name} 并自己补抽 1 张`
-                                          }
-                                          onClick={() => {
-                                            setCourierPickerOpen(false);
-                                            void dispatchAction(currentPlayer.id, {
-                                              type: 'TEAM_COURIER_SKILL',
-                                              mode: 'transfer',
-                                              cardIndex: idx,
-                                              targetPlayerId: ally?.id,
-                                            });
-                                          }}
-                                          className="rounded-lg bg-cyan-600 px-2 py-1 text-[10px] font-black text-white transition hover:bg-cyan-700 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:text-slate-400"
-                                        >
-                                          传队友+抽1
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={isActionPending}
-                                          title="弃置此卡并重抽 1 张不同策略卡"
-                                          onClick={() => {
-                                            setCourierPickerOpen(false);
-                                            void dispatchAction(currentPlayer.id, {
-                                              type: 'TEAM_COURIER_SKILL',
-                                              mode: 'recast',
-                                              cardIndex: idx,
-                                            });
-                                          }}
-                                          className="rounded-lg border border-indigo-200 bg-white px-2 py-1 text-[10px] font-black text-indigo-700 transition hover:bg-indigo-50 disabled:cursor-not-allowed disabled:opacity-50"
-                                        >
-                                          重铸换卡
-                                        </button>
-                                      </div>
-                                    </div>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  {game.config.teamMode === 'fixed_2v2' &&
-                    game.config.teamRoles &&
-                    currentPlayer.teamRole === 'tinker' &&
-                    (() => {
-                      const readyRound = currentPlayer.tinkerSkillReadyRound ?? 1;
-                      const isReady = game.round >= readyRound;
-                      const enemies = game.players.filter(
-                        (p) =>
-                          !p.bankrupt &&
-                          p.jailTurnsLeft === 0 &&
-                          p.id !== currentPlayer.id &&
-                          (!currentPlayer.teamId || p.teamId !== currentPlayer.teamId)
-                      );
-                      const hasAnyTarget = enemies.some(
-                        (e) =>
-                          !isTeamAegisActive(game, e.teamId) &&
-                          (!e.tinkerSlowByPlayerId || !e.tinkerTollSabotage)
-                      );
-                      const canCast = isReady && hasAnyTarget;
-                      return (
-                        <div className="relative">
-                          <button
-                            type="button"
-                            disabled={isActionPending || !canCast}
-                            onClick={() => {
-                              if (!canCast) return;
-                              setTinkerPickerOpen((v) => !v);
-                            }}
-                            title={
-                              !isReady
-                                ? `战术干扰冷却中（第 ${readyRound} 轮就绪）`
-                                : !hasAnyTarget
-                                  ? '暂无可干扰的敌方目标'
-                                  : '战术干扰：对敌方施放迟滞绊马(双骰取小)或拆台掩护(1轮内路费-25%)（冷却 3 轮）'
-                            }
-                            className="inline-flex items-center gap-1 rounded-xl border-2 border-orange-300 bg-gradient-to-r from-orange-500 to-amber-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
-                          >
-                            <span>⚙️ 战术干扰</span>
-                            {!isReady && (
-                              <span className="rounded bg-black/15 px-1 text-[10px]">
-                                {readyRound}轮
-                              </span>
-                            )}
-                          </button>
-                          {tinkerPickerOpen && canCast && (
-                            <div className="absolute right-0 bottom-full z-40 mb-2 w-64 rounded-2xl border-2 border-orange-300 bg-white p-2.5 shadow-xl">
-                              <div className="mb-1.5 flex items-center justify-between px-1 text-[10.5px] font-black text-orange-800">
-                                <span>选择干扰方式与敌方：</span>
-                                <button
-                                  type="button"
-                                  onClick={() => setTinkerPickerOpen(false)}
-                                  className="rounded px-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                              <div className="mb-2 grid grid-cols-2 gap-1 rounded-xl bg-orange-50 p-1">
-                                <button
-                                  type="button"
-                                  onClick={() => setTinkerMode('slow')}
-                                  className={`rounded-lg py-1 text-[10.5px] font-black transition ${
-                                    tinkerMode === 'slow'
-                                      ? 'bg-orange-600 text-white shadow-2xs'
-                                      : 'text-orange-800 hover:bg-orange-100'
-                                  }`}
-                                >
-                                  🐌 迟滞(双骰取小)
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => setTinkerMode('sabotage')}
-                                  className={`rounded-lg py-1 text-[10.5px] font-black transition ${
-                                    tinkerMode === 'sabotage'
-                                      ? 'bg-orange-600 text-white shadow-2xs'
-                                      : 'text-orange-800 hover:bg-orange-100'
-                                  }`}
-                                >
-                                  🚧 拆台(路费-25%)
-                                </button>
-                              </div>
-                              <div className="max-h-48 space-y-1 overflow-y-auto pr-0.5">
-                                {enemies.map((e) => {
-                                  const aegisProtected = isTeamAegisActive(game, e.teamId);
-                                  const alreadyMarked =
-                                    tinkerMode === 'slow'
-                                      ? Boolean(e.tinkerSlowByPlayerId)
-                                      : Boolean(e.tinkerTollSabotage);
-                                  return (
-                                    <button
-                                      key={e.id}
-                                      type="button"
-                                      disabled={isActionPending || alreadyMarked || aegisProtected}
-                                      onClick={() => {
-                                        setTinkerPickerOpen(false);
-                                        void dispatchAction(currentPlayer.id, {
-                                          type: 'TEAM_TINKER_SKILL',
-                                          mode: tinkerMode,
-                                          targetPlayerId: e.id,
-                                        });
-                                      }}
-                                      className="flex w-full items-center justify-between rounded-xl border border-orange-200 bg-orange-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-orange-100 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-400"
-                                    >
-                                      <span>
-                                        {e.avatarEmoji} {e.name}
-                                      </span>
-                                      <span className="text-[10px] text-orange-700">
-                                        {aegisProtected
-                                          ? '🛡️ 绝对防线'
-                                          : alreadyMarked
-                                            ? '已施加'
-                                            : tinkerMode === 'slow'
-                                              ? '双骰取小'
-                                              : `兽${e.animals.length}只`}
-                                      </span>
-                                    </button>
-                                  );
-                                })}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  {game.config.teamMode === 'fixed_2v2' &&
-                    game.config.teamRoles &&
-                    currentPlayer.teamRole === 'astrologer' &&
-                    (() => {
-                      const readyRound = currentPlayer.astrologerSkillReadyRound ?? 1;
-                      const isReady = game.round >= readyRound;
-                      const astroTargets = game.players.filter(
-                        (p) =>
-                          !p.bankrupt &&
-                          p.jailTurnsLeft === 0 &&
-                          !p.astrologerStepAdjust &&
-                          (p.id === currentPlayer.id ||
-                            (currentPlayer.teamId && p.teamId === currentPlayer.teamId))
-                      );
-                      const canCast = isReady && astroTargets.length > 0;
-                      return (
-                        <div className="relative">
-                          <button
-                            type="button"
-                            disabled={isActionPending || !canCast}
-                            onClick={() => {
-                              if (!canCast) return;
-                              if (astroTargets.length === 1) {
-                                void dispatchAction(currentPlayer.id, {
-                                  type: 'TEAM_ASTROLOGER_SKILL',
-                                  targetPlayerId: astroTargets[0].id,
-                                });
-                              } else {
-                                setAstrologerPickerOpen((v) => !v);
-                              }
-                            }}
-                            title={
-                              isReady
-                                ? '星轨微调：为自己或存活未入狱队友赋予下次普通掷骰后 ±1 步三选一（冷却 4 轮）'
-                                : `星轨微调冷却中（第 ${readyRound} 轮就绪）`
-                            }
-                            className="inline-flex items-center gap-1 rounded-xl border-2 border-violet-300 bg-gradient-to-r from-violet-500 to-purple-600 px-2.5 py-1.5 text-xs font-black text-white shadow-sm transition hover:brightness-110 active:scale-95 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:bg-none disabled:text-slate-400 sm:rounded-2xl sm:px-3.5 sm:py-2.5"
-                          >
-                            <span>🔮 星轨微调</span>
-                            {!isReady && (
-                              <span className="rounded bg-black/15 px-1 text-[10px]">
-                                {readyRound}轮
-                              </span>
-                            )}
-                          </button>
-                          {astrologerPickerOpen && canCast && astroTargets.length > 1 && (
-                            <div className="absolute right-0 bottom-full z-40 mb-2 w-48 rounded-2xl border-2 border-violet-300 bg-white p-2 shadow-xl">
-                              <div className="mb-1 px-1 text-[10.5px] font-black text-violet-800">
-                                选择赋予【星轨微调】对象：
-                              </div>
-                              <div className="space-y-1">
-                                {astroTargets.map((t) => (
-                                  <button
-                                    key={t.id}
-                                    type="button"
-                                    onClick={() => {
-                                      setAstrologerPickerOpen(false);
-                                      void dispatchAction(currentPlayer.id, {
-                                        type: 'TEAM_ASTROLOGER_SKILL',
-                                        targetPlayerId: t.id,
-                                      });
-                                    }}
-                                    className="flex w-full items-center justify-between rounded-xl border border-violet-200 bg-violet-50/70 px-2.5 py-1.5 text-xs font-extrabold text-slate-800 transition hover:bg-violet-100"
-                                  >
-                                    <span>
-                                      {t.avatarEmoji}{' '}
-                                      {t.id === currentPlayer.id ? '自己' : t.name}
-                                    </span>
-                                    <span className="text-[10px] text-violet-700">±1步</span>
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })()}
-                  {game.config.teamMode === 'fixed_2v2' &&
-                    game.config.teamBondUltimate &&
-                    !currentPlayer.bankrupt &&
-                    (() => {
-                      const tb = currentPlayer.teamId
-                        ? game.teamBondStates?.[currentPlayer.teamId]
-                        : undefined;
-                      const energy = tb?.energy ?? 0;
-                      const cooldownUntil = tb?.cooldownUntilRound ?? 0;
-                      const inCooldown = game.round < cooldownUntil;
-                      const isReady =
-                        energy >= TEAM_BOND_MAX_ENERGY &&
-                        !inCooldown &&
-                        !currentPlayer.pendingForkBranch;
-                      return (
-                        <button
-                          type="button"
-                          disabled={isActionPending}
-                          onClick={() => setTeamBondModalOpen(true)}
-                          title={
-                            isReady
-                              ? '羁绊能量已满 100%！点击释放三选一全队合体技（联合突袭 / 绝对防线 / 领地分红）'
-                              : inCooldown
-                                ? `合体技冷却中（第 ${cooldownUntil} 轮恢复充能与释放），点击可查看详情`
-                                : `全队羁绊能量 ${energy}% / ${TEAM_BOND_MAX_ENERGY}%（点击查看充能与三选一预览）`
-                          }
-                          className={`inline-flex items-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:rounded-2xl sm:px-3.5 sm:py-2.5 ${
-                            isReady
-                              ? 'animate-pulse border-amber-300 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white hover:brightness-110'
-                              : inCooldown
-                                ? 'border-slate-200 bg-slate-100 text-slate-500 hover:bg-slate-200'
-                                : 'border-amber-200 bg-amber-50 text-amber-800 hover:bg-amber-100'
-                          }`}
-                        >
-                          <span>⚡</span>
-                          <span>
-                            {isReady
-                              ? '释放合体技'
-                              : inCooldown
-                                ? `冷却(${cooldownUntil}轮)`
-                                : `羁绊 ${energy}%`}
-                          </span>
-                        </button>
-                      );
-                    })()}
                   {game.config.strategyCards && (() => {
                     const handCount = currentPlayer.strategyCards?.length ?? 0;
                     const handLimit = getPlayerStrategyHandLimit(currentPlayer);
@@ -3835,14 +3556,14 @@ export function GameView({
                           type="button"
                           disabled={isActionPending}
                           onClick={() => setStrategyModalOpen(true)}
-                          className={`inline-flex flex-1 items-center justify-center gap-1 rounded-xl border-2 px-2.5 py-1.5 text-xs font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:flex-initial sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-sm ${
+                          className={`inline-flex flex-1 items-center justify-center gap-1 whitespace-nowrap rounded-xl border-2 px-2.5 py-2 text-[11.5px] font-black shadow-sm transition active:scale-95 disabled:opacity-60 sm:flex-initial sm:rounded-2xl sm:px-4 sm:py-2.5 sm:text-sm ${
                             handCount > 0 && !usedTurn
                               ? 'border-violet-400 bg-gradient-to-r from-violet-600 to-fuchsia-600 text-white hover:brightness-110'
                               : 'border-violet-200 bg-violet-50 text-violet-700 hover:bg-violet-100'
                           }`}
                           title="查看与使用策略手牌（每回合投骰前限用1张）"
                         >
-                          <Sparkles className="h-3.5 w-3.5 sm:h-4 sm:w-4" />
+                          <Sparkles className="h-3.5 w-3.5 shrink-0 sm:h-4 sm:w-4" />
                           <span>策略手牌</span>
                           <span
                             className={`rounded-full px-1.5 py-0.2 text-[10px] font-black ${
@@ -3863,9 +3584,9 @@ export function GameView({
                       e.currentTarget.blur();
                       void dispatchAction(currentPlayer.id, { type: 'ROLL_DICE' });
                     }}
-                    className="inline-flex flex-[1.25] items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-2 text-xs font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
+                    className="inline-flex flex-[1.15] items-center justify-center gap-1 whitespace-nowrap rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 px-3 py-2 text-[11.5px] font-black text-white shadow-md transition hover:scale-105 active:scale-95 disabled:cursor-not-allowed disabled:opacity-60 sm:flex-initial sm:gap-2 sm:rounded-2xl sm:px-6 sm:py-2.5 sm:text-sm"
                   >
-                    <Dices className="h-4 w-4 sm:h-5 sm:w-5" />{' '}
+                    <Dices className="h-4 w-4 shrink-0 sm:h-5 sm:w-5" />{' '}
                     {isActionPending
                       ? '投掷中...'
                       : currentPlayer.pendingRollModifier?.kind === 'double_dice'
@@ -4350,7 +4071,7 @@ export function GameView({
                       }`}
                     >
                       <div
-                        className={`mb-1.5 flex items-center justify-between gap-2 text-[11px] font-black ${
+                        className={`mb-1.5 flex items-center justify-between gap-1.5 text-[11px] font-black ${
                           isTeamMode
                             ? 'text-indigo-900'
                             : isBossHuntMode
@@ -4358,39 +4079,93 @@ export function GameView({
                               : 'text-amber-900'
                         }`}
                       >
-                        <span>
+                        <span className="min-w-0 truncate">
                           {isTeamMode
-                            ? `🤝 固定组队 2v2 · 目标合计 ${goal} 只动物`
+                            ? `🤝 固定组队 · 目标 ${goal} 只`
                             : isBossHuntMode
                               ? `👹 魔王围猎 · 破甲${game.bossHuntState?.crackCount ?? 0}/${game.bossHuntState?.requiredCracks ?? 1} · 勇者目标 ${goal} 只`
                               : `🏆 个人混战 · 目标 ${goal} 只动物`}
                         </span>
                         {isTeamMode ? (
-                          <button
-                            type="button"
-                            onClick={() => {
-                              const nextState = !allTeamsExpanded;
-                              const nextMap: Record<string, boolean> = {};
-                              for (const r of rows) {
-                                nextMap[r.key] = nextState;
-                              }
-                              setExpandedSummaryTeams(nextMap);
-                            }}
-                            title={allTeamsExpanded ? '全部收起队员明细' : '全部展开查看各队队员动物数与资金'}
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-indigo-200 bg-white/85 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 transition hover:bg-white"
-                          >
-                            {allTeamsExpanded ? (
-                              <>
-                                <span>收起明细</span>
-                                <ChevronUp className="h-3 w-3" />
-                              </>
-                            ) : (
-                              <>
-                                <span>队员明细</span>
-                                <ChevronDown className="h-3 w-3" />
-                              </>
-                            )}
-                          </button>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {game.config.teamBondUltimate &&
+                              !isSpectator &&
+                              (() => {
+                                const bondOwner =
+                                  (game.phase === 'WAIT_ROLL' && canOperateCurrent
+                                    ? currentPlayer
+                                    : myPlayer) ?? currentPlayer;
+                                if (!bondOwner || bondOwner.bankrupt || !bondOwner.teamId) {
+                                  return null;
+                                }
+                                const tb = game.teamBondStates?.[bondOwner.teamId];
+                                const energy = tb?.energy ?? 0;
+                                const cooldownUntil = tb?.cooldownUntilRound ?? 0;
+                                const inCooldown = game.round < cooldownUntil;
+                                const canCastBondNow =
+                                  game.phase === 'WAIT_ROLL' &&
+                                  canOperateCurrent &&
+                                  currentPlayer?.id === bondOwner.id &&
+                                  !currentPlayer?.pendingForkBranch &&
+                                  energy >= TEAM_BOND_MAX_ENERGY &&
+                                  !inCooldown;
+                                return (
+                                  <button
+                                    type="button"
+                                    disabled={isActionPending}
+                                    onClick={() => setTeamBondModalOpen(true)}
+                                    title={
+                                      canCastBondNow
+                                        ? '羁绊能量已满 100%！点击释放三选一全队合体技'
+                                        : inCooldown
+                                          ? `合体技冷却中（第 ${cooldownUntil} 轮恢复），点击查看详情`
+                                          : `全队羁绊能量 ${energy}% / ${TEAM_BOND_MAX_ENERGY}%（点击查看或发动合体技）`
+                                    }
+                                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-black transition active:scale-95 disabled:opacity-60 ${
+                                      canCastBondNow
+                                        ? 'animate-pulse border-amber-300 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white shadow-2xs'
+                                        : inCooldown
+                                          ? 'border-slate-200 bg-white/85 text-slate-500 hover:bg-white'
+                                          : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                    }`}
+                                  >
+                                    <span>⚡</span>
+                                    <span>
+                                      {canCastBondNow
+                                        ? '合体技'
+                                        : inCooldown
+                                          ? `冷却${cooldownUntil}轮`
+                                          : `羁绊${energy}%`}
+                                    </span>
+                                  </button>
+                                );
+                              })()}
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const nextState = !allTeamsExpanded;
+                                const nextMap: Record<string, boolean> = {};
+                                for (const r of rows) {
+                                  nextMap[r.key] = nextState;
+                                }
+                                setExpandedSummaryTeams(nextMap);
+                              }}
+                              title={allTeamsExpanded ? '全部收起队员明细' : '全部展开查看各队队员动物数与资金'}
+                              className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-indigo-200 bg-white/85 px-1.5 py-0.5 text-[10px] font-bold text-indigo-700 transition hover:bg-white"
+                            >
+                              {allTeamsExpanded ? (
+                                <>
+                                  <span>收起明细</span>
+                                  <ChevronUp className="h-3 w-3" />
+                                </>
+                              ) : (
+                                <>
+                                  <span>队员明细</span>
+                                  <ChevronDown className="h-3 w-3" />
+                                </>
+                              )}
+                            </button>
+                          </div>
                         ) : (
                           <span className="rounded-md bg-white/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
                             存活 {aliveCount}/{game.players.length}
@@ -4611,10 +4386,10 @@ export function GameView({
                               : 'border-slate-100 bg-slate-50/50'
                       }`}
                     >
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-2.5">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <div
-                            className={`flex h-9 w-9 shrink-0 items-center justify-center overflow-hidden border-2 ${
+                            className={`flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden border-2 ${
                               p.isAI ? 'rounded-xl bg-slate-200' : 'rounded-full bg-white'
                             }`}
                             style={{ borderColor: p.color }}
@@ -4627,7 +4402,7 @@ export function GameView({
                               emojiClassName="text-lg"
                             />
                           </div>
-                          <div>
+                          <div className="min-w-0 flex-1">
                             <div className="flex flex-wrap items-center gap-1.5 text-sm font-black text-slate-900">
                               <PlayerNameTag
                                 playerId={p.id}
@@ -4674,242 +4449,6 @@ export function GameView({
                                   </span>
                                 );
                               })()}
-                              {game.config.teamMode === 'boss_hunt' &&
-                                p.factionRole === 'boss' &&
-                                !p.bankrupt &&
-                                Boolean(p.bossTenacity) && (
-                                  <span
-                                    className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-black text-fuchsia-800"
-                                    title="魔王霸体韧性盾已充能（每3轮刷新，自动抵消单次禁足/回起点/奇遇坐牢）"
-                                  >
-                                    💠韧性盾
-                                  </span>
-                                )}
-                              {game.config.teamMode === 'boss_hunt' &&
-                                p.factionRole === 'boss' &&
-                                !p.bankrupt &&
-                                (p.bossWeakenTurns ?? 0) > 0 && (
-                                  <span
-                                    className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-black text-rose-800"
-                                    title="魔王本命兽王当前处于破甲虚弱状态（战力 -250，持续至魔王下回合结束）"
-                                  >
-                                    💔破甲虚弱-250
-                                  </span>
-                                )}
-                              {p.id === mySlotId ? (
-                                <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
-                                  己方视角
-                                </span>
-                              ) : p.isAI ? (
-                                <>
-                                  <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
-                                    🤖 AI
-                                  </span>
-                                  {p.aiPersonality && (
-                                    <span
-                                      className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800"
-                                      title={AI_PERSONALITY_META[p.aiPersonality].desc}
-                                    >
-                                      {AI_PERSONALITY_META[p.aiPersonality].badge}
-                                    </span>
-                                  )}
-                                </>
-                              ) : (
-                                <span
-                                  className="rounded px-1.5 py-0.5 text-[10px] text-white"
-                                  style={{ backgroundColor: p.color }}
-                                >
-                                  真人
-                                </span>
-                              )}
-                              {START_CORNER_MAP[p.homeCornerId] && game.round >= 1 && (
-                                <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
-                                  {START_CORNER_MAP[p.homeCornerId].emoji}
-                                  {START_CORNER_MAP[p.homeCornerId].shortName}
-                                </span>
-                              )}
-                              {p.jailTurnsLeft > 0 && (
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-white">
-                                  ⛓️狱{p.jailTurnsLeft}轮
-                                </span>
-                              )}
-                              {p.jailFreeCards > 0 && (
-                                <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券（坐牢自用或500金币售予他人）">
-                                  🎫出狱×{p.jailFreeCards}
-                                </span>
-                              )}
-                              {(p.freeTollCharges ?? 0) > 0 && (
-                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符（踩他人动物自选免缴）">
-                                  🛡️免路费×{p.freeTollCharges}
-                                </span>
-                              )}
-                              {(p.halfPriceBuyCharges ?? 0) > 0 && (
-                                <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券（买无主动物自选5折）">
-                                  🏷️半价×{p.halfPriceBuyCharges}
-                                </span>
-                              )}
-                              {game.config.strategyCards && (p.strategyCards?.length ?? 0) > 0 && (
-                                <span
-                                  className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
-                                  title={
-                                    p.id === mySlotId || p.isLocalHuman
-                                      ? `持有策略手牌：${(p.strategyCards ?? [])
-                                          .map((k) => STRATEGY_CARD_META[k]?.name ?? k)
-                                          .join('、')}`
-                                      : `持有 ${p.strategyCards?.length ?? 0} 张隐藏策略手牌`
-                                  }
-                                >
-                                  🃏手牌×{p.strategyCards?.length}
-                                </span>
-                              )}
-                              {(p.tempAttackBoost ?? 0) > 0 && (
-                                <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="临时狂暴药水生效中（下回合开始前决斗战力+250）">
-                                  🧪攻+{p.tempAttackBoost}
-                                </span>
-                              )}
-                              {p.teamRole && TEAM_ROLE_META[p.teamRole] && (
-                                <span
-                                  className={`rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800 transition-transform ${
-                                    highlightedPassivePlayers[p.id]?.sourceKind === 'team_role' &&
-                                    highlightedPassivePlayers[p.id]?.sourceId === p.teamRole
-                                      ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
-                                      : ''
-                                  }`}
-                                  title={`队内职业【${TEAM_ROLE_META[p.teamRole].name}】：${TEAM_ROLE_META[p.teamRole].description}`}
-                                >
-                                  {TEAM_ROLE_META[p.teamRole].emoji}
-                                  {TEAM_ROLE_META[p.teamRole].badgeText}
-                                </span>
-                              )}
-                              {p.lordTalent && LORD_TALENT_META[p.lordTalent] && (
-                                <span
-                                  className={`rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900 transition-transform ${
-                                    highlightedPassivePlayers[p.id]?.sourceKind === 'lord_talent' &&
-                                    highlightedPassivePlayers[p.id]?.sourceId === p.lordTalent
-                                      ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
-                                      : ''
-                                  }`}
-                                  title={`领主天赋【${LORD_TALENT_META[p.lordTalent].name}】：${LORD_TALENT_META[p.lordTalent].description}`}
-                                >
-                                  {LORD_TALENT_META[p.lordTalent].emoji}
-                                  {LORD_TALENT_META[p.lordTalent].name}
-                                </span>
-                              )}
-                              {p.scoutDiceBoost && (
-                                <span
-                                  className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
-                                  title="疾风神行生效中：下次普通掷骰双骰择优 +1 步"
-                                >
-                                  🏃疾风+1
-                                </span>
-                              )}
-                              {p.tinkerSlowByPlayerId && (
-                                <span
-                                  className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800"
-                                  title="受敌方机关巧匠【迟滞绊马】影响：下次普通掷骰投 2 颗取小"
-                                >
-                                  ⚙️迟滞取小
-                                </span>
-                              )}
-                              {p.tinkerTollSabotage && (
-                                <span
-                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
-                                  title="受敌方机关巧匠【拆台掩护】影响：1 轮内名下动物收取过路费降低 25%"
-                                >
-                                  ⚙️路费-25%
-                                </span>
-                              )}
-                              {p.astrologerStepAdjust && (
-                                <span
-                                  className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
-                                  title="占星祭司【星轨微调】生效中：下次普通掷骰后可 ±1 步三选一"
-                                >
-                                  🔮星轨±1
-                                </span>
-                              )}
-                              {(p.ghostAttackBoost ?? 0) > 0 && (
-                                <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800" title="幽灵军师战意鼓舞（下场决斗战力加成）">
-                                  👻攻+{p.ghostAttackBoost}
-                                </span>
-                              )}
-                              {(p.ghostTollDiscountRate ?? 0) > 0 && (
-                                <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800" title="幽灵军师护盾庇护（下次踩敌方领地过路费减免）">
-                                  👻路费-{Math.round((p.ghostTollDiscountRate ?? 0) * 100)}%
-                                </span>
-                              )}
-                              {p.bankrupt &&
-                                ((game.config.teamMode === 'fixed_2v2' && game.config.teamReviveOrGhost) ||
-                                  (game.config.teamMode === 'boss_hunt' &&
-                                    game.config.bossGhostSupport !== false &&
-                                    p.factionRole === 'alliance')) &&
-                                game.players.some(
-                                  (m) =>
-                                    m.id !== p.id &&
-                                    (game.config.teamMode === 'boss_hunt'
-                                      ? m.factionRole === 'alliance'
-                                      : m.teamId === p.teamId) &&
-                                    !m.bankrupt
-                                ) && (
-                                  <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800" title="破产期间每轮化为幽灵助战存活队友">
-                                    👻{game.config.teamMode === 'boss_hunt' ? '幽灵祝福' : '幽灵军师'}
-                                  </span>
-                                )}
-                              {!p.bankrupt &&
-                                game.config.bountyHunt &&
-                                game.bounty &&
-                                game.bounty.reward > 0 &&
-                                (game.config.teamMode === 'fixed_2v2'
-                                  ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
-                                  : game.bounty.targetPlayerId === p.id) && (
-                                  <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white" title="悬赏通缉目标">
-                                    🎯通缉 💰{game.bounty.reward}
-                                  </span>
-                                )}
-                              {(p.tempTollBoostRate ?? 0) > 0 && (
-                                <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-700" title="领地暴击印生效中（下回合开始前过路费+50%）">
-                                  💎路费+{Math.round((p.tempTollBoostRate ?? 0) * 100)}%
-                                </span>
-                              )}
-                              {p.tempSlowCurse && (
-                                <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="寒冰拖步咒：下次移动最多走2步">
-                                  🧊限≤2步
-                                </span>
-                              )}
-                              {(p.skipTurnsLeft ?? 0) > 0 && (
-                                <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800" title="禁足封锁令生效中：下一次轮到其行动时将强制跳过 1 回合">
-                                  🔒下轮禁足
-                                </span>
-                              )}
-                              {p.fateBond && (
-                                <span
-                                  className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 ring-1 ring-amber-300"
-                                  title={`福祸相依契约生效中：与 ${p.fateBond.partnerName} 盈亏一人一半，入魔鬼转盘同进退`}
-                                >
-                                  🤝契约:{p.fateBond.partnerName}
-                                </span>
-                              )}
-                              {notableBiomes.map(([biome, cnt]) => {
-                                const active = cnt >= ECOSYSTEM_SYNERGY_THRESHOLD;
-                                return (
-                                  <span
-                                    key={biome}
-                                    title={
-                                      active
-                                        ? `${BIOME_SHORT_LABELS[biome]}套装已激活：该生态动物过路费 +20%（上限+200）`
-                                        : `${BIOME_SHORT_LABELS[biome]}生态差 ${ECOSYSTEM_SYNERGY_THRESHOLD - cnt} 只激活 +20% 路费`
-                                    }
-                                    className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                      active
-                                        ? 'bg-teal-600 text-white shadow-2xs'
-                                        : 'bg-teal-50 text-teal-800 ring-1 ring-teal-200'
-                                    }`}
-                                  >
-                                    {BIOME_ICONS[biome]}
-                                    {BIOME_SHORT_LABELS[biome]} {cnt}/{ECOSYSTEM_SYNERGY_THRESHOLD}
-                                    {active ? ' (+20%)' : ''}
-                                  </span>
-                                );
-                              })}
                               {p.bankrupt && (
                                 <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
                                   破产
@@ -4921,7 +4460,7 @@ export function GameView({
                                 </span>
                               )}
                             </div>
-                            <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
+                            <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-semibold text-slate-500">
                               <span className="inline-flex items-center gap-0.5 font-bold text-amber-700">
                                 <Coins className="h-3 w-3" /> {visualCashMap[p.id] ?? p.cash}
                                 {(game.config.teamMode === 'fixed_2v2' ||
@@ -4937,35 +4476,18 @@ export function GameView({
                                     </span>
                                   )}
                               </span>
-                              {playerCashBadges[p.id] && (
-                                <span
-                                  title={playerCashBadges[p.id].reason}
-                                  className={`max-w-[160px] truncate rounded-md px-1.5 py-0.5 text-[10px] font-black ${
-                                    playerCashBadges[p.id].delta >= 0
-                                      ? 'bg-emerald-100 text-emerald-700'
-                                      : 'bg-rose-100 text-rose-700'
-                                  }`}
-                                >
-                                  {playerCashBadges[p.id].delta >= 0
-                                    ? `+${playerCashBadges[p.id].delta}`
-                                    : playerCashBadges[p.id].delta}{' '}
-                                  {playerCashBadges[p.id].reason}
-                                </span>
-                              )}
                               <span>·</span>
                               <span className="font-bold text-emerald-700">
                                 🐾{' '}
                                 {game.config.teamMode === 'boss_hunt'
-                                  ? p.factionRole === 'boss'
-                                    ? `${p.animals.length} 只`
-                                    : `${p.animals.length} 只`
+                                  ? `${p.animals.length} 只`
                                   : `${p.animals.length}/${game.config.winAnimalCount}`}
                               </span>
                             </div>
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 items-center gap-1.5">
+                        <div className="flex shrink-0 items-center gap-1">
                           {riding && ridingDef ? (
                             <div className="rounded-xl bg-white px-2.5 py-1 text-right shadow-2xs">
                               <div className="flex items-center justify-end gap-1 text-xs font-bold text-slate-800">
@@ -5014,6 +4536,329 @@ export function GameView({
                         </div>
                       </div>
 
+                      {/* 全宽状态、特权、职业与生态套装徽章区（避免被右侧坐骑栏挤压成多行竖列） */}
+                      <div className="mt-2 flex flex-wrap items-center gap-1 empty:hidden">
+                        {p.id === mySlotId ? (
+                          <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-bold text-blue-700">
+                            己方视角
+                          </span>
+                        ) : p.isAI ? (
+                          <span className="rounded bg-slate-600 px-1.5 py-0.5 text-[10px] text-white">
+                            🤖 AI
+                          </span>
+                        ) : (
+                          <span
+                            className="rounded px-1.5 py-0.5 text-[10px] text-white"
+                            style={{ backgroundColor: p.color }}
+                          >
+                            真人
+                          </span>
+                        )}
+                        {p.id !== mySlotId && p.isAI && p.aiPersonality && (
+                          <span
+                            className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800"
+                            title={AI_PERSONALITY_META[p.aiPersonality].desc}
+                          >
+                            {AI_PERSONALITY_META[p.aiPersonality].badge}
+                          </span>
+                        )}
+                        {START_CORNER_MAP[p.homeCornerId] && game.round >= 1 && (
+                          <span className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600">
+                            {START_CORNER_MAP[p.homeCornerId].emoji}
+                            {START_CORNER_MAP[p.homeCornerId].shortName}
+                          </span>
+                        )}
+                        {game.config.teamMode === 'boss_hunt' &&
+                          p.factionRole === 'boss' &&
+                          !p.bankrupt &&
+                          Boolean(p.bossTenacity) && (
+                            <span
+                              className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-black text-fuchsia-800"
+                              title="魔王霸体韧性盾已充能（每3轮刷新，自动抵消单次禁足/回起点/奇遇坐牢）"
+                            >
+                              💠韧性盾
+                            </span>
+                          )}
+                        {game.config.teamMode === 'boss_hunt' &&
+                          p.factionRole === 'boss' &&
+                          !p.bankrupt &&
+                          (p.bossWeakenTurns ?? 0) > 0 && (
+                            <span
+                              className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-black text-rose-800"
+                              title="魔王本命兽王当前处于破甲虚弱状态（战力 -250，持续至魔王下回合结束）"
+                            >
+                              💔破甲虚弱-250
+                            </span>
+                          )}
+                        {p.jailTurnsLeft > 0 && (
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] text-white">
+                            ⛓️狱{p.jailTurnsLeft}轮
+                          </span>
+                        )}
+                        {p.jailFreeCards > 0 && (
+                          <span className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800" title="出狱券（坐牢自用或500金币售予他人）">
+                            🎫出狱×{p.jailFreeCards}
+                          </span>
+                        )}
+                        {(p.freeTollCharges ?? 0) > 0 && (
+                          <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="免路费护身符（踩他人动物自选免缴）">
+                            🛡️免路费×{p.freeTollCharges}
+                          </span>
+                        )}
+                        {(p.halfPriceBuyCharges ?? 0) > 0 && (
+                          <span className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800" title="半价驯兽券（买无主动物自选5折）">
+                            🏷️半价×{p.halfPriceBuyCharges}
+                          </span>
+                        )}
+                        {game.config.strategyCards && (p.strategyCards?.length ?? 0) > 0 && (
+                          <span
+                            className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
+                            title={
+                              p.id === mySlotId || p.isLocalHuman
+                                ? `持有策略手牌：${(p.strategyCards ?? [])
+                                    .map((k) => STRATEGY_CARD_META[k]?.name ?? k)
+                                    .join('、')}`
+                                : `持有 ${p.strategyCards?.length ?? 0} 张隐藏策略手牌`
+                            }
+                          >
+                            🃏手牌×{p.strategyCards?.length}
+                          </span>
+                        )}
+                        {(p.tempAttackBoost ?? 0) > 0 && (
+                          <span className="rounded bg-rose-100 px-1.5 py-0.5 text-[10px] font-bold text-rose-700" title="临时狂暴药水生效中（下回合开始前决斗战力+250）">
+                            🧪攻+{p.tempAttackBoost}
+                          </span>
+                        )}
+                        {p.teamRole && TEAM_ROLE_META[p.teamRole] && (
+                          <span
+                            className={`rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-black text-indigo-800 transition-transform ${
+                              highlightedPassivePlayers[p.id]?.sourceKind === 'team_role' &&
+                              highlightedPassivePlayers[p.id]?.sourceId === p.teamRole
+                                ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
+                                : ''
+                            }`}
+                            title={`队内职业【${TEAM_ROLE_META[p.teamRole].name}】：${TEAM_ROLE_META[p.teamRole].description}`}
+                          >
+                            {TEAM_ROLE_META[p.teamRole].emoji}
+                            {TEAM_ROLE_META[p.teamRole].badgeText}
+                          </span>
+                        )}
+                        {p.lordTalent && LORD_TALENT_META[p.lordTalent] && (
+                          <span
+                            className={`rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-black text-amber-900 transition-transform ${
+                              highlightedPassivePlayers[p.id]?.sourceKind === 'lord_talent' &&
+                              highlightedPassivePlayers[p.id]?.sourceId === p.lordTalent
+                                ? 'animate-passive-badge-pulse ring-2 ring-amber-400'
+                                : ''
+                            }`}
+                            title={`领主天赋【${LORD_TALENT_META[p.lordTalent].name}】：${LORD_TALENT_META[p.lordTalent].description}`}
+                          >
+                            {LORD_TALENT_META[p.lordTalent].emoji}
+                            {LORD_TALENT_META[p.lordTalent].name}
+                          </span>
+                        )}
+                        {p.scoutDiceBoost && (
+                          <span
+                            className="rounded bg-emerald-100 px-1.5 py-0.5 text-[10px] font-bold text-emerald-800"
+                            title="疾风神行生效中：下次普通掷骰双骰择优 +1 步"
+                          >
+                            🏃疾风+1
+                          </span>
+                        )}
+                        {p.tinkerSlowByPlayerId && (
+                          <span
+                            className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800"
+                            title="受敌方机关巧匠【迟滞绊马】影响：下次普通掷骰投 2 颗取小"
+                          >
+                            ⚙️迟滞取小
+                          </span>
+                        )}
+                        {p.tinkerTollSabotage && (
+                          <span
+                            className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-800"
+                            title="受敌方机关巧匠【拆台掩护】影响：1 轮内名下动物收取过路费降低 25%"
+                          >
+                            ⚙️路费-25%
+                          </span>
+                        )}
+                        {p.astrologerStepAdjust && (
+                          <span
+                            className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800"
+                            title="占星祭司【星轨微调】生效中：下次普通掷骰后可 ±1 步三选一"
+                          >
+                            🔮星轨±1
+                          </span>
+                        )}
+                        {(p.ghostAttackBoost ?? 0) > 0 && (
+                          <span className="rounded bg-violet-100 px-1.5 py-0.5 text-[10px] font-bold text-violet-800" title="幽灵军师战意鼓舞（下场决斗战力加成）">
+                            👻攻+{p.ghostAttackBoost}
+                          </span>
+                        )}
+                        {(p.ghostTollDiscountRate ?? 0) > 0 && (
+                          <span className="rounded bg-indigo-100 px-1.5 py-0.5 text-[10px] font-bold text-indigo-800" title="幽灵军师护盾庇护（下次踩敌方领地过路费减免）">
+                            👻路费-{Math.round((p.ghostTollDiscountRate ?? 0) * 100)}%
+                          </span>
+                        )}
+                        {p.bankrupt &&
+                          ((game.config.teamMode === 'fixed_2v2' && game.config.teamReviveOrGhost) ||
+                            (game.config.teamMode === 'boss_hunt' &&
+                              game.config.bossGhostSupport !== false &&
+                              p.factionRole === 'alliance')) &&
+                          game.players.some(
+                            (m) =>
+                              m.id !== p.id &&
+                              (game.config.teamMode === 'boss_hunt'
+                                ? m.factionRole === 'alliance'
+                                : m.teamId === p.teamId) &&
+                              !m.bankrupt
+                          ) && (
+                            <span className="rounded bg-purple-100 px-1.5 py-0.5 text-[10px] font-bold text-purple-800" title="破产期间每轮化为幽灵助战存活队友">
+                              👻{game.config.teamMode === 'boss_hunt' ? '幽灵祝福' : '幽灵军师'}
+                            </span>
+                          )}
+                        {!p.bankrupt &&
+                          game.config.bountyHunt &&
+                          game.bounty &&
+                          game.bounty.reward > 0 &&
+                          (game.config.teamMode === 'fixed_2v2'
+                            ? game.bounty.targetTeamId && p.teamId === game.bounty.targetTeamId
+                            : game.bounty.targetPlayerId === p.id) && (
+                            <span className="rounded bg-rose-600 px-1.5 py-0.5 text-[10px] font-black text-white" title="悬赏通缉目标">
+                              🎯通缉 💰{game.bounty.reward}
+                            </span>
+                          )}
+                        {(p.tempTollBoostRate ?? 0) > 0 && (
+                          <span className="rounded bg-fuchsia-100 px-1.5 py-0.5 text-[10px] font-bold text-fuchsia-700" title="领地暴击印生效中（下回合开始前过路费+50%）">
+                            💎路费+{Math.round((p.tempTollBoostRate ?? 0) * 100)}%
+                          </span>
+                        )}
+                        {p.tempSlowCurse && (
+                          <span className="rounded bg-cyan-100 px-1.5 py-0.5 text-[10px] font-bold text-cyan-800" title="寒冰拖步咒：下次移动最多走2步">
+                            🧊限≤2步
+                          </span>
+                        )}
+                        {(p.skipTurnsLeft ?? 0) > 0 && (
+                          <span className="rounded bg-orange-100 px-1.5 py-0.5 text-[10px] font-bold text-orange-800" title="禁足封锁令生效中：下一次轮到其行动时将强制跳过 1 回合">
+                            🔒下轮禁足
+                          </span>
+                        )}
+                        {p.fateBond && (
+                          <span
+                            className="rounded bg-amber-100 px-1.5 py-0.5 text-[10px] font-bold text-amber-900 ring-1 ring-amber-300"
+                            title={`福祸相依契约生效中：与 ${p.fateBond.partnerName} 盈亏一人一半，入魔鬼转盘同进退`}
+                          >
+                            🤝契约:{p.fateBond.partnerName}
+                          </span>
+                        )}
+                        {notableBiomes.map(([biome, cnt]) => {
+                          const active = cnt >= ECOSYSTEM_SYNERGY_THRESHOLD;
+                          return (
+                            <span
+                              key={biome}
+                              title={
+                                active
+                                  ? `${BIOME_SHORT_LABELS[biome]}套装已激活：该生态动物过路费 +20%（上限+200）`
+                                  : `${BIOME_SHORT_LABELS[biome]}生态差 ${ECOSYSTEM_SYNERGY_THRESHOLD - cnt} 只激活 +20% 路费`
+                              }
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                active
+                                  ? 'bg-teal-600 text-white shadow-2xs'
+                                  : 'bg-teal-50 text-teal-800 ring-1 ring-teal-200'
+                              }`}
+                            >
+                              {BIOME_ICONS[biome]}
+                              {BIOME_SHORT_LABELS[biome]} {cnt}/{ECOSYSTEM_SYNERGY_THRESHOLD}
+                              {active ? ' (+20%)' : ''}
+                            </span>
+                          );
+                        })}
+                      </div>
+
+                      {/* 最近金币变动完整明细条（移出头部避免挤压布局，且不限制字数完整折行展示） */}
+                      {playerCashBadges[p.id] && (
+                        <div
+                          className={`mt-2 rounded-xl border px-2.5 py-1 text-[11px] leading-snug font-black break-words ${
+                            playerCashBadges[p.id].delta >= 0
+                              ? 'border-emerald-200 bg-emerald-50/90 text-emerald-700'
+                              : 'border-rose-200 bg-rose-50/90 text-rose-700'
+                          }`}
+                        >
+                          {playerCashBadges[p.id].delta >= 0 ? '📈 ' : '💸 '}
+                          {playerCashBadges[p.id].delta >= 0
+                            ? `+${playerCashBadges[p.id].delta}`
+                            : playerCashBadges[p.id].delta}{' '}
+                          {playerCashBadges[p.id].reason}
+                        </div>
+                      )}
+
+                      {/* 本地可控玩家的职业主动技紧凑入口（移入战况卡片释放上方操作栏空间） */}
+                      {!p.bankrupt &&
+                        !isSpectator &&
+                        (p.id === mySlotId || (p.isLocalHuman && isHost)) &&
+                        (() => {
+                          const skillStatus = getTeamRoleSkillStatus(game, p);
+                          if (!skillStatus) return null;
+                          const isTurnSkillReady =
+                            game.phase === 'WAIT_ROLL' &&
+                            canOperateCurrent &&
+                            currentPlayer?.id === p.id &&
+                            !effectiveIsAnimating &&
+                            !p.autoManaged;
+                          const canFireNow = isTurnSkillReady && skillStatus.canCast;
+                          return (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setTeamRoleSkillModalPlayerId(p.id);
+                              }}
+                              title={skillStatus.tip}
+                              className={`mt-2 flex w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition active:scale-[0.99] ${
+                                canFireNow
+                                  ? 'border-indigo-300 bg-gradient-to-r from-indigo-50/95 via-white to-sky-50/90 shadow-xs hover:border-indigo-400'
+                                  : !skillStatus.isReady || !skillStatus.hasRequirement
+                                    ? 'border-slate-200 bg-white/80 hover:border-slate-300'
+                                    : 'border-indigo-200/80 bg-white/85 hover:border-indigo-300'
+                              }`}
+                            >
+                              <div className="flex min-w-0 items-center gap-1.5 text-[11px]">
+                                <span className="shrink-0 text-sm leading-none">{skillStatus.emoji}</span>
+                                <span className="shrink-0 font-black text-slate-900">
+                                  {skillStatus.label}
+                                </span>
+                                <span
+                                  className={`truncate text-[10.5px] font-bold ${
+                                    canFireNow
+                                      ? 'text-emerald-700'
+                                      : !skillStatus.isReady
+                                        ? 'text-slate-500'
+                                        : !skillStatus.hasRequirement
+                                          ? 'text-amber-700'
+                                          : 'text-slate-500'
+                                  }`}
+                                >
+                                  {canFireNow
+                                    ? '· 本回合可发动'
+                                    : !skillStatus.isReady
+                                      ? `· 第${skillStatus.readyRound}轮就绪`
+                                      : !skillStatus.hasRequirement
+                                        ? `· ${skillStatus.missingReason}`
+                                        : '· 待回合发动'}
+                                </span>
+                              </div>
+                              <span
+                                className={`shrink-0 whitespace-nowrap rounded-lg px-2.5 py-0.5 text-[10.5px] font-black shadow-2xs ${
+                                  canFireNow
+                                    ? skillStatus.readyCls
+                                    : 'border border-slate-200 bg-slate-100 text-slate-700'
+                                }`}
+                              >
+                                {canFireNow ? '⚡ 发动' : '查看'}
+                              </span>
+                            </button>
+                          );
+                        })()}
+
                       {/* 直接展示拥有的动物小标签，点单个动物徽章可在棋盘一键高亮定位 */}
                       {p.animals.length > 0 && (
                         <div className="mt-2.5 flex flex-wrap items-center gap-1 border-t border-slate-200/60 pt-2">
@@ -5059,12 +4904,12 @@ export function GameView({
                                       : 'bg-white text-slate-700 ring-1 ring-slate-200'
                                 }`}
                               >
-                                <AnimalAvatar animalId={def.id} className="h-3.5 w-3.5" emojiClassName="text-[11px]" />
                                 {game.config.ecosystemSynergy && (
                                   <span className="text-[10px]" aria-label={BIOME_SHORT_LABELS[def.biome]}>
                                     {BIOME_ICONS[def.biome]}
                                   </span>
                                 )}
+                                <AnimalAvatar animalId={def.id} className="h-3.5 w-3.5" emojiClassName="text-[11px]" />
                                 {def.name}
                                 {a.bonusAttack !== 0 && (
                                   <span
@@ -5227,8 +5072,19 @@ export function GameView({
                     const roleMeta = deckTargetPlayer.teamRole
                       ? TEAM_ROLE_META[deckTargetPlayer.teamRole]
                       : null;
-                    const scoutReadyRound = deckTargetPlayer.scoutSkillReadyRound ?? 1;
-                    const scoutReady = game.round >= scoutReadyRound;
+                    const activeSkillStatus = getTeamRoleSkillStatus(game, deckTargetPlayer);
+                    const canOpenSkillPanel =
+                      !isSpectator &&
+                      !deckTargetPlayer.bankrupt &&
+                      (deckTargetPlayer.id === mySlotId || (deckTargetPlayer.isLocalHuman && isHost));
+                    const canCastSkillInDeck =
+                      canOpenSkillPanel &&
+                      game.phase === 'WAIT_ROLL' &&
+                      canOperateCurrent &&
+                      currentPlayer?.id === deckTargetPlayer.id &&
+                      !effectiveIsAnimating &&
+                      !deckTargetPlayer.autoManaged &&
+                      Boolean(activeSkillStatus?.canCast);
                     return roleMeta ? (
                       <div className="rounded-2xl border border-indigo-200 bg-gradient-to-br from-indigo-50/90 to-sky-50/70 p-3 shadow-2xs">
                         <div className="flex items-center justify-between gap-2">
@@ -5246,26 +5102,36 @@ export function GameView({
                         <p className="mt-1.5 text-[11px] leading-relaxed font-medium text-indigo-900/90">
                           {roleMeta.description}
                         </p>
-                        {deckTargetPlayer.teamRole === 'scout' && (
-                          <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-emerald-700 ring-1 ring-emerald-200">
-                            {scoutReady
-                              ? '✅ 【疾风神行】已就绪（投骰前可发动）'
-                              : `⏳ 【疾风神行】冷却中（第 ${scoutReadyRound} 轮就绪）`}
+                        {activeSkillStatus && (
+                          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1.5">
+                            <div
+                              className={`inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black ring-1 ${
+                                activeSkillStatus.isReady && !activeSkillStatus.hasRequirement
+                                  ? 'text-amber-700 ring-amber-200'
+                                  : activeSkillStatus.deckRingCls
+                              }`}
+                            >
+                              {!activeSkillStatus.isReady
+                                ? `⏳ 【${activeSkillStatus.label}】冷却中（第 ${activeSkillStatus.readyRound} 轮就绪）`
+                                : !activeSkillStatus.hasRequirement
+                                  ? activeSkillStatus.deckWaitReqText
+                                  : activeSkillStatus.deckReadyText}
+                            </div>
+                            {canOpenSkillPanel && (
+                              <button
+                                type="button"
+                                onClick={() => setTeamRoleSkillModalPlayerId(deckTargetPlayer.id)}
+                                className={`shrink-0 rounded-lg px-2.5 py-0.5 text-[10.5px] font-black shadow-2xs transition active:scale-95 ${
+                                  canCastSkillInDeck
+                                    ? activeSkillStatus.readyCls
+                                    : 'border border-indigo-200 bg-white text-indigo-700 hover:bg-indigo-50'
+                                }`}
+                              >
+                                {canCastSkillInDeck ? '⚡ 立即发动' : '查看详情'}
+                              </button>
+                            )}
                           </div>
                         )}
-                        {deckTargetPlayer.teamRole === 'courier' &&
-                          game.config.strategyCards &&
-                          (() => {
-                            const courierReadyRound = deckTargetPlayer.courierSkillReadyRound ?? 1;
-                            const courierReady = game.round >= courierReadyRound;
-                            return (
-                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-cyan-700 ring-1 ring-cyan-200">
-                                {courierReady
-                                  ? '✅ 【锦囊调度】已就绪（投骰前可发动）'
-                                  : `⏳ 【锦囊调度】冷却中（第 ${courierReadyRound} 轮就绪）`}
-                              </div>
-                            );
-                          })()}
                         {deckTargetPlayer.teamRole === 'guardian' && (
                           <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-sky-700 ring-1 ring-sky-200">
                             {game.round > 0 && (deckTargetPlayer.guardianAidUsedRound ?? 0) >= game.round
@@ -5273,30 +5139,6 @@ export function GameView({
                               : '✅ 本轮队友保险就绪（队友实付≥300金补+100）'}
                           </div>
                         )}
-                        {deckTargetPlayer.teamRole === 'tinker' &&
-                          (() => {
-                            const tinkerReadyRound = deckTargetPlayer.tinkerSkillReadyRound ?? 1;
-                            const tinkerReady = game.round >= tinkerReadyRound;
-                            return (
-                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-orange-700 ring-1 ring-orange-200">
-                                {tinkerReady
-                                  ? '✅ 【战术干扰】已就绪（投骰前可干扰敌方）'
-                                  : `⏳ 【战术干扰】冷却中（第 ${tinkerReadyRound} 轮就绪）`}
-                              </div>
-                            );
-                          })()}
-                        {deckTargetPlayer.teamRole === 'astrologer' &&
-                          (() => {
-                            const astroReadyRound = deckTargetPlayer.astrologerSkillReadyRound ?? 1;
-                            const astroReady = game.round >= astroReadyRound;
-                            return (
-                              <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-violet-700 ring-1 ring-violet-200">
-                                {astroReady
-                                  ? '✅ 【星轨微调】已就绪（投骰前可发动）'
-                                  : `⏳ 【星轨微调】冷却中（第 ${astroReadyRound} 轮就绪）`}
-                              </div>
-                            );
-                          })()}
                       </div>
                     ) : (
                       <div className="rounded-2xl border border-dashed border-indigo-200 bg-indigo-50/50 px-3 py-2 text-[11px] font-bold text-indigo-700">
@@ -5784,32 +5626,83 @@ export function GameView({
           </Suspense>
         )}
 
-      {/* 固定组队 2v2：羁绊合体技三选一弹窗 */}
+      {/* 固定组队 2v2：职业主动技双框弹窗（战况/卡组随时可预览，满足发动条件回合自动弹出） */}
+      {game.config.teamMode === 'fixed_2v2' &&
+        game.config.teamRoles &&
+        teamRoleSkillModalPlayerId &&
+        !effectiveIsAnimating &&
+        (() => {
+          const skillTargetPlayer = game.players.find((p) => p.id === teamRoleSkillModalPlayerId);
+          if (!skillTargetPlayer || skillTargetPlayer.bankrupt) return null;
+          const canCastTurn =
+            !isSpectator &&
+            game.phase === 'WAIT_ROLL' &&
+            canOperateCurrent &&
+            skillTargetPlayer.id === currentPlayer?.id &&
+            !skillTargetPlayer.autoManaged;
+          const previewReason = !canCastTurn
+            ? '当前仅预览技能详情，请等待轮到你回合「投骰前」再发动'
+            : undefined;
+          return (
+            <Suspense fallback={null}>
+              <TeamRoleSkillModal
+                open
+                game={game}
+                player={skillTargetPlayer}
+                disabled={isActionPending || effectiveIsAnimating || !canCastTurn}
+                previewOnlyReason={previewReason}
+                onClose={() => setTeamRoleSkillModalPlayerId(null)}
+                onCast={(act) => {
+                  setTeamRoleSkillModalPlayerId(null);
+                  void dispatchAction(skillTargetPlayer.id, act);
+                }}
+              />
+            </Suspense>
+          );
+        })()}
+
+      {/* 固定组队 2v2：羁绊合体技三选一弹窗（战况组队面板随时可预览，轮到己方投骰前可发动） */}
       {game.config.teamMode === 'fixed_2v2' &&
         game.config.teamBondUltimate &&
-        currentPlayer &&
         teamBondModalOpen &&
-        game.phase === 'WAIT_ROLL' &&
-        canOperateCurrent &&
-        !effectiveIsAnimating && (
-          <Suspense fallback={null}>
-            <TeamBondUltimateModal
-              open
-              game={game}
-              player={currentPlayer}
-              disabled={isActionPending || effectiveIsAnimating}
-              onClose={() => setTeamBondModalOpen(false)}
-              onCast={(kind, targetTeamId) => {
-                setTeamBondModalOpen(false);
-                void dispatchAction(currentPlayer.id, {
-                  type: 'USE_TEAM_BOND_ULTIMATE',
-                  kind,
-                  targetTeamId,
-                });
-              }}
-            />
-          </Suspense>
-        )}
+        !effectiveIsAnimating &&
+        (() => {
+          const bondViewer =
+            (game.phase === 'WAIT_ROLL' && canOperateCurrent ? currentPlayer : myPlayer) ??
+            currentPlayer;
+          if (!bondViewer || bondViewer.bankrupt || !bondViewer.teamId) return null;
+          const canCastTurn =
+            !isSpectator &&
+            game.phase === 'WAIT_ROLL' &&
+            canOperateCurrent &&
+            bondViewer.id === currentPlayer?.id;
+          const previewReason = !canCastTurn
+            ? '当前仅预览合体技效果，请等待轮到你回合「投骰前」再发动'
+            : bondViewer.pendingForkBranch
+              ? '站在岔路口选完前进方向后，或下回合投骰前可发动合体技'
+              : undefined;
+          return (
+            <Suspense fallback={null}>
+              <TeamBondUltimateModal
+                open
+                game={game}
+                player={bondViewer}
+                disabled={isActionPending || effectiveIsAnimating || !canCastTurn}
+                previewOnlyReason={previewReason}
+                onClose={() => setTeamBondModalOpen(false)}
+                onCast={(kind, targetTeamId) => {
+                  if (!canCastTurn) return;
+                  setTeamBondModalOpen(false);
+                  void dispatchAction(bondViewer.id, {
+                    type: 'USE_TEAM_BOND_ULTIMATE',
+                    kind,
+                    targetTeamId,
+                  });
+                }}
+              />
+            </Suspense>
+          );
+        })()}
 
       {/* 手动点选的集字合作弹窗（查看自己集字进度时随时可预览，投骰前可发起） */}
       {wordCoopModalOpen &&

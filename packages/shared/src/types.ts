@@ -631,6 +631,7 @@ export interface PendingAnimalAuction {
   highestBidderId: string | null;
   highestBidderName?: string;
   highestBidderEmoji?: string;
+  highestBidderAvatarImage?: string;
   eligiblePlayerIds: string[];
   passedPlayerIds: string[];
   currentBidderId: string;

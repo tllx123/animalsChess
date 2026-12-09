@@ -233,7 +233,7 @@ export function TollEffectOverlay({
               key={item.id}
               className="flex items-center justify-between gap-2.5 rounded-2xl border border-rose-200/80 bg-white/90 px-3 py-2 shadow-2xs"
             >
-              <div className="flex min-w-0 items-center gap-2.5">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5">
                 <div
                   className="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 bg-white shadow-xs"
                   style={{ borderColor: item.playerColor }}
@@ -246,15 +246,15 @@ export function TollEffectOverlay({
                     emojiClassName="text-lg"
                   />
                 </div>
-                <div className="min-w-0">
-                  <div className="truncate text-xs font-black text-slate-900">
+                <div className="min-w-0 flex-1">
+                  <div className="text-xs font-black break-words text-slate-900">
                     <PlayerNameTag
                       playerId={item.playerId}
                       playerName={item.playerName}
                       mySlotId={mySlotId}
                     />
                   </div>
-                  <div className="truncate text-[11px] font-bold text-rose-700">
+                  <div className="mt-0.5 text-[11px] leading-snug font-bold break-words text-rose-700">
                     原因：{item.reason}
                   </div>
                 </div>

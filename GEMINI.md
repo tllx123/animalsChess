@@ -73,3 +73,16 @@
 ### 3.3 其他高频联动规则
 - **坐牢隔离**：坐牢中 (`jailTurnsLeft > 0`) 玩家不参与蓝/黄/红星锁定、策略卡目标筛选及 2v2 组队出战判定。
 - **拼点演出链**：开启 `redStarDuelDice` 时，服务端先在 `STAR_RED_DUEL_ROLL` / `STAR_RED_TEAM_DUEL_ROLL` 逐一投骰，最后一人投完立即结算并在 `GameView` 中先通过 `duelOutro` 播完最后颗骰子定格，再切入 `PublicBroadcastOverlay` 的 `BattleStage3D` 3D 碎裂舞台。
+
+---
+
+## 编码规范：玩家头像渲染与前后端数据契约规范
+
+### 1. 前端玩家头像统一组件化渲染（禁止裸渲染 Emoji 原则）
+- **严禁的做法**：严禁在任何弹窗、列表、卡片、状态胶囊、提示横幅或标题文案中直接插值渲染 `player.avatarEmoji`（或 `*Emoji` 快照字段）作为玩家头像展示。裸写纯文本 Emoji 会绕过玩家上传的静态自定义头像（`avatarImage`），导致界面表现割裂。
+- **强制的标准**：凡涉及展示玩家个人头像的场景（包括文本内嵌的玩家称号与提示语），必须统一使用 `<PlayerAvatar avatarEmoji={...} avatarImage={...} />`（或在弹窗内嵌场景使用如 `InlinePlayerBadge` 的组件化封装），优先渲染自定义头像 `avatarImage`，仅在未上传或加载失败时由组件内部自动回退为 `avatarEmoji`。
+- **适用边界与例外**：仅在渲染非玩家个人头像的系统/装饰图标（如阵营徽章 `TEAM_META[tid].emoji`、卡牌/天气/成就/动作类型 `meta.emoji`），或战报日志组件中为配合左侧 `<PlayerAvatar>` 而由 `resolveLogRenderInfo` 自动剥离日志文本中重复的玩家 Emoji 前缀时，允许直接处理文本级 Emoji。
+
+### 2. 前后端事件与挂起状态头像字段成对透传（契约对齐原则）
+- **成对透传要求**：在 [packages/shared/src/types.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/types.ts) 定义与 [apps/server/src/engine/GameEngine.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/GameEngine.ts) 构造所有携带玩家头像信息的 `PendingAction`、广播事件、金币变动、被动触发或对局快照数据时，凡定义并赋值了 `xxxEmoji` 字段，必须成对补充并透传对应的 `xxxAvatarImage?: string`（取值 `player.avatarImage`），严禁仅传 Emoji 遗漏静态头像字段。
+- **前端多源兜底**：若消费历史/局内状态时遇到某快照字段暂缺，前端消费侧应通过 `avatarImage={snapshotAvatarImage ?? game.players.find((p) => p.id === targetId)?.avatarImage}` 实现状态兜底，确保自定义头像在全链路稳定呈现。

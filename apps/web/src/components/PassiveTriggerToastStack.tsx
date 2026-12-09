@@ -64,7 +64,7 @@ export function PassiveTriggerToastStack({
               />
             </div>
 
-            <div className="flex min-w-0 items-center gap-1 text-[11px] leading-tight sm:text-xs">
+            <div className="flex min-w-0 flex-wrap items-center gap-1 text-[11px] leading-tight sm:text-xs">
               <span className="shrink-0 font-black">
                 <PlayerNameTag
                   playerId={item.playerId}
@@ -81,7 +81,7 @@ export function PassiveTriggerToastStack({
                 <span>{item.badgeEmoji}</span>
                 <span>{item.badgeName}</span>
               </span>
-              <span className="truncate font-bold text-amber-100">{item.effectText}</span>
+              <span className="font-bold break-words text-amber-100">{item.effectText}</span>
             </div>
           </div>
         );
