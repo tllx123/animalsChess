@@ -10,9 +10,11 @@ import {
   getPendingActorId,
   resolveAnimalAvatarByName,
   sanitizeGameConfig,
+  sanitizeTeamColors,
   validateBossHuntRoster,
   validateFixed2v2Roster,
   type AIPersonality,
+  type ColorSwapRequest,
   type GameActionPayload,
   type GameConfig,
   type LobbyPlayerSlot,
@@ -291,6 +293,9 @@ export class RoomManager {
 
     const hostName = playerName.trim() || '玩家1';
     const savedConfig = this.profileStore.getPreferredConfigByName(hostName);
+    const initialConfig = savedConfig
+      ? sanitizeGameConfig(savedConfig, DEFAULT_GAME_CONFIG)
+      : { ...DEFAULT_GAME_CONFIG };
     const safeAvatarImage = sanitizeAvatarImage(avatarImage);
     const hostSlot: LobbyPlayerSlot = {
       id: `p_${Math.random().toString(36).slice(2, 9)}`,
@@ -298,8 +303,11 @@ export class RoomManager {
       avatarEmoji: avatarEmoji || PLAYER_AVATARS[0],
       ...(safeAvatarImage ? { avatarImage: safeAvatarImage } : {}),
       color: PLAYER_COLORS[0],
-      teamId: savedConfig?.teamMode === 'fixed_2v2' ? TEAM_IDS[0] : undefined,
-      isBoss: savedConfig?.teamMode === 'boss_hunt' ? true : undefined,
+      teamId:
+        initialConfig.teamMode === 'fixed_2v2'
+          ? getActiveTeamIds(4, initialConfig.teamColors)[0]
+          : undefined,
+      isBoss: initialConfig.teamMode === 'boss_hunt' ? true : undefined,
       isAI: false,
       isLocalHuman: false,
       socketId,
@@ -311,9 +319,7 @@ export class RoomManager {
       roomId,
       hostSlotId: hostSlot.id,
       status: 'lobby',
-      config: savedConfig
-        ? sanitizeGameConfig(savedConfig, DEFAULT_GAME_CONFIG)
-        : { ...DEFAULT_GAME_CONFIG },
+      config: initialConfig,
       slots: [hostSlot],
       spectators: [],
       game: null,
@@ -556,7 +562,7 @@ export class RoomManager {
   /** 在固定组队 2v2 模式下，为未分队或所在队号越界的玩家均匀补分队伍（forceReassign 时全员洗牌重分） */
   private rebalanceTeamsIfNeeded(room: RoomState, forceReassign = false): void {
     if (room.config.teamMode !== 'fixed_2v2') return;
-    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length));
+    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length), room.config.teamColors);
     const allowedSet = new Set<TeamId>(allowedTeams);
 
     if (forceReassign) {
@@ -604,15 +610,72 @@ export class RoomManager {
     if (room.config.teamMode !== 'fixed_2v2') {
       throw new Error('请先切换为「固定组队 2v2」模式');
     }
-    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length));
+    if (!TEAM_IDS.includes(teamId)) {
+      throw new Error('非法的队伍颜色');
+    }
+    const allowedTeams = getActiveTeamIds(Math.max(4, room.slots.length), room.config.teamColors);
     if (!allowedTeams.includes(teamId)) {
-      throw new Error(`当前人数仅开放 ${allowedTeams.length} 支队伍`);
+      throw new Error(`当前人数仅开放 ${allowedTeams.length} 支队伍，请先在上方队伍栏更换阵营颜色`);
     }
     const target = room.slots.find((s) => s.id === targetSlotId);
     if (!target) {
       throw new Error('目标玩家不存在');
     }
     target.teamId = teamId;
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 房主修改固定组队 2v2 中某支出战队伍的颜色（若新颜色已被另一出战队伍占用，则两队自动互换颜色） */
+  public changeTeamColor(socketId: string, oldTeamId: TeamId, newTeamId: TeamId): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.hostSlotId !== slotId) {
+      throw new Error('只有房主可以更换队伍颜色');
+    }
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可更换队伍颜色');
+    }
+    if (room.config.teamMode !== 'fixed_2v2') {
+      throw new Error('请先切换为「固定组队 2v2」模式');
+    }
+    if (!TEAM_IDS.includes(oldTeamId) || !TEAM_IDS.includes(newTeamId)) {
+      throw new Error('非法的队伍颜色');
+    }
+    const palette = sanitizeTeamColors(room.config.teamColors);
+    const activeTeams = getActiveTeamIds(Math.max(4, room.slots.length), palette);
+    const oldIdx = activeTeams.indexOf(oldTeamId);
+    if (oldIdx === -1) {
+      throw new Error('所选队伍不在当前出战名单中');
+    }
+    if (oldTeamId === newTeamId) {
+      return room;
+    }
+
+    const nextPalette = [...palette];
+    const existingIdx = nextPalette.indexOf(newTeamId);
+    const swappedActiveTeam = existingIdx !== -1 && existingIdx < activeTeams.length;
+    if (existingIdx !== -1) {
+      [nextPalette[oldIdx], nextPalette[existingIdx]] = [
+        nextPalette[existingIdx],
+        nextPalette[oldIdx],
+      ];
+    } else {
+      nextPalette[oldIdx] = newTeamId;
+    }
+
+    room.config = sanitizeGameConfig({ teamColors: nextPalette }, room.config);
+    for (const s of room.slots) {
+      if (s.teamId === oldTeamId) {
+        s.teamId = newTeamId;
+      } else if (swappedActiveTeam && s.teamId === newTeamId) {
+        s.teamId = oldTeamId;
+      }
+    }
+    this.rebalanceTeamsIfNeeded(room);
+    const hostName = room.slots.find((s) => s.id === room.hostSlotId)?.name;
+    if (hostName) {
+      this.profileStore.savePreferredConfigByName(hostName, room.config);
+    }
     this.onRoomUpdated(room);
     return room;
   }
@@ -630,6 +693,158 @@ export class RoomManager {
       throw new Error('请先切换为「固定组队 2v2」模式');
     }
     this.rebalanceTeamsIfNeeded(room, true);
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 清理房间中与指定槽位集合相关的待确认颜色互换请求 */
+  private pruneColorSwapsForSlots(room: RoomState, slotIds: string[]): void {
+    if (!room.pendingColorSwaps || room.pendingColorSwaps.length === 0) return;
+    const idSet = new Set(slotIds);
+    const next = room.pendingColorSwaps.filter(
+      (req) =>
+        !idSet.has(req.sourceSlotId) &&
+        !idSet.has(req.targetSlotId) &&
+        !idSet.has(req.requesterSlotId)
+    );
+    room.pendingColorSwaps = next.length > 0 ? next : undefined;
+  }
+
+  /**
+   * 个人混战模式下真人玩家自行更换代表色，或房主代 AI/本地同屏玩家改色：
+   * - 目标颜色空闲：直接切换生效
+   * - 目标颜色被 AI/本地同屏占用：直接互换生效
+   * - 目标颜色被另一位独立在线真人占用：生成待确认互换请求，需对方同意后才生效
+   */
+  public assignSlotColor(socketId: string, targetSlotId: string, color: string): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.status !== 'lobby') {
+      throw new Error('对局已开始，不可更换颜色');
+    }
+    if (room.config.teamMode !== 'ffa') {
+      throw new Error('仅个人混战模式支持更换个人代表色');
+    }
+    const target = room.slots.find((s) => s.id === targetSlotId);
+    if (!target) {
+      throw new Error('目标玩家不存在');
+    }
+    if (target.id !== slotId) {
+      if (!target.isAI && !target.isLocalHuman) {
+        throw new Error('其他在线真人玩家的代表色需由本人自行更换');
+      }
+      if (room.hostSlotId !== slotId) {
+        throw new Error('只有房主可以调整 AI 或本地玩家的代表色');
+      }
+    }
+    const normalized = typeof color === 'string' ? color.trim().toUpperCase() : '';
+    const matchedColor = PLAYER_COLORS.find((c) => c.toUpperCase() === normalized);
+    if (!matchedColor) {
+      throw new Error('非法的玩家颜色');
+    }
+    if (target.color.toUpperCase() === matchedColor.toUpperCase()) {
+      return room;
+    }
+
+    const occupiedSlot = room.slots.find(
+      (s) => s.id !== target.id && s.color.toUpperCase() === matchedColor.toUpperCase()
+    );
+    if (!occupiedSlot) {
+      target.color = matchedColor;
+      this.pruneColorSwapsForSlots(room, [target.id]);
+      this.onRoomUpdated(room);
+      return room;
+    }
+
+    // AI 或本地同屏槽位无需确认，直接互换防撞色
+    if (occupiedSlot.isAI || occupiedSlot.isLocalHuman) {
+      occupiedSlot.color = target.color;
+      target.color = matchedColor;
+      this.pruneColorSwapsForSlots(room, [target.id, occupiedSlot.id]);
+      this.onRoomUpdated(room);
+      return room;
+    }
+
+    // 占用方是另一位独立在线真人：发起确认请求，等待对方同意
+    const requester = room.slots.find((s) => s.id === slotId) ?? target;
+    const existingList = (room.pendingColorSwaps ?? []).filter(
+      (req) => req.sourceSlotId !== target.id
+    );
+    const swapReq: ColorSwapRequest = {
+      id: `cswap_${randomUUID().slice(0, 8)}`,
+      requesterSlotId: requester.id,
+      requesterName: requester.name,
+      requesterEmoji: requester.avatarEmoji,
+      ...(requester.avatarImage ? { requesterAvatarImage: requester.avatarImage } : {}),
+      sourceSlotId: target.id,
+      sourceSlotName: target.name,
+      sourceColor: target.color,
+      targetSlotId: occupiedSlot.id,
+      targetSlotName: occupiedSlot.name,
+      targetColor: occupiedSlot.color,
+      createdAt: Date.now(),
+    };
+    room.pendingColorSwaps = [...existingList, swapReq];
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 目标在线真人玩家同意或拒绝他人发来的代表色互换请求 */
+  public respondColorSwap(socketId: string, requestId: string, accept: boolean): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.status !== 'lobby' || room.config.teamMode !== 'ffa') {
+      throw new Error('当前状态无法处理颜色互换请求');
+    }
+    const list = room.pendingColorSwaps ?? [];
+    const req = list.find((r) => r.id === requestId);
+    if (!req) {
+      throw new Error('该颜色互换请求已失效或已被处理');
+    }
+    if (req.targetSlotId !== slotId) {
+      throw new Error('只有被请求的玩家本人可以确认该互换请求');
+    }
+    const remaining = list.filter((r) => r.id !== requestId);
+    room.pendingColorSwaps = remaining.length > 0 ? remaining : undefined;
+
+    if (!accept) {
+      this.onRoomUpdated(room);
+      return room;
+    }
+
+    const source = room.slots.find((s) => s.id === req.sourceSlotId);
+    const target = room.slots.find((s) => s.id === req.targetSlotId);
+    if (
+      !source ||
+      !target ||
+      source.color.toUpperCase() !== req.sourceColor.toUpperCase() ||
+      target.color.toUpperCase() !== req.targetColor.toUpperCase()
+    ) {
+      this.onRoomUpdated(room);
+      throw new Error('双方代表色已发生变化，请重新发起互换请求');
+    }
+
+    source.color = req.targetColor;
+    target.color = req.sourceColor;
+    this.pruneColorSwapsForSlots(room, [source.id, target.id]);
+    this.onRoomUpdated(room);
+    return room;
+  }
+
+  /** 发起人主动撤回尚未处理的颜色互换请求 */
+  public cancelColorSwap(socketId: string, requestId: string): RoomState {
+    const { room, slotId } = this.requireSocketRoom(socketId);
+    if (room.status !== 'lobby') {
+      throw new Error('当前状态不可撤回换色请求');
+    }
+    const list = room.pendingColorSwaps ?? [];
+    const req = list.find((r) => r.id === requestId);
+    if (!req) {
+      return room;
+    }
+    if (req.requesterSlotId !== slotId) {
+      throw new Error('只有发起人可以撤回该换色请求');
+    }
+    const remaining = list.filter((r) => r.id !== requestId);
+    room.pendingColorSwaps = remaining.length > 0 ? remaining : undefined;
     this.onRoomUpdated(room);
     return room;
   }
@@ -671,6 +886,7 @@ export class RoomManager {
     this.slotReconnectTokens.delete(this.tokenKey(room.roomId, targetSlotId));
     const prevCount = room.slots.length;
     room.slots = room.slots.filter((s) => s.id !== targetSlotId);
+    this.pruneColorSwapsForSlots(room, [targetSlotId]);
     if (room.slots.length <= 4 && room.config.redStarTeamDuel) {
       room.config = sanitizeGameConfig({ redStarTeamDuel: false }, room.config);
     }
@@ -690,6 +906,7 @@ export class RoomManager {
       throw new Error('游戏开始后无法修改设置');
     }
     const prevMode = room.config.teamMode;
+    const prevPalette = sanitizeTeamColors(room.config.teamColors);
     const nextConfig = sanitizeGameConfig(patch, room.config);
     if (
       (room.slots.length <= 4 || nextConfig.teamMode === 'fixed_2v2' || nextConfig.teamMode === 'boss_hunt') &&
@@ -698,7 +915,27 @@ export class RoomManager {
       nextConfig.redStarTeamDuel = false;
     }
     room.config = nextConfig;
+    if (room.config.teamMode !== 'ffa') {
+      room.pendingColorSwaps = undefined;
+    }
     if (room.config.teamMode === 'fixed_2v2') {
+      // 若通过 updateConfig 直接更新了 teamColors，按同下标槽位将已有成员平滑映射到新颜色
+      if (patch.teamColors !== undefined) {
+        const nextPalette = sanitizeTeamColors(room.config.teamColors);
+        const remap = new Map<TeamId, TeamId>();
+        for (let i = 0; i < prevPalette.length; i++) {
+          if (prevPalette[i] && nextPalette[i] && prevPalette[i] !== nextPalette[i]) {
+            remap.set(prevPalette[i], nextPalette[i]);
+          }
+        }
+        if (remap.size > 0) {
+          for (const s of room.slots) {
+            if (s.teamId && remap.has(s.teamId)) {
+              s.teamId = remap.get(s.teamId);
+            }
+          }
+        }
+      }
       this.rebalanceTeamsIfNeeded(room);
     } else if (room.config.teamMode === 'boss_hunt') {
       this.rebalanceBossSlotIfNeeded(room);
@@ -750,6 +987,7 @@ export class RoomManager {
     }
     room.game = this.engine.createInitialGameState(room.roomId, room.slots, room.config);
     room.status = 'playing';
+    room.pendingColorSwaps = undefined;
     this.lastPlayedSeqByRoom.delete(room.roomId);
     this.lastPowerUpSeqByRoom.delete(room.roomId);
     this.lastWeatherCycleByRoom.delete(room.roomId);
@@ -789,6 +1027,7 @@ export class RoomManager {
     this.archivedLogsByRoom.delete(room.roomId);
     room.status = 'lobby';
     room.game = null;
+    room.pendingColorSwaps = undefined;
     this.onRoomUpdated(room);
     return room;
   }
@@ -975,9 +1214,15 @@ export class RoomManager {
         if (ref.slotId) {
           this.slotReconnectTokens.delete(this.tokenKey(room.roomId, ref.slotId));
         }
+        const removedSlotIds = room.slots
+          .filter((s) => s.id === ref.slotId || (s.isLocalHuman && s.socketId === socketId))
+          .map((s) => s.id);
         room.slots = room.slots.filter(
           (s) => s.id !== ref.slotId && !(s.isLocalHuman && s.socketId === socketId)
         );
+        if (removedSlotIds.length > 0) {
+          this.pruneColorSwapsForSlots(room, removedSlotIds);
+        }
         if (room.hostSlotId === ref.slotId) {
           const nextHost = otherHumans.find((h) => h.connected) ?? otherHumans[0];
           room.hostSlotId = nextHost.id;

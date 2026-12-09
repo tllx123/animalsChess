@@ -385,6 +385,24 @@ io.on('connection', (socket) => {
     safeAck(cb, () => roomManager.assignSlotTeam(socket.id, payload.slotId, payload.teamId));
   });
 
+  socket.on('room:assign_color', (payload: { slotId: string; color: string }, cb) => {
+    safeAck(cb, () => roomManager.assignSlotColor(socket.id, payload.slotId, payload.color));
+  });
+
+  socket.on('room:respond_color_swap', (payload: { requestId: string; accept: boolean }, cb) => {
+    safeAck(cb, () => roomManager.respondColorSwap(socket.id, payload.requestId, payload.accept));
+  });
+
+  socket.on('room:cancel_color_swap', (payload: { requestId: string }, cb) => {
+    safeAck(cb, () => roomManager.cancelColorSwap(socket.id, payload.requestId));
+  });
+
+  socket.on('room:change_team_color', (payload: { oldTeamId: TeamId; newTeamId: TeamId }, cb) => {
+    safeAck(cb, () =>
+      roomManager.changeTeamColor(socket.id, payload.oldTeamId, payload.newTeamId)
+    );
+  });
+
   socket.on('room:randomize_teams', (_payload, cb) => {
     safeAck(cb, () => roomManager.randomizeTeams(socket.id));
   });

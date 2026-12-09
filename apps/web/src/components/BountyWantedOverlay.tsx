@@ -95,7 +95,7 @@ export function BountyWantedOverlay({
                   className="inline-flex items-center gap-1 rounded-full border-2 border-white/90 px-3 py-0.5 text-xs font-black shadow-md"
                   style={{
                     backgroundColor: teamMeta.color,
-                    color: teamMeta.id === 'yellow' ? '#422006' : '#FFFFFF',
+                    color: teamMeta.solidTextColor,
                   }}
                 >
                   <span>{teamMeta.emoji}</span>

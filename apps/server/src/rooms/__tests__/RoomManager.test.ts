@@ -1233,6 +1233,153 @@ describe('RoomManager 联机房间、热座与 AI 托管集成测试', () => {
     }
   });
 
+  it('固定组队 2v2 支持自由选择8色阵营（4人2队/6人3队换色、同场互换及随机洗牌保留自选色）', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      manager.createRoom('sock_h', '紫队主将');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_A');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_B');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_C');
+
+      const r4 = manager.updateConfig('sock_h', { teamMode: 'fixed_2v2' });
+      expect(r4.config.teamColors?.slice(0, 2)).toEqual(['blue', 'red']);
+
+      // 将 2 支队从默认蓝/红自由换成紫魅队('purple') 与 冰川队('cyan')
+      const rPurple = manager.changeTeamColor('sock_h', 'blue', 'purple');
+      expect(rPurple.config.teamColors?.slice(0, 2)).toEqual(['purple', 'red']);
+      expect(rPurple.slots.filter((s) => s.teamId === 'purple')).toHaveLength(2);
+      expect(rPurple.slots.filter((s) => s.teamId === 'blue')).toHaveLength(0);
+
+      const rCyan = manager.changeTeamColor('sock_h', 'red', 'cyan');
+      expect(rCyan.config.teamColors?.slice(0, 2)).toEqual(['purple', 'cyan']);
+      expect(rCyan.slots.filter((s) => s.teamId === 'cyan')).toHaveLength(2);
+
+      // 随机洗牌后仍保留自选的紫/青配色
+      const rShuffled = manager.randomizeTeams('sock_h');
+      expect(rShuffled.slots.filter((s) => s.teamId === 'purple')).toHaveLength(2);
+      expect(rShuffled.slots.filter((s) => s.teamId === 'cyan')).toHaveLength(2);
+
+      // 选另一支活跃队伍的颜色时自动互换，不丢失队员分组
+      const purpleIdsBefore = rShuffled.slots
+        .filter((s) => s.teamId === 'purple')
+        .map((s) => s.id)
+        .sort();
+      const cyanIdsBefore = rShuffled.slots
+        .filter((s) => s.teamId === 'cyan')
+        .map((s) => s.id)
+        .sort();
+      const rSwapped = manager.changeTeamColor('sock_h', 'purple', 'cyan');
+      expect(rSwapped.config.teamColors?.slice(0, 2)).toEqual(['cyan', 'purple']);
+      expect(
+        rSwapped.slots
+          .filter((s) => s.teamId === 'cyan')
+          .map((s) => s.id)
+          .sort()
+      ).toEqual(purpleIdsBefore);
+      expect(
+        rSwapped.slots
+          .filter((s) => s.teamId === 'purple')
+          .map((s) => s.id)
+          .sort()
+      ).toEqual(cyanIdsBefore);
+
+      // 扩展至 6 人（3 支队）并更换为橙/粉/绿，验证非红蓝黄组合可合法开局
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_D');
+      manager.addBotOrLocalPlayer('sock_h', 'ai', 'AI_E');
+      manager.changeTeamColor('sock_h', 'cyan', 'orange');
+      manager.changeTeamColor('sock_h', 'purple', 'pink');
+      const r6 = manager.changeTeamColor('sock_h', 'yellow', 'green');
+      expect(r6.config.teamColors?.slice(0, 3)).toEqual(['orange', 'pink', 'green']);
+      expect(r6.slots.filter((s) => s.teamId === 'orange')).toHaveLength(2);
+      expect(r6.slots.filter((s) => s.teamId === 'pink')).toHaveLength(2);
+      expect(r6.slots.filter((s) => s.teamId === 'green')).toHaveLength(2);
+
+      const started = manager.startGame('sock_h');
+      expect(started.status).toBe('playing');
+      expect(started.game?.players.filter((p) => p.teamId === 'orange')).toHaveLength(2);
+      expect(started.game?.players.filter((p) => p.teamId === 'pink')).toHaveLength(2);
+      expect(started.game?.players.filter((p) => p.teamId === 'green')).toHaveLength(2);
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
+  it('个人混战(ffa)模式支持真人自主改色、禁房主越权强改他人及真人间互换须对方确认', () => {
+    const tmp = createTempStore();
+    try {
+      const manager = new RoomManager(() => {}, tmp.store);
+      const created = manager.createRoom('sock_host', '房主大大');
+      const joined = manager.joinRoom('sock_guest', created.room.roomId, '在线好友');
+      const afterAi = manager.addBotOrLocalPlayer('sock_host', 'ai', '小狐狸');
+
+      const hostSlot = afterAi.slots.find((s) => s.id === created.mySlotId)!;
+      const guestSlot = afterAi.slots.find((s) => s.id === joined.mySlotId)!;
+      const aiSlot = afterAi.slots.find((s) => s.isAI)!;
+
+      // 1) 在线真人（非房主）自己换到空闲色，无需房主即可成功
+      const rGuestCyan = manager.assignSlotColor('sock_guest', guestSlot.id, '#0891b2');
+      expect(rGuestCyan.slots.find((s) => s.id === guestSlot.id)?.color).toBe('#0891B2');
+
+      // 2) 房主不能越权直接替其他在线真人改色；非房主也不能替 AI 改色
+      expect(() => manager.assignSlotColor('sock_host', guestSlot.id, '#64748B')).toThrow(
+        /由本人自行更换/
+      );
+      expect(() => manager.assignSlotColor('sock_guest', aiSlot.id, '#64748B')).toThrow(
+        /只有房主可以调整 AI/
+      );
+
+      // 3) 真人向 AI 占用颜色更换时，无需确认直接互换生效
+      const aiColorBefore = aiSlot.color;
+      const rGuestTakeAi = manager.assignSlotColor('sock_guest', guestSlot.id, aiColorBefore);
+      expect(rGuestTakeAi.slots.find((s) => s.id === guestSlot.id)?.color).toBe(aiColorBefore);
+      expect(rGuestTakeAi.slots.find((s) => s.id === aiSlot.id)?.color).toBe('#0891B2');
+      expect(rGuestTakeAi.pendingColorSwaps).toBeUndefined();
+
+      // 4) 真人 A 申请与在线真人 B 互换颜色：不会立即互换，而是生成待 B 确认的请求
+      const hostColor = hostSlot.color;
+      const guestColorNow = rGuestTakeAi.slots.find((s) => s.id === guestSlot.id)!.color;
+      const rReq = manager.assignSlotColor('sock_guest', guestSlot.id, hostColor);
+      expect(rReq.slots.find((s) => s.id === guestSlot.id)?.color).toBe(guestColorNow);
+      expect(rReq.slots.find((s) => s.id === hostSlot.id)?.color).toBe(hostColor);
+      expect(rReq.pendingColorSwaps).toHaveLength(1);
+      const swapReq = rReq.pendingColorSwaps![0];
+
+      // 非目标真人无权代为确认
+      expect(() => manager.respondColorSwap('sock_guest', swapReq.id, true)).toThrow(
+        /被请求的玩家本人/
+      );
+
+      // 婉拒后保持原色并清理请求
+      const rDeclined = manager.respondColorSwap('sock_host', swapReq.id, false);
+      expect(rDeclined.pendingColorSwaps).toBeUndefined();
+      expect(rDeclined.slots.find((s) => s.id === guestSlot.id)?.color).toBe(guestColorNow);
+      expect(rDeclined.slots.find((s) => s.id === hostSlot.id)?.color).toBe(hostColor);
+
+      // 再次发起并在途中支持撤回
+      const rReq2 = manager.assignSlotColor('sock_guest', guestSlot.id, hostColor);
+      const swapReq2 = rReq2.pendingColorSwaps![0];
+      const rCancelled = manager.cancelColorSwap('sock_guest', swapReq2.id);
+      expect(rCancelled.pendingColorSwaps).toBeUndefined();
+
+      // 第三次发起后目标真人同意，正式完成互换并写入开局 GameState
+      const rReq3 = manager.assignSlotColor('sock_guest', guestSlot.id, hostColor);
+      const swapReq3 = rReq3.pendingColorSwaps![0];
+      const rAccepted = manager.respondColorSwap('sock_host', swapReq3.id, true);
+      expect(rAccepted.pendingColorSwaps).toBeUndefined();
+      expect(rAccepted.slots.find((s) => s.id === guestSlot.id)?.color).toBe(hostColor);
+      expect(rAccepted.slots.find((s) => s.id === hostSlot.id)?.color).toBe(guestColorNow);
+
+      manager.assignSlotColor('sock_host', aiSlot.id, '#78350F');
+      const started = manager.startGame('sock_host');
+      expect(started.game?.players.find((p) => p.id === guestSlot.id)?.color).toBe(hostColor);
+      expect(started.game?.players.find((p) => p.id === hostSlot.id)?.color).toBe(guestColorNow);
+      expect(started.game?.players.find((p) => p.id === aiSlot.id)?.color).toBe('#78350F');
+    } finally {
+      tmp.cleanup();
+    }
+  });
+
   it('排行榜支持按对局模式（全部 / 个人混战 / 固定组队）独立聚合积分与胜场', () => {
     const tmp = createTempStore();
     try {

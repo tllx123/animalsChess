@@ -61,7 +61,7 @@ function TeamPillBadge({ teamId, prefix }: { teamId: TeamId; prefix?: string }) 
       className="inline-flex items-center gap-1 rounded-full border-2 border-white/80 px-2.5 py-0.5 text-[11px] font-black shadow-md sm:px-3 sm:text-xs"
       style={{
         backgroundColor: meta.color,
-        color: meta.id === 'yellow' ? '#422006' : '#FFFFFF',
+        color: meta.solidTextColor,
       }}
     >
       <span>{meta.emoji}</span>

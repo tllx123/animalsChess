@@ -166,7 +166,7 @@ export function getBossAllianceTeamMeta(
   const meta = TEAM_META[tid] ?? TEAM_META.blue;
   return {
     ...meta,
-    solidTextColor: meta.id === 'yellow' ? '#422006' : '#FFFFFF',
+    solidTextColor: meta.solidTextColor ?? (meta.id === 'yellow' ? '#422006' : '#FFFFFF'),
   };
 }
 

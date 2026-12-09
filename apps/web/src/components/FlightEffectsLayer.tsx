@@ -376,7 +376,7 @@ export function FlightEffectsLayer({
                             className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
                             style={{
                               backgroundColor: teamMeta.color,
-                              color: teamMeta.id === 'yellow' ? '#422006' : '#FFFFFF',
+                              color: teamMeta.solidTextColor,
                             }}
                           >
                             {teamMeta.shortName}

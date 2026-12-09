@@ -317,6 +317,30 @@ function getTeamAccentPalette(teamId?: TeamId): {
         gradient: 'linear-gradient(90deg, #047857, #10B981)',
         text: '#FFFFFF',
       };
+    case 'purple':
+      return {
+        solidBg: '#7C3AED',
+        gradient: 'linear-gradient(90deg, #6D28D9, #8B5CF6)',
+        text: '#FFFFFF',
+      };
+    case 'orange':
+      return {
+        solidBg: '#EA580C',
+        gradient: 'linear-gradient(90deg, #C2410C, #F97316)',
+        text: '#FFFFFF',
+      };
+    case 'cyan':
+      return {
+        solidBg: '#0E7490',
+        gradient: 'linear-gradient(90deg, #0E7490, #0891B2)',
+        text: '#FFFFFF',
+      };
+    case 'pink':
+      return {
+        solidBg: '#DB2777',
+        gradient: 'linear-gradient(90deg, #BE185D, #EC4899)',
+        text: '#FFFFFF',
+      };
   }
 }
 

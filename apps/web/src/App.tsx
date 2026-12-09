@@ -364,6 +364,26 @@ export function App() {
     if (next) setRoom(next);
   };
 
+  const handleAssignColor = async (slotId: string, color: string) => {
+    const next = await runSafe(() => socketService.assignColor(slotId, color));
+    if (next) setRoom(next);
+  };
+
+  const handleRespondColorSwap = async (requestId: string, accept: boolean) => {
+    const next = await runSafe(() => socketService.respondColorSwap(requestId, accept));
+    if (next) setRoom(next);
+  };
+
+  const handleCancelColorSwap = async (requestId: string) => {
+    const next = await runSafe(() => socketService.cancelColorSwap(requestId));
+    if (next) setRoom(next);
+  };
+
+  const handleChangeTeamColor = async (oldTeamId: TeamId, newTeamId: TeamId) => {
+    const next = await runSafe(() => socketService.changeTeamColor(oldTeamId, newTeamId));
+    if (next) setRoom(next);
+  };
+
   const handleRandomizeTeams = async () => {
     const next = await runSafe(() => socketService.randomizeTeams());
     if (next) setRoom(next);
@@ -508,6 +528,10 @@ export function App() {
           onSpectateRoom={handleSpectateRoom}
           onCycleAIPersonality={handleCycleAIPersonality}
           onAssignTeam={handleAssignTeam}
+          onAssignColor={handleAssignColor}
+          onRespondColorSwap={handleRespondColorSwap}
+          onCancelColorSwap={handleCancelColorSwap}
+          onChangeTeamColor={handleChangeTeamColor}
           onRandomizeTeams={handleRandomizeTeams}
           onSetBossSlot={handleSetBossSlot}
           onAddSlot={handleAddSlot}

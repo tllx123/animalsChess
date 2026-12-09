@@ -145,6 +145,22 @@ class SocketService {
     return this.emitAck<RoomState>('room:assign_team', { slotId, teamId });
   }
 
+  public assignColor(slotId: string, color: string) {
+    return this.emitAck<RoomState>('room:assign_color', { slotId, color });
+  }
+
+  public respondColorSwap(requestId: string, accept: boolean) {
+    return this.emitAck<RoomState>('room:respond_color_swap', { requestId, accept });
+  }
+
+  public cancelColorSwap(requestId: string) {
+    return this.emitAck<RoomState>('room:cancel_color_swap', { requestId });
+  }
+
+  public changeTeamColor(oldTeamId: TeamId, newTeamId: TeamId) {
+    return this.emitAck<RoomState>('room:change_team_color', { oldTeamId, newTeamId });
+  }
+
   public randomizeTeams() {
     return this.emitAck<RoomState>('room:randomize_teams');
   }

@@ -84,6 +84,54 @@ function getTeam3DTheme(teamId?: TeamId) {
         pillBg: '#10B981',
         pillText: '#FFFFFF',
       };
+    case 'purple':
+      return {
+        meta,
+        borderColor: '#A78BFA',
+        glowColor: 'rgba(139,92,246,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(109,40,217,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(46,16,101,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(76,29,149,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#8B5CF6',
+        pillText: '#FFFFFF',
+      };
+    case 'orange':
+      return {
+        meta,
+        borderColor: '#FB923C',
+        glowColor: 'rgba(249,115,22,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(194,65,12,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(67,20,7,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(124,45,18,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#F97316',
+        pillText: '#FFFFFF',
+      };
+    case 'cyan':
+      return {
+        meta,
+        borderColor: '#22D3EE',
+        glowColor: 'rgba(8,145,178,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(14,116,144,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(8,51,68,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(22,78,99,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#0891B2',
+        pillText: '#FFFFFF',
+      };
+    case 'pink':
+      return {
+        meta,
+        borderColor: '#F472B6',
+        glowColor: 'rgba(236,72,153,0.48)',
+        cardGradient:
+          'linear-gradient(180deg, rgba(190,24,93,0.52) 0%, rgba(15,23,42,0.92) 55%, rgba(80,7,36,0.94) 100%)',
+        loserGradient:
+          'linear-gradient(180deg, rgba(131,24,67,0.52) 0%, rgba(24,24,27,0.94) 60%, rgba(9,9,11,0.96) 100%)',
+        pillBg: '#EC4899',
+        pillText: '#FFFFFF',
+      };
   }
 }
 

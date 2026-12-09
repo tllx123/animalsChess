@@ -309,9 +309,32 @@ export interface PlayerDexProgress {
   updatedAt: number;
 }
 
-export type TeamId = 'blue' | 'red' | 'yellow' | 'green';
+export type TeamId =
+  | 'blue'
+  | 'red'
+  | 'yellow'
+  | 'green'
+  | 'purple'
+  | 'orange'
+  | 'cyan'
+  | 'pink';
 
-export const TEAM_IDS: TeamId[] = ['blue', 'red', 'yellow', 'green'];
+export const TEAM_IDS: TeamId[] = [
+  'blue',
+  'red',
+  'yellow',
+  'green',
+  'purple',
+  'orange',
+  'cyan',
+  'pink',
+];
+
+/** 默认按人数截取的 4 队基础颜色顺序（保持与传统蓝红黄绿兼容） */
+export const DEFAULT_TEAM_COLOR_ORDER: TeamId[] = ['blue', 'red', 'yellow', 'green'];
+
+/** 魔王围猎下勇者联盟可选色（剔除紫魅队以与大魔王暗紫阵营区隔） */
+export const BOSS_ALLIANCE_TEAM_IDS: TeamId[] = TEAM_IDS.filter((id) => id !== 'purple');
 
 export interface TeamMeta {
   id: TeamId;
@@ -319,10 +342,12 @@ export interface TeamMeta {
   shortName: string;
   emoji: string;
   color: string;
-  /** 高对比度浅色徽章底色，保证蓝/红/黄/绿圆点图标与文字均清晰可见 */
+  /** 高对比度浅色徽章底色，保证各队圆点图标与文字均清晰可见 */
   badgeBg: string;
   /** 高对比度文字色（用于白底或浅色徽章） */
   textColor: string;
+  /** 实心队伍底色（color）上的高对比度文字色（黄队用深棕字，其余用白字） */
+  solidTextColor: string;
   bgTint: string;
   borderTint: string;
 }
@@ -336,6 +361,7 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
     color: '#3B82F6',
     badgeBg: '#EFF6FF',
     textColor: '#1D4ED8',
+    solidTextColor: '#FFFFFF',
     bgTint: 'rgba(59,130,246,0.14)',
     borderTint: 'rgba(59,130,246,0.45)',
   },
@@ -347,6 +373,7 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
     color: '#EF4444',
     badgeBg: '#FEF2F2',
     textColor: '#B91C1C',
+    solidTextColor: '#FFFFFF',
     bgTint: 'rgba(239,68,68,0.14)',
     borderTint: 'rgba(239,68,68,0.45)',
   },
@@ -358,6 +385,7 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
     color: '#EAB308',
     badgeBg: '#FEFCE8',
     textColor: '#A16207',
+    solidTextColor: '#422006',
     bgTint: 'rgba(234,179,8,0.14)',
     borderTint: 'rgba(234,179,8,0.45)',
   },
@@ -369,10 +397,85 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
     color: '#10B981',
     badgeBg: '#ECFDF5',
     textColor: '#047857',
+    solidTextColor: '#FFFFFF',
     bgTint: 'rgba(16,185,129,0.14)',
     borderTint: 'rgba(16,185,129,0.45)',
   },
+  purple: {
+    id: 'purple',
+    name: '紫魅队',
+    shortName: '紫队',
+    emoji: '🟣',
+    color: '#8B5CF6',
+    badgeBg: '#F5F3FF',
+    textColor: '#6D28D9',
+    solidTextColor: '#FFFFFF',
+    bgTint: 'rgba(139,92,246,0.14)',
+    borderTint: 'rgba(139,92,246,0.45)',
+  },
+  orange: {
+    id: 'orange',
+    name: '烈阳队',
+    shortName: '橙队',
+    emoji: '🟠',
+    color: '#F97316',
+    badgeBg: '#FFF7ED',
+    textColor: '#C2410C',
+    solidTextColor: '#FFFFFF',
+    bgTint: 'rgba(249,115,22,0.14)',
+    borderTint: 'rgba(249,115,22,0.45)',
+  },
+  cyan: {
+    id: 'cyan',
+    name: '冰川队',
+    shortName: '青队',
+    emoji: '💠',
+    color: '#0891B2',
+    badgeBg: '#ECFEFF',
+    textColor: '#0E7490',
+    solidTextColor: '#FFFFFF',
+    bgTint: 'rgba(8,145,178,0.14)',
+    borderTint: 'rgba(8,145,178,0.45)',
+  },
+  pink: {
+    id: 'pink',
+    name: '樱岚队',
+    shortName: '粉队',
+    emoji: '🌸',
+    color: '#EC4899',
+    badgeBg: '#FDF2F8',
+    textColor: '#BE185D',
+    solidTextColor: '#FFFFFF',
+    bgTint: 'rgba(236,72,153,0.14)',
+    borderTint: 'rgba(236,72,153,0.45)',
+  },
 };
+
+const TEAM_ID_SET = new Set<TeamId>(TEAM_IDS);
+
+/**
+ * 规范化固定组队 2v2 的 4 席队伍配色顺序（去重并保证始终为 4 个互不重复的合法 TeamId）
+ */
+export function sanitizeTeamColors(
+  raw?: TeamId[] | null,
+  fallback?: TeamId[] | null
+): TeamId[] {
+  const result: TeamId[] = [];
+  const appendFrom = (list?: TeamId[] | null) => {
+    if (!Array.isArray(list)) return;
+    for (const item of list) {
+      if (TEAM_ID_SET.has(item) && !result.includes(item)) {
+        result.push(item);
+        if (result.length >= 4) return;
+      }
+    }
+  };
+  appendFrom(raw);
+  if (result.length < 4) appendFrom(fallback);
+  if (result.length < 4) appendFrom(DEFAULT_TEAM_COLOR_ORDER);
+  if (result.length < 4) appendFrom(TEAM_IDS);
+  return result.slice(0, 4);
+}
 
 export interface PlayerState {
   id: string;
@@ -1580,7 +1683,9 @@ export interface GameConfig {
   bossGhostSupport?: boolean;
   /** 魔王围猎专属：默认 true，魔王高攻霸体防护（锁本命兽王/同轮限破甲1次/25%减租封顶900） */
   bossArmorShield?: boolean;
-  /** 魔王围猎专属：勇者联盟队色（默认 'blue'，可选蓝/红/黄/绿，与魔王暗紫区分） */
+  /** 固定组队 2v2 模式下自定义各队颜色顺序（长度 4、互不重复，默认 ['blue','red','yellow','green']） */
+  teamColors?: TeamId[];
+  /** 魔王围猎专属：勇者联盟队色（默认 'blue'，可选蓝/红/黄/绿/橙/青/粉，与魔王暗紫区分） */
   bossAllianceTeamColor?: TeamId;
 }
 
@@ -1663,6 +1768,7 @@ export const DEFAULT_GAME_CONFIG: GameConfig = {
   redStarTeamDuel: false,
   redStarTeamMode: 'player_choice',
   teamMode: 'ffa',
+  teamColors: [...DEFAULT_TEAM_COLOR_ORDER],
   teamWinAnimalCount: 16,
   strategyCards: false,
   ecoWeather: false,
@@ -1827,6 +1933,7 @@ export function sanitizeGameConfig(
     )
       ? ((src.bossAllianceTeamColor ?? base.bossAllianceTeamColor ?? 'blue') as TeamId)
       : 'blue',
+    teamColors: sanitizeTeamColors(src.teamColors, base.teamColors),
     aiSpeed: (VALID_AI_SPEEDS.has(nextSpeed) ? nextSpeed : 1) as 1 | 1.5 | 2 | 3,
     turnTimeoutSeconds: VALID_TIMEOUTS.has(nextTimeout) ? nextTimeout : 0,
   };
@@ -2456,6 +2563,24 @@ export interface SpectatorInfo {
   avatarImage?: string;
 }
 
+/** 个人混战(ffa)下真人玩家之间请求互换代表色的待确认状态 */
+export interface ColorSwapRequest {
+  id: string;
+  requesterSlotId: string;
+  requesterName: string;
+  requesterEmoji: string;
+  requesterAvatarImage?: string;
+  /** 本次需要变更颜色的原玩家槽位（本人或房主代AI/本地玩家发起时为该槽位） */
+  sourceSlotId: string;
+  sourceSlotName: string;
+  sourceColor: string;
+  /** 当前占用目标颜色的真人玩家槽位（需该玩家确认同意） */
+  targetSlotId: string;
+  targetSlotName: string;
+  targetColor: string;
+  createdAt: number;
+}
+
 export interface RoomState {
   roomId: string;
   hostSlotId: string;
@@ -2463,6 +2588,8 @@ export interface RoomState {
   config: GameConfig;
   slots: LobbyPlayerSlot[];
   spectators?: SpectatorInfo[];
+  /** 个人混战模式下等待目标真人玩家确认的颜色互换请求队列 */
+  pendingColorSwaps?: ColorSwapRequest[];
   game: GameState | null;
 }
 
@@ -2585,16 +2712,40 @@ export const STAR_LABELS: Record<StarColor, { name: string; desc: string }> = {
   black: { name: '黑星 · 更换坐骑', desc: '从已拥有的动物中更换一只作为当前骑行动物' },
 };
 
-// 统一按入场顺位分配高对比度 8 色（1蓝 2红 3黄 4绿 5橙 6粉红 7紫 8黑）
+// 统一按入场顺位分配高对比度 12 色（前 8 色顺位不变：蓝/红/黄/绿/橙/粉/紫/黑，后 4 色扩展青/青柠/灰/棕供个人混战自由挑选）
 export const PLAYER_COLORS = [
-  '#2563EB', // 1 蓝
-  '#DC2626', // 2 红
-  '#EAB308', // 3 黄
-  '#16A34A', // 4 绿
-  '#F97316', // 5 橙
-  '#EC4899', // 6 粉红
-  '#7C3AED', // 7 紫
-  '#111827', // 8 黑
+  '#2563EB', // 1 深蓝
+  '#DC2626', // 2 正红
+  '#EAB308', // 3 明黄
+  '#16A34A', // 4 翠绿
+  '#F97316', // 5 活力橙
+  '#EC4899', // 6 樱花粉
+  '#7C3AED', // 7 宝石紫
+  '#111827', // 8 玄铁黑
+  '#0891B2', // 9 冰川青
+  '#84CC16', // 10 青柠绿
+  '#64748B', // 11 岩石灰
+  '#78350F', // 12 咖啡棕
+];
+
+/** 个人混战可选代表色元信息（带名称与对比度文字色，供大厅选色面板使用） */
+export const PLAYER_COLOR_OPTIONS: Array<{
+  color: string;
+  name: string;
+  solidTextColor: string;
+}> = [
+  { color: '#2563EB', name: '深蓝', solidTextColor: '#FFFFFF' },
+  { color: '#DC2626', name: '正红', solidTextColor: '#FFFFFF' },
+  { color: '#EAB308', name: '明黄', solidTextColor: '#FFFFFF' },
+  { color: '#16A34A', name: '翠绿', solidTextColor: '#FFFFFF' },
+  { color: '#F97316', name: '活力橙', solidTextColor: '#FFFFFF' },
+  { color: '#EC4899', name: '樱花粉', solidTextColor: '#FFFFFF' },
+  { color: '#7C3AED', name: '宝石紫', solidTextColor: '#FFFFFF' },
+  { color: '#111827', name: '玄铁黑', solidTextColor: '#FFFFFF' },
+  { color: '#0891B2', name: '冰川青', solidTextColor: '#FFFFFF' },
+  { color: '#84CC16', name: '青柠绿', solidTextColor: '#FFFFFF' },
+  { color: '#64748B', name: '岩石灰', solidTextColor: '#FFFFFF' },
+  { color: '#78350F', name: '咖啡棕', solidTextColor: '#FFFFFF' },
 ];
 
 // 兼容旧导出名，与主色板保持一致以确保真人/AI混排同样色相分明

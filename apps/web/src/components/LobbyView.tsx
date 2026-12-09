@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import {
   AI_PERSONALITY_META,
   ANIMALS,
+  BOSS_ALLIANCE_TEAM_IDS,
   BOSS_HUNT_MIN_BOARD_ANIMALS,
   BOSS_HUNT_VALID_MAX_ROUNDS,
   CHANCE_MODE_LABELS,
@@ -12,6 +13,7 @@ import {
   LEADERBOARD_TEAM_MODE_OPTIONS,
   MAP_NODES,
   PLAYER_AVATARS,
+  PLAYER_COLOR_OPTIONS,
   RANK_SCORE_BY_PLAYERS,
   TEAM_ECONOMY_MODE_META,
   TEAM_IDS,
@@ -75,6 +77,20 @@ interface PublicRoomSummary {
   humanSlotIds?: string[];
 }
 
+/** 检索个人混战代表色配置与明度高对比投影样式 */
+function getFfaColorMeta(hex: string) {
+  const upper = hex.toUpperCase();
+  const opt = PLAYER_COLOR_OPTIONS.find((o) => o.color.toUpperCase() === upper);
+  return {
+    name: opt?.name ?? hex,
+    solidTextColor: opt?.solidTextColor ?? '#FFFFFF',
+    textShadow:
+      upper === '#EAB308' || upper === '#84CC16'
+        ? '0 1px 2px rgba(54, 83, 20, 0.45)'
+        : undefined,
+  };
+}
+
 interface LobbyViewProps {
   connected: boolean;
   room: RoomState | null;
@@ -85,6 +101,10 @@ interface LobbyViewProps {
   onSpectateRoom?: (roomId: string, name: string, avatar: string, avatarImage?: string | null) => void;
   onCycleAIPersonality?: (slotId: string) => void;
   onAssignTeam?: (slotId: string, teamId: TeamId) => void;
+  onAssignColor?: (slotId: string, color: string) => void;
+  onRespondColorSwap?: (requestId: string, accept: boolean) => void;
+  onCancelColorSwap?: (requestId: string) => void;
+  onChangeTeamColor?: (oldTeamId: TeamId, newTeamId: TeamId) => void;
   onRandomizeTeams?: () => void;
   onSetBossSlot?: (slotId: string) => void;
   onAddSlot: (kind: 'ai' | 'local', name?: string) => void;
@@ -107,6 +127,10 @@ export function LobbyView({
   onSpectateRoom,
   onCycleAIPersonality,
   onAssignTeam,
+  onAssignColor,
+  onRespondColorSwap,
+  onCancelColorSwap,
+  onChangeTeamColor,
   onRandomizeTeams,
   onSetBossSlot,
   onAddSlot,
@@ -205,6 +229,8 @@ export function LobbyView({
   const [configGuideOpen, setConfigGuideOpen] = useState(false);
   const [configGuideTab, setConfigGuideTab] = useState<'all' | 'base' | 'modules' | 'team' | 'boss'>('all');
   const [confirmDisband, setConfirmDisband] = useState(false);
+  const [editingTeamColorId, setEditingTeamColorId] = useState<TeamId | null>(null);
+  const [editingColorSlotId, setEditingColorSlotId] = useState<string | null>(null);
   const [myDex, setMyDex] = useState<PlayerDexProgress | null>(null);
   const confirmTimerRef = useRef<number | null>(null);
   const userEditedRef = useRef(false);
@@ -1408,33 +1434,218 @@ export function LobbyView({
                 )}
               </div>
 
-              {room.config.teamMode === 'fixed_2v2' && (() => {
-                const activeTeams = getActiveTeamIds(Math.max(4, room.slots.length));
-                const check = validateFixed2v2Roster(room.slots);
-                return (
-                  <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-[11px] font-bold">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      {activeTeams.map((tid) => {
-                        const meta = TEAM_META[tid];
-                        const count = room.slots.filter((sl) => sl.teamId === tid).length;
+              {room.config.teamMode === 'ffa' &&
+                mySlotId &&
+                (room.pendingColorSwaps ?? []).some((req) => req.targetSlotId === mySlotId) && (
+                  <div className="mt-2.5 space-y-2">
+                    {(room.pendingColorSwaps ?? [])
+                      .filter((req) => req.targetSlotId === mySlotId)
+                      .map((req) => {
+                        const reqSlot = room.slots.find((sl) => sl.id === req.requesterSlotId);
+                        const srcMeta = getFfaColorMeta(req.sourceColor);
+                        const tgtMeta = getFfaColorMeta(req.targetColor);
+                        const isProxy = req.requesterSlotId !== req.sourceSlotId;
                         return (
-                          <span
-                            key={tid}
-                            className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-black"
-                            style={{
-                              backgroundColor: meta.badgeBg,
-                              borderColor: meta.borderTint,
-                              color: meta.textColor,
-                            }}
+                          <div
+                            key={req.id}
+                            className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border-2 border-amber-300 bg-amber-50/90 px-3 py-2 text-xs font-bold text-amber-950 shadow-sm"
                           >
-                            {meta.emoji} {meta.shortName} {count}/2
-                          </span>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <div className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-full border border-amber-300 bg-white">
+                                <PlayerAvatar
+                                  avatarEmoji={req.requesterEmoji}
+                                  avatarImage={req.requesterAvatarImage ?? reqSlot?.avatarImage}
+                                  alt={req.requesterName}
+                                  className="h-full w-full"
+                                  emojiClassName="text-sm"
+                                />
+                              </div>
+                              <div className="flex flex-wrap items-center gap-1 leading-snug">
+                                <span className="font-black text-slate-900">
+                                  {req.requesterName}
+                                </span>
+                                <span>
+                                  {isProxy
+                                    ? `请求将 ${req.sourceSlotName} 的`
+                                    : '请求将 TA 的'}
+                                </span>
+                                <span
+                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-black shadow-2xs"
+                                  style={{
+                                    backgroundColor: req.sourceColor,
+                                    color: srcMeta.solidTextColor,
+                                    textShadow: srcMeta.textShadow,
+                                  }}
+                                >
+                                  {srcMeta.name}
+                                </span>
+                                <span>⇄ 与你的</span>
+                                <span
+                                  className="inline-flex items-center rounded-full px-2 py-0.5 text-[10px] font-black shadow-2xs"
+                                  style={{
+                                    backgroundColor: req.targetColor,
+                                    color: tgtMeta.solidTextColor,
+                                    textShadow: tgtMeta.textShadow,
+                                  }}
+                                >
+                                  {tgtMeta.name}
+                                </span>
+                                <span>互换颜色</span>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => onRespondColorSwap?.(req.id, true)}
+                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-black text-white shadow-2xs transition hover:bg-emerald-700"
+                              >
+                                ✓ 同意互换
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => onRespondColorSwap?.(req.id, false)}
+                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
+                              >
+                                婉拒
+                              </button>
+                            </div>
+                          </div>
                         );
                       })}
+                  </div>
+                )}
+
+              {room.config.teamMode === 'fixed_2v2' && (() => {
+                const activeTeams = getActiveTeamIds(
+                  Math.max(4, room.slots.length),
+                  room.config.teamColors
+                );
+                const check = validateFixed2v2Roster(room.slots);
+                const activeEditingTeam =
+                  isHost &&
+                  onChangeTeamColor &&
+                  editingTeamColorId &&
+                  activeTeams.includes(editingTeamColorId)
+                    ? editingTeamColorId
+                    : null;
+                return (
+                  <div className="mt-2.5 rounded-2xl border border-indigo-200/80 bg-indigo-50/70 px-3 py-2 text-[11px] font-bold">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {activeTeams.map((tid, idx) => {
+                          const meta = TEAM_META[tid];
+                          const count = room.slots.filter((sl) => sl.teamId === tid).length;
+                          const isEditing = activeEditingTeam === tid;
+                          return isHost && onChangeTeamColor ? (
+                            <button
+                              key={tid}
+                              type="button"
+                              onClick={() =>
+                                setEditingTeamColorId((prev) => (prev === tid ? null : tid))
+                              }
+                              title={`点击更换第 ${idx + 1} 支队伍的颜色`}
+                              className={`inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-black transition hover:brightness-95 ${
+                                isEditing ? 'ring-2 ring-indigo-500 ring-offset-1' : ''
+                              }`}
+                              style={{
+                                backgroundColor: meta.badgeBg,
+                                borderColor: isEditing ? meta.color : meta.borderTint,
+                                color: meta.textColor,
+                              }}
+                            >
+                              <span>{meta.emoji}</span>
+                              <span>
+                                {meta.shortName} {count}/2
+                              </span>
+                              <span className="ml-0.5 text-[9px] opacity-75">🎨</span>
+                            </button>
+                          ) : (
+                            <span
+                              key={tid}
+                              className="inline-flex items-center gap-1 rounded-lg border px-2 py-0.5 text-[10.5px] font-black"
+                              style={{
+                                backgroundColor: meta.badgeBg,
+                                borderColor: meta.borderTint,
+                                color: meta.textColor,
+                              }}
+                            >
+                              {meta.emoji} {meta.shortName} {count}/2
+                            </span>
+                          );
+                        })}
+                        {isHost && onChangeTeamColor && (
+                          <span className="text-[10px] font-semibold text-indigo-700/80">
+                            点队标换色
+                          </span>
+                        )}
+                      </div>
+                      <span className={check.ok ? 'text-emerald-700' : 'text-rose-600'}>
+                        {check.ok ? '✅ 分队就绪，可开始 2v2 对战' : `⚠️ ${check.reason}`}
+                      </span>
                     </div>
-                    <span className={check.ok ? 'text-emerald-700' : 'text-rose-600'}>
-                      {check.ok ? '✅ 分队就绪，可开始 2v2 对战' : `⚠️ ${check.reason}`}
-                    </span>
+
+                    {activeEditingTeam && (
+                      <div className="mt-2 rounded-xl border border-indigo-200 bg-white/95 p-2 shadow-xs">
+                        <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px]">
+                          <span className="font-black text-slate-800">
+                            🎨 为「{TEAM_META[activeEditingTeam].emoji}{' '}
+                            {TEAM_META[activeEditingTeam].name}」选择新颜色（8 色可选，选已用色自动互换）：
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setEditingTeamColorId(null)}
+                            className="rounded-md px-1.5 py-0.5 text-[10px] font-bold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                          >
+                            收起
+                          </button>
+                        </div>
+                        <div className="grid grid-cols-4 gap-1.5 sm:grid-cols-8">
+                          {TEAM_IDS.map((tid) => {
+                            const cMeta = TEAM_META[tid];
+                            const isCurrent = tid === activeEditingTeam;
+                            const isOtherActive = !isCurrent && activeTeams.includes(tid);
+                            return (
+                              <button
+                                key={tid}
+                                type="button"
+                                onClick={() => {
+                                  if (!isCurrent) {
+                                    onChangeTeamColor?.(activeEditingTeam, tid);
+                                  }
+                                  setEditingTeamColorId(null);
+                                }}
+                                className={`relative flex flex-col items-center justify-center gap-0.5 rounded-lg border px-1.5 py-1 text-[10px] font-black transition ${
+                                  isCurrent
+                                    ? 'shadow-xs ring-2 ring-amber-400'
+                                    : 'hover:brightness-95'
+                                }`}
+                                style={
+                                  isCurrent
+                                    ? {
+                                        backgroundColor: cMeta.color,
+                                        borderColor: cMeta.color,
+                                        color: cMeta.solidTextColor,
+                                      }
+                                    : {
+                                        backgroundColor: cMeta.badgeBg,
+                                        borderColor: cMeta.borderTint,
+                                        color: cMeta.textColor,
+                                      }
+                                }
+                              >
+                                <span className="flex items-center gap-0.5">
+                                  <span>{cMeta.emoji}</span>
+                                  <span>{cMeta.shortName}</span>
+                                </span>
+                                <span className="text-[9px] font-bold opacity-85">
+                                  {isCurrent ? '✓ 当前' : isOtherActive ? '⇄ 互换' : cMeta.name}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })()}
@@ -1479,7 +1690,7 @@ export function LobbyView({
                   const isTeamMode = room.config.teamMode === 'fixed_2v2';
                   const isBossHunt = room.config.teamMode === 'boss_hunt';
                   const activeTeams = isTeamMode
-                    ? getActiveTeamIds(Math.max(4, room.slots.length))
+                    ? getActiveTeamIds(Math.max(4, room.slots.length), room.config.teamColors)
                     : [];
                   const teamMeta = isTeamMode && s.teamId ? TEAM_META[s.teamId] : null;
                   const allianceMeta = isBossHunt ? getBossAllianceTeamMeta(room.config) : null;
@@ -1669,6 +1880,141 @@ export function LobbyView({
                           })}
                         </div>
                       )}
+
+                      {!isTeamMode && !isBossHunt && (() => {
+                        const colorMeta = getFfaColorMeta(s.color);
+                        // 在线真人可自由改自己的代表色（无需房主）；房主也可替 AI / 本地同屏玩家改色
+                        const canEditColor =
+                          Boolean(onAssignColor) &&
+                          (s.id === mySlotId || (isHost && (s.isAI || s.isLocalHuman)));
+                        const isEditingColor = canEditColor && editingColorSlotId === s.id;
+                        const outgoingSwap = (room.pendingColorSwaps ?? []).find(
+                          (req) => req.sourceSlotId === s.id
+                        );
+                        const outgoingTargetMeta = outgoingSwap
+                          ? getFfaColorMeta(outgoingSwap.targetColor)
+                          : undefined;
+                        return (
+                          <div className="flex flex-col gap-1.5 border-t border-slate-200/70 pt-1.5">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="inline-flex items-center gap-1.5 text-[10.5px] font-bold text-slate-600">
+                                <span>代表色：</span>
+                                <span
+                                  className="inline-flex items-center gap-1 rounded-full border border-white/90 px-2 py-0.5 text-[10px] font-black shadow-2xs"
+                                  style={{
+                                    backgroundColor: s.color,
+                                    color: colorMeta.solidTextColor,
+                                    textShadow: colorMeta.textShadow,
+                                  }}
+                                >
+                                  {colorMeta.name}
+                                </span>
+                              </span>
+                              {canEditColor && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingColorSlotId((prev) => (prev === s.id ? null : s.id))
+                                  }
+                                  className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-100"
+                                >
+                                  {isEditingColor ? '收起色板' : '🎨 换色'}
+                                </button>
+                              )}
+                            </div>
+
+                            {outgoingSwap && (
+                              <div className="flex items-center justify-between gap-2 rounded-lg border border-sky-200 bg-sky-50/90 px-2 py-1 text-[10px] font-bold text-sky-900">
+                                <span className="truncate">
+                                  ⏳ 已向「{outgoingSwap.targetSlotName}」申请互换「
+                                  {outgoingTargetMeta?.name ?? outgoingSwap.targetColor}」
+                                </span>
+                                {outgoingSwap.requesterSlotId === mySlotId && onCancelColorSwap && (
+                                  <button
+                                    type="button"
+                                    onClick={() => onCancelColorSwap(outgoingSwap.id)}
+                                    className="shrink-0 rounded border border-sky-300 bg-white px-1.5 py-0.2 text-[9.5px] font-black text-sky-700 hover:bg-sky-100"
+                                  >
+                                    撤回
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            {isEditingColor && (
+                              <div className="grid grid-cols-6 gap-1 rounded-xl border border-slate-200 bg-white/95 p-1.5 shadow-xs">
+                                {PLAYER_COLOR_OPTIONS.map((opt) => {
+                                  const isCurrent =
+                                    s.color.toUpperCase() === opt.color.toUpperCase();
+                                  const optMeta = getFfaColorMeta(opt.color);
+                                  const occupant = !isCurrent
+                                    ? room.slots.find(
+                                        (other) =>
+                                          other.id !== s.id &&
+                                          other.color.toUpperCase() === opt.color.toUpperCase()
+                                      )
+                                    : undefined;
+                                  const isRemoteHumanOccupant = Boolean(
+                                    occupant && !occupant.isAI && !occupant.isLocalHuman
+                                  );
+                                  return (
+                                    <button
+                                      key={opt.color}
+                                      type="button"
+                                      title={
+                                        isCurrent
+                                          ? `当前颜色：${opt.name}`
+                                          : occupant
+                                            ? isRemoteHumanOccupant
+                                              ? `${opt.name}（点击向 ${occupant.name} 发起互换请求）`
+                                              : `${opt.name}（点击直接与 ${occupant.name} 互换颜色）`
+                                            : `切换为${opt.name}`
+                                      }
+                                      onClick={() => {
+                                        if (!isCurrent) {
+                                          onAssignColor?.(s.id, opt.color);
+                                        }
+                                        setEditingColorSlotId(null);
+                                      }}
+                                      className={`flex flex-col items-center justify-center gap-0.5 rounded-lg border py-1 text-[9.5px] font-black transition ${
+                                        isCurrent
+                                          ? 'shadow-2xs ring-2 ring-amber-400'
+                                          : isRemoteHumanOccupant
+                                            ? 'border-amber-200 bg-amber-50/70 text-amber-800 hover:bg-amber-100/70'
+                                            : 'border-slate-200 bg-slate-50/70 text-slate-700 hover:bg-slate-100'
+                                      }`}
+                                      style={
+                                        isCurrent
+                                          ? {
+                                              backgroundColor: opt.color,
+                                              borderColor: opt.color,
+                                              color: optMeta.solidTextColor,
+                                              textShadow: optMeta.textShadow,
+                                            }
+                                          : undefined
+                                      }
+                                    >
+                                      <span
+                                        className="inline-block h-3.5 w-3.5 rounded-full border border-white shadow-2xs"
+                                        style={{ backgroundColor: opt.color }}
+                                      />
+                                      <span className="leading-none">
+                                        {isCurrent
+                                          ? '✓当前'
+                                          : occupant
+                                            ? isRemoteHumanOccupant
+                                              ? '🤝申请'
+                                              : '⇄互换'
+                                            : opt.name.slice(0, 2)}
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </div>
                   );
                 })}
@@ -2288,11 +2634,11 @@ export function LobbyView({
                             </span>
                           </div>
                           <div className="grid grid-cols-4 gap-1">
-                            {TEAM_IDS.map((tid) => {
+                            {BOSS_ALLIANCE_TEAM_IDS.map((tid) => {
                               const tMeta = TEAM_META[tid];
                               const selected =
                                 (room.config.bossAllianceTeamColor ?? 'blue') === tid;
-                              const solidText = tid === 'yellow' ? '#422006' : '#FFFFFF';
+                              const solidText = tMeta.solidTextColor;
                               return (
                                 <button
                                   key={tid}

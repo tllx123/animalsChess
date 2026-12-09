@@ -3,6 +3,8 @@ import {
   BIOME_SHORT_LABELS,
   ECOSYSTEM_SYNERGY_THRESHOLD,
   TEAM_IDS,
+  TEAM_META,
+  sanitizeTeamColors,
   type GameState,
   type PlayerState,
   type TeamId,
@@ -84,12 +86,13 @@ export function getRequiredTeamCount(playerCount: number): number {
   return 4;
 }
 
-/** 按人数获取活跃队伍 ID 列表 */
-export function getActiveTeamIds(playerCount: number): TeamId[] {
-  return TEAM_IDS.slice(0, getRequiredTeamCount(playerCount));
+/** 按人数获取活跃队伍 ID 列表（支持房主自定义队伍颜色顺序） */
+export function getActiveTeamIds(playerCount: number, teamColors?: TeamId[] | null): TeamId[] {
+  const palette = sanitizeTeamColors(teamColors);
+  return palette.slice(0, getRequiredTeamCount(playerCount));
 }
 
-/** 校验固定 2v2 分队是否有效：总人数必须为 4/6/8，且每个用到的队伍恰有 2 人 */
+/** 校验固定 2v2 分队是否有效：总人数必须为 4/6/8，且恰好分成 requiredTeams 支不同颜色的队伍，每队 2 人 */
 export function validateFixed2v2Roster(
   slots: Array<{ teamId?: TeamId }>
 ): { ok: true; teamCount: number } | { ok: false; reason: string } {
@@ -101,35 +104,46 @@ export function validateFixed2v2Roster(
     };
   }
   const requiredTeams = getRequiredTeamCount(n);
-  const allowedSet = new Set<TeamId>(TEAM_IDS.slice(0, requiredTeams));
+  const validTeamSet = new Set<TeamId>(TEAM_IDS);
   const counts = new Map<TeamId, number>();
-  for (const tid of allowedSet) counts.set(tid, 0);
 
   for (const s of slots) {
-    if (!s.teamId || !allowedSet.has(s.teamId)) {
+    if (!s.teamId || !validTeamSet.has(s.teamId)) {
       return {
         ok: false,
-        reason: '存在未分配或超出当前人数队伍数量的玩家，请先完成分队或点击「随机分队」',
+        reason: '存在未分配或非法的队伍玩家，请先完成分队或点击「随机分队」',
       };
     }
     counts.set(s.teamId, (counts.get(s.teamId) ?? 0) + 1);
   }
 
+  if (counts.size !== requiredTeams) {
+    return {
+      ok: false,
+      reason: `当前 ${n} 人需组成 ${requiredTeams} 支队伍（目前有 ${counts.size} 支），请调整分队或点击「随机分队」`,
+    };
+  }
+
   for (const [tid, c] of counts.entries()) {
     if (c !== 2) {
+      const teamLabel = TEAM_META[tid]?.shortName ?? `${tid}队`;
       return {
         ok: false,
-        reason: `每支队伍需恰好 2 名玩家（当前 ${tid} 队有 ${c} 人），请调整分队或点击「随机分队」`,
+        reason: `每支队伍需恰好 2 名玩家（当前${teamLabel}有 ${c} 人），请调整分队或点击「随机分队」`,
       };
     }
   }
   return { ok: true, teamCount: requiredTeams };
 }
 
-/** 计算给定位置 idx 的默认平衡队伍（如 4人：蓝红蓝红；6人：蓝红黄蓝红黄） */
-export function getDefaultBalancedTeamId(index: number, totalCount: number): TeamId {
-  const teamCount = getRequiredTeamCount(Math.max(4, totalCount));
-  return TEAM_IDS[index % teamCount];
+/** 计算给定位置 idx 的默认平衡队伍（如 4人：蓝红蓝红；6人：蓝红黄蓝红黄，支持自定义队色顺序） */
+export function getDefaultBalancedTeamId(
+  index: number,
+  totalCount: number,
+  teamColors?: TeamId[] | null
+): TeamId {
+  const activeTeams = getActiveTeamIds(Math.max(4, totalCount), teamColors);
+  return activeTeams[index % activeTeams.length];
 }
 
 /**
