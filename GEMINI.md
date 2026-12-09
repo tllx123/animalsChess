@@ -86,3 +86,27 @@
 ### 2. 前后端事件与挂起状态头像字段成对透传（契约对齐原则）
 - **成对透传要求**：在 [packages/shared/src/types.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/types.ts) 定义与 [apps/server/src/engine/GameEngine.ts](file:///f:/practiceDemo/animalsChess/apps/server/src/engine/GameEngine.ts) 构造所有携带玩家头像信息的 `PendingAction`、广播事件、金币变动、被动触发或对局快照数据时，凡定义并赋值了 `xxxEmoji` 字段，必须成对补充并透传对应的 `xxxAvatarImage?: string`（取值 `player.avatarImage`），严禁仅传 Emoji 遗漏静态头像字段。
 - **前端多源兜底**：若消费历史/局内状态时遇到某快照字段暂缺，前端消费侧应通过 `avatarImage={snapshotAvatarImage ?? game.players.find((p) => p.id === targetId)?.avatarImage}` 实现状态兜底，确保自定义头像在全链路稳定呈现。
+
+---
+
+## 编码规范：配色元数据驱动与多人互斥资源协商规范
+
+### 1. 枚举配色统一元数据驱动（禁止散落硬编码原则）
+- **严禁的做法**：严禁在业务组件或校验逻辑中硬编码数组前缀截断（如 `TEAM_IDS.slice(0, count)` 锁死前 N 种颜色）、散落写死特定色值对比度分支（如 `id === 'yellow'`），或引入与现有色盘色相高度相近、难以肉眼区分的新色值；严禁遗漏 `TeamId` / 颜色枚举的 `switch` 分支。
+- **强制的标准**：所有阵营与玩家代表色的色值、名称及文字对比度配置（`solidTextColor`）必须统一收口于 [packages/shared/src/types.ts](file:///f:/practiceDemo/animalsChess/packages/shared/src/types.ts)（`TEAM_META`、`PLAYER_COLOR_OPTIONS`），前端消费端抽取统一样式辅助函数（如 `getFfaColorMeta`）并借助 TypeScript 穷尽检查确保全量同步；校验逻辑按“合法枚举值 + 实际不重复组数”判定；高明度色块如需统一白字展示，须搭配深色文字阴影保证可读性。
+
+### 2. 多人独占资源权限隔离与二次确认（自治与防冲突原则）
+- **严禁的做法**：严禁高权限角色（如房主）越权直接篡改其他独立在线真人的个人专属属性，严禁在独占资源（如棋盘唯一代表色）冲突时未经同意强行覆盖另一位在线真人持有的状态，也严禁在玩家离房、移除槽位、切换模式或开局后遗留失效的挂起请求。
+- **强制的标准**：涉及个人独占属性修改时，仅本人或经房主代管的 AI / 同屏本地槽位可直接操作；若目标资源正被另一独立在线真人占用，必须在服务端维护待确认队列（如 `RoomState.pendingColorSwaps`），仅被请求方本人有权同意或婉拒，发起方支持撤回，并在所有变更/退出生命周期中对称调用清理逻辑（如 `pruneColorSwapsForSlots`）防止状态污染。
+
+---
+
+## 编码规范：代码审查与提交闭环规范
+
+### 1. 提交前多维审查与去重提纯（质量门禁原则）
+- **严禁的做法**：严禁跳过 Diff 复查直接提交代码，严禁在评审中忽略并发竞态、权限越界、生命周期清理缺口与重复逻辑复制，严禁在未通过全仓编译和单元测试的情况下执行 `git commit`。
+- **强制的标准**：执行代码提交前必须完成完整闭环：① 通读变更 Diff 并结合 `code-review-graph` 评估影响半径，排查竞态、边界空值、契约对称性与清理缺口；② 抽离重复分支或样式查询为单一共享助手；③ 依次执行 `pnpm build && pnpm typecheck && pnpm test` 确认构建、全仓类型检查与服务端单测全部通过。
+
+### 2. 规范化提交信息与图谱同步（可追溯原则）
+- **严禁的做法**：严禁编写笼统无信息的 Commit Message，严禁按“前端 / 后端”技术分层拆分提交条目，严禁大改后跳过代码知识图谱增量刷新导致后续检索失真。
+- **强制的标准**：使用 Conventional Commits 格式（`<type>(<scope>): <业务摘要>`），条目统一以业务功能与能力变化为维度精炼归纳（`- 新增/优化/修复/调整 ...`）；提交后同步执行 `code-review-graph update` 刷新增量索引；未得到明确推送指令前默认提交至本地当前分支并如实汇报验证与提交摘要。

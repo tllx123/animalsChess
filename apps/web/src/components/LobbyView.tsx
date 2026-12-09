@@ -91,6 +91,41 @@ function getFfaColorMeta(hex: string) {
   };
 }
 
+/** 大厅实心色块选中态统一样式（全色统一白字，亮色配深投影保障对比度） */
+function getLobbySolidChipStyle(color: string) {
+  const upper = color.toUpperCase();
+  return {
+    backgroundColor: color,
+    borderColor: color,
+    color: '#FFFFFF',
+    textShadow:
+      upper === '#EAB308' || upper === '#84CC16'
+        ? '0 1px 2px rgba(54, 83, 20, 0.48)'
+        : undefined,
+  };
+}
+
+/** 统一正圆形队伍色点（确保8色全部呈一致正圆，选中在实心底色上加白圈防融色） */
+function TeamColorDot({
+  color,
+  onSolidBg = false,
+  sizeClass = 'h-2.5 w-2.5',
+}: {
+  color: string;
+  onSolidBg?: boolean;
+  sizeClass?: string;
+}) {
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-block shrink-0 rounded-full ${sizeClass} ${
+        onSolidBg ? 'border border-white/90 shadow-2xs' : 'ring-1 ring-black/10'
+      }`}
+      style={{ backgroundColor: color }}
+    />
+  );
+}
+
 interface LobbyViewProps {
   connected: boolean;
   room: RoomState | null;
@@ -1497,14 +1532,14 @@ export function LobbyView({
                               <button
                                 type="button"
                                 onClick={() => onRespondColorSwap?.(req.id, true)}
-                                className="rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-black text-white shadow-2xs transition hover:bg-emerald-700"
+                                className="shrink-0 whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-[11px] font-black text-white shadow-2xs transition hover:bg-emerald-700"
                               >
                                 ✓ 同意互换
                               </button>
                               <button
                                 type="button"
                                 onClick={() => onRespondColorSwap?.(req.id, false)}
-                                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
+                                className="shrink-0 whitespace-nowrap rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 transition hover:bg-slate-100"
                               >
                                 婉拒
                               </button>
@@ -1553,7 +1588,7 @@ export function LobbyView({
                                 color: meta.textColor,
                               }}
                             >
-                              <span>{meta.emoji}</span>
+                              <TeamColorDot color={meta.color} />
                               <span>
                                 {meta.shortName} {count}/2
                               </span>
@@ -1569,7 +1604,10 @@ export function LobbyView({
                                 color: meta.textColor,
                               }}
                             >
-                              {meta.emoji} {meta.shortName} {count}/2
+                              <TeamColorDot color={meta.color} />
+                              <span>
+                                {meta.shortName} {count}/2
+                              </span>
                             </span>
                           );
                         })}
@@ -1586,15 +1624,16 @@ export function LobbyView({
 
                     {activeEditingTeam && (
                       <div className="mt-2 rounded-xl border border-indigo-200 bg-white/95 p-2 shadow-xs">
-                        <div className="mb-1.5 flex items-center justify-between gap-2 text-[10.5px]">
-                          <span className="font-black text-slate-800">
-                            🎨 为「{TEAM_META[activeEditingTeam].emoji}{' '}
+                        <div className="mb-1.5 flex items-start justify-between gap-2 text-[10.5px]">
+                          <span className="min-w-0 flex-1 font-black text-slate-800">
+                            🎨 为「
+                            <TeamColorDot color={TEAM_META[activeEditingTeam].color} />{' '}
                             {TEAM_META[activeEditingTeam].name}」选择新颜色（8 色可选，选已用色自动互换）：
                           </span>
                           <button
                             type="button"
                             onClick={() => setEditingTeamColorId(null)}
-                            className="rounded-md px-1.5 py-0.5 text-[10px] font-bold text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                            className="shrink-0 whitespace-nowrap rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[10px] font-bold text-slate-600 hover:bg-slate-100 hover:text-slate-900"
                           >
                             收起
                           </button>
@@ -1621,11 +1660,7 @@ export function LobbyView({
                                 }`}
                                 style={
                                   isCurrent
-                                    ? {
-                                        backgroundColor: cMeta.color,
-                                        borderColor: cMeta.color,
-                                        color: cMeta.solidTextColor,
-                                      }
+                                    ? getLobbySolidChipStyle(cMeta.color)
                                     : {
                                         backgroundColor: cMeta.badgeBg,
                                         borderColor: cMeta.borderTint,
@@ -1633,8 +1668,8 @@ export function LobbyView({
                                       }
                                 }
                               >
-                                <span className="flex items-center gap-0.5">
-                                  <span>{cMeta.emoji}</span>
+                                <span className="flex items-center gap-1">
+                                  <TeamColorDot color={cMeta.color} onSolidBg={isCurrent} />
                                   <span>{cMeta.shortName}</span>
                                 </span>
                                 <span className="text-[9px] font-bold opacity-85">
@@ -1750,14 +1785,15 @@ export function LobbyView({
                               {s.id === room.hostSlotId && <Crown className="h-3.5 w-3.5 text-amber-500" />}
                               {teamMeta && (
                                 <span
-                                  className="inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.2 text-[10px] font-black shadow-2xs"
+                                  className="inline-flex items-center gap-1 rounded-md border px-1.5 py-0.2 text-[10px] font-black shadow-2xs"
                                   style={{
                                     backgroundColor: teamMeta.badgeBg,
                                     borderColor: teamMeta.borderTint,
                                     color: teamMeta.textColor,
                                   }}
                                 >
-                                  {teamMeta.emoji} {teamMeta.shortName}
+                                  <TeamColorDot color={teamMeta.color} sizeClass="h-2 w-2" />
+                                  <span>{teamMeta.shortName}</span>
                                 </span>
                               )}
                               {isBossHunt && (
@@ -1859,7 +1895,7 @@ export function LobbyView({
                                 key={tid}
                                 type="button"
                                 onClick={() => onAssignTeam(s.id, tid)}
-                                className={`rounded-md border px-2 py-0.5 text-[10px] font-black transition ${
+                                className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-black transition ${
                                   selected
                                     ? 'shadow-xs ring-1'
                                     : 'border-slate-200 bg-white/80 text-slate-600 hover:bg-white'
@@ -1874,7 +1910,8 @@ export function LobbyView({
                                     : undefined
                                 }
                               >
-                                {meta.emoji} {meta.shortName}
+                                <TeamColorDot color={meta.color} sizeClass="h-2 w-2" />
+                                <span>{meta.shortName}</span>
                               </button>
                             );
                           })}
@@ -1916,7 +1953,7 @@ export function LobbyView({
                                   onClick={() =>
                                     setEditingColorSlotId((prev) => (prev === s.id ? null : s.id))
                                   }
-                                  className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-100"
+                                  className="shrink-0 whitespace-nowrap rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[10px] font-black text-slate-700 transition hover:bg-slate-100"
                                 >
                                   {isEditingColor ? '收起色板' : '🎨 换色'}
                                 </button>
@@ -2638,7 +2675,6 @@ export function LobbyView({
                               const tMeta = TEAM_META[tid];
                               const selected =
                                 (room.config.bossAllianceTeamColor ?? 'blue') === tid;
-                              const solidText = tMeta.solidTextColor;
                               return (
                                 <button
                                   key={tid}
@@ -2650,17 +2686,9 @@ export function LobbyView({
                                       ? 'shadow-xs ring-2 ring-amber-300'
                                       : 'border-slate-200 bg-white text-slate-700 hover:bg-slate-50'
                                   } disabled:cursor-not-allowed`}
-                                  style={
-                                    selected
-                                      ? {
-                                          backgroundColor: tMeta.color,
-                                          borderColor: tMeta.color,
-                                          color: solidText,
-                                        }
-                                      : undefined
-                                  }
+                                  style={selected ? getLobbySolidChipStyle(tMeta.color) : undefined}
                                 >
-                                  <span>{tMeta.emoji}</span>
+                                  <TeamColorDot color={tMeta.color} onSolidBg={selected} />
                                   <span>{tMeta.shortName}</span>
                                 </button>
                               );
