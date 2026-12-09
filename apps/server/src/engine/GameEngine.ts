@@ -108,17 +108,35 @@ import {
   TEAM_BOND_GAIN_ALLY_NULLIFY,
   TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
   TEAM_BOND_GAIN_ALLY_TILE,
+  TEAM_BOND_GAIN_BUY_ANIMAL,
+  TEAM_BOND_GAIN_BUY_ECO_SYNERGY,
+  TEAM_BOND_GAIN_CHANCE_SETTLE,
+  TEAM_BOND_GAIN_CHANCE_WORD,
   TEAM_BOND_GAIN_DUEL_JOIN,
   TEAM_BOND_GAIN_DUEL_PAIR,
   TEAM_BOND_GAIN_DUEL_WIN,
   TEAM_BOND_GAIN_EMERGENCY_AID,
   TEAM_BOND_GAIN_GHOST_SUPPORT,
+  TEAM_BOND_GAIN_LAND_START,
+  TEAM_BOND_GAIN_PASS_START,
   TEAM_BOND_GAIN_REVIVE,
   TEAM_BOND_GAIN_ROLE_ASSIST,
+  TEAM_BOND_GAIN_ROUND_SOLO,
+  TEAM_BOND_GAIN_ROUND_SYNC,
+  TEAM_BOND_GAIN_STAR_BLACK,
+  TEAM_BOND_GAIN_STAR_CLAIM,
+  TEAM_BOND_GAIN_STAR_GREEN,
+  TEAM_BOND_GAIN_STAR_STEAL,
+  TEAM_BOND_GAIN_STRATEGY_CARD,
+  TEAM_BOND_GAIN_TOLL_VICTIM,
+  TEAM_BOND_GAIN_TOLL_VICTIM_HIGH,
+  TEAM_BOND_GAIN_UNDER_ATTACK,
   TEAM_BOND_GAIN_WORD_COOP,
   TEAM_BOND_GAIN_WORD_SOLO,
   TEAM_BOND_MAX_ENERGY,
   TEAM_BOND_ROUND_GAIN_CAP,
+  TEAM_BOND_TOLL_VICTIM_HIGH_MIN,
+  TEAM_BOND_TOLL_VICTIM_MIN,
   VANGUARD_WIN_CASH_BONUS,
   VANGUARD_BUY_MARKUP,
   WORD_SETS,
@@ -247,7 +265,8 @@ export class GameEngine {
     sourceId: LordTalentId | TeamRoleId | 'team_bond' | TeamBondUltimateKind,
     effectText: string,
     displayMode: 'toast' | 'inline_only' = 'toast',
-    target?: PlayerState
+    target?: PlayerState,
+    extra?: Pick<PassiveTriggerItem, 'teamId' | 'bondDelta' | 'bondEnergyAfter' | 'bondScope'>
   ): void {
     const teamBondMetaMap: Record<
       'team_bond' | TeamBondUltimateKind,
@@ -279,6 +298,7 @@ export class GameEngine {
       accentColor: meta?.accentColor ?? '#F59E0B',
       effectText,
       displayMode,
+      ...(extra ?? {}),
     });
   }
 
@@ -362,8 +382,9 @@ export class GameEngine {
 
   /**
    * 为指定队伍累积（或返还）羁绊能量：
-   * - 非返还能受「释放冷却期内不接收充能」与「单大轮上限 40 点」约束（复活队友可绕过单轮上限）
+   * - 非返还能受「释放冷却期内不接收充能」与「单大轮上限 60 点」约束（复活队友可绕过单轮上限）
    * - 总能量封顶 100
+   * - 分级展示：仅满 100% 就绪、高额团队救场/配合或返能触发左下角 toast，其余高频充能走 inline_only 轻提示
    */
   private addTeamBondEnergy(
     state: GameState,
@@ -375,6 +396,8 @@ export class GameEngine {
       bypassRoundCap?: boolean;
       bypassCooldown?: boolean;
       isRefund?: boolean;
+      isHighlight?: boolean;
+      bondScope?: 'action' | 'round_sync';
     }
   ): number {
     if (!this.isTeamBondEnabled(state) || !teamId || amount <= 0) {
@@ -417,14 +440,129 @@ export class GameEngine {
       `⚡ [${teamName}] ${reason}：羁绊能量 +${delta}%（当前 ${tb.energy}%）${readyHint}`
     );
     const displayPlayer = actorPlayer && !actorPlayer.bankrupt ? actorPlayer : aliveMember;
+    const shouldToast =
+      tb.energy >= TEAM_BOND_MAX_ENERGY ||
+      Boolean(options?.isHighlight) ||
+      Boolean(options?.isRefund);
     this.recordPassiveTrigger(
       displayPlayer,
       'team_bond',
       'team_bond',
       `${reason} +${delta}% (${tb.energy}%)${tb.energy >= TEAM_BOND_MAX_ENERGY ? ' ⚡满槽!' : ''}`,
-      'toast'
+      shouldToast ? 'toast' : 'inline_only',
+      undefined,
+      {
+        teamId,
+        bondDelta: delta,
+        bondEnergyAfter: tb.energy,
+        ...(options?.bondScope ? { bondScope: options.bondScope } : {}),
+      }
     );
     return delta;
+  }
+
+  /** 购买或拍得动物时充能：若队友名下已有同生态动物，升级为「同生态呼应」 */
+  private grantTeamBondForAnimalAcquire(
+    state: GameState,
+    buyer: PlayerState,
+    animalId: string,
+    verbLabel: string
+  ): void {
+    if (!this.isTeamBondEnabled(state) || !buyer.teamId) return;
+    const def = getAnimalDef(animalId);
+    const ally = this.getTeammate(state, buyer, true);
+    const hasEcoSynergy = Boolean(
+      ally?.animals.some((a) => getAnimalDef(a.animalId).biome === def.biome)
+    );
+    const amount = hasEcoSynergy ? TEAM_BOND_GAIN_BUY_ECO_SYNERGY : TEAM_BOND_GAIN_BUY_ANIMAL;
+    const reason = hasEcoSynergy
+      ? `${verbLabel}【${def.name}】同生态呼应`
+      : `${verbLabel}【${def.name}】扩土`;
+    this.addTeamBondEnergy(state, buyer.teamId, amount, reason, buyer);
+  }
+
+  /** 遭受敌方星格掠夺、策略打击或奇遇狙击时，触发受害方「逆境共振」 */
+  private grantTeamBondForVictimHit(
+    state: GameState,
+    attacker: PlayerState,
+    victim: PlayerState | null | undefined,
+    reason: string
+  ): void {
+    if (
+      !this.isTeamBondEnabled(state) ||
+      !victim ||
+      victim.bankrupt ||
+      !victim.teamId ||
+      this.isTeammate(state, attacker, victim)
+    ) {
+      return;
+    }
+    this.addTeamBondEnergy(state, victim.teamId, TEAM_BOND_GAIN_UNDER_ATTACK, reason, victim);
+  }
+
+  /** 向敌方实付或承担较高过路费时，触发「同仇敌忾」受挫充能 */
+  private grantTeamBondForTollVictim(
+    state: GameState,
+    payer: PlayerState,
+    owner: PlayerState,
+    toll: number
+  ): void {
+    if (
+      !this.isTeamBondEnabled(state) ||
+      !payer.teamId ||
+      payer.bankrupt ||
+      this.isTeammate(state, payer, owner) ||
+      toll < TEAM_BOND_TOLL_VICTIM_MIN
+    ) {
+      return;
+    }
+    const isHigh = toll >= TEAM_BOND_TOLL_VICTIM_HIGH_MIN;
+    const amount = isHigh ? TEAM_BOND_GAIN_TOLL_VICTIM_HIGH : TEAM_BOND_GAIN_TOLL_VICTIM;
+    const reason = isHigh ? `重租受创共振(${toll}金)` : `敌地承租共鸣(${toll}金)`;
+    this.addTeamBondEnergy(state, payer.teamId, amount, reason, payer);
+  }
+
+  /** 友军补给站互动额外充能（每名队员每大轮限 1 次） */
+  private grantTeamBondForAllyStationExtra(
+    state: GameState,
+    player: PlayerState,
+    reason: string
+  ): void {
+    if (!this.isTeamBondEnabled(state) || !player.teamId) return;
+    const tb = this.getOrInitTeamBondState(state, player.teamId);
+    if (!tb.allyStationGainByPlayer) tb.allyStationGainByPlayer = {};
+    if (tb.allyStationGainByPlayer[player.id] === state.round) return;
+    tb.allyStationGainByPlayer[player.id] = state.round;
+    this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_ALLY_STATION_EXTRA, reason, player);
+  }
+
+  /** 大轮结束推进前结算全队轮次默契共振 */
+  private grantTeamBondRoundSync(state: GameState): void {
+    if (!this.isTeamBondEnabled(state)) return;
+    for (const tid of TEAM_IDS) {
+      const aliveMembers = state.players.filter((p) => !p.bankrupt && p.teamId === tid);
+      if (aliveMembers.length === 0) continue;
+      const freeMembers = aliveMembers.filter((p) => p.jailTurnsLeft === 0);
+      if (freeMembers.length >= 2) {
+        this.addTeamBondEnergy(
+          state,
+          tid,
+          TEAM_BOND_GAIN_ROUND_SYNC,
+          '轮次默契同行',
+          freeMembers[0],
+          { bondScope: 'round_sync' }
+        );
+      } else if (freeMembers.length === 1) {
+        this.addTeamBondEnergy(
+          state,
+          tid,
+          TEAM_BOND_GAIN_ROUND_SOLO,
+          '坚守战线共鸣',
+          freeMembers[0],
+          { bondScope: 'round_sync' }
+        );
+      }
+    }
   }
 
   /** 记录【绝对防线】护盾成功拦截一次敌方威胁 */
@@ -919,7 +1057,9 @@ export class GameEngine {
             'chance',
             `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，全额 +${setDef.reward} 金币注入联合金库！`
           );
-          this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player);
+          this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player, {
+            isHighlight: isCoopWordSuccess,
+          });
           return {
             completed: true,
             playerReward: setDef.reward,
@@ -954,7 +1094,9 @@ export class GameEngine {
           'chance',
           `🤝 字牌共享立功！${player.name} 与队友 ${ally.name} 联手集齐【${setDef.name}】，平分 ${setDef.reward} 金币（各获 +${myShare}${allyShare !== myShare ? `/+${allyShare}` : ''} 金币）！`
         );
-        this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player);
+        this.addTeamBondEnergy(state, player.teamId, wordBondGain, wordBondReason, player, {
+          isHighlight: isCoopWordSuccess,
+        });
         return {
           completed: true,
           playerReward: myShare,
@@ -1796,6 +1938,7 @@ export class GameEngine {
         `你激活了【${meta.name}】，本次掷骰结果必为${poolText}点！`,
         'chance'
       );
+      this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_STRATEGY_CARD, `奇谋策应【${meta.name}】`, player);
       return state;
     }
 
@@ -1815,6 +1958,7 @@ export class GameEngine {
         '你启动了双骰狂飙，本次行动将掷 2 颗骰子走 2~12 步！',
         'chance'
       );
+      this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_STRATEGY_CARD, `奇谋策应【${meta.name}】`, player);
       return state;
     }
 
@@ -1834,6 +1978,7 @@ export class GameEngine {
         '你在下回合开始前所有骑行动物决斗战力临时 +250！',
         'good'
       );
+      this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_STRATEGY_CARD, `奇谋策应【${meta.name}】`, player);
       return state;
     }
 
@@ -1853,6 +1998,7 @@ export class GameEngine {
         '你在下回合开始前所有领地过路费暴涨 50%！',
         'good'
       );
+      this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_STRATEGY_CARD, `奇谋策应【${meta.name}】`, player);
       return state;
     }
 
@@ -1890,6 +2036,7 @@ export class GameEngine {
         'chance',
         `🎲 ${player.avatarEmoji} ${player.name} 使用策略卡【${meta.name}】，精准操控前行 ${actualSteps} 步！`
       );
+      this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_STRATEGY_CARD, `奇谋策应【${meta.name}】`, player);
       const nextState = this.startMoveFromWaitRoll(state, player, actualSteps, steps, [steps], subtitle);
       if (!this.turnBroadcast && this.turnCashItems.length === 0) {
         this.setBroadcast(
@@ -2034,6 +2181,19 @@ export class GameEngine {
     target: PlayerState
   ): GameState {
     const meta = STRATEGY_CARD_META[cardKind];
+    const isDuelChallenge = cardKind === 'duel_challenge' || cardKind === 'team_duel_challenge';
+    if (meta) {
+      this.addTeamBondEnergy(
+        state,
+        player.teamId,
+        TEAM_BOND_GAIN_STRATEGY_CARD,
+        isDuelChallenge ? `战帖奇谋【${meta.name}】` : `奇谋命中【${meta.name}】`,
+        player
+      );
+      if (!isDuelChallenge) {
+        this.grantTeamBondForVictimHit(state, player, target, `遭策略【${meta.name}】打击共振`);
+      }
+    }
 
     if (cardKind === 'slow_curse') {
       target.tempSlowCurse = true;
@@ -2524,7 +2684,8 @@ export class GameEngine {
           player.teamId,
           TEAM_BOND_GAIN_ALLY_NULLIFY,
           `代出无懈可击护航 ${victim.name}`,
-          player
+          player,
+          { isHighlight: true }
         );
       }
       if (player.teamRole === 'strategist' && state.config.strategyCards) {
@@ -3233,6 +3394,7 @@ export class GameEngine {
             'move',
             `${player.avatarEmoji} ${player.name} 经过自家起点，领取补贴 +${totalBonus} 金币${harvestTag}！`
           );
+          this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_PASS_START, '经过起点共振', player);
         } else {
           const totalBonus = Math.max(0, baseLandBonus + weatherBonus);
           this.changeCash(player, totalBonus, `停靠自家起点大奖${harvestTag}`);
@@ -3241,6 +3403,7 @@ export class GameEngine {
             'move',
             `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${totalBonus} 金币${harvestTag}！`
           );
+          this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_LAND_START, '停靠起点共振', player);
         }
         // 军师策士：经过或停靠自家起点时，若手牌紧缺（<= 1 张）且未满上限，自动补抽 1 张策略卡
         if (state.config.strategyCards && player.teamRole === 'strategist') {
@@ -4220,6 +4383,7 @@ export class GameEngine {
       if (tinkerDiscount > 0 && tinkerCasterId) {
         this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
       }
+      this.grantTeamBondForTollVictim(state, player, owner, toll);
       return this.enqueueDebtsAndSettle(state, debts);
     }
 
@@ -4271,6 +4435,7 @@ export class GameEngine {
       if (tinkerDiscount > 0 && tinkerCasterId) {
         this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
       }
+      this.grantTeamBondForTollVictim(state, player, owner, toll);
       if (toll === 0) {
         this.setActorFloatingNotice(state, player, `${animal.name} 过路费 0 金币`, 'neutral', `${player.name} 过路费 0 金币`);
       }
@@ -4281,6 +4446,7 @@ export class GameEngine {
     if (tinkerDiscount > 0 && tinkerCasterId) {
       this.grantTinkerSabotageBountyIfAlly(state, tinkerCasterId, player);
     }
+    this.grantTeamBondForTollVictim(state, player, owner, toll);
     this.addLog(
       state,
       'debt',
@@ -4411,6 +4577,7 @@ export class GameEngine {
       player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
     }
     this.grantAnimalToPlayer(state, pending.tileId, player.id);
+    this.grantTeamBondForAnimalAcquire(state, player, animal.id, '收服');
 
     const buyDesc = willUseCoupon
       ? '（使用半价券五折！）'
@@ -4566,6 +4733,13 @@ export class GameEngine {
           }
         );
         this.grantTamerAllyBonus(state, player, '绿星强化');
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_STAR_GREEN,
+          `绿星强化【${def.name}】`,
+          player
+        );
         return this.endTurn(state);
       }
 
@@ -6031,7 +6205,9 @@ export class GameEngine {
         this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_WIN, '2v2 决斗胜出', atkPlayer);
       }
       if (attackerPairBonus > 0) {
-        this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', atkPlayer);
+        this.addTeamBondEnergy(state, atkTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', atkPlayer, {
+          isHighlight: true,
+        });
       }
       if (fixedMeta.bondAssaultBonus && winningSide !== 'attacker') {
         this.addTeamBondEnergy(
@@ -6050,7 +6226,9 @@ export class GameEngine {
         this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_WIN, '2v2 决斗胜出', defPlayer);
       }
       if (defenderPairBonus > 0) {
-        this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', defPlayer);
+        this.addTeamBondEnergy(state, defTeam, TEAM_BOND_GAIN_DUEL_PAIR, '2v2 拼点出对子', defPlayer, {
+          isHighlight: true,
+        });
       }
     }
   }
@@ -6813,6 +6991,17 @@ export class GameEngine {
 
     const oldOwnerName = blueOwner ? blueOwner.name : null;
     this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
+    const isStealFromEnemy = Boolean(blueOwner && blueOwner.id !== player.id);
+    this.addTeamBondEnergy(
+      state,
+      player.teamId,
+      isStealFromEnemy ? TEAM_BOND_GAIN_STAR_STEAL : TEAM_BOND_GAIN_STAR_CLAIM,
+      isStealFromEnemy ? `蓝星破敌夺取【${animal.name}】` : `蓝星收服【${animal.name}】`,
+      player
+    );
+    if (isStealFromEnemy) {
+      this.grantTeamBondForVictimHit(state, player, blueOwner, `蓝星失地共振【${animal.name}】`);
+    }
 
     this.addLog(
       state,
@@ -6943,6 +7132,17 @@ export class GameEngine {
     }
 
     this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
+    const isStealFromEnemy = Boolean(yellowOwner && yellowOwner.id !== player.id);
+    this.addTeamBondEnergy(
+      state,
+      player.teamId,
+      isStealFromEnemy ? TEAM_BOND_GAIN_STAR_STEAL : TEAM_BOND_GAIN_STAR_CLAIM,
+      isStealFromEnemy ? `黄星强夺【${animal.name}】` : `黄星契约收服【${animal.name}】`,
+      player
+    );
+    if (isStealFromEnemy) {
+      this.grantTeamBondForVictimHit(state, player, yellowOwner, `黄星失地共振【${animal.name}】`);
+    }
 
     this.addLog(
       state,
@@ -7036,6 +7236,22 @@ export class GameEngine {
       : undefined;
 
     player.ridingAnimalId = chosen.instanceId;
+    if (this.isTeamBondEnabled(state) && player.teamId && (!prevRiding || prevRiding.instanceId !== chosen.instanceId)) {
+      const tb = this.getOrInitTeamBondState(state, player.teamId);
+      if (!tb.blackStarGainByPlayer) tb.blackStarGainByPlayer = {};
+      if (tb.blackStarGainByPlayer[player.id] !== state.round) {
+        const gained = this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_STAR_BLACK,
+          `黑星换将出阵【${getAnimalDef(chosen.animalId).name}】`,
+          player
+        );
+        if (gained > 0) {
+          tb.blackStarGainByPlayer[player.id] = state.round;
+        }
+      }
+    }
     const def = getAnimalDef(chosen.animalId);
     const tierBadge =
       newPower >= 1000
@@ -8666,6 +8882,26 @@ export class GameEngine {
 
     state.pendingAction = null;
 
+    if (!pending.completedSetName && !pending.pendingStarColor) {
+      if (pending.collectedChar) {
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_CHANCE_WORD,
+          '奇遇集字共振',
+          player
+        );
+      } else {
+        this.addTeamBondEnergy(
+          state,
+          player.teamId,
+          TEAM_BOND_GAIN_CHANCE_SETTLE,
+          `奇遇见闻【${pending.card.title}】`,
+          player
+        );
+      }
+    }
+
     if (pending.pendingExtraDebts && pending.pendingExtraDebts.length > 0) {
       return this.enqueueDebtsAndSettle(state, pending.pendingExtraDebts);
     }
@@ -9280,6 +9516,9 @@ export class GameEngine {
           },
         }
       );
+    }
+    if (targetKind !== 'fate_bond') {
+      this.grantTeamBondForVictimHit(state, player, target, `奇遇【${cardTitle}】受袭共振`);
     }
   }
 
@@ -10387,6 +10626,7 @@ export class GameEngine {
         if ((state.config.maxRounds ?? 0) > 0 && state.round >= (state.config.maxRounds ?? 0)) {
           return this.finishByRoundLimit(state);
         }
+        this.grantTeamBondRoundSync(state);
         state.round += 1;
         if (this.isBossHuntMode(state)) {
           const boss = this.getBossPlayer(state);
@@ -11014,7 +11254,8 @@ export class GameEngine {
           seller.teamId,
           TEAM_BOND_GAIN_ALLY_BAIL,
           `0元保释队友 ${buyer.name}`,
-          seller
+          seller,
+          { isHighlight: true }
         );
       }
       return this.enterWaitRollOrBuyback(state, buyer);
@@ -11410,7 +11651,8 @@ export class GameEngine {
             helper.teamId,
             TEAM_BOND_GAIN_EMERGENCY_AID,
             `紧急输血队友 ${debtor.name}`,
-            helper
+            helper,
+            { isHighlight: true }
           );
         }
       }
@@ -11513,15 +11755,7 @@ export class GameEngine {
         'good',
         `${player.name} 联合特训队友【${def.name}】攻+${pending.trainAtkBonus}`
       );
-      if (player.teamId) {
-        this.addTeamBondEnergy(
-          state,
-          player.teamId,
-          TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
-          '补给站联合特训',
-          player
-        );
-      }
+      this.grantTeamBondForAllyStationExtra(state, player, '补给站联合特训');
       return this.endTurn(state);
     }
 
@@ -11547,15 +11781,7 @@ export class GameEngine {
         'good',
         `${player.name} 借调队友的【${def.name}】上阵`
       );
-      if (player.teamId) {
-        this.addTeamBondEnergy(
-          state,
-          player.teamId,
-          TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
-          '补给站借调坐骑',
-          player
-        );
-      }
+      this.grantTeamBondForAllyStationExtra(state, player, '补给站借调坐骑');
       return this.endTurn(state);
     }
 
@@ -11573,6 +11799,7 @@ export class GameEngine {
       'good',
       `${player.name} 领取队友补给 +${pending.supplyCashBonus} 金币`
     );
+    this.grantTeamBondForAllyStationExtra(state, player, '友军补给站互助');
     return this.endTurn(state);
   }
 
@@ -11735,7 +11962,7 @@ export class GameEngine {
         TEAM_BOND_GAIN_REVIVE,
         `付金复活队友 ${mate.name}`,
         player,
-        { bypassRoundCap: true }
+        { bypassRoundCap: true, isHighlight: true }
       );
     }
     return state;
@@ -13287,7 +13514,8 @@ export class GameEngine {
         dividendCapped: dividend.rawAmount > TEAM_BOND_DIVIDEND_CAP,
       };
 
-      const capHint = dividend.rawAmount > TEAM_BOND_DIVIDEND_CAP ? '（触发 1200 封顶）' : '';
+      const capHint =
+        dividend.rawAmount > TEAM_BOND_DIVIDEND_CAP ? `（触发 ${TEAM_BOND_DIVIDEND_CAP} 封顶）` : '';
       this.addLog(
         state,
         'buy',
@@ -13463,6 +13691,7 @@ export class GameEngine {
       const finalPrice = pending.currentBid;
       this.changeCash(winner, -finalPrice, `🔨 黑市拍卖竞得【${animal.name}】`);
       this.grantAnimalToPlayer(state, pending.tileId, winner.id);
+      this.grantTeamBondForAnimalAcquire(state, winner, animal.id, '拍得');
       const saved = animal.attack - finalPrice;
       const savedText = saved > 0 ? `（比原价省 ${saved} 金币）` : '';
       this.addLog(

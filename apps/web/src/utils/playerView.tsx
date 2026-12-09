@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { GameLogEntry, PlayerState } from '@animal-monopoly/shared';
+import type { GameLogEntry } from '@animal-monopoly/shared';
 import { PlayerAvatar } from '../components/PlayerAvatar';
 
 function escapeRegExp(str: string): string {
@@ -58,7 +58,7 @@ export function HighlightSelfText({
   dark = false,
 }: {
   text: string;
-  players: PlayerState[];
+  players: LogActorSource[];
   mySlotId: string | null | undefined;
   dark?: boolean;
 }): ReactNode {
@@ -86,15 +86,23 @@ export function HighlightSelfText({
   );
 }
 
+/** 战报渲染所需的最小玩家画像：局内 PlayerState 与历史归档 MatchPlayerDetail 均可结构适配 */
+export interface LogActorSource {
+  id: string;
+  name: string;
+  avatarEmoji: string;
+  avatarImage?: string | null;
+}
+
 /** 从战况日志条目解析主角玩家，并剥离句中紧随在玩家昵称前的重复动物 Emoji 前缀 */
 export function resolveLogRenderInfo(
-  log: GameLogEntry,
-  players: PlayerState[]
-): { actor: PlayerState | null; cleanText: string } {
+  log: Pick<GameLogEntry, 'message' | 'actorId'>,
+  players: LogActorSource[]
+): { actor: LogActorSource | null; cleanText: string } {
   const rawText = log.message ?? '';
 
   // 优先按 actorId 定位，否则按文本中最早出现的玩家名定位
-  let actor: PlayerState | null = log.actorId
+  let actor: LogActorSource | null = log.actorId
     ? (players.find((p) => p.id === log.actorId) ?? null)
     : null;
 
@@ -107,7 +115,9 @@ export function resolveLogRenderInfo(
       const withEmojiIdx = rawText.indexOf(`${p.avatarEmoji} ${pName}`);
       const nameOnlyIdx = rawText.indexOf(pName);
       const hitIdx =
-        withEmojiIdx !== -1 ? withEmojiIdx : nameOnlyIdx !== -1 ? nameOnlyIdx : Number.POSITIVE_INFINITY;
+        withEmojiIdx !== -1 ? withEmojiIdx : nameOnlyIdx !== -1 ? nameOnlyIdx : -1;
+      // 文本中完全没出现的玩家不参与兜底，避免纯系统播报被随机挂上某位玩家的头像
+      if (hitIdx < 0) continue;
       if (hitIdx < bestIdx || (hitIdx === bestIdx && pName.length > bestLen)) {
         bestIdx = hitIdx;
         bestLen = pName.length;
@@ -129,6 +139,21 @@ export function resolveLogRenderInfo(
   return { actor, cleanText };
 }
 
+/**
+ * 将历史归档战报的「[第N轮] 文案」还原为可复用 RichGameLogRow 的日志条目。
+ * 归档只保留了拼好轮次前缀的纯文本，这里解析出轮次并按文中出现的玩家名反推当事人。
+ */
+export function parseHighlightLogEntry(line: string, index = 0): GameLogEntry {
+  const matched = /^\s*\[第\s*(\d+)\s*轮\]\s*/.exec(line ?? '');
+  return {
+    id: `highlight-${index}`,
+    round: matched ? Number(matched[1]) : 0,
+    timestamp: 0,
+    type: 'system',
+    message: matched ? (line ?? '').slice(matched[0].length) : (line ?? ''),
+  };
+}
+
 /** 渲染单条「战况」消息：自动携带主角自定义头像，并将本人名字替换为蓝色加粗「我」 */
 export function RichGameLogRow({
   log,
@@ -136,7 +161,7 @@ export function RichGameLogRow({
   mySlotId,
 }: {
   log: GameLogEntry;
-  players: PlayerState[];
+  players: LogActorSource[];
   mySlotId: string | null | undefined;
 }) {
   const effectiveText =
@@ -146,21 +171,23 @@ export function RichGameLogRow({
 
   return (
     <div
-      className={`flex items-start gap-1.5 rounded-xl border px-2 py-1.5 text-[11px] leading-snug transition sm:gap-2 sm:px-2.5 sm:py-2 sm:text-xs sm:leading-relaxed ${
+      className={`flex items-center gap-1.5 rounded-xl border px-2 py-1.5 text-[11px] leading-snug transition sm:gap-2 sm:px-2.5 sm:py-2 sm:text-xs sm:leading-relaxed ${
         isMyLog
           ? 'border-blue-200 bg-blue-50/70 text-slate-800'
           : 'border-slate-100 bg-slate-50/75 text-slate-700'
       }`}
     >
-      <span className="mt-0.5 shrink-0 rounded bg-slate-200/80 px-1 py-0.5 text-[9px] font-bold text-slate-600 sm:text-[10px]">
-        R{log.round}
-      </span>
+      {log.round > 0 && (
+        <span className="shrink-0 self-center rounded bg-slate-200/80 px-1 py-0.5 text-[9px] font-bold text-slate-600 sm:text-[10px]">
+          R{log.round}
+        </span>
+      )}
       {actor && (
         <PlayerAvatar
           avatarEmoji={actor.avatarEmoji}
           avatarImage={actor.avatarImage}
           alt={actor.name}
-          className="mt-0.5 h-5 w-5 shrink-0 border bg-white shadow-2xs"
+          className="h-5 w-5 shrink-0 self-center border bg-white shadow-2xs"
           emojiClassName="text-xs"
         />
       )}

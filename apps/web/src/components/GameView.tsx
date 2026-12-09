@@ -90,12 +90,13 @@ import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import type { DuelOutroState } from './ActionModals';
 import { DiceOverlay, type DiceAnimPayload } from './DiceOverlay';
-import { TollEffectOverlay } from './TollEffectOverlay';
+import { BondChargeNoticeList, TollEffectOverlay } from './TollEffectOverlay';
 import {
   PassiveTriggerToastStack,
   type ActivePassiveToast,
 } from './PassiveTriggerToastStack';
 import { BountyWantedOverlay } from './BountyWantedOverlay';
+import { TeamBondHeaderPill } from './TeamBondHeaderPill';
 import { PlayerAvatar } from './PlayerAvatar';
 import {
   HighlightSelfText,
@@ -403,12 +404,18 @@ export function GameView({
   const [diceAnim, setDiceAnim] = useState<DiceAnimPayload | null>(null);
   const [visualPositions, setVisualPositions] = useState<Record<string, string>>({});
   const [visualCashMap, setVisualCashMap] = useState<Record<string, number>>({});
+  const [visualBondEnergyMap, setVisualBondEnergyMap] = useState<Partial<Record<TeamId, number>>>({});
   const [cashBannerItems, setCashBannerItems] = useState<CashChangeItem[]>([]);
+  const [bondBannerNotices, setBondBannerNotices] = useState<PassiveTriggerItem[]>([]);
   const [activeTollEvent, setActiveTollEvent] = useState<TollEvent | null>(null);
   const [lossOverlayItems, setLossOverlayItems] = useState<CashChangeItem[]>([]);
+  const [bondLossNotices, setBondLossNotices] = useState<PassiveTriggerItem[]>([]);
   const [activePassiveToasts, setActivePassiveToasts] = useState<ActivePassiveToast[]>([]);
   const [highlightedPassivePlayers, setHighlightedPassivePlayers] = useState<
     Record<string, { sourceKind: PassiveTriggerItem['sourceKind']; sourceId: PassiveTriggerItem['sourceId'] }>
+  >({});
+  const [bondPulseByTeam, setBondPulseByTeam] = useState<
+    Partial<Record<TeamId, { delta: number; energyAfter: number; key: string }>>
   >({});
   const [activeBroadcast, setActiveBroadcast] = useState<PublicBroadcast | null>(null);
   const [activeBountyReveal, setActiveBountyReveal] = useState<BountyState | null>(null);
@@ -476,6 +483,7 @@ export function GameView({
   // 被动提示条的消失计时器（按 instanceId 记录；仅在无互动弹窗遮挡时才开始计时）
   const passiveToastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const passiveBadgeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const bondPulseTimersRef = useRef<Partial<Record<TeamId, ReturnType<typeof setTimeout>>>>({});
   const isPlayingRef = useRef<boolean>(false);
   const isBigStagePlayingRef = useRef<boolean>(false);
   const phaseRef = useRef(game.phase);
@@ -545,6 +553,55 @@ export function GameView({
     return [...incoming, ...base.filter((l) => !seen.has(l.id))].slice(0, 120);
   };
 
+  const isTeamBondEnabledFor = (g: GameState) =>
+    g.config.teamMode === 'fixed_2v2' && Boolean(g.config.teamBondUltimate);
+
+  const extractTeamBondChargeItems = (
+    items: PassiveTriggerItem[] | undefined,
+    relatedCashItems?: CashChangeItem[],
+    relatedTollEvent?: TollEvent
+  ): PassiveTriggerItem[] => {
+    const curGame = gameRef.current;
+    if (!items || items.length === 0 || !isTeamBondEnabledFor(curGame)) return [];
+    const actionBonds = items.filter(
+      (it) =>
+        it.sourceKind === 'team_bond' &&
+        it.sourceId === 'team_bond' &&
+        it.bondScope !== 'round_sync'
+    );
+    if (actionBonds.length === 0) return [];
+
+    // 仅保留当前财务卡片主体（付款方/进账方）所在队伍的行动充能，排除别队与全局轮次结算
+    const focusTeamIds = new Set<TeamId>();
+    if (relatedTollEvent) {
+      const payer = curGame.players.find((p) => p.id === relatedTollEvent.payerId);
+      if (payer?.teamId) focusTeamIds.add(payer.teamId);
+    } else if (relatedCashItems && relatedCashItems.length > 0) {
+      const nonDebt = relatedCashItems.filter(
+        (i) => !i.reason.startsWith('折价变卖') && i.reason !== '还清债务'
+      );
+      const myItems = mySlotId ? nonDebt.filter((i) => i.playerId === mySlotId) : [];
+      const myNet = myItems.reduce((s, i) => s + i.delta, 0);
+      const lossList = nonDebt.filter((i) => i.delta < 0);
+      const gainList = nonDebt.filter((i) => i.delta > 0);
+      const focusItems =
+        myNet > 0
+          ? myItems.filter((i) => i.delta > 0)
+          : myNet < 0
+            ? myItems.filter((i) => i.delta < 0)
+            : lossList.length > 0
+              ? lossList
+              : gainList;
+      for (const ci of focusItems) {
+        const pl = curGame.players.find((p) => p.id === ci.playerId);
+        if (pl?.teamId) focusTeamIds.add(pl.teamId);
+      }
+    }
+
+    if (focusTeamIds.size === 0) return [];
+    return actionBonds.filter((it) => it.teamId && focusTeamIds.has(it.teamId));
+  };
+
   const flushDeferredFeedback = () => {
     if (deferredLogsRef.current.length > 0) {
       const pendingLogs = deferredLogsRef.current;
@@ -565,18 +622,27 @@ export function GameView({
     const holdingBigStage =
       isBigStagePlayingRef.current ||
       Boolean(pendingBroadcast && isBigStageBroadcast(pendingBroadcast));
+    let embeddedBondIds: Set<string> | undefined;
     if (!holdingBigStage) {
       setVisualCashMap({});
+      setVisualBondEnergyMap({});
       if (deferredCashRef.current.length > 0) {
         const pendingItems = deferredCashRef.current;
         deferredCashRef.current = [];
-        showCashFeedback(pendingItems);
+        const inlineBonds = extractTeamBondChargeItems(
+          deferredPassiveTriggersRef.current,
+          pendingItems
+        );
+        if (inlineBonds.length > 0) {
+          embeddedBondIds = new Set(inlineBonds.map((b) => b.id));
+        }
+        showCashFeedback(pendingItems, false, inlineBonds);
       }
-    }
-    if (deferredPassiveTriggersRef.current.length > 0) {
-      const pendingPassives = deferredPassiveTriggersRef.current;
-      deferredPassiveTriggersRef.current = [];
-      emitPassiveTriggers(pendingPassives);
+      if (deferredPassiveTriggersRef.current.length > 0) {
+        const pendingPassives = deferredPassiveTriggersRef.current;
+        deferredPassiveTriggersRef.current = [];
+        emitPassiveTriggers(pendingPassives, embeddedBondIds);
+      }
     }
   };
   const currentPlayingRef = useRef<{
@@ -615,14 +681,43 @@ export function GameView({
     }>
   >([]);
 
-  const emitPassiveTriggers = (items: PassiveTriggerItem[]) => {
+  const emitPassiveTriggers = (items: PassiveTriggerItem[], embeddedBondIds?: Set<string>) => {
     if (!items || items.length === 0) return;
+    const teamBondOn = isTeamBondEnabledFor(gameRef.current);
     const badgeOwners = new Map<
       string,
       { sourceKind: PassiveTriggerItem['sourceKind']; sourceId: PassiveTriggerItem['sourceId'] }
     >();
+    const teamDeltaMap = new Map<TeamId, { delta: number; energyAfter: number; lastId: string }>();
     for (const it of items) {
+      if (it.sourceKind === 'team_bond' && !teamBondOn) continue;
       badgeOwners.set(it.playerId, { sourceKind: it.sourceKind, sourceId: it.sourceId });
+      if (it.sourceKind === 'team_bond' && it.sourceId === 'team_bond' && it.teamId && it.bondDelta) {
+        const prevEntry = teamDeltaMap.get(it.teamId);
+        teamDeltaMap.set(it.teamId, {
+          delta: (prevEntry?.delta ?? 0) + it.bondDelta,
+          energyAfter: it.bondEnergyAfter ?? prevEntry?.energyAfter ?? 0,
+          lastId: it.id,
+        });
+      }
+    }
+    for (const [tid, info] of teamDeltaMap.entries()) {
+      const pulseKey = `${info.lastId}_${Date.now()}`;
+      setBondPulseByTeam((prev) => ({
+        ...prev,
+        [tid]: { delta: info.delta, energyAfter: info.energyAfter, key: pulseKey },
+      }));
+      const oldPulseTimer = bondPulseTimersRef.current[tid];
+      if (oldPulseTimer) clearTimeout(oldPulseTimer);
+      bondPulseTimersRef.current[tid] = setTimeout(() => {
+        delete bondPulseTimersRef.current[tid];
+        setBondPulseByTeam((prev) => {
+          if (!prev[tid] || prev[tid]?.key !== pulseKey) return prev;
+          const copy = { ...prev };
+          delete copy[tid];
+          return copy;
+        });
+      }, 1800);
     }
     if (badgeOwners.size > 0) {
       setHighlightedPassivePlayers((prev) => {
@@ -647,7 +742,21 @@ export function GameView({
       }
     }
 
-    const toastItems = items.filter((it) => it.displayMode === 'toast');
+    const toastItems = items.filter((it) => {
+      if (it.displayMode !== 'toast') return false;
+      if (it.sourceKind === 'team_bond') {
+        if (!teamBondOn) return false;
+        // 已被同帧扣款/进账/过路费卡二合一内嵌的充能（且未满 100%）不再重复弹左下角 Toast
+        if (
+          it.sourceId === 'team_bond' &&
+          embeddedBondIds?.has(it.id) &&
+          (it.bondEnergyAfter ?? 0) < TEAM_BOND_MAX_ENERGY
+        ) {
+          return false;
+        }
+      }
+      return true;
+    });
     if (toastItems.length === 0) return;
 
     const prepared: ActivePassiveToast[] = toastItems.map((it) => ({
@@ -663,10 +772,12 @@ export function GameView({
     animTimersRef.current = [];
   };
 
-  const showTollEffect = (event: TollEvent) => {
+  const showTollEffect = (event: TollEvent, inlineBondItems: PassiveTriggerItem[] = []) => {
     if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
     if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
     setLossOverlayItems([]);
+    setBondBannerNotices([]);
+    setBondLossNotices(isTeamBondEnabledFor(gameRef.current) ? inlineBondItems : []);
     setActiveTollEvent(event);
     if (event.ownerId === mySlotId) {
       soundService.playCoin();
@@ -675,19 +786,30 @@ export function GameView({
     }
     tollTimerRef.current = setTimeout(() => {
       setActiveTollEvent(null);
+      setBondLossNotices([]);
     }, 3000);
   };
 
-  const showCashBannerFor = (list: CashChangeItem[], durationMs: number) => {
+  const showCashBannerFor = (
+    list: CashChangeItem[],
+    durationMs: number,
+    inlineBondItems: PassiveTriggerItem[] = []
+  ) => {
     if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
     setCashBannerItems(list);
+    setBondBannerNotices(isTeamBondEnabledFor(gameRef.current) ? inlineBondItems : []);
     soundService.playCoin();
     bannerTimerRef.current = setTimeout(() => {
       setCashBannerItems([]);
+      setBondBannerNotices([]);
     }, durationMs);
   };
 
-  const showCashFeedback = (items: CashChangeItem[], hasToll = false) => {
+  const showCashFeedback = (
+    items: CashChangeItem[],
+    hasToll = false,
+    inlineBondItems: PassiveTriggerItem[] = []
+  ) => {
     if (!items || items.length === 0) return;
     if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
 
@@ -713,8 +835,12 @@ export function GameView({
     const gainList = nonDebtItems.filter((i) => i.delta > 0);
     const myItems = mySlotId ? nonDebtItems.filter((i) => i.playerId === mySlotId) : [];
     const myNet = myItems.reduce((sum, i) => sum + i.delta, 0);
+    const safeBondItems = isTeamBondEnabledFor(gameRef.current) ? inlineBondItems : [];
 
     if (hasToll) {
+      if (safeBondItems.length > 0) {
+        setBondLossNotices((prev) => (prev.length > 0 ? prev : safeBondItems));
+      }
       // 同一步路过起点领补贴又踩他人领地付过路费时，先记录起点补贴，待过路费卡片收起后顺延提示
       const extraGains = myItems.filter((i) => i.delta > 0 && !i.reason.includes('过路费'));
       if (extraGains.length > 0) {
@@ -728,22 +854,27 @@ export function GameView({
       if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
       setActiveTollEvent(null);
       setLossOverlayItems([]);
+      setBondLossNotices([]);
       const myGains = myItems.filter((i) => i.delta > 0);
-      showCashBannerFor(myGains.length > 0 ? myGains : gainList, 2500);
+      showCashBannerFor(myGains.length > 0 ? myGains : gainList, 2500, safeBondItems);
     } else if (myNet < 0 || lossList.length > 0) {
       if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
       if (tollTimerRef.current) clearTimeout(tollTimerRef.current);
       if (bannerTimerRef.current) clearTimeout(bannerTimerRef.current);
       setActiveTollEvent(null);
       setCashBannerItems([]);
+      setBondBannerNotices([]);
       const myLosses = myItems.filter((i) => i.delta < 0);
       setLossOverlayItems(myNet < 0 && myLosses.length > 0 ? myLosses : lossList);
+      setBondLossNotices(safeBondItems);
       soundService.playLoseCoins();
       lossOverlayTimerRef.current = setTimeout(() => {
         setLossOverlayItems([]);
+        setBondLossNotices([]);
       }, 2400);
     } else if (gainList.length > 0) {
-      showCashBannerFor(gainList, 2500);
+      setBondLossNotices([]);
+      showCashBannerFor(gainList, 2500, safeBondItems);
     }
   };
 
@@ -948,6 +1079,10 @@ export function GameView({
       passiveToastTimersRef.current.clear();
       for (const bt of Object.values(passiveBadgeTimersRef.current)) clearTimeout(bt);
       passiveBadgeTimersRef.current = {};
+      for (const bpt of Object.values(bondPulseTimersRef.current)) {
+        if (bpt) clearTimeout(bpt);
+      }
+      bondPulseTimersRef.current = {};
       pendingBountyRef.current = null;
       animQueueRef.current = [];
       deferredCashRef.current = [];
@@ -1039,8 +1174,14 @@ export function GameView({
         setFrozenLogs(null);
       }
 
+      const finishedBondItems = extractTeamBondChargeItems(
+        finishedPassives,
+        finishedCash,
+        finishedToll
+      );
+
       if (finishedToll) {
-        showTollEffect(finishedToll);
+        showTollEffect(finishedToll, finishedBondItems);
       }
 
       if (finishedBroadcast) {
@@ -1050,6 +1191,11 @@ export function GameView({
       const willPlayBigStageAfterStep =
         Boolean(finishedBroadcast && isBigStageBroadcast(finishedBroadcast)) ||
         isBigStagePlayingRef.current;
+
+      let embeddedBondIds: Set<string> | undefined;
+      if (finishedToll && finishedBondItems.length > 0) {
+        embeddedBondIds = new Set(finishedBondItems.map((b) => b.id));
+      }
 
       // 棋子走完落地，若本步同时触发了 3D 大舞台播报（如擂台/掠夺），先保留资金锁待 3D 舞台关闭后再弹扣款/进账提示
       if (finishedCash && finishedCash.length > 0) {
@@ -1107,12 +1253,34 @@ export function GameView({
             }
             return copy;
           });
-          showCashFeedback(finishedCash, Boolean(finishedToll));
+          if (finishedBondItems.length > 0) {
+            embeddedBondIds = new Set(finishedBondItems.map((b) => b.id));
+          }
+          showCashFeedback(finishedCash, Boolean(finishedToll), finishedBondItems);
         }
       }
 
       if (finishedPassives && finishedPassives.length > 0) {
-        emitPassiveTriggers(finishedPassives);
+        if (willPlayBigStageAfterStep) {
+          deferredPassiveTriggersRef.current.push(...finishedPassives);
+        } else {
+          const teamIdsToClear = new Set<TeamId>();
+          for (const pt of finishedPassives) {
+            if (pt.sourceKind === 'team_bond' && pt.teamId) {
+              teamIdsToClear.add(pt.teamId);
+            }
+          }
+          if (teamIdsToClear.size > 0) {
+            setVisualBondEnergyMap((prev) => {
+              const copy = { ...prev };
+              for (const tid of teamIdsToClear) {
+                delete copy[tid];
+              }
+              return copy;
+            });
+          }
+          emitPassiveTriggers(finishedPassives, embeddedBondIds);
+        }
       }
 
       const involvedIds = new Set<string>([item.actorId]);
@@ -1607,6 +1775,27 @@ export function GameView({
       });
     };
 
+    const lockVisualBondEnergy = (items: PassiveTriggerItem[]) => {
+      if (!isTeamBondEnabledFor(game)) return;
+      const deltaByTeam = new Map<TeamId, number>();
+      for (const it of items) {
+        if (it.sourceKind === 'team_bond' && it.sourceId === 'team_bond' && it.teamId && it.bondDelta) {
+          deltaByTeam.set(it.teamId, (deltaByTeam.get(it.teamId) ?? 0) + it.bondDelta);
+        }
+      }
+      if (deltaByTeam.size === 0) return;
+      setVisualBondEnergyMap((prev) => {
+        const next = { ...prev };
+        for (const [tid, totalDelta] of deltaByTeam.entries()) {
+          if (next[tid] === undefined) {
+            const curEnergy = game.teamBondStates?.[tid]?.energy ?? 0;
+            next[tid] = Math.max(0, curEnergy - totalDelta);
+          }
+        }
+        return next;
+      });
+    };
+
     const broadcast = game.publicBroadcast;
     let willShowBigStageNow = false;
     if (broadcast && currentBroadcastSeq && currentBroadcastSeq !== lastBroadcastSeqRef.current) {
@@ -1640,6 +1829,13 @@ export function GameView({
       }
     }
 
+    const passiveTriggers = game.recentPassiveTriggers;
+    const hasNewPassives = Boolean(
+      passiveTriggers && currentPassiveSeq && currentPassiveSeq !== lastPassiveSeqRef.current
+    );
+    const framePassives = hasNewPassives ? passiveTriggers!.items : [];
+    let frameEmbeddedBondIds: Set<string> | undefined;
+
     const cashChanges = game.recentCashChanges;
     if (cashChanges && currentCashSeq && currentCashSeq !== lastCashSeqRef.current) {
       lastCashSeqRef.current = currentCashSeq;
@@ -1669,16 +1865,28 @@ export function GameView({
           const isDeferredTollDecision = Boolean(
             step?.tollEvent && linkedSeq && step.actionSeq === linkedSeq
           );
-          if (isDeferredTollDecision && step?.tollEvent) {
-            showTollEffect(step.tollEvent);
+          const canEmbedSameFrame =
+            framePassives.length > 0 &&
+            passiveTriggers?.linkedActionSeq === linkedSeq;
+          const inlineBonds = canEmbedSameFrame
+            ? extractTeamBondChargeItems(
+                framePassives,
+                items,
+                isDeferredTollDecision ? step?.tollEvent : undefined
+              )
+            : [];
+          if (inlineBonds.length > 0) {
+            frameEmbeddedBondIds = new Set(inlineBonds.map((b) => b.id));
           }
-          showCashFeedback(items, isDeferredTollDecision);
+          if (isDeferredTollDecision && step?.tollEvent) {
+            showTollEffect(step.tollEvent, inlineBonds);
+          }
+          showCashFeedback(items, isDeferredTollDecision, inlineBonds);
         }
       }
     }
 
-    const passiveTriggers = game.recentPassiveTriggers;
-    if (passiveTriggers && currentPassiveSeq && currentPassiveSeq !== lastPassiveSeqRef.current) {
+    if (hasNewPassives && passiveTriggers) {
       lastPassiveSeqRef.current = currentPassiveSeq;
       const passiveItems = passiveTriggers.items;
       if (passiveItems.length > 0) {
@@ -1687,13 +1895,23 @@ export function GameView({
           (linkedSeq && newlyEnqueued?.seq === linkedSeq ? newlyEnqueued : null) ??
           (linkedSeq ? animQueueRef.current.find((q) => q.seq === linkedSeq) : null) ??
           (linkedSeq && currentPlayingRef.current?.seq === linkedSeq ? currentPlayingRef.current : null);
+        const isBigStageForPassives = isBigStagePlayingRef.current || willShowBigStageNow;
 
         if (targetAnim) {
           targetAnim.passiveTriggers = passiveItems;
-        } else if (isPlayingRef.current || animQueueRef.current.length > 0 || inChanceModal) {
+          lockVisualBondEnergy(passiveItems);
+        } else if (
+          isPlayingRef.current ||
+          animQueueRef.current.length > 0 ||
+          inChanceModal ||
+          isBigStageForPassives
+        ) {
           deferredPassiveTriggersRef.current.push(...passiveItems);
+          if (inChanceModal || isBigStageForPassives) {
+            lockVisualBondEnergy(passiveItems);
+          }
         } else {
-          emitPassiveTriggers(passiveItems);
+          emitPassiveTriggers(passiveItems, frameEmbeddedBondIds);
         }
       }
     }
@@ -1928,6 +2146,52 @@ export function GameView({
     return false;
   }, [isSpectator, pendingActor, mySlotId, isHost, game.phase]);
 
+  // 固定组队 2v2 开启合体技时，解析当前己方队伍羁绊充能与释放就绪状态（联机固定己方，热座多人跟随可操作玩家）
+  const ownTeamBondSummary = useMemo(() => {
+    if (game.config.teamMode !== 'fixed_2v2' || !game.config.teamBondUltimate || isSpectator) {
+      return null;
+    }
+    const localHumanCount = game.players.filter((pl) => pl.isLocalHuman && !pl.bankrupt).length;
+    const owner =
+      localHumanCount > 1 && canOperateCurrent && currentPlayer
+        ? currentPlayer
+        : myPlayer ?? currentPlayer;
+    if (!owner?.teamId) return null;
+    const teamAlive = game.players.some((pl) => pl.teamId === owner.teamId && !pl.bankrupt);
+    if (!teamAlive) return null;
+    const tb = game.teamBondStates?.[owner.teamId];
+    const energy = visualBondEnergyMap[owner.teamId] ?? tb?.energy ?? 0;
+    const cooldownUntilRound = tb?.cooldownUntilRound ?? 0;
+    const inCooldown = game.round < cooldownUntilRound;
+    const canCastNow =
+      !owner.bankrupt &&
+      owner.jailTurnsLeft === 0 &&
+      game.phase === 'WAIT_ROLL' &&
+      canOperateCurrent &&
+      currentPlayer?.id === owner.id &&
+      !currentPlayer?.pendingForkBranch &&
+      energy >= TEAM_BOND_MAX_ENERGY &&
+      !inCooldown;
+    return {
+      teamId: owner.teamId,
+      energy,
+      cooldownUntilRound,
+      canCastNow,
+    };
+  }, [
+    game.config.teamMode,
+    game.config.teamBondUltimate,
+    game.players,
+    game.teamBondStates,
+    game.round,
+    game.phase,
+    isSpectator,
+    canOperateCurrent,
+    currentPlayer,
+    myPlayer,
+    visualBondEnergyMap,
+  ]);
+
   // 当前是否有全屏互动弹窗遮挡棋盘（与 ActionModals / 策略卡弹窗的展示条件保持一致）
   const isBlockingModalVisible = (() => {
     if (duelOutro) return true;
@@ -1957,12 +2221,14 @@ export function GameView({
       passiveToastTimersRef.current.clear();
       return;
     }
+    const isCompactViewport = typeof window !== 'undefined' && window.innerWidth < 640;
+    const toastDurationMs = isCompactViewport ? 1800 : 2400;
     for (const toast of activePassiveToasts) {
       if (passiveToastTimersRef.current.has(toast.instanceId)) continue;
       const t = setTimeout(() => {
         passiveToastTimersRef.current.delete(toast.instanceId);
         setActivePassiveToasts((prev) => prev.filter((x) => x.instanceId !== toast.instanceId));
-      }, 2600);
+      }, toastDurationMs);
       passiveToastTimersRef.current.set(toast.instanceId, t);
     }
   }, [activePassiveToasts, isBlockingModalVisible]);
@@ -2018,7 +2284,7 @@ export function GameView({
       !isBigStagePlaying &&
       !isStepAnimating &&
       !inChance &&
-      deferredCashRef.current.length > 0
+      (deferredCashRef.current.length > 0 || deferredPassiveTriggersRef.current.length > 0)
     ) {
       flushDeferredFeedback();
     }
@@ -2337,6 +2603,17 @@ export function GameView({
                 </span>
               );
             })()}
+            {ownTeamBondSummary && (
+              <TeamBondHeaderPill
+                teamId={ownTeamBondSummary.teamId}
+                energy={ownTeamBondSummary.energy}
+                cooldownUntilRound={ownTeamBondSummary.cooldownUntilRound}
+                currentRound={game.round}
+                canCastNow={ownTeamBondSummary.canCastNow}
+                disabled={isActionPending}
+                onClick={() => setTeamBondModalOpen(true)}
+              />
+            )}
             {game.config.teamMode === 'boss_hunt' && game.bossHuntState && (() => {
               const allianceMeta = getBossAllianceTeamMeta(game.config);
               const allianceTotal = game.players
@@ -2978,6 +3255,7 @@ export function GameView({
             <TollEffectOverlay
               event={activeTollEvent}
               lossItems={lossOverlayItems}
+              bondNotices={isTeamBondEnabledFor(game) ? bondLossNotices : []}
               mySlotId={mySlotId}
               enableEffectAnim={enableCashEffectAnim}
               onClose={() => {
@@ -2985,6 +3263,7 @@ export function GameView({
                 if (lossOverlayTimerRef.current) clearTimeout(lossOverlayTimerRef.current);
                 setActiveTollEvent(null);
                 setLossOverlayItems([]);
+                setBondLossNotices([]);
               }}
             />
             {visibleBroadcast && (
@@ -3079,6 +3358,13 @@ export function GameView({
                       </div>
                     ))}
                   </div>
+                  {isTeamBondEnabledFor(game) && (
+                    <BondChargeNoticeList
+                      notices={bondBannerNotices}
+                      className="mt-1.5"
+                      pillClassName="bg-amber-50 text-[10px]"
+                    />
+                  )}
                 </div>
               </div>
             )}
@@ -3956,7 +4242,9 @@ export function GameView({
                           eliminated: allEliminated,
                           eliminatedLabel: '全灭',
                           isSelf: isSelfTeam,
-                          teamBondEnergy: game.config.teamBondUltimate ? (tb?.energy ?? 0) : undefined,
+                          teamBondEnergy: game.config.teamBondUltimate
+                            ? (visualBondEnergyMap[tid] ?? tb?.energy ?? 0)
+                            : undefined,
                           teamAegisActive: isTeamAegisActive(game, tid),
                           members: memberRows,
                           tooltip: `点击展开/收起：${meta.name}队员明细（${detailTip}）`,
@@ -4132,9 +4420,10 @@ export function GameView({
                                   return null;
                                 }
                                 const tb = game.teamBondStates?.[bondOwner.teamId];
-                                const energy = tb?.energy ?? 0;
+                                const energy = visualBondEnergyMap[bondOwner.teamId] ?? tb?.energy ?? 0;
                                 const cooldownUntil = tb?.cooldownUntilRound ?? 0;
                                 const inCooldown = game.round < cooldownUntil;
+                                const bondPulse = bondPulseByTeam[bondOwner.teamId];
                                 const canCastBondNow =
                                   game.phase === 'WAIT_ROLL' &&
                                   canOperateCurrent &&
@@ -4154,14 +4443,24 @@ export function GameView({
                                           ? `合体技冷却中（第 ${cooldownUntil} 轮恢复），点击查看详情`
                                           : `全队羁绊能量 ${energy}% / ${TEAM_BOND_MAX_ENERGY}%（点击查看或发动合体技）`
                                     }
-                                    className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-black transition active:scale-95 disabled:opacity-60 ${
+                                    className={`relative inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] font-black transition active:scale-95 disabled:opacity-60 ${
                                       canCastBondNow
                                         ? 'animate-pulse border-amber-300 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 text-white shadow-2xs'
                                         : inCooldown
                                           ? 'border-slate-200 bg-white/85 text-slate-500 hover:bg-white'
-                                          : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
+                                          : bondPulse
+                                            ? 'border-amber-400 bg-amber-100 text-amber-900 ring-2 ring-amber-400/75 shadow-xs'
+                                            : 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100'
                                     }`}
                                   >
+                                    {bondPulse && (
+                                      <span
+                                        key={bondPulse.key}
+                                        className="animate-bond-delta-float pointer-events-none absolute -top-4 right-0 z-20 rounded-full bg-amber-500 px-1.5 py-0.2 text-[9px] font-black whitespace-nowrap text-white shadow-sm ring-1 ring-white"
+                                      >
+                                        +{bondPulse.delta}%
+                                      </span>
+                                    )}
                                     <span>⚡</span>
                                     <span>
                                       {canCastBondNow
@@ -4290,34 +4589,49 @@ export function GameView({
                               {isTeamMode &&
                                 game.config.teamBondUltimate &&
                                 row.teamBondEnergy !== undefined &&
-                                !row.eliminated && (
-                                  <div className="mt-1 flex items-center gap-1.5 text-[9.5px] font-black">
-                                    <span
-                                      className={`shrink-0 ${
-                                        row.teamBondEnergy >= TEAM_BOND_MAX_ENERGY
-                                          ? 'text-orange-600'
-                                          : 'text-amber-700'
-                                      }`}
-                                    >
-                                      ⚡{row.teamBondEnergy}%
-                                    </span>
-                                    <div className="h-1 flex-1 overflow-hidden rounded-full bg-amber-100">
-                                      <div
-                                        className={`h-full rounded-full transition-all ${
+                                !row.eliminated && (() => {
+                                  const rowPulse = bondPulseByTeam[row.key as TeamId];
+                                  return (
+                                    <div className="mt-1 flex items-center gap-1.5 text-[9.5px] font-black">
+                                      <span
+                                        className={`shrink-0 ${
                                           row.teamBondEnergy >= TEAM_BOND_MAX_ENERGY
-                                            ? 'bg-gradient-to-r from-amber-500 to-rose-500'
-                                            : 'bg-amber-400'
+                                            ? 'text-orange-600'
+                                            : rowPulse
+                                              ? 'text-amber-600'
+                                              : 'text-amber-700'
                                         }`}
-                                        style={{ width: `${Math.min(100, row.teamBondEnergy)}%` }}
-                                      />
-                                    </div>
-                                    {row.teamAegisActive && (
-                                      <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.2 text-[9px] font-black text-sky-700 ring-1 ring-sky-300">
-                                        🛡️防线中
+                                      >
+                                        ⚡{row.teamBondEnergy}%
                                       </span>
-                                    )}
-                                  </div>
-                                )}
+                                      {rowPulse && (
+                                        <span
+                                          key={rowPulse.key}
+                                          className="shrink-0 rounded-full bg-amber-500 px-1 py-0 text-[8.5px] font-black text-white shadow-2xs"
+                                        >
+                                          +{rowPulse.delta}%
+                                        </span>
+                                      )}
+                                      <div className="h-1 flex-1 overflow-hidden rounded-full bg-amber-100">
+                                        <div
+                                          className={`h-full rounded-full transition-all ${
+                                            row.teamBondEnergy >= TEAM_BOND_MAX_ENERGY
+                                              ? 'bg-gradient-to-r from-amber-500 to-rose-500'
+                                              : rowPulse
+                                                ? 'bg-amber-500'
+                                                : 'bg-amber-400'
+                                          }`}
+                                          style={{ width: `${Math.min(100, row.teamBondEnergy)}%` }}
+                                        />
+                                      </div>
+                                      {row.teamAegisActive && (
+                                        <span className="shrink-0 rounded-full bg-sky-100 px-1.5 py-0.2 text-[9px] font-black text-sky-700 ring-1 ring-sky-300">
+                                          🛡️防线中
+                                        </span>
+                                      )}
+                                    </div>
+                                  );
+                                })()}
                               {isTeamExpanded && row.members && (
                                 <div className="mt-1.5 space-y-1 border-t border-slate-100 pt-1.5">
                                   {row.members.map((m) => (

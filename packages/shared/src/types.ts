@@ -2274,12 +2274,16 @@ export type TeamBondUltimateKind = 'assault' | 'aegis' | 'dividend';
 export interface TeamBondTeamState {
   /** 当前羁绊能量（0 ~ 100） */
   energy: number;
-  /** 最近累计常规充能的大轮次（用于每大轮 40 点软上限） */
+  /** 最近累计常规充能的大轮次（用于每大轮常规软上限） */
   roundGainRound?: number;
   /** 本大轮已累计常规充能值 */
   roundGainTotal?: number;
   /** 每名队员最近一次触发「互踩队友领地」充能的大轮次（每人每轮限 1 次） */
   allyTileGainByPlayer?: Record<string, number>;
+  /** 每名队员最近一次触发「友军补给站额外充能」的大轮次（每人每轮限 1 次） */
+  allyStationGainByPlayer?: Record<string, number>;
+  /** 每名队员最近一次触发「黑星换乘」充能的大轮次（每人每轮限 1 次） */
+  blackStarGainByPlayer?: Record<string, number>;
   /** 本队最近一次触发「紧急输血」充能的大轮次（每轮限 1 次） */
   emergencyAidGainRound?: number;
   /** 释放合体技后冷却截止大轮次（state.round < cooldownUntilRound 时不可释放且不接收常规充能） */
@@ -2311,6 +2315,11 @@ export interface PassiveTriggerItem {
   effectText: string;
   /** toast：显示在非阻塞微横幅流并点亮徽章；inline_only：已在主弹窗原位展示，仅点亮玩家栏徽章 */
   displayMode: 'toast' | 'inline_only';
+  /** 仅羁绊充能使用：所属队伍 ID、本次充能增量、充能后总能量及来源作用域 */
+  teamId?: TeamId;
+  bondDelta?: number;
+  bondEnergyAfter?: number;
+  bondScope?: 'action' | 'round_sync';
 }
 
 export interface RecentPassiveTriggers {

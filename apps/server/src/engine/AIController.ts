@@ -1510,7 +1510,7 @@ export class AIController {
       (p) => p.id !== player.id && p.teamId === player.teamId && !p.bankrupt
     );
     const minTeamCash = ally ? Math.min(player.cash, ally.cash) : player.cash;
-    if (dividend.totalAmount >= 850 || (minTeamCash < 600 && dividend.totalAmount >= 500)) {
+    if (dividend.totalAmount >= 750 || (minTeamCash < 600 && dividend.totalAmount >= 500)) {
       return { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' };
     }
 

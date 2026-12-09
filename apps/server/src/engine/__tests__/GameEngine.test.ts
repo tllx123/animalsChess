@@ -33,10 +33,26 @@ import {
   TEAM_BOND_GAIN_ALLY_NULLIFY,
   TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
   TEAM_BOND_GAIN_ALLY_TILE,
+  TEAM_BOND_GAIN_BUY_ANIMAL,
+  TEAM_BOND_GAIN_BUY_ECO_SYNERGY,
+  TEAM_BOND_GAIN_CHANCE_SETTLE,
+  TEAM_BOND_GAIN_CHANCE_WORD,
   TEAM_BOND_GAIN_DUEL_JOIN,
   TEAM_BOND_GAIN_DUEL_PAIR,
   TEAM_BOND_GAIN_DUEL_WIN,
+  TEAM_BOND_GAIN_LAND_START,
+  TEAM_BOND_GAIN_PASS_START,
   TEAM_BOND_GAIN_REVIVE,
+  TEAM_BOND_GAIN_ROUND_SOLO,
+  TEAM_BOND_GAIN_ROUND_SYNC,
+  TEAM_BOND_GAIN_STAR_BLACK,
+  TEAM_BOND_GAIN_STAR_CLAIM,
+  TEAM_BOND_GAIN_STAR_GREEN,
+  TEAM_BOND_GAIN_STAR_STEAL,
+  TEAM_BOND_GAIN_STRATEGY_CARD,
+  TEAM_BOND_GAIN_TOLL_VICTIM,
+  TEAM_BOND_GAIN_TOLL_VICTIM_HIGH,
+  TEAM_BOND_GAIN_UNDER_ATTACK,
   TEAM_BOND_GAIN_WORD_COOP,
   TEAM_BOND_GAIN_WORD_SOLO,
   TEAM_BOND_MAX_ENERGY,
@@ -7891,7 +7907,7 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     expect(teamCfg.teamBondUltimate).toBe(true);
   });
 
-  it('充能防刷与冷却：互踩+15(每轮每人限1次)、补给站特训+5、单轮常规上限40、复活+40破上限、释放后冷却1轮', () => {
+  it('充能防刷与冷却：互踩+15(每轮每人限1次)、补给站特训+5、单轮常规上限60、复活+40破上限、释放后冷却1轮', () => {
     const engine = new GameEngine(() => 0.0); // 掷骰1点
     const state = engine.createInitialGameState('r_bond_charge', makeBond2v2Slots(), {
       ...DEFAULT_GAME_CONFIG,
@@ -7958,7 +7974,7 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     expect(state.teamBondStates?.blue?.energy).toBe(35);
     engine.applyAction(state, p2.id, { type: 'TEAM_ALLY_STATION_DECISION', choice: 'supply' });
 
-    // 本轮常规充能已 35，单大轮上限 40；若本轮 p2 替 p1 代出无懈(+30)只再涨 5 到 40
+    // 本轮常规充能已 35（含 p2 补给站领取补给 +5 -> 40），单大轮上限 60；若本轮 p2 替 p1 代出无懈(+30)只再涨 20 到 60
     state.round = 2;
     p2.strategyCards = ['nullify'];
     p3.strategyCards = ['slow_curse'];
@@ -7973,9 +7989,9 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     });
     expect(state.phase).toBe('COUNTER_OFFER');
     engine.applyAction(state, p2.id, { type: 'COUNTER_RESPONSE', nullify: true });
-    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ROUND_GAIN_CAP); // 40
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ROUND_GAIN_CAP); // 60
 
-    // 付金复活队友(+40)绕过单大轮 40 上限 -> 40 + 40 = 80
+    // 付金复活队友(+40)绕过单大轮 60 上限 -> 60 + 40 = 100
     p2.bankrupt = true;
     p2.revivedCount = 0;
     state.currentPlayerIndex = 0;
@@ -8122,8 +8138,10 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     engine.applyAction(state, p3.id, { type: 'STAR_RED_DUEL_ROLL' });
     engine.applyAction(state, p4.id, { type: 'STAR_RED_DUEL_ROLL' });
 
-    // 蓝队参战10+胜10+对子25=45 -> 被单轮40上限截断为40；红队参战10+对子25=35
-    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_ROUND_GAIN_CAP);
+    // 蓝队参战10+胜10+对子25=45（单轮上限 60 完整保留）；红队参战10+对子25=35
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_DUEL_JOIN + TEAM_BOND_GAIN_DUEL_WIN + TEAM_BOND_GAIN_DUEL_PAIR
+    ); // 45
     expect(state.teamBondStates?.red?.energy).toBe(
       TEAM_BOND_GAIN_DUEL_JOIN + TEAM_BOND_GAIN_DUEL_PAIR
     ); // 35
@@ -8338,7 +8356,7 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_AEGIS_EMPTY_REFUND); // 30
   });
 
-  it('💎 领地分红：精确公式、1200封顶、各自核算ceil/floor拆分、联合金库入库与独狼70%折算', () => {
+  it('💎 领地分红：精确公式、1000封顶、各自核算ceil/floor拆分、联合金库入库与独狼70%折算', () => {
     const engine = new GameEngine(() => 0.0);
 
     // 1) 各自核算 + 合并生态套数（即使未开 ecosystemSynergy 也按全队合并生态算）
@@ -8387,7 +8405,7 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
       400,
     ]);
 
-    // 2) 1200 封顶与独狼 70% 折算（保底 300、封顶 850）
+    // 2) 1000 封顶与独狼 70% 折算（保底 300、封顶 700）
     p1.animals = Array.from({ length: 18 }, (_, i) => ({
       instanceId: `cap_${i}`,
       animalId: 'm_wolf',
@@ -8397,12 +8415,12 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     }));
     const cappedDiv = calcTeamBondDividend('blue', state.players);
     expect(cappedDiv.rawAmount).toBeGreaterThan(TEAM_BOND_DIVIDEND_CAP);
-    expect(cappedDiv.totalAmount).toBe(TEAM_BOND_DIVIDEND_CAP); // 1200
+    expect(cappedDiv.totalAmount).toBe(TEAM_BOND_DIVIDEND_CAP); // 1000
 
     p2.bankrupt = true;
     const soloDiv = calcTeamBondDividend('blue', state.players);
     expect(soloDiv.isSoloAdjusted).toBe(true);
-    expect(soloDiv.totalAmount).toBe(840); // round(1200 * 0.7) = 840
+    expect(soloDiv.totalAmount).toBe(700); // round(1000 * 0.7) = 700
 
     // 3) 联合金库模式全额入库
     const sharedState = engine.createInitialGameState('r_bond_shared', makeBond2v2Slots(), {
@@ -8500,6 +8518,349 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     expect(next.publicBroadcast?.teamBondUltimateSummary?.members.length).toBe(2);
     expect(next.publicBroadcast?.teamBondUltimateSummary?.targetMembers?.length).toBe(2);
     expect(next.publicBroadcast?.battleSummary).toBeUndefined();
+  });
+
+  it('高频充能扩展①：轮次默契同行、买兽扩土与同生态呼应、经过/停靠自家起点', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰 1 点
+    const state = engine.createInitialGameState('r_bond_freq_1', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      startingCash: 5000,
+    });
+    const [p1, p2, , p4] = state.players;
+    state.round = 1;
+    state.phase = 'WAIT_ROLL';
+
+    // 1) p1 买森林动物 +8%，随后 p2 买同生态森林动物触发同生态呼应 +14%
+    const forestTiles = MAP_NODES.filter((n) => n.type === 'animal' && n.biome === 'forest');
+    const tile1 = forestTiles[0].id;
+    const prev1 = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === tile1)!;
+    state.currentPlayerIndex = 0;
+    p1.position = prev1.id;
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    engine.applyAction(state, p1.id, { type: 'BUY_DECISION', buy: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_BUY_ANIMAL); // 8
+
+    const tile2 = forestTiles[1].id;
+    const prev2 = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === tile2)!;
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    p2.position = prev2.id;
+    engine.applyAction(state, p2.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('BUY_PROMPT');
+    engine.applyAction(state, p2.id, { type: 'BUY_DECISION', buy: true });
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_BUY_ANIMAL + TEAM_BOND_GAIN_BUY_ECO_SYNERGY
+    ); // 22
+
+    // 2) p4 结束回合推进第 2 轮：蓝队 2 人自由在场获得轮次默契同行 +10%，红队假设 p3 在监狱获坚守 +5%
+    state.players[2].jailTurnsLeft = 2;
+    state.teamBondStates!.red!.energy = 0;
+    const unownedAnimal = MAP_NODES.find(
+      (n) => n.type === 'animal' && n.id !== tile1 && n.id !== tile2
+    )!;
+    const prevUnowned = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === unownedAnimal.id)!;
+    state.currentPlayerIndex = 3;
+    state.phase = 'WAIT_ROLL';
+    p4.position = prevUnowned.id;
+    const r = engine.applyAction(state, p4.id, { type: 'ROLL_DICE' });
+    if (r.phase === 'BUY_PROMPT') {
+      engine.applyAction(state, p4.id, { type: 'BUY_DECISION', buy: false });
+    }
+    expect(state.round).toBe(2);
+    expect(state.teamBondStates?.blue?.energy).toBe(22 + TEAM_BOND_GAIN_ROUND_SYNC); // 32
+    expect(state.teamBondStates?.red?.energy).toBe(TEAM_BOND_GAIN_ROUND_SOLO); // 5
+
+    // 3) p1 停靠自家起点 (+12) & p2 经过自家起点 (+8)
+    const activeNodes = state.mapNodes ?? MAP_NODES;
+    state.board[tile1].ownerId = null;
+    state.board[tile2].ownerId = null;
+    state.teamBondStates!.blue!.energy = 0;
+    state.teamBondStates!.blue!.roundGainTotal = 0;
+    const prevToP1Start = activeNodes.find((n) => n.next.includes(p1.homeCornerId))!;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    p1.position = prevToP1Start.id;
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' }); // 走1步刚好停在起点
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_LAND_START); // 12
+
+    const engine2 = new GameEngine(() => 0.3); // 掷骰 2 点，走 2 步经过起点
+    const prevToP2Start = activeNodes.find((n) => n.next.includes(p2.homeCornerId))!;
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    p2.position = prevToP2Start.id;
+    const rolled2 = engine2.applyAction(state, p2.id, { type: 'ROLL_DICE' });
+    if (rolled2.phase === 'BUY_PROMPT') {
+      engine2.applyAction(rolled2, p2.id, { type: 'BUY_DECISION', buy: false });
+    }
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_LAND_START + TEAM_BOND_GAIN_PASS_START
+    ); // 20
+  });
+
+  it('高频充能扩展②：绿/蓝/黄/黑星建功、策略卡奇谋、单字牌/普通奇遇及高额路费与受袭逆境共振', () => {
+    const engine = new GameEngine(() => 0.0); // 掷骰 1 点
+    const state = engine.createInitialGameState('r_bond_freq_2', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      strategyCards: true,
+      startingCash: 5000,
+    });
+    const [p1, p2, p3] = state.players;
+    state.round = 2;
+
+    // 准备坐骑
+    p1.animals = [
+      { instanceId: 'a1', animalId: 'm_cat', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+      { instanceId: 'a2', animalId: 'm_wolf', tileId: 'seg_forest_2', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p1.ridingAnimalId = 'a1';
+    state.board['seg_forest_1'] = { nodeId: 'seg_forest_1', animalId: 'm_cat', ownerId: p1.id };
+    state.board['seg_forest_2'] = { nodeId: 'seg_forest_2', animalId: 'm_wolf', ownerId: p1.id };
+
+    // 1) 绿星强化 +10
+    const greenStar = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'green')!;
+    const prevGreen = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === greenStar.id)!;
+    p1.position = prevGreen.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_STAR_GREEN); // 10
+
+    // 2) 黑星保持原坐骑不耗当轮次数且不加能量；实际改骑新坐骑 +8%；同轮再换乘不再重复刷
+    const blackStar = MAP_NODES.find((n) => n.type === 'star' && n.starColor === 'black')!;
+    const prevBlack = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === blackStar.id)!;
+    p1.position = prevBlack.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    expect(state.phase).toBe('STAR_BLACK_SELECT');
+    engine.applyAction(state, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a1' }); // 保持原坐骑
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_STAR_GREEN); // 仍为 10
+    expect(state.teamBondStates?.blue?.blackStarGainByPlayer?.[p1.id]).toBeUndefined();
+
+    p1.position = prevBlack.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    engine.applyAction(state, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a2' }); // 改骑新坐骑
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_STAR_GREEN + TEAM_BOND_GAIN_STAR_BLACK
+    ); // 18
+    expect(state.teamBondStates?.blue?.blackStarGainByPlayer?.[p1.id]).toBe(state.round);
+
+    p1.position = prevBlack.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    engine.applyAction(state, p1.id, { type: 'STAR_BLACK_CHOOSE', animalInstanceId: 'a1' }); // 同轮再次换乘防刷
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_STAR_GREEN + TEAM_BOND_GAIN_STAR_BLACK
+    ); // 仍为 18
+
+    // 3) 蓝星夺取敌方动物：攻方 +12，受害方红队触发逆境共振 +8
+    p3.animals = [
+      { instanceId: 'r1', animalId: 'm_dog', tileId: 'seg_savanna_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p3.ridingAnimalId = 'r1';
+    state.board['seg_savanna_1'] = { nodeId: 'seg_savanna_1', animalId: 'm_dog', ownerId: p3.id };
+    state.teamBondStates!.red!.energy = 0;
+    p1.position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+    state.phase = 'STAR_BLUE_CONFIRM';
+    state.pendingAction = {
+      type: 'STAR_BLUE_CONFIRM',
+      playerId: p1.id,
+      targetTileId: 'seg_savanna_1',
+      animalId: 'm_dog',
+      ownerId: p3.id,
+      isOwnAnimal: false,
+    };
+    engine.applyAction(state, p1.id, { type: 'STAR_BLUE_CONFIRM' });
+    expect(state.teamBondStates?.blue?.energy).toBe(18 + TEAM_BOND_GAIN_STAR_STEAL); // 30
+    expect(state.teamBondStates?.red?.energy).toBe(TEAM_BOND_GAIN_UNDER_ATTACK); // 8
+
+    // 4) 主动策略卡生效：p2 打 cash_raid 命中 p3 -> 蓝队 +8，红队再 +8
+    p2.strategyCards = ['cash_raid'];
+    p2.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p2.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'cash_raid',
+      targetPlayerId: p3.id,
+    });
+    expect(state.teamBondStates?.blue?.energy).toBe(30 + TEAM_BOND_GAIN_STRATEGY_CARD); // 38
+    expect(state.teamBondStates?.red?.energy).toBe(TEAM_BOND_GAIN_UNDER_ATTACK * 2); // 16
+
+    // 5) 奇遇单张字牌（未集齐）+8 & 普通奇遇结算 +5
+    state.round = 3;
+    state.teamBondStates!.blue!.energy = 0;
+    p1.wordProgress = {};
+    p2.wordProgress = {};
+    state.currentPlayerIndex = 0;
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: p1.id,
+      card: {
+        id: 'test_word_single',
+        title: '集字奇遇',
+        description: '获得单字',
+        category: 'collect',
+        effect: { kind: 'collect_word', setId: 'set_forest_king', char: '森' },
+      },
+      outcomeText: '抽中字牌「森」',
+      cashDelta: 0,
+      collectedChar: '森',
+    };
+    engine.applyAction(state, p1.id, { type: 'CHANCE_CONFIRM' });
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_CHANCE_WORD); // 8
+
+    state.currentPlayerIndex = 1;
+    state.phase = 'CHANCE_DISPLAY';
+    state.pendingAction = {
+      type: 'CHANCE_DISPLAY',
+      playerId: p2.id,
+      card: {
+        id: 'test_chance_cash',
+        title: '林间拾金',
+        description: '获得金币',
+        category: 'reward',
+        effect: { kind: 'bonus_flat', amount: 100 },
+      },
+      outcomeText: '获得 100 金币',
+      cashDelta: 100,
+    };
+    engine.applyAction(state, p2.id, { type: 'CHANCE_CONFIRM' });
+    expect(state.teamBondStates?.blue?.energy).toBe(
+      TEAM_BOND_GAIN_CHANCE_WORD + TEAM_BOND_GAIN_CHANCE_SETTLE
+    ); // 13
+
+    // 6) 踩敌方高价动物实付高额过路费 (>=400 金) 触发逆境重租共鸣 +15
+    state.round = 4;
+    state.teamBondStates!.blue!.energy = 0;
+    const eleTile = getMapNodeFromList(state, 'seg_forest_1', 1);
+    state.board[eleTile] = { nodeId: eleTile, animalId: 'm_elephant', ownerId: p3.id };
+    p3.animals.push({
+      instanceId: 'r_ele',
+      animalId: 'm_elephant',
+      tileId: eleTile,
+      bonusAttack: 0,
+      acquiredRound: 1,
+    });
+    p1.position = 'seg_forest_1';
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' }); // 大象过路费 >= 400
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_GAIN_TOLL_VICTIM_HIGH); // 15
+  });
+
+  it('充能提示分级分流：常规充能走 inline_only 并附带明细字段，满 100% 或高光救场走 toast', () => {
+    const engine = new GameEngine(() => 0.0);
+    const state = engine.createInitialGameState('r_bond_display_mode', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      strategyCards: true,
+      startingCash: 5000,
+    });
+    const [p1, p2, p3] = state.players;
+    state.round = 2;
+
+    // 1) 买动物常规充能（未满 100%）：应标记为 inline_only 且带 teamId / bondDelta / bondEnergyAfter
+    const animalTile = MAP_NODES.find((n) => n.type === 'animal')!;
+    const prevTile = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === animalTile.id)!;
+    p1.position = prevTile.id;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p1.id, { type: 'ROLL_DICE' });
+    engine.applyAction(state, p1.id, { type: 'BUY_DECISION', buy: true });
+    const buyBondTrigger = state.recentPassiveTriggers?.items.find(
+      (it) => it.sourceKind === 'team_bond' && it.sourceId === 'team_bond'
+    );
+    expect(buyBondTrigger).toBeDefined();
+    expect(buyBondTrigger?.displayMode).toBe('inline_only');
+    expect(buyBondTrigger?.teamId).toBe('blue');
+    expect(buyBondTrigger?.bondDelta).toBe(TEAM_BOND_GAIN_BUY_ANIMAL);
+    expect(buyBondTrigger?.bondEnergyAfter).toBe(TEAM_BOND_GAIN_BUY_ANIMAL);
+
+    // 2) 若本次买动物刚好使能量达到 100%，升级为 toast
+    const animalTile2 = MAP_NODES.find((n) => n.type === 'animal' && n.id !== animalTile.id)!;
+    const prevTile2 = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === animalTile2.id)!;
+    state.teamBondStates!.blue!.energy = 95;
+    state.teamBondStates!.blue!.roundGainTotal = 0;
+    p2.position = prevTile2.id;
+    state.currentPlayerIndex = 1;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p2.id, { type: 'ROLL_DICE' });
+    engine.applyAction(state, p2.id, { type: 'BUY_DECISION', buy: true });
+    const fullBondTrigger = state.recentPassiveTriggers?.items.find(
+      (it) => it.sourceKind === 'team_bond' && it.sourceId === 'team_bond'
+    );
+    expect(fullBondTrigger?.displayMode).toBe('toast');
+    expect(fullBondTrigger?.bondEnergyAfter).toBe(TEAM_BOND_MAX_ENERGY);
+
+    // 3) 替队友代出无懈可击属于高光救场：即使未满 100% 也走 toast
+    state.teamBondStates!.blue!.energy = 10;
+    state.teamBondStates!.blue!.roundGainTotal = 0;
+    p2.strategyCards = ['nullify'];
+    p3.strategyCards = ['slow_curse'];
+    p3.usedStrategyCardThisTurn = false;
+    state.currentPlayerIndex = 2;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p3.id, {
+      type: 'USE_STRATEGY_CARD',
+      cardKind: 'slow_curse',
+      targetPlayerId: p1.id,
+    });
+    engine.applyAction(state, p2.id, { type: 'COUNTER_RESPONSE', nullify: true });
+    const nullifyBondTrigger = state.recentPassiveTriggers?.items.find(
+      (it) => it.sourceKind === 'team_bond' && it.sourceId === 'team_bond'
+    );
+    expect(nullifyBondTrigger?.displayMode).toBe('toast');
+    expect(nullifyBondTrigger?.bondDelta).toBe(TEAM_BOND_GAIN_ALLY_NULLIFY);
+
+    // 4) 末位玩家买动物同时触发跨轮结算：买兽充能为行动作用域，轮次同步显式标记 bondScope: 'round_sync'
+    const p4 = state.players[3];
+    const animalTile3 = MAP_NODES.find(
+      (n) => n.type === 'animal' && n.id !== animalTile.id && n.id !== animalTile2.id
+    )!;
+    const prevTile3 = MAP_NODES.find((n) => n.next.length === 1 && n.next[0] === animalTile3.id)!;
+    state.teamBondStates!.blue!.energy = 0;
+    state.teamBondStates!.red!.energy = 0;
+    state.teamBondStates!.blue!.roundGainTotal = 0;
+    state.teamBondStates!.red!.roundGainTotal = 0;
+    p4.position = prevTile3.id;
+    state.currentPlayerIndex = 3;
+    state.phase = 'WAIT_ROLL';
+    engine.applyAction(state, p4.id, { type: 'ROLL_DICE' });
+    engine.applyAction(state, p4.id, { type: 'BUY_DECISION', buy: true });
+    const roundEndBonds =
+      state.recentPassiveTriggers?.items.filter(
+        (it) => it.sourceKind === 'team_bond' && it.sourceId === 'team_bond'
+      ) ?? [];
+    const buyRedItem = roundEndBonds.find((it) => it.teamId === 'red' && it.bondScope !== 'round_sync');
+    const syncBlueItem = roundEndBonds.find((it) => it.teamId === 'blue' && it.bondScope === 'round_sync');
+    const syncRedItem = roundEndBonds.find((it) => it.teamId === 'red' && it.bondScope === 'round_sync');
+    expect(buyRedItem?.bondDelta).toBe(TEAM_BOND_GAIN_BUY_ANIMAL);
+    expect(syncBlueItem?.bondDelta).toBe(TEAM_BOND_GAIN_ROUND_SYNC);
+    expect(syncRedItem?.bondDelta).toBe(TEAM_BOND_GAIN_ROUND_SYNC);
   });
 });
 

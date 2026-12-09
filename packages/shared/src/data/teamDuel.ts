@@ -48,7 +48,7 @@ export const BOUNTY_MIN_REMAINING = 100;
 
 // 固定组队「羁绊能量槽 & 合体技」平衡常量
 export const TEAM_BOND_MAX_ENERGY = 100;
-export const TEAM_BOND_ROUND_GAIN_CAP = 40;
+export const TEAM_BOND_ROUND_GAIN_CAP = 60;
 export const TEAM_BOND_COOLDOWN_ROUNDS = 1;
 
 export const TEAM_BOND_GAIN_ALLY_TILE = 15;
@@ -66,6 +66,26 @@ export const TEAM_BOND_GAIN_GHOST_SUPPORT = 10;
 export const TEAM_BOND_GAIN_REVIVE = 40;
 export const TEAM_BOND_GAIN_ROLE_ASSIST = 10;
 
+// 新增高频充能途径：加速前中期节奏（3~5 轮即可稳定激活合体技）
+export const TEAM_BOND_GAIN_ROUND_SYNC = 10;
+export const TEAM_BOND_GAIN_ROUND_SOLO = 5;
+export const TEAM_BOND_GAIN_BUY_ANIMAL = 8;
+export const TEAM_BOND_GAIN_BUY_ECO_SYNERGY = 14;
+export const TEAM_BOND_GAIN_PASS_START = 8;
+export const TEAM_BOND_GAIN_LAND_START = 12;
+export const TEAM_BOND_GAIN_STAR_GREEN = 10;
+export const TEAM_BOND_GAIN_STAR_CLAIM = 8;
+export const TEAM_BOND_GAIN_STAR_STEAL = 12;
+export const TEAM_BOND_GAIN_STAR_BLACK = 8;
+export const TEAM_BOND_GAIN_STRATEGY_CARD = 8;
+export const TEAM_BOND_GAIN_CHANCE_WORD = 8;
+export const TEAM_BOND_GAIN_CHANCE_SETTLE = 5;
+export const TEAM_BOND_TOLL_VICTIM_MIN = 150;
+export const TEAM_BOND_TOLL_VICTIM_HIGH_MIN = 400;
+export const TEAM_BOND_GAIN_TOLL_VICTIM = 8;
+export const TEAM_BOND_GAIN_TOLL_VICTIM_HIGH = 15;
+export const TEAM_BOND_GAIN_UNDER_ATTACK = 8;
+
 export const TEAM_BOND_ASSAULT_BONUS_2V2 = 200;
 export const TEAM_BOND_ASSAULT_BONUS_1V1 = 120;
 export const TEAM_BOND_ASSAULT_FAIL_REFUND = 35;
@@ -74,10 +94,10 @@ export const TEAM_BOND_AEGIS_EMPTY_REFUND = 30;
 export const TEAM_BOND_DIVIDEND_BASE = 200;
 export const TEAM_BOND_DIVIDEND_PER_ANIMAL = 50;
 export const TEAM_BOND_DIVIDEND_PER_ECO_SET = 150;
-export const TEAM_BOND_DIVIDEND_CAP = 1200;
+export const TEAM_BOND_DIVIDEND_CAP = 1000;
 export const TEAM_BOND_DIVIDEND_SOLO_RATE = 0.7;
 export const TEAM_BOND_DIVIDEND_SOLO_MIN = 300;
-export const TEAM_BOND_DIVIDEND_SOLO_CAP = 850;
+export const TEAM_BOND_DIVIDEND_SOLO_CAP = 700;
 
 /** 根据总人数返回所需队伍数量（4人->2队，6人->3队，8人->4队） */
 export function getRequiredTeamCount(playerCount: number): number {
@@ -250,8 +270,8 @@ export interface TeamBondDividendBreakdown {
 /**
  * 计算组队合体技【领地分红】精确到账金额（供服务端结算与前端预览共用）：
  * - 合并同队存活队员的所有动物（无论房间是否启用生态羁绊，均按同生态每 3 只计 1 套）
- * - 基础公式：min(1200, 200 + 50 * 动物数 + 150 * 生态套数)
- * - 独狼存活 1 人时按 70% 折算（保底 300、封顶 850）
+ * - 基础公式：min(1000, 200 + 50 * 动物数 + 150 * 生态套数)
+ * - 独狼存活 1 人时按 70% 折算（保底 300、封顶 700）
  */
 export function calcTeamBondDividend(
   teamId: TeamId,

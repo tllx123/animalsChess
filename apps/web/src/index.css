@@ -1336,6 +1336,70 @@
   animation: passiveBadgePulse 0.9s ease-in-out infinite;
 }
 
+@keyframes bondDeltaFloat {
+  0% {
+    opacity: 0;
+    transform: translateY(4px) scale(0.85);
+  }
+  20% {
+    opacity: 1;
+    transform: translateY(-2px) scale(1.06);
+  }
+  75% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-12px) scale(0.95);
+  }
+}
+
+.animate-bond-delta-float {
+  animation: bondDeltaFloat 1.75s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+@keyframes bondPillFlash {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+  25% {
+    transform: scale(1.09);
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.52);
+  }
+  55% {
+    transform: scale(1.03);
+    box-shadow: 0 0 12px 2px rgba(251, 191, 36, 0.48);
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 rgba(245, 158, 11, 0);
+  }
+}
+
+@keyframes bondPillShine {
+  0% {
+    transform: translateX(-120%) skewX(-20deg);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.75;
+  }
+  100% {
+    transform: translateX(220%) skewX(-20deg);
+    opacity: 0;
+  }
+}
+
+.animate-bond-pill-flash {
+  animation: bondPillFlash 0.9s cubic-bezier(0.22, 1, 0.36, 1) 2;
+}
+
+.animate-bond-pill-shine {
+  animation: bondPillShine 0.85s ease-out forwards;
+}
+
 /* ==================== 固定组队 2v2 羁绊合体技：全屏必杀演出动效 ==================== */
 
 @keyframes ultBackdropIn {

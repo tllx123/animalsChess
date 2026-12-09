@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACHIEVEMENT_DEFS,
   ANIMALS,
@@ -36,6 +36,11 @@ import {
 import { RankCrownBadge } from './RankCrownBadge';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
+import {
+  RichGameLogRow,
+  parseHighlightLogEntry,
+  type LogActorSource,
+} from '../utils/playerView';
 import { formatMatchDateTime, formatMatchDuration, resolveMatchDurationMs } from '../utils/matchTime';
 
 interface PlayerStatsModalProps {
@@ -210,6 +215,18 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
   const [errorText, setErrorText] = useState<string | null>(null);
   const detailReqSeqRef = useRef(0);
   const highlightsSectionRef = useRef<HTMLDivElement | null>(null);
+
+  /** 归档战报只保留了纯文本，这里用本局参战玩家快照反推当事人，以便统一渲染自定义头像 */
+  const detailLogPlayers = useMemo<LogActorSource[]>(
+    () =>
+      (matchDetail?.players ?? []).map((p) => ({
+        id: p.playerId,
+        name: p.playerName,
+        avatarEmoji: p.avatarEmoji,
+        avatarImage: p.avatarImage,
+      })),
+    [matchDetail]
+  );
 
   const resetMatchDetailState = () => {
     detailReqSeqRef.current += 1;
@@ -1112,9 +1129,12 @@ export function PlayerStatsModal({ playerName, onClose }: PlayerStatsModalProps)
                       className="max-h-60 space-y-1 overflow-y-auto pr-1 text-[11px] leading-relaxed text-slate-600 sm:max-h-72"
                     >
                       {highlightsItems.map((line, i) => (
-                        <div key={i} className="rounded-lg bg-slate-50 px-2.5 py-1">
-                          {line}
-                        </div>
+                        <RichGameLogRow
+                          key={i}
+                          log={parseHighlightLogEntry(line, i)}
+                          players={detailLogPlayers}
+                          mySlotId={null}
+                        />
                       ))}
 
                       <div className="pt-1.5 text-center">

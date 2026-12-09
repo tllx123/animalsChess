@@ -2,8 +2,44 @@ import { useMemo, useState } from 'react';
 import {
   TEAM_BOND_AEGIS_EMPTY_REFUND,
   TEAM_BOND_ASSAULT_FAIL_REFUND,
+  TEAM_BOND_COOLDOWN_ROUNDS,
   TEAM_BOND_DIVIDEND_CAP,
+  TEAM_BOND_DIVIDEND_SOLO_CAP,
+  TEAM_BOND_DIVIDEND_SOLO_MIN,
+  TEAM_BOND_EMERGENCY_AID_MIN_AMOUNT,
+  TEAM_BOND_GAIN_ALLY_BAIL,
+  TEAM_BOND_GAIN_ALLY_NULLIFY,
+  TEAM_BOND_GAIN_ALLY_STATION_EXTRA,
+  TEAM_BOND_GAIN_ALLY_TILE,
+  TEAM_BOND_GAIN_BUY_ANIMAL,
+  TEAM_BOND_GAIN_BUY_ECO_SYNERGY,
+  TEAM_BOND_GAIN_CHANCE_SETTLE,
+  TEAM_BOND_GAIN_CHANCE_WORD,
+  TEAM_BOND_GAIN_DUEL_JOIN,
+  TEAM_BOND_GAIN_DUEL_PAIR,
+  TEAM_BOND_GAIN_DUEL_WIN,
+  TEAM_BOND_GAIN_EMERGENCY_AID,
+  TEAM_BOND_GAIN_GHOST_SUPPORT,
+  TEAM_BOND_GAIN_LAND_START,
+  TEAM_BOND_GAIN_PASS_START,
+  TEAM_BOND_GAIN_REVIVE,
+  TEAM_BOND_GAIN_ROLE_ASSIST,
+  TEAM_BOND_GAIN_ROUND_SOLO,
+  TEAM_BOND_GAIN_ROUND_SYNC,
+  TEAM_BOND_GAIN_STAR_BLACK,
+  TEAM_BOND_GAIN_STAR_CLAIM,
+  TEAM_BOND_GAIN_STAR_GREEN,
+  TEAM_BOND_GAIN_STAR_STEAL,
+  TEAM_BOND_GAIN_STRATEGY_CARD,
+  TEAM_BOND_GAIN_TOLL_VICTIM,
+  TEAM_BOND_GAIN_TOLL_VICTIM_HIGH,
+  TEAM_BOND_GAIN_UNDER_ATTACK,
+  TEAM_BOND_GAIN_WORD_COOP,
+  TEAM_BOND_GAIN_WORD_SOLO,
   TEAM_BOND_MAX_ENERGY,
+  TEAM_BOND_ROUND_GAIN_CAP,
+  TEAM_BOND_TOLL_VICTIM_HIGH_MIN,
+  TEAM_BOND_TOLL_VICTIM_MIN,
   TEAM_META,
   calcTeamBondDividend,
   getTeamBondAssaultCandidates,
@@ -261,8 +297,10 @@ export function TeamBondUltimateModal({
                   {dividendInfo.ecoSetCount * 150})
                   {dividendInfo.rawAmount > TEAM_BOND_DIVIDEND_CAP
                     ? ` → 触发 ${TEAM_BOND_DIVIDEND_CAP} 金封顶`
-                    : ''}
-                  {dividendInfo.isSoloAdjusted ? '（独狼按 70% 折算，保底 300 封顶 850）' : ''}。
+                    : `（上限 ${TEAM_BOND_DIVIDEND_CAP} 金）`}
+                  {dividendInfo.isSoloAdjusted
+                    ? `（独狼按 70% 折算，保底 ${TEAM_BOND_DIVIDEND_SOLO_MIN} 封顶 ${TEAM_BOND_DIVIDEND_SOLO_CAP}）`
+                    : ''}。
                 </p>
                 <div className="mt-1.5 inline-flex items-center gap-1 rounded-lg bg-white/85 px-2 py-0.5 text-[10.5px] font-black text-emerald-800 ring-1 ring-emerald-200">
                   <Coins className="h-3 w-3 text-amber-600" />
@@ -286,6 +324,34 @@ export function TeamBondUltimateModal({
                 领取分红
               </button>
             </div>
+          </div>
+
+          {/* 充能触发规则详表 */}
+          <div className="space-y-1.5 rounded-2xl border border-amber-200/90 bg-amber-50/75 px-3.5 py-2.5 text-[10.5px] leading-relaxed font-semibold text-amber-950/90">
+            <div className="flex flex-wrap items-center justify-between gap-1">
+              <span className="font-black text-amber-900">⚡ 羁绊充能触发全解</span>
+              <span className="rounded bg-amber-200/70 px-1.5 py-0.5 text-[9.5px] font-black text-amber-900">
+                单轮常规上限 {TEAM_BOND_ROUND_GAIN_CAP}% · 放招后冷却 {TEAM_BOND_COOLDOWN_ROUNDS} 轮
+              </span>
+            </div>
+            <ul className="space-y-1 text-[10.5px] text-amber-950/90">
+              <li>
+                <span className="font-black text-amber-900">• 轮次与日常推进：</span>
+                每大轮结束推进时 2 人均自由在场 +{TEAM_BOND_GAIN_ROUND_SYNC}%（仅 1 人自由 +{TEAM_BOND_GAIN_ROUND_SOLO}%）；经过/停靠自家起点 +{TEAM_BOND_GAIN_PASS_START}%/+{TEAM_BOND_GAIN_LAND_START}%；买兽/拍卖成交 +{TEAM_BOND_GAIN_BUY_ANIMAL}%（若队友已拥有同生态动物升级为 +{TEAM_BOND_GAIN_BUY_ECO_SYNERGY}%）。
+              </li>
+              <li>
+                <span className="font-black text-amber-900">• 五色星格建功：</span>
+                <b>黑星须实际改骑新坐骑才触发 +{TEAM_BOND_GAIN_STAR_BLACK}%</b>（维持原坐骑/放弃不触发，每人每轮限 1 次）；绿星强化坐骑 +{TEAM_BOND_GAIN_STAR_GREEN}%；蓝/黄星收服无主动物 +{TEAM_BOND_GAIN_STAR_CLAIM}%、夺取敌方动物 +{TEAM_BOND_GAIN_STAR_STEAL}%；红星决斗参战 +{TEAM_BOND_GAIN_DUEL_JOIN}%、胜出再 +{TEAM_BOND_GAIN_DUEL_WIN}%、2v2 拼点出对子额外 +{TEAM_BOND_GAIN_DUEL_PAIR}%。
+              </li>
+              <li>
+                <span className="font-black text-amber-900">• 策略奇遇与互助：</span>
+                主动策略卡生效（未被无懈抵消）+{TEAM_BOND_GAIN_STRATEGY_CARD}%；奇遇抽得单张字牌 +{TEAM_BOND_GAIN_CHANCE_WORD}%、普通奇遇确认 +{TEAM_BOND_GAIN_CHANCE_SETTLE}%、单人凑齐字牌 +{TEAM_BOND_GAIN_WORD_SOLO}%、联合拼字成功 +{TEAM_BOND_GAIN_WORD_COOP}%；踩中队友领地 +{TEAM_BOND_GAIN_ALLY_TILE}%（每轮每人限 1 次）+ 补给站任意互动再 +{TEAM_BOND_GAIN_ALLY_STATION_EXTRA}%（限 1 次）；职业互助/幽灵应援 +{TEAM_BOND_GAIN_ROLE_ASSIST}%~+{TEAM_BOND_GAIN_GHOST_SUPPORT}%；紧急输血（≥{TEAM_BOND_EMERGENCY_AID_MIN_AMOUNT}金）+{TEAM_BOND_GAIN_EMERGENCY_AID}%；代出无懈/0元保释 +{TEAM_BOND_GAIN_ALLY_NULLIFY}%/+{TEAM_BOND_GAIN_ALLY_BAIL}%；付金复活队友 +{TEAM_BOND_GAIN_REVIVE}%（可突破单轮上限）。
+              </li>
+              <li>
+                <span className="font-black text-amber-900">• 逆境共振与限制：</span>
+                向敌方实付路费 ≥{TEAM_BOND_TOLL_VICTIM_MIN} 金 +{TEAM_BOND_GAIN_TOLL_VICTIM}%（≥{TEAM_BOND_TOLL_VICTIM_HIGH_MIN} 金升级为 +{TEAM_BOND_GAIN_TOLL_VICTIM_HIGH}%）；遭敌方星格掠夺/单点策略/奇遇狙击命中 +{TEAM_BOND_GAIN_UNDER_ATTACK}%。注意：放招当轮处于 {TEAM_BOND_COOLDOWN_ROUNDS} 轮冷却期内不接收常规充能（仅返能可计入）。
+              </li>
+            </ul>
           </div>
         </div>
       </div>

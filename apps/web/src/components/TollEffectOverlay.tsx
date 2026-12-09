@@ -1,4 +1,4 @@
-import type { CashChangeItem, TollEvent } from '@animal-monopoly/shared';
+import { TEAM_META, type CashChangeItem, type PassiveTriggerItem, type TollEvent } from '@animal-monopoly/shared';
 import { X } from 'lucide-react';
 import { AnimalAvatar } from './AnimalAvatar';
 import { PlayerAvatar } from './PlayerAvatar';
@@ -7,6 +7,8 @@ import { PlayerNameTag } from '../utils/playerView';
 interface TollEffectOverlayProps {
   event: TollEvent | null;
   lossItems?: CashChangeItem[];
+  /** 同帧合并展示的羁绊充能微胶囊（仅开启固定组队合体技时传入） */
+  bondNotices?: PassiveTriggerItem[];
   mySlotId: string | null;
   /** 是否在弹窗内播放天降金币雨与抖动特效（默认关闭，仅显示干净弹窗） */
   enableEffectAnim?: boolean;
@@ -22,9 +24,39 @@ const FALLING_COINS = [
   { left: '90%', delay: '0.4s', emoji: '🪙' },
 ];
 
+/** 财务提示卡底部合并展示的羁绊充能微胶囊列表（供进账卡与过路费/扣款卡复用） */
+export function BondChargeNoticeList({
+  notices,
+  className = 'mt-2',
+  pillClassName = 'bg-amber-50/95 text-[10.5px]',
+}: {
+  notices: PassiveTriggerItem[];
+  className?: string;
+  pillClassName?: string;
+}) {
+  if (notices.length === 0) return null;
+  return (
+    <div className={`relative flex flex-wrap items-center gap-1 border-t border-amber-200/75 pt-1.5 ${className}`}>
+      {notices.map((bn) => (
+        <span
+          key={bn.id}
+          className={`inline-flex max-w-full items-center gap-1 rounded-lg px-2 py-0.5 font-black text-amber-900 ring-1 ring-amber-300/80 ${pillClassName}`}
+        >
+          <span className="shrink-0">⚡</span>
+          <span className="truncate">
+            {bn.teamId && TEAM_META[bn.teamId] ? `[${TEAM_META[bn.teamId].shortName}] ` : ''}
+            {bn.effectText}
+          </span>
+        </span>
+      ))}
+    </div>
+  );
+}
+
 export function TollEffectOverlay({
   event,
   lossItems = [],
+  bondNotices = [],
   mySlotId,
   enableEffectAnim = false,
   onClose,
@@ -178,6 +210,7 @@ export function TollEffectOverlay({
               ))}
             </div>
           )}
+          <BondChargeNoticeList notices={bondNotices} />
         </div>
       </div>
     );
@@ -270,6 +303,7 @@ export function TollEffectOverlay({
             </div>
           ))}
         </div>
+        <BondChargeNoticeList notices={bondNotices} />
       </div>
     </div>
   );
