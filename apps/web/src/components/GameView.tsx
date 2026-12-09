@@ -473,7 +473,8 @@ export function GameView({
   const broadcastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pendingPostUltimateBroadcastRef = useRef<PublicBroadcast | null>(null);
   const badgeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const passiveToastTimersRef = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
+  // 被动提示条的消失计时器（按 instanceId 记录；仅在无互动弹窗遮挡时才开始计时）
+  const passiveToastTimersRef = useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
   const passiveBadgeTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const isPlayingRef = useRef<boolean>(false);
   const isBigStagePlayingRef = useRef<boolean>(false);
@@ -653,15 +654,8 @@ export function GameView({
       ...it,
       instanceId: `${it.id}_${Math.random().toString(36).slice(2, 6)}`,
     }));
+    // 消失计时交由下方 effect 统一调度：有互动弹窗时先挂起，待弹窗关闭回到棋盘后再展示并计时
     setActivePassiveToasts((prev) => [...prev, ...prepared].slice(-3));
-
-    for (const p of prepared) {
-      const t = setTimeout(() => {
-        passiveToastTimersRef.current.delete(t);
-        setActivePassiveToasts((prev) => prev.filter((x) => x.instanceId !== p.instanceId));
-      }, 2600);
-      passiveToastTimersRef.current.add(t);
-    }
   };
 
   const clearAnimTimers = () => {
@@ -950,7 +944,7 @@ export function GameView({
       if (badgeTimerRef.current) clearTimeout(badgeTimerRef.current);
       if (bountyRevealTimerRef.current) clearTimeout(bountyRevealTimerRef.current);
       if (bountySpotlightTimerRef.current) clearTimeout(bountySpotlightTimerRef.current);
-      for (const pt of passiveToastTimersRef.current) clearTimeout(pt);
+      for (const pt of passiveToastTimersRef.current.values()) clearTimeout(pt);
       passiveToastTimersRef.current.clear();
       for (const bt of Object.values(passiveBadgeTimersRef.current)) clearTimeout(bt);
       passiveBadgeTimersRef.current = {};
@@ -1933,6 +1927,45 @@ export function GameView({
     if (pendingActor.isLocalHuman && isHost) return true;
     return false;
   }, [isSpectator, pendingActor, mySlotId, isHost, game.phase]);
+
+  // 当前是否有全屏互动弹窗遮挡棋盘（与 ActionModals / 策略卡弹窗的展示条件保持一致）
+  const isBlockingModalVisible = (() => {
+    if (duelOutro) return true;
+    if (game.phase === 'GAME_OVER') return true;
+    if (strategyModalOpen && game.config.strategyCards && game.phase === 'WAIT_ROLL' && canOperateCurrent) {
+      return true;
+    }
+    if (effectiveIsAnimating) return false;
+    const pa = game.pendingAction;
+    if (!pa || pa.type === 'START_CORNER_ROLL') return false;
+    const isSharedLive =
+      pa.type === 'STAR_RED_DUEL_ROLL' ||
+      pa.type === 'STAR_RED_TEAM_DUEL_ROLL' ||
+      pa.type === 'CHANCE_DRAW' ||
+      pa.type === 'CHANCE_DISPLAY' ||
+      pa.type === 'ANIMAL_AUCTION' ||
+      pa.type === 'LORD_TALENT_PICK' ||
+      pa.type === 'TEAM_ROLE_PICK' ||
+      pa.type === 'ASTROLOGER_STEP_CHOICE';
+    return isSharedLive || canOperatePendingActor;
+  })();
+
+  // 羁绊能量 / 天赋等被动提示条：弹窗期间保持挂起不计时，关闭回到棋盘后才展示并开始倒计时
+  useEffect(() => {
+    if (isBlockingModalVisible) {
+      for (const t of passiveToastTimersRef.current.values()) clearTimeout(t);
+      passiveToastTimersRef.current.clear();
+      return;
+    }
+    for (const toast of activePassiveToasts) {
+      if (passiveToastTimersRef.current.has(toast.instanceId)) continue;
+      const t = setTimeout(() => {
+        passiveToastTimersRef.current.delete(toast.instanceId);
+        setActivePassiveToasts((prev) => prev.filter((x) => x.instanceId !== toast.instanceId));
+      }, 2600);
+      passiveToastTimersRef.current.set(toast.instanceId, t);
+    }
+  }, [activePassiveToasts, isBlockingModalVisible]);
 
   const visibleBroadcast = useMemo(() => {
     if (!activeBroadcast) return null;
@@ -2974,7 +3007,7 @@ export function GameView({
               onDismiss={dismissBountyReveal}
             />
             <PassiveTriggerToastStack
-              items={activePassiveToasts}
+              items={isBlockingModalVisible ? [] : activePassiveToasts}
               mySlotId={mySlotId}
               liftOnMobile={Boolean(inspectTileId)}
               hasWeatherPill={Boolean(game.config.ecoWeather && game.ecoWeather)}
