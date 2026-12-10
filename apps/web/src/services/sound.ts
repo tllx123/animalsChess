@@ -139,48 +139,113 @@ class SoundService {
     this.playTone(1318, 0.24, 'sine', 0.085, 0.58);
   }
 
-  /** 合体技【联合突袭】专属音效：低频蓄力电鸣 -> 0.42s 高频裂空斩击 -> 0.56s 重低音爆震 + 激昂战鼓三连音 */
-  public playUltimateAssault() {
+  /** 平滑包络音色（带起音淡入与可选滑音/低通，避免直角起音造成的突兀爆音与刺耳高频） */
+  private playSmoothTone(opts: {
+    startFreq: number;
+    endFreq?: number;
+    duration: number;
+    type?: OscillatorType;
+    gainPeak?: number;
+    delay?: number;
+    attack?: number;
+    lowpassHz?: number;
+  }) {
     const ctx = this.ensureCtx();
-    if (ctx) {
-      const now = ctx.currentTime;
-      const chargeOsc = ctx.createOscillator();
-      const chargeGain = ctx.createGain();
-      chargeOsc.type = 'sawtooth';
-      chargeOsc.frequency.setValueAtTime(120, now);
-      chargeOsc.frequency.exponentialRampToValueAtTime(240, now + 0.38);
-      chargeGain.gain.setValueAtTime(0.03, now);
-      chargeGain.gain.linearRampToValueAtTime(0.095, now + 0.34);
-      chargeGain.gain.exponentialRampToValueAtTime(0.001, now + 0.41);
-      chargeOsc.connect(chargeGain);
-      chargeGain.connect(ctx.destination);
-      chargeOsc.start(now);
-      chargeOsc.stop(now + 0.42);
-
-      // 0.42s 锯齿高频急降撕裂刀光
-      const slashAt = now + 0.42;
-      const slashOsc = ctx.createOscillator();
-      const slashGain = ctx.createGain();
-      slashOsc.type = 'sawtooth';
-      slashOsc.frequency.setValueAtTime(1480, slashAt);
-      slashOsc.frequency.exponentialRampToValueAtTime(195, slashAt + 0.18);
-      slashGain.gain.setValueAtTime(0.11, slashAt);
-      slashGain.gain.exponentialRampToValueAtTime(0.001, slashAt + 0.19);
-      slashOsc.connect(slashGain);
-      slashGain.connect(ctx.destination);
-      slashOsc.start(slashAt);
-      slashOsc.stop(slashAt + 0.2);
+    if (!ctx) return;
+    const {
+      startFreq,
+      endFreq,
+      duration,
+      type = 'triangle',
+      gainPeak = 0.065,
+      delay = 0,
+      attack = 0.018,
+      lowpassHz,
+    } = opts;
+    const startAt = ctx.currentTime + delay;
+    const endAt = startAt + duration;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = type;
+    osc.frequency.setValueAtTime(startFreq, startAt);
+    if (endFreq && endFreq !== startFreq) {
+      osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), endAt);
     }
 
-    this.playShatterBurst(0.42, 0.16);
-    // 0.56s 双重重低音爆震
-    this.playTone(92, 0.28, 'triangle', 0.14, 0.56);
-    this.playTone(68, 0.34, 'sine', 0.15, 0.62);
-    this.playShatterBurst(0.58, 0.12);
-    // 激昂战鼓三连强音
-    this.playTone(440, 0.11, 'sawtooth', 0.065, 0.72);
-    this.playTone(587, 0.12, 'sawtooth', 0.075, 0.84);
-    this.playTone(880, 0.32, 'triangle', 0.11, 0.96);
+    const safeAttack = Math.min(attack, duration * 0.45);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.linearRampToValueAtTime(gainPeak, startAt + safeAttack);
+    gain.gain.exponentialRampToValueAtTime(0.0008, endAt);
+
+    if (lowpassHz) {
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.setValueAtTime(lowpassHz, startAt);
+      osc.connect(filter);
+      filter.connect(gain);
+    } else {
+      osc.connect(gain);
+    }
+    gain.connect(ctx.destination);
+    osc.start(startAt);
+    osc.stop(endAt + 0.01);
+  }
+
+  /** 合体技【联合突袭】专属音效：温润蓄力号鸣 -> 柔和疾风破空 -> 沉稳鼓点 -> 昂扬战歌四连音（无高频尖啸爆音） */
+  public playUltimateAssault() {
+    // 0.00s ~ 0.36s：柔和低通蓄力上扬（带淡入，取代刺耳电锯音）
+    this.playSmoothTone({
+      startFreq: 130.81,
+      endFreq: 261.63,
+      duration: 0.36,
+      type: 'triangle',
+      gainPeak: 0.055,
+      delay: 0,
+      attack: 0.06,
+      lowpassHz: 700,
+    });
+
+    // 0.36s：温润的疾风俯冲破空感（中低频滑音，去掉 1480Hz 高频锯齿尖啸与高频白噪炸裂）
+    this.playSmoothTone({
+      startFreq: 440,
+      endFreq: 165,
+      duration: 0.18,
+      type: 'triangle',
+      gainPeak: 0.06,
+      delay: 0.36,
+      attack: 0.02,
+      lowpassHz: 1100,
+    });
+
+    // 0.48s：单颗沉稳圆润战鼓低音（下潜纯正弦，有力量不轰头）
+    this.playSmoothTone({
+      startFreq: 135,
+      endFreq: 62,
+      duration: 0.24,
+      type: 'sine',
+      gainPeak: 0.085,
+      delay: 0.48,
+      attack: 0.014,
+    });
+
+    // 0.62s ~ 1.15s：昂扬战歌上行四连音（与防线/分红音量齐平）
+    const fanfare = [
+      { freq: 392.0, dur: 0.12, delay: 0.62, peak: 0.055 },
+      { freq: 523.25, dur: 0.12, delay: 0.74, peak: 0.062 },
+      { freq: 659.25, dur: 0.14, delay: 0.86, peak: 0.068 },
+      { freq: 783.99, dur: 0.36, delay: 1.0, peak: 0.075 },
+    ];
+    fanfare.forEach((n) => {
+      this.playSmoothTone({
+        startFreq: n.freq,
+        duration: n.dur,
+        type: 'triangle',
+        gainPeak: n.peak,
+        delay: n.delay,
+        attack: 0.015,
+        lowpassHz: 2400,
+      });
+    });
   }
 
   /** 合体技【绝对防线】专属音效：水晶清脆上行琶音 -> 0.34s 穹顶护盾合拢共鸣 -> 0.58s 圣洁 Maj9 晶体回响 */

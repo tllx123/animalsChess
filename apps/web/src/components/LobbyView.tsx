@@ -1379,7 +1379,7 @@ export function LobbyView({
         ) : (
           /* 已进房间：大厅等待与玩家配置 */
           <div className="mt-3.5 grid grid-cols-1 gap-3.5 sm:mt-6 sm:gap-6 lg:grid-cols-12">
-            <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-6 lg:col-span-8">
+            <div className="rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-6 lg:col-span-8 lg:min-h-[580px]">
               <div className="flex flex-col gap-3 border-b border-slate-100 pb-3.5 sm:flex-row sm:items-center sm:justify-between sm:pb-4">
                 <div>
                   <div className="text-[11px] font-bold text-slate-500 sm:text-xs">
@@ -2063,8 +2063,8 @@ export function LobbyView({
             </div>
 
             {/* 房主设置 & 开局按钮 */}
-            <div className="flex flex-col justify-between rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5 lg:col-span-4">
-              <div>
+            <div className="flex flex-col rounded-2xl border border-amber-200 bg-white p-4 shadow-sm sm:rounded-3xl sm:p-5 lg:col-span-4 lg:h-0 lg:min-h-full">
+              <div className="shrink-0 border-b border-slate-100 pb-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-1.5">
                     <h2 className="text-base font-black text-slate-900 sm:text-lg">对局参数设置</h2>
@@ -2095,9 +2095,11 @@ export function LobbyView({
                     </button>
                   </div>
                 )}
+              </div>
 
+              <div className="mt-3 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
                 {/* 一键预设流派 */}
-                <div className="mt-3">
+                <div>
                   <div className="mb-1.5 text-[11px] font-bold text-slate-500">一键预设模式</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {GAME_CONFIG_PRESETS.map((preset) => (
@@ -3032,10 +3034,11 @@ export function LobbyView({
                 </div>
               </div>
 
-              <div className="mt-4">
+              <div className="mt-4 shrink-0 border-t border-slate-100 pt-3">
                 {isHost ? (() => {
-                  const isTeamMode = room.config.teamMode === 'fixed_2v2';
-                  const isBossHunt = room.config.teamMode === 'boss_hunt';
+                  const teamMode = room.config.teamMode ?? 'ffa';
+                  const isTeamMode = teamMode === 'fixed_2v2';
+                  const isBossHunt = teamMode === 'boss_hunt';
                   const teamCheck = isTeamMode ? validateFixed2v2Roster(room.slots) : null;
                   const bossCheck = isBossHunt ? validateBossHuntRoster(room.slots) : null;
                   const canStart = isTeamMode
@@ -3043,32 +3046,42 @@ export function LobbyView({
                     : isBossHunt
                       ? Boolean(bossCheck?.ok)
                       : room.slots.length >= 2;
+                  const startTheme = isTeamMode
+                    ? {
+                        gradient: 'bg-gradient-to-r from-indigo-600 via-blue-600 to-cyan-600 shadow-indigo-500/25',
+                        hintColor: 'text-indigo-700',
+                        icon: <Users className="h-5 w-5" />,
+                        label: teamCheck?.ok
+                          ? `🤝 开始 ${teamCheck.teamCount} 队 2v2 对决！`
+                          : '🤝 请先凑齐 4/6/8 人且每队 2 人',
+                      }
+                    : isBossHunt
+                      ? {
+                          gradient: 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-rose-600 shadow-purple-500/25',
+                          hintColor: 'text-purple-700',
+                          icon: <Crown className="h-5 w-5" />,
+                          label: bossCheck?.ok
+                            ? `👹 开始 1v${bossCheck.allianceCount} 魔王围猎！`
+                            : '👹 请先凑齐 3~6 人并指定 1 位魔王',
+                        }
+                      : {
+                          gradient: 'bg-gradient-to-r from-amber-500 to-orange-600 shadow-amber-500/25',
+                          hintColor: 'text-amber-700',
+                          icon: <Dices className="h-5 w-5" />,
+                          label: room.slots.length < 2 ? '🐾 至少需要 2 名玩家才能开始' : '🐾 开始个人混战！',
+                        };
                   return (
                     <div className="space-y-1.5">
                       <button
                         onClick={onStartGame}
                         disabled={!canStart}
-                        className={`inline-flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50 ${
-                          isBossHunt
-                            ? 'bg-gradient-to-r from-purple-600 via-fuchsia-600 to-rose-600'
-                            : 'bg-gradient-to-r from-amber-500 to-orange-600'
-                        }`}
+                        className={`inline-flex w-full items-center justify-center gap-2 rounded-2xl py-3.5 text-base font-black text-white shadow-lg transition hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-50 ${startTheme.gradient}`}
                       >
-                        <Dices className="h-5 w-5" />
-                        {isTeamMode
-                          ? teamCheck?.ok
-                            ? `开始 ${teamCheck.teamCount} 队 2v2 对决！`
-                            : '请先凑齐 4/6/8 人且每队 2 人'
-                          : isBossHunt
-                            ? bossCheck?.ok
-                              ? `👹 开始 1v${bossCheck.allianceCount} 魔王围猎！`
-                              : '请先凑齐 3~6 人并指定 1 位魔王'
-                            : room.slots.length < 2
-                              ? '至少需要 2 名玩家才能开始'
-                              : '开始动物大富翁！'}
+                        {startTheme.icon}
+                        {startTheme.label}
                       </button>
                       {!canStart && (
-                        <p className="text-center text-xs font-semibold text-amber-700">
+                        <p className={`text-center text-xs font-semibold ${startTheme.hintColor}`}>
                           {isTeamMode && teamCheck && !teamCheck.ok
                             ? teamCheck.reason
                             : isBossHunt && bossCheck && !bossCheck.ok
