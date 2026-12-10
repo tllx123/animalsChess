@@ -6028,8 +6028,19 @@ export function GameView({
             game.phase === 'WAIT_ROLL' &&
             canOperateCurrent &&
             bondViewer.id === currentPlayer?.id;
+          const isAllyAITurn =
+            !canCastTurn &&
+            game.phase === 'WAIT_ROLL' &&
+            !bondViewer.isAI &&
+            !bondViewer.autoManaged &&
+            Boolean(bondViewer.teamId) &&
+            currentPlayer?.id !== bondViewer.id &&
+            currentPlayer?.teamId === bondViewer.teamId &&
+            Boolean(currentPlayer?.isAI);
           const previewReason = !canCastTurn
-            ? '当前仅预览合体技效果，请等待轮到你回合「投骰前」再发动'
+            ? isAllyAITurn
+              ? 'AI 队友不会抢放合体技，发动主动权保留给你，请等待轮到你回合「投骰前」亲自发动'
+              : '当前仅预览合体技效果，请等待轮到你回合「投骰前」再发动'
             : bondViewer.pendingForkBranch
               ? '站在岔路口选完前进方向后，或下回合投骰前可发动合体技'
               : undefined;

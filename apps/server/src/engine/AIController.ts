@@ -1454,7 +1454,7 @@ export class AIController {
   }
 
   /**
-   * 固定组队 2v2：满 100% 羁绊能量时在投骰前自动择优释放三选一合体技
+   * 固定组队 2v2：满 100% 羁绊能量时在投骰前自动择优释放三选一合体技（若同队有存活且未托管的真人队友则让出释放主动权）
    */
   private maybeUseTeamBondUltimate(state: GameState, player: PlayerState): GameActionPayload | null {
     if (
@@ -1469,6 +1469,20 @@ export class AIController {
     }
     const tb = state.teamBondStates?.[player.teamId];
     if (!tb || tb.energy < TEAM_BOND_MAX_ENERGY || state.round < (tb.cooldownUntilRound ?? 0)) {
+      return null;
+    }
+
+    // 真人玩家与 AI（或托管玩家）同队时，只要同队存在存活且未托管的真人队友，
+    // 合体技发动主动权保留给真人玩家，AI 不抢先自动释放。
+    const hasActiveHumanTeammate = state.players.some(
+      (p) =>
+        p.id !== player.id &&
+        p.teamId === player.teamId &&
+        !p.isAI &&
+        !p.bankrupt &&
+        !p.autoManaged
+    );
+    if (hasActiveHumanTeammate) {
       return null;
     }
 

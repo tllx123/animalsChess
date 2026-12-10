@@ -8551,6 +8551,7 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     state.currentPlayerIndex = 0;
     state.phase = 'WAIT_ROLL';
     state.players[0].isAI = true;
+    state.players[1].isAI = true;
     state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
     state.players[0].animals = [
       { instanceId: 'ai_1', animalId: 'm_wolf', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
@@ -8563,6 +8564,73 @@ describe('固定组队羁绊能量槽与合体技 (teamBondUltimate)', () => {
     const act = ai.decideAction(state);
     expect(act?.type).toBe('USE_TEAM_BOND_ULTIMATE');
     expect(() => engine.applyAction(state, state.players[0].id, act!)).not.toThrow();
+    expect(state.teamBondStates?.blue?.energy).toBe(0);
+  });
+
+  it('AI 决策：真人与 AI 同队时将合体技主动权保留给真人，仅在真人托管或破产时由 AI 接管释放', () => {
+    const engine = new GameEngine(() => 0.25);
+    const ai = new AIController();
+    const state = engine.createInitialGameState('r_bond_ai_human_coop', makeBond2v2Slots(), {
+      ...DEFAULT_GAME_CONFIG,
+      randomStartCorner: false,
+      randomTurnOrder: false,
+      dynamicMap: false,
+      crossStartLoop: false,
+      teamMode: 'fixed_2v2',
+      teamBondUltimate: true,
+      startingCash: 400,
+    });
+    const [p1, p2] = state.players;
+    state.round = 3;
+    state.currentPlayerIndex = 0;
+    state.phase = 'WAIT_ROLL';
+    p1.isAI = true;
+    p2.isAI = false;
+    p2.autoManaged = false;
+    p2.bankrupt = false;
+    state.teamBondStates!.blue!.energy = TEAM_BOND_MAX_ENERGY;
+    p1.animals = [
+      { instanceId: 'ai_h_1', animalId: 'm_wolf', tileId: 'seg_forest_1', bonusAttack: 0, acquiredRound: 1 },
+    ];
+    p2.animals = [
+      { instanceId: 'ai_h_2', animalId: 'm_bear', tileId: 'seg_forest_3', bonusAttack: 0, acquiredRound: 1 },
+    ];
+
+    // 1) 真人存活且未托管时，轮到同队 AI 不抢放合体技，能量保持满值
+    const act1 = ai.decideAction(state);
+    expect(act1?.type).not.toBe('USE_TEAM_BOND_ULTIMATE');
+    expect(state.teamBondStates?.blue?.energy).toBe(TEAM_BOND_MAX_ENERGY);
+
+    // 2) 真人坐牢中但未破产未托管，AI 依然保留主动权给真人
+    p2.jailTurnsLeft = 2;
+    const act2 = ai.decideAction(state);
+    expect(act2?.type).not.toBe('USE_TEAM_BOND_ULTIMATE');
+    p2.jailTurnsLeft = 0;
+
+    // 3) 真人开启 AI 托管时，AI 恢复自动释放合体技
+    p2.autoManaged = true;
+    const act3 = ai.decideAction(state);
+    expect(act3?.type).toBe('USE_TEAM_BOND_ULTIMATE');
+
+    // 4) 真人未托管但已破产时，AI 恢复自动释放合体技
+    p2.autoManaged = false;
+    p2.bankrupt = true;
+    const act4 = ai.decideAction(state);
+    expect(act4?.type).toBe('USE_TEAM_BOND_ULTIMATE');
+
+    // 5) 双真人同队且 p1 开启托管而 p2 存活未托管时，p1 的托管决策也不抢放
+    p1.isAI = false;
+    p1.autoManaged = true;
+    p2.bankrupt = false;
+    p2.autoManaged = false;
+    const act5 = ai.decideAction(state);
+    expect(act5?.type).not.toBe('USE_TEAM_BOND_ULTIMATE');
+
+    // 切换到真人 p2 回合，可亲自手动发动合体技
+    state.currentPlayerIndex = 1;
+    expect(() =>
+      engine.applyAction(state, p2.id, { type: 'USE_TEAM_BOND_ULTIMATE', kind: 'dividend' })
+    ).not.toThrow();
     expect(state.teamBondStates?.blue?.energy).toBe(0);
   });
 

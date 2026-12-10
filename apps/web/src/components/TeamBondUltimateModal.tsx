@@ -349,7 +349,7 @@ export function TeamBondUltimateModal({
               </li>
               <li>
                 <span className="font-black text-amber-900">• 逆境共振与限制：</span>
-                向敌方实付路费 ≥{TEAM_BOND_TOLL_VICTIM_MIN} 金 +{TEAM_BOND_GAIN_TOLL_VICTIM}%（≥{TEAM_BOND_TOLL_VICTIM_HIGH_MIN} 金升级为 +{TEAM_BOND_GAIN_TOLL_VICTIM_HIGH}%）；遭敌方星格掠夺/单点策略/奇遇狙击命中 +{TEAM_BOND_GAIN_UNDER_ATTACK}%。注意：放招当轮处于 {TEAM_BOND_COOLDOWN_ROUNDS} 轮冷却期内不接收常规充能（仅返能可计入）。
+                向敌方实付路费 ≥{TEAM_BOND_TOLL_VICTIM_MIN} 金 +{TEAM_BOND_GAIN_TOLL_VICTIM}%（≥{TEAM_BOND_TOLL_VICTIM_HIGH_MIN} 金升级为 +{TEAM_BOND_GAIN_TOLL_VICTIM_HIGH}%）；遭敌方星格掠夺/单点策略/奇遇狙击命中 +{TEAM_BOND_GAIN_UNDER_ATTACK}%。注意：放招当轮处于 {TEAM_BOND_COOLDOWN_ROUNDS} 轮冷却期内不接收常规充能（仅返能可计入）。真人与 AI 同队时，只要真人队友存活且未托管，AI 不会抢放合体技，发动主动权归真人玩家所有。
               </li>
             </ul>
           </div>
