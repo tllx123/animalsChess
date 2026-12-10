@@ -1108,6 +1108,8 @@ export interface PendingDebt {
   subsidyAnimalName?: string;
   /** 是否已向队友询问过紧急输血（防止同一笔债务反复弹窗） */
   emergencyAidAsked?: boolean;
+  /** 债务对应的账本类别（过路费欠债延迟清偿/破产时用于精确计入 tollPaidOut / tollReceived） */
+  ledgerKind?: 'toll' | 'other';
 }
 
 export interface PendingTeamEmergencyAid {
@@ -1559,6 +1561,70 @@ export interface MatchPlayerDetail extends RankingEntry {
   aiPersonality?: AIPersonality;
 }
 
+/** 账本数据来源：engine=引擎精确累计 / parsed=历史战报文本估算 */
+export type LedgerSource = 'engine' | 'parsed';
+
+/** 单局单人结构化账本（因果归因的数据基础） */
+export interface MatchPlayerLedger {
+  source: LedgerSource;
+  /** 付给对手的过路费/防守费合计（含福祸相依分摊与延迟抵债/破产实付） */
+  tollPaidOut: number;
+  /** 从对手收到的过路费合计（不含银行发放的丰收祭补贴） */
+  tollReceived: number;
+  duelWin: number;
+  duelLoss: number;
+  /** 买兽（含常规购兽、拍卖成交、破产回购）支出 */
+  animalSpend: number;
+  /** 变卖抵债退现及向对手出售动物所得 */
+  animalIncome: number;
+  /** 因决斗战败丢坐骑、坐骑掉包卡净战力差及毁兽/夺兽损失的动物战力合计 */
+  animalLostPower: number;
+  /** 生态套收租触发次数 */
+  ecoSetHits: number;
+  /** 字牌成组收益 */
+  wordBonus: number;
+  /** 其他现金净流（奇遇、银行补贴、掠夺金币、保释等未归入上述现金项的收支净额） */
+  otherCashNet: number;
+}
+
+/** 账本因子名（不含 source），用于累加与归因的类型收口 */
+export type LedgerFactor = Exclude<keyof MatchPlayerLedger, 'source'>;
+
+/** 单条归因结论 */
+export interface MatchAttribution {
+  playerName: string;
+  /** 主因（按影响绝对值降序，最多 2 条） */
+  reasons: Array<{
+    factor: LedgerFactor;
+    /** 模板文案，已渲染好 */
+    text: string;
+    /** 与基准值之差（正数=你更好） */
+    delta: number;
+    /** 原始战报行，供点击回看 */
+    evidence: string[];
+  }>;
+  /** 一句话结论 */
+  summary: string;
+}
+
+/** 对局走势单轮主体采样 */
+export interface TimelineSubjectSample {
+  kind: 'player' | 'team' | 'faction';
+  /** 玩家名 / teamId / 'alliance' | 'boss' */
+  subject: string;
+  assets: number;
+  animals: number;
+  /** 模式特有：{ bondEnergy } / { crackCount } / { bankruptAllies } */
+  extra?: Record<string, number>;
+}
+
+/** 对局走势单轮采样快照 */
+export interface TimelineSample {
+  round: number;
+  ts: number;
+  subjects: TimelineSubjectSample[];
+}
+
 /** 玩家历史对局列表中的单局摘要 */
 export interface PlayerMatchSummary {
   matchId: number;
@@ -1602,6 +1668,12 @@ export interface MatchDetailRecord {
   highlightsTotal?: number;
   /** 是否还有更多未加载的战报记录 */
   hasMoreHighlights?: boolean;
+  /** 本局逐玩家结构化账本（key 为 playerName） */
+  ledger?: Record<string, MatchPlayerLedger>;
+  /** 因果归因结论列表 */
+  attribution?: MatchAttribution[];
+  /** 逐轮走势采样 */
+  timeline?: TimelineSample[];
 }
 
 /** 单局战报分页查询响应 */
@@ -1612,6 +1684,8 @@ export interface MatchHighlightsPage {
   offset: number;
   limit: number;
   hasMore: boolean;
+  /** 按指定轮次过滤时返回该轮次号 */
+  round?: number | null;
 }
 
 /** 固定组队 2v2 经济模式（三选一） */
@@ -2566,6 +2640,12 @@ export interface GameState {
   startedAt?: number;
   /** 本局结束时间戳（ms，进入 GAME_OVER 时记录） */
   finishedAt?: number;
+  /** 本局逐玩家结构化账本（key 为 playerId），随房间快照持久化，进行中广播裁剪 */
+  ledgerByPlayer?: Record<string, MatchPlayerLedger>;
+  /** 逐轮走势采样，随房间快照持久化，进行中广播裁剪 */
+  timeline?: TimelineSample[];
+  /** 终局落库后回填的 match_history.id */
+  matchId?: number;
 }
 
 export interface LobbyPlayerSlot {

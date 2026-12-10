@@ -70,8 +70,10 @@ import { formatMatchDateTime, formatMatchDuration, resolveMatchDurationMs } from
 import { AnimalCard } from './AnimalCard';
 import { AnimalAvatar } from './AnimalAvatar';
 import { DiceFace } from './DiceOverlay';
+import { MatchReviewModal } from './MatchReviewCard';
 import { PlayerAvatar } from './PlayerAvatar';
 import { PlayerNameTag, getDisplayPlayerName } from '../utils/playerView';
+import { useLockBodyScroll } from '../utils/useLockBodyScroll';
 import { soundService } from '../services/sound';
 
 /** 弹窗文案中内嵌的微型玩家头像与昵称标签（优先展示自定义头像） */
@@ -386,6 +388,7 @@ export function ActionModals({
   const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
   const [blackIntelCollapsed, setBlackIntelCollapsed] = useState(false);
   const [expandedGameOverTeams, setExpandedGameOverTeams] = useState<Record<string, boolean>>({});
+  const [showGameOverReview, setShowGameOverReview] = useState(false);
   const [redDuelFormat, setRedDuelFormat] = useState<'1v1' | '2v2'>('1v1');
   const [recommendedKey, setRecommendedKey] = useState<string | null>(null);
   const recommendTimerRef = useRef<number | null>(null);
@@ -473,8 +476,12 @@ export function ActionModals({
   useEffect(() => {
     if (game.phase !== 'GAME_OVER') {
       setExpandedGameOverTeams({});
+      setShowGameOverReview(false);
     }
   }, [game.phase]);
+
+  const isGameOverOpen = Boolean(game.phase === 'GAME_OVER' && game.rankings && !suppressGameOver);
+  useLockBodyScroll(isGameOverOpen);
 
   useEffect(() => {
     setReplaceStrategyIdx(null);
@@ -936,7 +943,7 @@ export function ActionModals({
             ? { medal: 'from-amber-200 via-orange-400 to-amber-700 text-white', ring: '#EA580C', label: '🥉' }
             : { medal: 'from-slate-100 to-slate-200 text-slate-600', ring: '#CBD5E1', label: '' };
     return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 p-2.5 backdrop-blur-sm sm:p-4">
+      <div className="fixed inset-0 z-50 flex items-center justify-center overscroll-none bg-slate-950/70 p-2.5 backdrop-blur-sm sm:p-4">
         <div className="flex max-h-[88dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border-2 border-amber-300 bg-[#FAF6ED] shadow-2xl sm:max-h-[90dvh] sm:rounded-3xl">
           {/* 顶部冠军横幅：手机端使用 dvh 与紧凑内边距，防止顶部标题超出屏幕视口 */}
           <div className="relative shrink-0 bg-gradient-to-r from-amber-500 via-orange-500 to-rose-500 px-3.5 py-2.5 text-white sm:p-5">
@@ -1028,7 +1035,7 @@ export function ActionModals({
             </div>
           </div>
 
-          <div className="min-h-0 flex-1 overflow-y-auto px-3 py-2.5 sm:p-5">
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3 py-2.5 sm:p-5">
             {(matchStartedAt || matchFinishedAt || matchDurationText) && (
               <div className="mb-2.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 rounded-xl border border-amber-200/80 bg-white/90 px-2.5 py-1.5 text-[10.5px] font-semibold text-slate-600 shadow-2xs sm:mb-3 sm:px-3 sm:py-2 sm:text-xs">
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
@@ -1831,7 +1838,20 @@ export function ActionModals({
             )}
           </div>
 
-          <div className="flex shrink-0 justify-end gap-3 border-t border-amber-200 bg-white/80 px-3 py-2.5 sm:px-6 sm:py-4">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2.5 border-t border-amber-200 bg-white/80 px-3 py-2.5 sm:px-6 sm:py-4">
+            {typeof game.matchId === 'number' && game.matchId > 0 ? (
+              <button
+                type="button"
+                onClick={() => setShowGameOverReview(true)}
+                className="inline-flex w-full items-center justify-center gap-1.5 rounded-xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-xs font-extrabold text-indigo-800 shadow-sm transition hover:bg-indigo-100 sm:w-auto sm:text-sm"
+              >
+                <Sparkles className="h-4 w-4 text-indigo-600" />
+                <span>查看本局复盘与走势</span>
+              </button>
+            ) : (
+              <span />
+            )}
+
             {isHost && onRestartToLobby ? (
               <button
                 onClick={onRestartToLobby}
@@ -1846,6 +1866,13 @@ export function ActionModals({
             )}
           </div>
         </div>
+        {showGameOverReview && typeof game.matchId === 'number' && game.matchId > 0 && (
+          <MatchReviewModal
+            matchId={game.matchId}
+            focusPlayerName={game.players.find((p) => p.id === mySlotId)?.name ?? null}
+            onClose={() => setShowGameOverReview(false)}
+          />
+        )}
       </div>
     );
   }

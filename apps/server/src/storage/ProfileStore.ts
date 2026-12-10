@@ -19,11 +19,16 @@ import {
   type MatchDetailRecord,
   type MatchHighlightsPage,
   type MatchPlayerDetail,
+  type MatchPlayerLedger,
   type PlayerDexProgress,
   type PlayerHistoryRecord,
   type PlayerMatchSummary,
   type PlayerProfileInfo,
+  type TimelineSample,
+  type TimelineSubjectSample,
 } from '@animal-monopoly/shared';
+import { createEmptyLedger, parseMatchHighlightsToLedger } from './ledgerParser.js';
+import { buildAttribution } from './attribution.js';
 
 interface DexProfileRow {
   name: string;
@@ -449,7 +454,51 @@ export class ProfileStore {
 
       CREATE INDEX IF NOT EXISTS idx_active_rooms_updated
         ON active_rooms (updated_at DESC);
+
+      CREATE TABLE IF NOT EXISTS match_player_ledger (
+        match_id          INTEGER NOT NULL,
+        player_name       TEXT    NOT NULL,
+        source            TEXT    NOT NULL DEFAULT 'engine',
+        toll_paid_out     INTEGER NOT NULL DEFAULT 0,
+        toll_received     INTEGER NOT NULL DEFAULT 0,
+        duel_win          INTEGER NOT NULL DEFAULT 0,
+        duel_loss         INTEGER NOT NULL DEFAULT 0,
+        animal_spend      INTEGER NOT NULL DEFAULT 0,
+        animal_income     INTEGER NOT NULL DEFAULT 0,
+        animal_lost_power INTEGER NOT NULL DEFAULT 0,
+        eco_set_hits      INTEGER NOT NULL DEFAULT 0,
+        word_bonus        INTEGER NOT NULL DEFAULT 0,
+        other_cash_net    INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (match_id, player_name),
+        FOREIGN KEY (match_id) REFERENCES match_history(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_match_player_ledger_player
+        ON match_player_ledger (player_name);
+
+      CREATE TABLE IF NOT EXISTS match_timeline (
+        match_id INTEGER NOT NULL,
+        round    INTEGER NOT NULL,
+        ts       INTEGER NOT NULL,
+        kind     TEXT    NOT NULL,
+        subject  TEXT    NOT NULL,
+        assets   INTEGER NOT NULL DEFAULT 0,
+        animals  INTEGER NOT NULL DEFAULT 0,
+        extra    TEXT,
+        PRIMARY KEY (match_id, round, kind, subject),
+        FOREIGN KEY (match_id) REFERENCES match_history(id) ON DELETE CASCADE
+      );
+
+      CREATE INDEX IF NOT EXISTS idx_match_timeline_match
+        ON match_timeline (match_id, round);
     `);
+
+    const ledgerCols = this.db
+      .prepare('PRAGMA table_info(match_player_ledger)')
+      .all() as Array<{ name: string }>;
+    if (!ledgerCols.some((c) => c.name === 'other_cash_net')) {
+      this.db.exec('ALTER TABLE match_player_ledger ADD COLUMN other_cash_net INTEGER NOT NULL DEFAULT 0;');
+    }
 
     // 兼容已存在的旧 ip_profiles 表结构增量补列
     const ipCols = this.db.prepare('PRAGMA table_info(ip_profiles)').all() as Array<{ name: string }>;
@@ -521,7 +570,9 @@ export class ProfileStore {
       const parsed = JSON.parse(raw) as LegacyJsonData;
       if (!parsed || typeof parsed !== 'object') return;
 
-      this.runInTransaction(() => {
+      let recordedMatchId: number | null = null;
+
+    this.runInTransaction(() => {
         const upsertIp = this.db.prepare(`
           INSERT OR REPLACE INTO ip_profiles (ip, nickname, avatar_emoji, updated_at)
           VALUES (?, ?, ?, ?)
@@ -761,8 +812,8 @@ export class ProfileStore {
    * - 真人玩家与 AI 均按昵称累计写入 player_leaderboard；
    * - 写入 match_history（包含每位玩家详细动物列表、资产与核心战报）及 match_participants 索引。
    */
-  public recordGameResult(game: GameState, archivedHighlights?: string[]): void {
-    if (game.phase !== 'GAME_OVER' || !game.rankings) return;
+  public recordGameResult(game: GameState, archivedHighlights?: string[]): number | null {
+    if (game.phase !== 'GAME_OVER' || !game.rankings) return null;
 
     const playerById = new Map(game.players.map((p) => [p.id, p]));
     const finishedAt =
@@ -771,6 +822,15 @@ export class ProfileStore {
         : Date.now();
     if (!game.finishedAt) {
       game.finishedAt = finishedAt;
+    }
+
+    // DB 级幂等防重入：同一房间在同一结束时间戳已落库时直接返回既有 matchId，防止重复积分与双倍账本
+    const existingMatch = this.db
+      .prepare('SELECT id FROM match_history WHERE room_id = ? AND finished_at = ? LIMIT 1')
+      .get(game.roomId, finishedAt) as { id: number } | undefined;
+    if (existingMatch) {
+      game.matchId = existingMatch.id;
+      return existingMatch.id;
     }
     const startedAt =
       typeof game.startedAt === 'number' && Number.isFinite(game.startedAt) && game.startedAt > 0
@@ -812,6 +872,19 @@ export class ProfileStore {
         total_assets, animal_count, cash, is_winner, bankrupt, finished_at
       ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
+    const insertLedger = this.db.prepare(`
+      INSERT OR REPLACE INTO match_player_ledger (
+        match_id, player_name, source,
+        toll_paid_out, toll_received, duel_win, duel_loss,
+        animal_spend, animal_income, animal_lost_power,
+        eco_set_hits, word_bonus, other_cash_net
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+    const insertTimeline = this.db.prepare(`
+      INSERT OR REPLACE INTO match_timeline (
+        match_id, round, ts, kind, subject, assets, animals, extra
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `);
     const selectExistingDex = this.db.prepare(
       `SELECT name, collected_animals_json, won_riding_animals_json, achievements_json,
               red_duel_wins, loop_win_count, word_set_count, updated_at
@@ -840,6 +913,8 @@ export class ProfileStore {
         avatar_image = COALESCE(player_profiles.avatar_image, excluded.avatar_image)
     `);
     const detailedPlayers: MatchPlayerDetail[] = [];
+
+    let recordedMatchId: number | null = null;
 
     this.runInTransaction(() => {
       for (const entry of game.rankings!) {
@@ -1018,6 +1093,7 @@ export class ProfileStore {
         finishedAt
       );
       const matchId = Number(res.lastInsertRowid);
+      recordedMatchId = matchId;
 
       for (const dp of detailedPlayers) {
         insertParticipant.run(
@@ -1034,9 +1110,76 @@ export class ProfileStore {
           now
         );
       }
+
+      // 汇总局内引擎账本：按 playerId 映射为 playerName，同名重名场景安全累加合并，缺失者补零行
+      const ledgerByName = new Map<string, MatchPlayerLedger>();
+      for (const dp of detailedPlayers) {
+        const cleanName = dp.playerName.trim();
+        if (!cleanName) continue;
+        if (!ledgerByName.has(cleanName)) {
+          ledgerByName.set(cleanName, createEmptyLedger('engine'));
+        }
+      }
+      if (game.ledgerByPlayer) {
+        for (const p of game.players) {
+          const cleanName = p.name.trim();
+          const rawLedger = game.ledgerByPlayer[p.id];
+          if (!cleanName || !rawLedger) continue;
+          const acc = ledgerByName.get(cleanName) ?? createEmptyLedger('engine');
+          acc.tollPaidOut += rawLedger.tollPaidOut ?? 0;
+          acc.tollReceived += rawLedger.tollReceived ?? 0;
+          acc.duelWin += rawLedger.duelWin ?? 0;
+          acc.duelLoss += rawLedger.duelLoss ?? 0;
+          acc.animalSpend += rawLedger.animalSpend ?? 0;
+          acc.animalIncome += rawLedger.animalIncome ?? 0;
+          acc.animalLostPower += rawLedger.animalLostPower ?? 0;
+          acc.ecoSetHits += rawLedger.ecoSetHits ?? 0;
+          acc.wordBonus += rawLedger.wordBonus ?? 0;
+          acc.otherCashNet += rawLedger.otherCashNet ?? 0;
+          ledgerByName.set(cleanName, acc);
+        }
+      }
+      for (const [playerName, l] of ledgerByName.entries()) {
+        insertLedger.run(
+          matchId,
+          playerName,
+          'engine',
+          Math.round(l.tollPaidOut),
+          Math.round(l.tollReceived),
+          Math.round(l.duelWin),
+          Math.round(l.duelLoss),
+          Math.round(l.animalSpend),
+          Math.round(l.animalIncome),
+          Math.round(l.animalLostPower),
+          Math.round(l.ecoSetHits),
+          Math.round(l.wordBonus),
+          Math.round(l.otherCashNet)
+        );
+      }
+
+      for (const sample of game.timeline ?? []) {
+        for (const subj of sample.subjects) {
+          const extraStr =
+            subj.extra && Object.keys(subj.extra).length > 0 ? JSON.stringify(subj.extra) : null;
+          insertTimeline.run(
+            matchId,
+            sample.round,
+            sample.ts,
+            subj.kind,
+            subj.subject,
+            Math.round(subj.assets),
+            Math.round(subj.animals),
+            extraStr
+          );
+        }
+      }
     });
 
+    if (recordedMatchId !== null) {
+      game.matchId = recordedMatchId;
+    }
     this.notifyMutation();
+    return recordedMatchId;
   }
 
   /** 查询按玩家名字累计的成长积分排行榜（支持筛选含AI/仅真人、时间段、对局模式与多种排序维度） */
@@ -1357,13 +1500,128 @@ export class ProfileStore {
       : 20;
     const highlights = allHighlights.slice(0, safeLimit);
 
+    const playerNames = players.map((p) => p.playerName.trim()).filter(Boolean);
+    const parsedResult = parseMatchHighlightsToLedger(allHighlights, playerNames);
+
+    const ledgerRows = this.db
+      .prepare(
+        `SELECT player_name, source, toll_paid_out, toll_received, duel_win, duel_loss,
+                animal_spend, animal_income, animal_lost_power, eco_set_hits, word_bonus, other_cash_net
+         FROM match_player_ledger WHERE match_id = ?`
+      )
+      .all(matchId) as Array<{
+      player_name: string;
+      source: string;
+      toll_paid_out: number;
+      toll_received: number;
+      duel_win: number;
+      duel_loss: number;
+      animal_spend: number;
+      animal_income: number;
+      animal_lost_power: number;
+      eco_set_hits: number;
+      word_bonus: number;
+      other_cash_net: number;
+    }>;
+
+    let ledger: Record<string, MatchPlayerLedger>;
+    if (ledgerRows.length > 0) {
+      ledger = {};
+      for (const lr of ledgerRows) {
+        ledger[lr.player_name] = {
+          source: lr.source === 'engine' ? 'engine' : 'parsed',
+          tollPaidOut: lr.toll_paid_out ?? 0,
+          tollReceived: lr.toll_received ?? 0,
+          duelWin: lr.duel_win ?? 0,
+          duelLoss: lr.duel_loss ?? 0,
+          animalSpend: lr.animal_spend ?? 0,
+          animalIncome: lr.animal_income ?? 0,
+          animalLostPower: lr.animal_lost_power ?? 0,
+          ecoSetHits: lr.eco_set_hits ?? 0,
+          wordBonus: lr.word_bonus ?? 0,
+          otherCashNet: lr.other_cash_net ?? 0,
+        };
+      }
+    } else {
+      ledger = parsedResult.ledgerByPlayer;
+    }
+
+    const matchTeamMode: 'ffa' | 'fixed_2v2' | 'boss_hunt' =
+      row.team_mode === 'fixed_2v2'
+        ? 'fixed_2v2'
+        : row.team_mode === 'boss_hunt'
+          ? 'boss_hunt'
+          : 'ffa';
+
+    const attribution = buildAttribution(
+      players.map((p) => {
+        const cleanName = p.playerName.trim();
+        return {
+          playerName: cleanName,
+          ledger: ledger[cleanName] ?? createEmptyLedger('parsed'),
+          rank: p.rank,
+          isWinner: p.isWinner,
+          teamId: p.teamId,
+          factionRole: p.factionRole,
+        };
+      }),
+      parsedResult.evidenceIndex,
+      matchTeamMode
+    );
+
+    const timelineRows = this.db
+      .prepare(
+        `SELECT round, ts, kind, subject, assets, animals, extra
+         FROM match_timeline WHERE match_id = ? ORDER BY round ASC, kind ASC, subject ASC`
+      )
+      .all(matchId) as Array<{
+      round: number;
+      ts: number;
+      kind: string;
+      subject: string;
+      assets: number;
+      animals: number;
+      extra: string | null;
+    }>;
+
+    let timeline: TimelineSample[] | undefined;
+    if (timelineRows.length > 0) {
+      const byRound = new Map<number, TimelineSample>();
+      for (const tr of timelineRows) {
+        let sample = byRound.get(tr.round);
+        if (!sample) {
+          sample = { round: tr.round, ts: tr.ts, subjects: [] };
+          byRound.set(tr.round, sample);
+        }
+        let parsedExtra: Record<string, number> | undefined;
+        if (tr.extra) {
+          try {
+            const obj = JSON.parse(tr.extra);
+            if (obj && typeof obj === 'object') parsedExtra = obj as Record<string, number>;
+          } catch {
+            // 忽略异常 JSON
+          }
+        }
+        const subjectItem: TimelineSubjectSample = {
+          kind:
+            tr.kind === 'team' ? 'team' : tr.kind === 'faction' ? 'faction' : 'player',
+          subject: tr.subject,
+          assets: tr.assets,
+          animals: tr.animals,
+          ...(parsedExtra ? { extra: parsedExtra } : {}),
+        };
+        sample.subjects.push(subjectItem);
+      }
+      timeline = Array.from(byRound.values());
+    }
+
     return {
       id: row.id,
       roomId: row.room_id,
       roundCount: row.round_count,
       winAnimalCount: row.win_animal_count,
       playerCount: row.player_count || players.length,
-      teamMode: row.team_mode === 'fixed_2v2' ? 'fixed_2v2' : row.team_mode === 'boss_hunt' ? 'boss_hunt' : 'ffa',
+      teamMode: matchTeamMode,
       winnerName: row.winner_name,
       startedAt: row.started_at ?? null,
       finishedAt: row.finished_at,
@@ -1374,14 +1632,18 @@ export class ProfileStore {
       highlights,
       highlightsTotal: allHighlights.length,
       hasMoreHighlights: allHighlights.length > highlights.length,
+      ledger,
+      attribution,
+      ...(timeline ? { timeline } : {}),
     };
   }
 
-  /** 分页查询某一局的战报摘录记录 */
+  /** 分页查询某一局的战报摘录记录（支持按轮次 round 精确过滤） */
   public getMatchHighlights(
     matchId: number,
     offset = 0,
-    limit = 20
+    limit = 20,
+    round?: number
   ): MatchHighlightsPage | null {
     const row = this.db
       .prepare('SELECT id, highlights_json FROM match_history WHERE id = ?')
@@ -1401,19 +1663,30 @@ export class ProfileStore {
       allHighlights = [];
     }
 
+    const validRound =
+      typeof round === 'number' && Number.isInteger(round) && round > 0 ? round : null;
+    const filtered =
+      validRound !== null
+        ? allHighlights.filter((line) => {
+            const m = typeof line === 'string' ? line.match(/^\s*\[第\s*(\d+)\s*轮\]/) : null;
+            return m ? Number(m[1]) === validRound : false;
+          })
+        : allHighlights;
+
     const safeOffset = Number.isFinite(offset) ? Math.max(0, Math.floor(offset)) : 0;
     const safeLimit = Number.isFinite(limit)
       ? Math.max(1, Math.min(100, Math.floor(limit)))
       : 20;
-    const items = allHighlights.slice(safeOffset, safeOffset + safeLimit);
+    const items = filtered.slice(safeOffset, safeOffset + safeLimit);
 
     return {
       matchId: row.id,
       items,
-      total: allHighlights.length,
+      total: filtered.length,
       offset: safeOffset,
       limit: safeLimit,
-      hasMore: safeOffset + items.length < allHighlights.length,
+      hasMore: safeOffset + items.length < filtered.length,
+      ...(validRound !== null ? { round: validRound } : {}),
     };
   }
 

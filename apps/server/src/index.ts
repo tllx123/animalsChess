@@ -7,7 +7,7 @@ import path from 'node:path';
 import fs from 'node:fs';
 import { Server } from 'socket.io';
 import type { GameActionPayload, GameConfig, TeamId } from '@animal-monopoly/shared';
-import { RoomManager } from './rooms/RoomManager.js';
+import { RoomManager, sanitizeRoomForBroadcast } from './rooms/RoomManager.js';
 import { ProfileStore, DEFAULT_DB_PATH, normalizeClientIp, sanitizeAvatarImage } from './storage/ProfileStore.js';
 import { SnapshotStore } from './storage/SnapshotStore.js';
 
@@ -43,7 +43,7 @@ if (snapshotStore.enabled) {
 }
 const roomManager = new RoomManager(
   (room) => {
-    io.to(room.roomId).emit('room:state', room);
+    io.to(room.roomId).emit('room:state', sanitizeRoomForBroadcast(room));
   },
   profileStore,
   (roomId, ev) => {
@@ -225,9 +225,12 @@ app.get('/api/matches/:matchId/highlights', (req, res) => {
   }
   const offsetRaw = Number(req.query.offset ?? 0);
   const limitRaw = Number(req.query.limit ?? 20);
+  const roundRaw = req.query.round !== undefined ? Number(req.query.round) : undefined;
   const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
   const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(100, Math.floor(limitRaw))) : 20;
-  const page = profileStore.getMatchHighlights(matchId, offset, limit);
+  const round =
+    roundRaw !== undefined && Number.isInteger(roundRaw) && roundRaw > 0 ? roundRaw : undefined;
+  const page = profileStore.getMatchHighlights(matchId, offset, limit, round);
   if (!page) {
     res.status(404).json({ error: '未找到该局详细战报' });
     return;
@@ -301,8 +304,9 @@ io.on('connection', (socket) => {
           payload.avatarImage
         );
         socket.join(room.roomId);
-        io.to(room.roomId).emit('room:state', room);
-        return { room, mySlotId, reconnectToken };
+        const safeRoom = sanitizeRoomForBroadcast(room);
+        io.to(room.roomId).emit('room:state', safeRoom);
+        return { room: safeRoom, mySlotId, reconnectToken };
       });
     }
   );
@@ -337,7 +341,7 @@ io.on('connection', (socket) => {
           payload.reconnectToken
         );
         socket.join(room.roomId);
-        return { room, mySlotId, reconnectToken };
+        return { room: sanitizeRoomForBroadcast(room), mySlotId, reconnectToken };
       });
     }
   );

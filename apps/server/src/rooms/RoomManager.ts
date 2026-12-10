@@ -31,6 +31,21 @@ import {
   type PersistedActiveRoomRecord,
 } from '../storage/ProfileStore.js';
 
+/**
+ * 裁剪对局进行中不需要下发给客户端的沉重历史字段（ledgerByPlayer / timeline），
+ * 持久化到 active_rooms 仍保留完整快照；仅在 GAME_OVER 终局态透传。
+ */
+export function sanitizeRoomForBroadcast(room: RoomState): RoomState {
+  const game = room.game;
+  if (!game || game.phase === 'GAME_OVER') return room;
+  if (game.ledgerByPlayer === undefined && game.timeline === undefined) return room;
+  const { ledgerByPlayer: _omitLedger, timeline: _omitTimeline, ...lightGame } = game;
+  return {
+    ...room,
+    game: lightGame,
+  };
+}
+
 const AI_PRESETS: Array<{ name: string; avatarEmoji: string }> = [
   { name: '机灵狐狸AI', avatarEmoji: '🦊' },
   { name: '森林熊猫AI', avatarEmoji: '🐼' },
@@ -1777,7 +1792,10 @@ export class RoomManager {
     this.recordedFinishedRooms.add(room.roomId);
     this.syncArchivedLogs(room);
     const archivedLines = this.archivedLogsByRoom.get(room.roomId)?.lines;
-    this.profileStore.recordGameResult(room.game, archivedLines);
+    const matchId = this.profileStore.recordGameResult(room.game, archivedLines);
+    if (matchId !== null) {
+      room.game.matchId = matchId;
+    }
   }
 
   private collectRoomTokens(roomId: string): Record<string, string> {

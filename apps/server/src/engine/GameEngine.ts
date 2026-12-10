@@ -204,9 +204,11 @@ import {
   type GameState,
   type HuntingStarMutation,
   type LastStepResult,
+  type LedgerFactor,
   type LobbyPlayerSlot,
   type LordTalentId,
   type MapNode,
+  type MatchPlayerLedger,
   type OwnedAnimal,
   type PassiveTriggerItem,
   type PassiveTriggerSourceKind,
@@ -230,6 +232,8 @@ import {
   type TollPassiveTag,
   type SpecialMoveVisual,
   type StrategyCardKind,
+  type TimelineSample,
+  type TimelineSubjectSample,
   type WeatherTileMutation,
 } from '@animal-monopoly/shared';
 
@@ -964,7 +968,8 @@ export class GameEngine {
             player,
             setDef.reward,
             `勇者联盟合集【${setDef.name}】字牌大奖（注入联合金库）`,
-            fateBondNotes
+            fateBondNotes,
+            'wordBonus'
           );
           for (const r of rewardReceivers) r.completedWordSets += 1;
           this.addLog(
@@ -997,7 +1002,8 @@ export class GameEngine {
               r,
               share,
               `联盟共享集齐【${setDef.name}】字牌奖金`,
-              fateBondNotes
+              fateBondNotes,
+              'wordBonus'
             );
           }
         });
@@ -1049,7 +1055,8 @@ export class GameEngine {
             player,
             setDef.reward,
             `与队友 ${ally.name} 合集【${setDef.name}】字牌大奖（注入联合金库）`,
-            fateBondNotes
+            fateBondNotes,
+            'wordBonus'
           );
           player.completedWordSets += 1;
           ally.completedWordSets += 1;
@@ -1077,7 +1084,8 @@ export class GameEngine {
           player,
           myShare,
           `与队友 ${ally.name} 共享集齐【${setDef.name}】字牌奖金`,
-          fateBondNotes
+          fateBondNotes,
+          'wordBonus'
         );
         if (allyShare > 0) {
           this.grantChanceReward(
@@ -1085,7 +1093,8 @@ export class GameEngine {
             ally,
             allyShare,
             `与队友 ${player.name} 共享集齐【${setDef.name}】字牌奖金`,
-            fateBondNotes
+            fateBondNotes,
+            'wordBonus'
           );
         }
         player.completedWordSets += 1;
@@ -1113,7 +1122,8 @@ export class GameEngine {
         player,
         setDef.reward,
         `集齐【${setDef.name}】字牌大奖`,
-        fateBondNotes
+        fateBondNotes,
+        'wordBonus'
       );
       player.wordProgress[setDef.id] = [];
       player.completedWordSets += 1;
@@ -1182,7 +1192,49 @@ export class GameEngine {
     };
   }
 
-  private changeCash(player: PlayerState, delta: number, reason: string): void {
+  private createEngineEmptyLedger(): MatchPlayerLedger {
+    return {
+      source: 'engine',
+      tollPaidOut: 0,
+      tollReceived: 0,
+      duelWin: 0,
+      duelLoss: 0,
+      animalSpend: 0,
+      animalIncome: 0,
+      animalLostPower: 0,
+      ecoSetHits: 0,
+      wordBonus: 0,
+      otherCashNet: 0,
+    };
+  }
+
+  private accrueLedger(
+    state: GameState | null,
+    playerId: string,
+    factor: LedgerFactor,
+    amount: number
+  ): void {
+    if (!state || !Number.isFinite(amount) || amount === 0) return;
+    if (!state.ledgerByPlayer) state.ledgerByPlayer = {};
+    const cur = state.ledgerByPlayer[playerId] ?? this.createEngineEmptyLedger();
+    state.ledgerByPlayer[playerId] = { ...cur, [factor]: cur[factor] + amount };
+  }
+
+  private findOwnedTileAnimalPower(
+    owner: PlayerState | null,
+    tileId: string
+  ): number {
+    if (!owner) return 0;
+    const owned = owner.animals.find((a) => a.tileId === tileId);
+    return owned ? this.getAnimalPower(owned) : 0;
+  }
+
+  private changeCash(
+    player: PlayerState,
+    delta: number,
+    reason: string,
+    ledgerTag?: { kind: LedgerFactor; amount?: number }
+  ): void {
     if (delta === 0) return;
     const state = this.currentActionState;
     if (state && this.isSharedWalletMode(state) && player.teamId) {
@@ -1198,6 +1250,17 @@ export class GameEngine {
       }
     } else {
       player.cash += delta;
+    }
+    if (ledgerTag) {
+      const amt =
+        ledgerTag.amount !== undefined
+          ? ledgerTag.amount
+          : ledgerTag.kind === 'otherCashNet'
+            ? delta
+            : Math.abs(delta);
+      this.accrueLedger(state, player.id, ledgerTag.kind, amt);
+    } else {
+      this.accrueLedger(state, player.id, 'otherCashNet', delta);
     }
     this.turnCashItems.push({
       id: uid('cash'),
@@ -2514,6 +2577,7 @@ export class GameEngine {
           target.ridingAnimalId = core?.instanceId ?? null;
         }
         const prevPower = this.getAnimalPower(removed);
+        this.accrueLedger(state, target.id, 'animalLostPower', prevPower);
         const deadDef = getAnimalDef(removed.animalId);
         let returnedToWild = false;
         if (state.board[removed.tileId]?.ownerId === target.id) {
@@ -2557,6 +2621,7 @@ export class GameEngine {
         target.ridingAnimalId = null;
       }
       const prevPower = this.getAnimalPower(removed);
+      this.accrueLedger(state, target.id, 'animalLostPower', prevPower);
       const deadDef = getAnimalDef(removed.animalId);
       let returnedToWild = false;
       if (state.board[removed.tileId]?.ownerId === target.id) {
@@ -4258,6 +4323,9 @@ export class GameEngine {
     const activeWeatherId = state.config.ecoWeather ? (state.ecoWeather?.currentId ?? null) : null;
     const ownerHarvestSubsidy =
       toll > 0 && activeWeatherId ? calcWeatherTollOwnerSubsidy(animal.tags, activeWeatherId) : 0;
+    if (synergyExtra > 0 && toll > 0) {
+      this.accrueLedger(state, owner.id, 'ecoSetHits', 1);
+    }
 
     // 若踩坑玩家处于【福祸相依契约】中且动物主人不是搭档本人，过路费由双方一人一半承担（联合金库下同队搭档不拆账）
     const rawBond = this.getFateBondPartner(state, player);
@@ -4276,7 +4344,8 @@ export class GameEngine {
           this.changeCash(
             player,
             -myShare,
-            `踩中 ${owner.name} 的【${animal.name}】过路费（福祸相依分摊）${synergyTag}`
+            `踩中 ${owner.name} 的【${animal.name}】过路费（福祸相依分摊）${synergyTag}`,
+            { kind: 'tollPaidOut' }
           );
           paidImmediate += myShare;
         } else {
@@ -4286,6 +4355,7 @@ export class GameEngine {
             amountOwed: myShare,
             creditorId: owner.id,
             reason: `踩到 ${owner.name} 的【${animal.name}】福祸相依需分摊 ${myShare} 金币${synergyTag}`,
+            ledgerKind: 'toll',
           });
         }
       }
@@ -4295,7 +4365,8 @@ export class GameEngine {
           this.changeCash(
             bond.partner,
             -partnerShare,
-            `🤝 福祸相依替 ${player.name} 分摊【${animal.name}】过路费`
+            `🤝 福祸相依替 ${player.name} 分摊【${animal.name}】过路费`,
+            { kind: 'tollPaidOut' }
           );
           paidImmediate += partnerShare;
         } else {
@@ -4305,6 +4376,7 @@ export class GameEngine {
             amountOwed: partnerShare,
             creditorId: owner.id,
             reason: `🤝 福祸相依替 ${player.name} 分摊 ${owner.name} 的【${animal.name}】过路费 ${partnerShare} 金币`,
+            ledgerKind: 'toll',
           });
         }
       }
@@ -4313,7 +4385,8 @@ export class GameEngine {
         this.changeCash(
           owner,
           paidImmediate,
-          `收取 ${player.name} & ${bond.partner.name} 分摊过路费（${animal.name}）`
+          `收取 ${player.name} & ${bond.partner.name} 分摊过路费（${animal.name}）`,
+          { kind: 'tollReceived' }
         );
       }
 
@@ -4375,8 +4448,15 @@ export class GameEngine {
     }
 
     if (player.cash >= toll) {
-      this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`);
-      this.changeCash(owner, toll, `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`);
+      this.changeCash(player, -toll, `踩中 ${owner.name} 的【${animal.name}】过路费${synergyTag}`, {
+        kind: 'tollPaidOut',
+      });
+      this.changeCash(
+        owner,
+        toll,
+        `收取 ${player.name} 过路费（${animal.name}${synergyExtra > 0 ? '·生态加成' : ''}）`,
+        { kind: 'tollReceived' }
+      );
       if (ownerHarvestSubsidy > 0) {
         this.changeCash(owner, ownerHarvestSubsidy, `🌾 丰收祭收租银行补贴（${animal.name}）`);
       }
@@ -4445,6 +4525,7 @@ export class GameEngine {
       amountOwed: toll,
       creditorId: owner.id,
       reason: `踩到 ${owner.name} 的【${animal.name}】需支付防守过路费 ${toll} 金币${synergyTag}`,
+      ledgerKind: 'toll',
       ...(ownerHarvestSubsidy > 0
         ? { ownerHarvestSubsidy, subsidyAnimalName: animal.name }
         : {}),
@@ -4559,7 +4640,9 @@ export class GameEngine {
         : hasMarkupOnly && pending.priceMarkupLabel
           ? `(${pending.priceMarkupLabel})`
           : '';
-    this.changeCash(player, -actualPrice, `收服【${animal.name}】${reasonTag}`);
+    this.changeCash(player, -actualPrice, `收服【${animal.name}】${reasonTag}`, {
+      kind: 'animalSpend',
+    });
     if (willUseCoupon && (player.halfPriceBuyCharges ?? 0) > 0) {
       player.halfPriceBuyCharges = (player.halfPriceBuyCharges ?? 1) - 1;
     }
@@ -6092,6 +6175,10 @@ export class GameEngine {
     const loser = myPower > targetPower ? targetPlayer : player;
     const loserAnimal = myPower > targetPower ? targetAnimal : myAnimal;
     const loserDef = getAnimalDef(loserAnimal.animalId);
+    const loserAnimalPower = this.getAnimalPower(loserAnimal);
+
+    this.accrueLedger(state, winner.id, 'duelWin', 1);
+    this.accrueLedger(state, loser.id, 'duelLoss', 1);
 
     let customHeadline: string | null = null;
     let customDetail: string | null = null;
@@ -6103,13 +6190,16 @@ export class GameEngine {
         : `${winner.name} 再度击败虚弱期大魔王 ${loser.name}${diceDetail}！${winner.name} 坐骑永久 +${crackRes.atkBonus} 攻（本轮破甲赏金已领）！`;
     } else if (this.isBossHuntMode(state) && winner.factionRole === 'boss') {
       const punish = this.applyBossVictoryOverAlliance(state, winner, loser, loserAnimal);
-      if (!punish.stolen) {
+      if (punish.stolen) {
+        this.accrueLedger(state, loser.id, 'animalLostPower', loserAnimalPower);
+      } else {
         customHeadline = '👑 大魔王猎杀胜出！';
         customDetail = `${winner.name} 击败 ${loser.name}${diceDetail}！勇者仅剩独苗坐骑免遭剥夺，改为赔付 ${punish.fine} 金币且魔王兽王永久 +${punish.atkBonus} 攻！`;
       }
     } else {
       this.claimBountyIfApplicable(state, loser, [winner], '红星决斗击败');
       this.transferDuelAnimalToWinner(state, winner, loser, loserAnimal);
+      this.accrueLedger(state, loser.id, 'animalLostPower', loserAnimalPower);
     }
     const passiveRewards = this.applyDuelWinTalentAndRoleRewards(state, [winner]);
 
@@ -6654,6 +6744,14 @@ export class GameEngine {
     const loseMainAnimal =
       winningSide === 'attacker' ? defenderFighter.ridingAnimal : attackerFighter.ridingAnimal;
     const loseMainAnimalDef = getAnimalDef(loseMainAnimal.animalId);
+    const loseMainAnimalPower = this.getAnimalPower(loseMainAnimal);
+
+    if (!isBalanceExhibition) {
+      this.accrueLedger(state, winMain.id, 'duelWin', 1);
+      if (winAlly) this.accrueLedger(state, winAlly.id, 'duelWin', 1);
+      this.accrueLedger(state, loseMain.id, 'duelLoss', 1);
+      if (loseAlly) this.accrueLedger(state, loseAlly.id, 'duelLoss', 1);
+    }
 
     if (isBalanceExhibition) {
       // 强弱平衡大乱斗：表演嘉奖制，胜队每人获 +300 金币与坐骑 +100 攻，不夺兽不扣钱
@@ -6761,6 +6859,9 @@ export class GameEngine {
 
       // 魔王守擂胜出：击败主将（仅剩 1 兽改为罚金+加攻），向败方副将追加最多 200 助战赔款
       const punish = this.applyBossVictoryOverAlliance(state, winMain, loseMain, loseMainAnimal);
+      if (punish.stolen) {
+        this.accrueLedger(state, loseMain.id, 'animalLostPower', loseMainAnimalPower);
+      }
       const allyPay = loseAlly
         ? Math.max(0, Math.min(loseAlly.cash, TEAM_DUEL_ALLY_CASH_REWARD))
         : 0;
@@ -6819,6 +6920,7 @@ export class GameEngine {
     const hunters = winAlly ? [winMain, winAlly] : [winMain];
     this.claimBountyIfApplicable(state, loseMain, hunters, '2v2 决斗击败');
     this.transferDuelAnimalToWinner(state, winMain, loseMain, loseMainAnimal);
+    this.accrueLedger(state, loseMain.id, 'animalLostPower', loseMainAnimalPower);
 
     // 2. 若败方有副将：败方副将独自承担最多 200 金币赏金（优先给胜方助战队友，若胜方为孤胆单人则给胜方主将）
     const cashBeneficiary = winAlly ?? winMain;
@@ -6977,8 +7079,14 @@ export class GameEngine {
     }
 
     const oldOwnerName = blueOwner ? blueOwner.name : null;
-    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
     const isStealFromEnemy = Boolean(blueOwner && blueOwner.id !== player.id);
+    if (isStealFromEnemy && blueOwner) {
+      const lostPower = this.findOwnedTileAnimalPower(blueOwner, pending.targetTileId);
+      if (lostPower > 0) {
+        this.accrueLedger(state, blueOwner.id, 'animalLostPower', lostPower);
+      }
+    }
+    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
     this.addTeamBondEnergy(
       state,
       player.teamId,
@@ -7110,16 +7218,28 @@ export class GameEngine {
     this.changeCash(
       player,
       -pending.halfPrice,
-      `黄星半价收服【${animal.name}】`
+      `黄星半价收服【${animal.name}】`,
+      { kind: 'animalSpend' }
     );
     let oldOwnerName: string | null = null;
     if (yellowOwner) {
-      this.changeCash(yellowOwner, pending.halfPrice, `黄星强夺赔款（${animal.name}）`);
+      this.changeCash(
+        yellowOwner,
+        pending.halfPrice,
+        `黄星强夺赔款（${animal.name}）`,
+        { kind: 'animalIncome' }
+      );
       oldOwnerName = yellowOwner.name;
     }
 
-    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
     const isStealFromEnemy = Boolean(yellowOwner && yellowOwner.id !== player.id);
+    if (isStealFromEnemy && yellowOwner) {
+      const lostPower = this.findOwnedTileAnimalPower(yellowOwner, pending.targetTileId);
+      if (lostPower > 0) {
+        this.accrueLedger(state, yellowOwner.id, 'animalLostPower', lostPower);
+      }
+    }
+    this.grantAnimalToPlayer(state, pending.targetTileId, player.id);
     this.addTeamBondEnergy(
       state,
       player.teamId,
@@ -9225,6 +9345,13 @@ export class GameEngine {
     p2: PlayerState,
     mount2: OwnedAnimal
   ): void {
+    const p1Power = this.getAnimalPower(mount1);
+    const p2Power = this.getAnimalPower(mount2);
+    if (p2Power > p1Power) {
+      this.accrueLedger(state, p2.id, 'animalLostPower', p2Power - p1Power);
+    } else if (p1Power > p2Power) {
+      this.accrueLedger(state, p1.id, 'animalLostPower', p1Power - p2Power);
+    }
     const idx1 = p1.animals.findIndex((a) => a.instanceId === mount1.instanceId);
     const idx2 = p2.animals.findIndex((a) => a.instanceId === mount2.instanceId);
     p1.animals.splice(idx1, 1, mount2);
@@ -9578,7 +9705,7 @@ export class GameEngine {
         player.bankruptBuybacks = list;
       }
 
-      this.changeCash(player, refund, `折价变卖【${def.name}】`);
+      this.changeCash(player, refund, `折价变卖【${def.name}】`, { kind: 'animalIncome' });
       totalRefund += refund;
       soldNames.push(def.name);
       lastAnimalId = def.id;
@@ -9611,10 +9738,21 @@ export class GameEngine {
 
     const pending = state.pendingAction;
     if (player.cash >= pending.amountOwed) {
-      this.changeCash(player, -pending.amountOwed, `还清债务`);
+      const isTollDebt = Boolean(pending.ledgerKind === 'toll' && pending.creditorId);
+      this.changeCash(
+        player,
+        -pending.amountOwed,
+        `还清债务`,
+        isTollDebt ? { kind: 'tollPaidOut' } : undefined
+      );
       if (pending.creditorId) {
         const creditor = this.getPlayer(state, pending.creditorId);
-        this.changeCash(creditor, pending.amountOwed, `收回 ${player.name} 欠款`);
+        this.changeCash(
+          creditor,
+          pending.amountOwed,
+          `收回 ${player.name} 欠款`,
+          isTollDebt ? { kind: 'tollReceived' } : undefined
+        );
         if (pending.ownerHarvestSubsidy && pending.ownerHarvestSubsidy > 0) {
           this.changeCash(
             creditor,
@@ -9680,10 +9818,16 @@ export class GameEngine {
     player.ridingAnimalId = null;
     player.bankruptBuybacks = undefined;
 
+    const isTollBankrupt = Boolean(pending.ledgerKind === 'toll' && pending.creditorId);
     if (pending.creditorId && player.cash > 0) {
       const creditor = this.getPlayer(state, pending.creditorId);
       const give = player.cash;
-      this.changeCash(creditor, give, `${player.name} 破产清算转交余款`);
+      this.changeCash(
+        creditor,
+        give,
+        `${player.name} 破产清算转交余款`,
+        isTollBankrupt ? { kind: 'tollReceived' } : undefined
+      );
     } else if (pending.splitCreditorIds && pending.splitCreditorIds.length > 0 && player.cash > 0) {
       const receivers = pending.splitCreditorIds
         .map((cid) => state.players.find((p) => p.id === cid && !p.bankrupt))
@@ -9694,7 +9838,12 @@ export class GameEngine {
       }
     }
     if (player.cash > 0) {
-      this.changeCash(player, -player.cash, '破产清算归零');
+      this.changeCash(
+        player,
+        -player.cash,
+        '破产清算归零',
+        isTollBankrupt ? { kind: 'tollPaidOut' } : undefined
+      );
     }
     player.bankrupt = true;
     if (this.isSharedWalletMode(state)) {
@@ -9787,25 +9936,27 @@ export class GameEngine {
     player: PlayerState,
     amount: number,
     reason: string,
-    fateBondNotes: string[]
+    fateBondNotes: string[],
+    ledgerKind?: LedgerFactor
   ): void {
     if (amount <= 0) return;
+    const tag = ledgerKind ? { kind: ledgerKind } : undefined;
     const rawBond = this.getFateBondPartner(state, player);
     const bond =
       rawBond && !(this.isSharedWalletMode(state) && this.isTeammate(state, player, rawBond.partner))
         ? rawBond
         : null;
     if (!bond) {
-      this.changeCash(player, amount, reason);
+      this.changeCash(player, amount, reason, tag);
       return;
     }
     const myShare = splitFateBondGain(amount, bond.role);
     const partnerShare = amount - myShare;
     if (myShare > 0) {
-      this.changeCash(player, myShare, `${reason}（福祸相依平分）`);
+      this.changeCash(player, myShare, `${reason}（福祸相依平分）`, tag);
     }
     if (partnerShare > 0) {
-      this.changeCash(bond.partner, partnerShare, `🤝 福祸相依分享 ${player.name} 的${reason}`);
+      this.changeCash(bond.partner, partnerShare, `🤝 福祸相依分享 ${player.name} 的${reason}`, tag);
     }
     fateBondNotes.push(
       `（🤝 福祸相依平分：${player.name} +${myShare}，${bond.partner.name} +${partnerShare}）`
@@ -9835,10 +9986,21 @@ export class GameEngine {
         continue;
       }
       if (debtor.cash >= nextDebt.amountOwed) {
-        this.changeCash(debtor, -nextDebt.amountOwed, '还清债务');
+        const isTollDebt = Boolean(nextDebt.ledgerKind === 'toll' && nextDebt.creditorId);
+        this.changeCash(
+          debtor,
+          -nextDebt.amountOwed,
+          '还清债务',
+          isTollDebt ? { kind: 'tollPaidOut' } : undefined
+        );
         if (nextDebt.creditorId) {
           const creditor = this.getPlayer(state, nextDebt.creditorId);
-          this.changeCash(creditor, nextDebt.amountOwed, `收回 ${debtor.name} 欠款`);
+          this.changeCash(
+            creditor,
+            nextDebt.amountOwed,
+            `收回 ${debtor.name} 欠款`,
+            isTollDebt ? { kind: 'tollReceived' } : undefined
+          );
           if (nextDebt.ownerHarvestSubsidy && nextDebt.ownerHarvestSubsidy > 0) {
             this.changeCash(
               creditor,
@@ -10265,6 +10427,7 @@ export class GameEngine {
             ? `⚔️ 勇者联盟成功讨伐破产大魔王 ${boss.name}，全盟夺得魔王围猎胜利！`
             : `⚔️ 勇者联盟破甲魔王 ${crackCount} 次并集齐 ${allianceAnimals} 只动物，成功合围夺冠！`
       );
+      this.captureTimelineSample(state);
       return true;
     }
 
@@ -10350,6 +10513,7 @@ export class GameEngine {
           ? `🏆 恭喜 ${meta.emoji} ${meta.name}（${names}）成为全场唯一幸存队伍，夺得本局 2v2 组队总冠军！`
           : `🏆 恭喜 ${meta.emoji} ${meta.name}（${names}）全队集齐 ${winningBucket.animalCount} 只动物，夺得本局 2v2 组队总冠军！`
       );
+      this.captureTimelineSample(state);
       return true;
     }
 
@@ -10380,6 +10544,7 @@ export class GameEngine {
       'win',
       `🏆 恭喜 ${winner.avatarEmoji} ${winner.name} 集齐 ${winner.animals.length} 只动物夺得本局大富翁冠军！`
     );
+    this.captureTimelineSample(state);
     return true;
   }
 
@@ -10614,6 +10779,7 @@ export class GameEngine {
           return this.finishByRoundLimit(state);
         }
         this.grantTeamBondRoundSync(state);
+        this.captureTimelineSample(state);
         state.round += 1;
         if (this.isBossHuntMode(state)) {
           const boss = this.getBossPlayer(state);
@@ -11038,7 +11204,7 @@ export class GameEngine {
         ? `【${animalNames[0]}】`
         : `${animalNames.length} 只动物（${animalNames.map((n) => `【${n}】`).join('、')}）`;
 
-    this.changeCash(player, -totalCost, `破产回购${namesSummary}`);
+    this.changeCash(player, -totalCost, `破产回购${namesSummary}`, { kind: 'animalSpend' });
     for (const item of selectedItems) {
       this.grantAnimalToPlayer(state, item.tileId, player.id);
     }
@@ -11425,12 +11591,14 @@ export class GameEngine {
       this.changeCash(
         proposer,
         plan.proposerReward,
-        `与 ${partner.name} 合拼【${plan.setName}】(${plan.proposerChars.length}字分红)`
+        `与 ${partner.name} 合拼【${plan.setName}】(${plan.proposerChars.length}字分红)`,
+        { kind: 'wordBonus' }
       );
       this.changeCash(
         partner,
         plan.partnerReward,
-        `与 ${proposer.name} 合拼【${plan.setName}】(${plan.partnerChars.length}字分红)`
+        `与 ${proposer.name} 合拼【${plan.setName}】(${plan.partnerChars.length}字分红)`,
+        { kind: 'wordBonus' }
       );
 
       this.addLog(
@@ -11542,6 +11710,7 @@ export class GameEngine {
     }
     const [removed] = player.animals.splice(idx, 1);
     const prevPower = this.getAnimalPower(removed);
+    this.accrueLedger(state, player.id, 'animalLostPower', prevPower);
     player.ridingAnimalId = null;
     let returnedToWild = false;
     if (state.board[removed.tileId]?.ownerId === player.id) {
@@ -11699,11 +11868,26 @@ export class GameEngine {
     }
 
     if (debtor.cash >= originalDebt.amountOwed) {
-      this.changeCash(debtor, -originalDebt.amountOwed, '还清债务');
-      if (originalDebt.creditorId) {
-        const creditor = this.getPlayer(state, originalDebt.creditorId);
+      const creditor = originalDebt.creditorId
+        ? this.getPlayer(state, originalDebt.creditorId)
+        : null;
+      const isTollDebt = Boolean(
+        originalDebt.ledgerKind === 'toll' && creditor && !creditor.bankrupt
+      );
+      this.changeCash(
+        debtor,
+        -originalDebt.amountOwed,
+        '还清债务',
+        isTollDebt ? { kind: 'tollPaidOut' } : undefined
+      );
+      if (creditor) {
         if (!creditor.bankrupt) {
-          this.changeCash(creditor, originalDebt.amountOwed, `收回 ${debtor.name} 欠款`);
+          this.changeCash(
+            creditor,
+            originalDebt.amountOwed,
+            `收回 ${debtor.name} 欠款`,
+            isTollDebt ? { kind: 'tollReceived' } : undefined
+          );
           if (originalDebt.ownerHarvestSubsidy && originalDebt.ownerHarvestSubsidy > 0) {
             this.changeCash(
               creditor,
@@ -11956,6 +12140,7 @@ export class GameEngine {
       mate.cash = (mate.teamId ? state.teamWallets?.[mate.teamId] : undefined) ?? player.cash;
     } else {
       mate.cash = TEAM_REVIVE_START_CASH;
+      this.accrueLedger(state, mate.id, 'otherCashNet', TEAM_REVIVE_START_CASH);
     }
     mate.position = mate.homeCornerId || 'n_start';
     mate.jailTurnsLeft = 0;
@@ -12076,6 +12261,7 @@ export class GameEngine {
           ? `⏱️ 第 ${maxRounds} 轮回合已尽！勇者联盟未能在限期内完成双达标（动物 ${allianceAnimals}/${goal}、破甲 ${crackCount}/${reqCracks}），👑 大魔王 ${boss?.avatarEmoji ?? ''}${boss?.name ?? ''} 成功守擂获胜！`
           : `⏱️ 第 ${maxRounds} 轮回合已尽！勇者联盟已达成双达标（动物 ${allianceAnimals}/${goal}、破甲 ${crackCount}/${reqCracks}），⚔️ 勇者联盟获胜！`
       );
+      this.captureTimelineSample(state);
       return state;
     }
 
@@ -12222,6 +12408,7 @@ export class GameEngine {
         'win',
         `⏱️ 已达第 ${maxRounds} 轮回合上限！恭喜 ${meta.emoji} ${meta.name}（${names}）以全队综合积分 ${winningTeam.teamLimitScore} 分夺得限时积分赛冠军！`
       );
+      this.captureTimelineSample(state);
       return state;
     }
 
@@ -12283,7 +12470,96 @@ export class GameEngine {
       'win',
       `⏱️ 已达第 ${maxRounds} 轮回合上限！恭喜 ${winner.avatarEmoji} ${winner.name} 以综合积分 ${entries[0].scoreInfo.limitScore} 分夺得限时积分赛冠军！`
     );
+    this.captureTimelineSample(state);
     return state;
+  }
+
+  /**
+   * 在换轮前及终局落盘前采集当前轮次各主体资产/进度走势采样（按 round 幂等覆写末条）。
+   * assets 口径严格复用 computeRankings / getSettlementCashShare（现金份额 + 基础 attack 之和）。
+   */
+  private captureTimelineSample(state: GameState): void {
+    const subjects: TimelineSubjectSample[] = [];
+    const calcBaseAnimalValue = (p: PlayerState) =>
+      p.animals.reduce((sum, a) => sum + getAnimalDef(a.animalId).attack, 0);
+
+    if (this.isBossHuntMode(state)) {
+      const boss = this.getBossPlayer(state);
+      const allies = state.players.filter((p) => p.factionRole === 'alliance');
+      const aliveAllies = allies.filter((p) => !p.bankrupt);
+      const bankruptAllies = allies.filter((p) => p.bankrupt).length;
+      if (boss) {
+        subjects.push({
+          kind: 'faction',
+          subject: 'boss',
+          assets: boss.bankrupt ? 0 : this.getSettlementCashShare(state, boss) + calcBaseAnimalValue(boss),
+          animals: boss.bankrupt ? 0 : boss.animals.length,
+          extra: { bankruptAllies },
+        });
+      }
+      const allianceAssets = aliveAllies.reduce(
+        (sum, p) => sum + this.getSettlementCashShare(state, p) + calcBaseAnimalValue(p),
+        0
+      );
+      const allianceAnimals = aliveAllies.reduce((sum, p) => sum + p.animals.length, 0);
+      subjects.push({
+        kind: 'faction',
+        subject: 'alliance',
+        assets: allianceAssets,
+        animals: allianceAnimals,
+        extra: { crackCount: state.bossHuntState?.crackCount ?? 0 },
+      });
+    } else if (this.isFixedTeamMode(state)) {
+      const teamOrder: TeamId[] = [];
+      const teamMembers = new Map<TeamId, PlayerState[]>();
+      for (const p of state.players) {
+        const tid = p.teamId;
+        if (!tid) continue;
+        if (!teamMembers.has(tid)) {
+          teamOrder.push(tid);
+          teamMembers.set(tid, []);
+        }
+        teamMembers.get(tid)!.push(p);
+      }
+      for (const tid of teamOrder) {
+        const members = teamMembers.get(tid) ?? [];
+        const activeMembers = members.filter((m) => !m.bankrupt);
+        const teamAssets = activeMembers.reduce(
+          (sum, m) => sum + this.getSettlementCashShare(state, m) + calcBaseAnimalValue(m),
+          0
+        );
+        const teamAnimals = activeMembers.reduce((sum, m) => sum + m.animals.length, 0);
+        subjects.push({
+          kind: 'team',
+          subject: tid,
+          assets: teamAssets,
+          animals: teamAnimals,
+          extra: { bondEnergy: state.teamBondStates?.[tid]?.energy ?? 0 },
+        });
+      }
+    } else {
+      for (const p of state.players) {
+        subjects.push({
+          kind: 'player',
+          subject: p.name,
+          assets: p.bankrupt ? 0 : this.getSettlementCashShare(state, p) + calcBaseAnimalValue(p),
+          animals: p.bankrupt ? 0 : p.animals.length,
+        });
+      }
+    }
+
+    if (!state.timeline) state.timeline = [];
+    const sample: TimelineSample = {
+      round: state.round,
+      ts: Date.now(),
+      subjects,
+    };
+    const last = state.timeline[state.timeline.length - 1];
+    if (last && last.round === state.round) {
+      state.timeline[state.timeline.length - 1] = sample;
+    } else {
+      state.timeline.push(sample);
+    }
   }
 
   /** 刷新「悬赏通缉」目标状态（支持个人混战与固定组队 2v2） */
@@ -13801,7 +14077,9 @@ export class GameEngine {
     if (pending.highestBidderId && pending.currentBid > 0) {
       const winner = this.getPlayer(state, pending.highestBidderId);
       const finalPrice = pending.currentBid;
-      this.changeCash(winner, -finalPrice, `🔨 黑市拍卖竞得【${animal.name}】`);
+      this.changeCash(winner, -finalPrice, `🔨 黑市拍卖竞得【${animal.name}】`, {
+        kind: 'animalSpend',
+      });
       this.grantAnimalToPlayer(state, pending.tileId, winner.id);
       this.grantTeamBondForAnimalAcquire(state, winner, animal.id, '拍得');
       const saved = animal.attack - finalPrice;
