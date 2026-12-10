@@ -3,6 +3,7 @@ import {
   BANKRUPT_BUYBACK_MAX_PER_TURN,
   BIOME_ICONS,
   BIOME_SHORT_LABELS,
+  BOSS_FACTION_META,
   BOSS_HUNT_DICE_MULTIPLIER,
   CHANCE_CARDS,
   CHANCE_MODE_LABELS,
@@ -1146,7 +1147,7 @@ export function ActionModals({
                             className="flex h-11 w-11 items-center justify-center overflow-hidden rounded-full border-[3px] bg-white text-xl shadow-2xs sm:h-12 sm:w-12 sm:text-2xl"
                             style={{
                               borderColor: isBossFaction
-                                ? '#9333EA'
+                                ? BOSS_FACTION_META.color
                                 : (allianceMeta?.color ?? st.ring),
                             }}
                           >
@@ -1750,7 +1751,10 @@ export function ActionModals({
                                   className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black"
                                   style={
                                     rBossRole === 'boss'
-                                      ? { backgroundColor: '#9333EA', color: '#FFFFFF' }
+                                      ? {
+                                          backgroundColor: BOSS_FACTION_META.color,
+                                          color: BOSS_FACTION_META.solidTextColor,
+                                        }
                                       : {
                                           backgroundColor: aMeta?.color ?? '#2563EB',
                                           color: aMeta?.solidTextColor ?? '#FFFFFF',

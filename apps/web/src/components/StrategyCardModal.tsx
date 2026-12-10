@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BOSS_FACTION_META,
   BOSS_HUNT_CASH_RAID_CAP,
   MAP_NODE_MAP,
   STRATEGY_CARD_META,
@@ -446,8 +447,8 @@ export function StrategyCardModal({
                                                 cBossRole === 'boss'
                                                   ? {
                                                       borderColor: '#A855F7',
-                                                      backgroundColor: '#9333EA',
-                                                      color: '#FFFFFF',
+                                                      backgroundColor: BOSS_FACTION_META.color,
+                                                      color: BOSS_FACTION_META.solidTextColor,
                                                     }
                                                   : {
                                                       borderColor: aMeta?.borderTint,

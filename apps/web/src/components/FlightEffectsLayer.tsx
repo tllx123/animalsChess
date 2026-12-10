@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import {
   BOARD_HEIGHT,
   BOARD_WIDTH,
+  BOSS_FACTION_META,
   TEAM_META,
   getBossAllianceTeamMeta,
   type GameConfig,
@@ -335,7 +336,7 @@ export function FlightEffectsLayer({
                     const roleColor = teamMeta
                       ? teamMeta.color
                       : bossRole === 'boss'
-                        ? '#9333EA'
+                        ? BOSS_FACTION_META.color
                         : bossAllianceMeta
                           ? bossAllianceMeta.color
                           : null;
@@ -388,11 +389,11 @@ export function FlightEffectsLayer({
                             style={{
                               backgroundColor:
                                 bossRole === 'boss'
-                                  ? '#9333EA'
+                                  ? BOSS_FACTION_META.color
                                   : (bossAllianceMeta?.color ?? '#2563EB'),
                               color:
                                 bossRole === 'boss'
-                                  ? '#FFFFFF'
+                                  ? BOSS_FACTION_META.solidTextColor
                                   : (bossAllianceMeta?.solidTextColor ?? '#FFFFFF'),
                             }}
                           >

@@ -451,6 +451,19 @@ export const TEAM_META: Record<TeamId, TeamMeta> = {
   },
 };
 
+/** 魔王围猎模式下「大魔王」阵营专属视觉配色与标识元数据（独立于 2v2 的 TeamId 枚举，严禁并入 TEAM_META） */
+export const BOSS_FACTION_META = {
+  name: '大魔王',
+  shortName: '魔王',
+  emoji: '👑',
+  color: '#9333EA',
+  badgeBg: '#FAF5FF',
+  textColor: '#7E22CE',
+  solidTextColor: '#FFFFFF',
+  bgTint: 'rgba(147,51,234,0.14)',
+  borderTint: 'rgba(147,51,234,0.45)',
+} as const;
+
 const TEAM_ID_SET = new Set<TeamId>(TEAM_IDS);
 
 /**
@@ -2950,7 +2963,7 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
 /**
  * 获取动物领地展示颜色：
  * 固定组队（fixed_2v2）模式下优先使用所属队伍颜色；
- * 魔王围猎（boss_hunt）模式下魔王统一使用暗紫（#9333EA）、勇者使用所选联盟队色（默认苍蓝）；
+ * 魔王围猎（boss_hunt）模式下魔王统一使用暗紫（BOSS_FACTION_META.color / #9333EA）、勇者使用所选联盟队色（默认苍蓝）；
  * 个人混战模式下沿用玩家棋子颜色。
  */
 export function getTerritoryColor(
@@ -2959,7 +2972,7 @@ export function getTerritoryColor(
 ): string | undefined {
   if (!owner) return undefined;
   if (teamMode === 'boss_hunt') {
-    if (owner.factionRole === 'boss') return '#9333EA';
+    if (owner.factionRole === 'boss') return BOSS_FACTION_META.color;
     if (owner.factionRole === 'alliance') {
       return owner.teamId ? (TEAM_META[owner.teamId]?.color ?? '#2563EB') : '#2563EB';
     }

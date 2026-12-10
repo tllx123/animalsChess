@@ -3,6 +3,7 @@ import {
   ANIMALS,
   ASTROLOGER_DUEL_ATK_PENALTY,
   ASTROLOGER_STAR_ALLY_CASH,
+  BOSS_FACTION_META,
   BOSS_HUNT_CRACK_ALLY_ATK_BONUS,
   BOSS_HUNT_CRACK_BOUNTY_PER_ALLY,
   BOSS_HUNT_DICE_MULTIPLIER,
@@ -9365,7 +9366,7 @@ describe('👹 魔王围猎（boss_hunt）1vN 核心规则引擎', () => {
     expect(allies.every((a) => a.teamId === 'green')).toBe(true);
     expect(state.teamWallets?.green).toBe(state.config.startingCash * allies.length);
     expect(state.teamWallets?.blue).toBeUndefined();
-    expect(getTerritoryColor(boss, state.config.teamMode)).toBe('#9333EA');
+    expect(getTerritoryColor(boss, state.config.teamMode)).toBe(BOSS_FACTION_META.color);
     expect(getTerritoryColor(allies[0], state.config.teamMode)).toBe('#10B981');
     expect(getBossAllianceTeamMeta('yellow').solidTextColor).toBe('#422006');
     expect(getBossAllianceTeamMeta('green').solidTextColor).toBe('#FFFFFF');

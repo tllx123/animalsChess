@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
+  BOSS_FACTION_META,
   PLAYER_COLOR_OPTIONS,
   TEAM_META,
   getBossAllianceTeamMeta,
   getBossHuntScaleConfig,
-  getTerritoryColor,
   type MatchPlayerDetail,
   type TeamId,
   type TimelineSample,
@@ -169,8 +169,7 @@ export function MatchTimelineChart({
     if (teamMode === 'boss_hunt') {
       const allySamplePlayer = players.find((p) => p.factionRole === 'alliance');
       const allyMeta = getBossAllianceTeamMeta(allySamplePlayer?.teamId ?? 'blue');
-      const bossColor =
-        getTerritoryColor({ factionRole: 'boss', color: '#9333EA' }, 'boss_hunt') ?? '#9333EA';
+      const bossColor = BOSS_FACTION_META.color;
       const allyCount = Math.max(1, players.filter((p) => p.factionRole === 'alliance').length);
       const reqCracks = Math.max(1, getBossHuntScaleConfig(players.length).requiredBossCracks);
 
@@ -223,7 +222,7 @@ export function MatchTimelineChart({
             id: 'boss_prog:boss_elim',
             label: '魔王淘汰',
             color: bossColor,
-            solidTextColor: '#FFFFFF',
+            solidTextColor: BOSS_FACTION_META.solidTextColor,
             points: sortedSamples.map((s) => {
               const found = s.subjects.find(
                 (sub) => sub.kind === 'faction' && sub.subject === 'boss'
@@ -246,7 +245,7 @@ export function MatchTimelineChart({
           id: 'faction:boss',
           label: '大魔王',
           color: bossColor,
-          solidTextColor: '#FFFFFF',
+          solidTextColor: BOSS_FACTION_META.solidTextColor,
           points: sortedSamples.map((s) => {
             const found = s.subjects.find((sub) => sub.kind === 'faction' && sub.subject === 'boss');
             const val = found?.assets ?? 0;

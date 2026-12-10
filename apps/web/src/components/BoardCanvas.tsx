@@ -5,6 +5,7 @@ import {
   BIOME_SHORT_LABELS,
   BOARD_HEIGHT,
   BOARD_WIDTH,
+  BOSS_FACTION_META,
   CROSS_ARM,
   CROSS_CENTER_X,
   CROSS_CENTER_Y,
@@ -2859,7 +2860,7 @@ export function BoardCanvas({
           const pieceColor = teamMeta
             ? teamMeta.color
             : bossRole === 'boss'
-              ? '#9333EA'
+              ? BOSS_FACTION_META.color
               : bossAllianceMeta
                 ? bossAllianceMeta.color
                 : p.color;
@@ -3038,8 +3039,12 @@ export function BoardCanvas({
                   <span
                     className="relative z-10 -mt-1.5 inline-flex items-center justify-center rounded-full border-[1.5px] border-white px-1.5 py-[1px] text-[8.5px] leading-none font-black whitespace-nowrap shadow-md"
                     style={{
-                      backgroundColor: bossRole === 'boss' ? '#9333EA' : (bossAllianceMeta?.color ?? '#2563EB'),
-                      color: bossRole === 'boss' ? '#FFFFFF' : (bossAllianceMeta?.solidTextColor ?? '#FFFFFF'),
+                      backgroundColor:
+                        bossRole === 'boss' ? BOSS_FACTION_META.color : (bossAllianceMeta?.color ?? '#2563EB'),
+                      color:
+                        bossRole === 'boss'
+                          ? BOSS_FACTION_META.solidTextColor
+                          : (bossAllianceMeta?.solidTextColor ?? '#FFFFFF'),
                     }}
                   >
                     {bossRole === 'boss' ? '👑魔王' : '🛡️勇者'}
@@ -3145,7 +3150,7 @@ export function BoardCanvas({
                   ? TEAM_META[p.teamId].color
                   : game.config.teamMode === 'boss_hunt' && p.factionRole
                     ? p.factionRole === 'boss'
-                      ? '#9333EA'
+                      ? BOSS_FACTION_META.color
                       : getBossAllianceTeamMeta(p.teamId ?? game.config.bossAllianceTeamColor).color
                     : p.color;
               const isMiniBoss = game.config.teamMode === 'boss_hunt' && p.factionRole === 'boss';

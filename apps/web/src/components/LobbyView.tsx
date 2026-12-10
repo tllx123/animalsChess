@@ -3,6 +3,7 @@ import {
   AI_PERSONALITY_META,
   ANIMALS,
   BOSS_ALLIANCE_TEAM_IDS,
+  BOSS_FACTION_META,
   BOSS_HUNT_MIN_BOARD_ANIMALS,
   BOSS_HUNT_VALID_MAX_ROUNDS,
   CHANCE_MODE_LABELS,
@@ -1776,7 +1777,7 @@ export function LobbyView({
                       style={
                         bossSlot
                           ? {
-                              borderColor: '#9333EA',
+                              borderColor: BOSS_FACTION_META.color,
                               backgroundColor: 'rgba(243, 232, 255, 0.72)',
                             }
                           : isBossHunt && allianceMeta
@@ -1842,8 +1843,8 @@ export function LobbyView({
                                     bossSlot
                                       ? {
                                           borderColor: '#A855F7',
-                                          backgroundColor: '#9333EA',
-                                          color: '#FFFFFF',
+                                          backgroundColor: BOSS_FACTION_META.color,
+                                          color: BOSS_FACTION_META.solidTextColor,
                                         }
                                       : allianceMeta
                                         ? {

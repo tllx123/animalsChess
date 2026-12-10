@@ -4,6 +4,7 @@ import {
   BIOME_ICONS,
   BIOME_LABELS,
   BIOME_SHORT_LABELS,
+  BOSS_FACTION_META,
   BOUNTY_TOLL_THRESHOLD,
   CHANCE_MODE_LABELS,
   ECO_WEATHER_LIST,
@@ -4298,7 +4299,7 @@ export function GameView({
                               label: `👑 大魔王 · ${bossPl.name}`,
                               subLabel: bossPl.bossTenacity ? '💠韧性盾' : undefined,
                               labelColor: '#6B21A8',
-                              accentColor: '#9333EA',
+                              accentColor: BOSS_FACTION_META.color,
                               borderColor: '#C084FC',
                               cash: visualCashMap[bossPl.id] ?? bossPl.cash,
                               animals: bossPl.bankrupt ? 0 : bossPl.animals.length,
@@ -4786,8 +4787,8 @@ export function GameView({
                                       p.factionRole === 'boss'
                                         ? {
                                             borderColor: '#A855F7',
-                                            backgroundColor: '#9333EA',
-                                            color: '#FFFFFF',
+                                            backgroundColor: BOSS_FACTION_META.color,
+                                            color: BOSS_FACTION_META.solidTextColor,
                                           }
                                         : {
                                             borderColor: allianceMeta?.borderTint,

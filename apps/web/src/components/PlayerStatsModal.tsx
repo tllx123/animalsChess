@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ACHIEVEMENT_DEFS,
   ANIMALS,
+  BOSS_FACTION_META,
   TEAM_META,
   getBossAllianceTeamMeta,
   getRankRewardList,
@@ -103,7 +104,10 @@ function MatchPlayerDetailCard({
                     className="rounded px-1.5 py-0.5 text-[10px] font-black"
                     style={
                       p.factionRole === 'boss'
-                        ? { backgroundColor: '#9333EA', color: '#FFFFFF' }
+                        ? {
+                            backgroundColor: BOSS_FACTION_META.color,
+                            color: BOSS_FACTION_META.solidTextColor,
+                          }
                         : {
                             backgroundColor: aMeta?.color ?? '#2563EB',
                             color: aMeta?.solidTextColor ?? '#FFFFFF',

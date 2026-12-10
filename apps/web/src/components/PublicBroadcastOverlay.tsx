@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import {
+  BOSS_FACTION_META,
   BOSS_HUNT_DICE_MULTIPLIER,
   TEAM_META,
   getAnimalDef,
@@ -784,7 +785,10 @@ function TeamSideSurface({
               style={
                 allianceMeta
                   ? { backgroundColor: allianceMeta.color, color: allianceMeta.solidTextColor }
-                  : { backgroundColor: '#9333EA', color: '#FFFFFF' }
+                  : {
+                      backgroundColor: BOSS_FACTION_META.color,
+                      color: BOSS_FACTION_META.solidTextColor,
+                    }
               }
             >
               {isLeft ? '🛡️ 勇者讨伐联盟' : '👑 大魔王本尊'}
