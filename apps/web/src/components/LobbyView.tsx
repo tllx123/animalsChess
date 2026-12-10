@@ -77,6 +77,34 @@ interface PublicRoomSummary {
   humanSlotIds?: string[];
 }
 
+/** 房间列表阶段状态展示元数据 */
+function getRoomStatusMeta(status: RoomState['status']): {
+  label: string;
+  badgeClass: string;
+  dotClass: string;
+} {
+  switch (status) {
+    case 'lobby':
+      return {
+        label: '开盘准备',
+        badgeClass: 'bg-sky-100/90 text-sky-800 ring-1 ring-sky-200/80',
+        dotClass: 'bg-sky-500',
+      };
+    case 'playing':
+      return {
+        label: '游戏中',
+        badgeClass: 'bg-orange-100/90 text-orange-800 ring-1 ring-orange-200/80',
+        dotClass: 'bg-orange-500 animate-pulse',
+      };
+    case 'finished':
+      return {
+        label: '已结算',
+        badgeClass: 'bg-slate-200/80 text-slate-700 ring-1 ring-slate-300/70',
+        dotClass: 'bg-slate-400',
+      };
+  }
+}
+
 /** 检索个人混战代表色配置与明度高对比投影样式 */
 function getFfaColorMeta(hex: string) {
   const upper = hex.toUpperCase();
@@ -899,6 +927,7 @@ export function LobbyView({
                       .map((r) => {
                         const { canReconnect, reconnectName } = resolveReconnectInfo(r);
                         const canSpectate = r.status !== 'lobby' && !canReconnect && Boolean(onSpectateRoom);
+                        const statusMeta = getRoomStatusMeta(r.status);
                         return (
                           <div
                             key={r.roomId}
@@ -913,6 +942,12 @@ export function LobbyView({
                                 <span className="text-xs font-black text-slate-900">#{r.roomId}</span>
                                 <span className="rounded bg-amber-100/90 px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap text-amber-800">
                                   {r.playerCount}/8 人
+                                </span>
+                                <span
+                                  className={`inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap ${statusMeta.badgeClass}`}
+                                >
+                                  <span className={`h-1.5 w-1.5 rounded-full ${statusMeta.dotClass}`} />
+                                  {statusMeta.label}
                                 </span>
                                 {(r.spectatorCount ?? 0) > 0 && (
                                   <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-bold whitespace-nowrap text-indigo-700">
