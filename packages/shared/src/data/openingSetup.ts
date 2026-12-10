@@ -42,7 +42,8 @@ export const FORTUNE_TRAVELER_START_BONUS = 200;
 export const FORTUNE_TRAVELER_PENALTY_REDUCTION = 0.2;
 
 export const STRATEGIST_HAND_LIMIT = 4;
-export const STRATEGIST_START_LOW_HAND_THRESHOLD = 1;
+export const STRATEGIST_FIRST_SUPPLY_ROUND = 4;
+export const STRATEGIST_SUPPLY_COOLDOWN = 4;
 export const STRATEGIST_ALLY_NULLIFY_BONUS_CASH = 80;
 
 export const SCOUT_START_BONUS = 150;
@@ -182,9 +183,10 @@ export const TEAM_ROLE_LIST: TeamRoleMeta[] = [
     badgeText: '策士·无懈+补牌',
     accentColor: '#4F46E5',
     requiresStrategyCards: true,
-    prosText: '4张上限 · 开局送无懈 · 起点≤1张补牌 · 无懈反抽(救队友+80金)',
+    prosText: '4张上限 · 开局送无懈 · 第4轮起每4轮补牌(无无懈必补无懈) · 无懈反抽(救队友+80金)',
     consOrCostText: '仅开启「策略手牌」模式时可选，偏团队反制与控牌护航',
-    description: '团队护航中枢！仅开启「策略手牌」模式时可选。手牌上限升至 4 张且开局必获 1 张【无懈可击】；经过/停靠起点时若手牌 ≤ 1 张自动补抽 1 张策略卡；打出【无懈可击】挡刀成功即反抽 1 张（替队友挡刀再 +80 金）。',
+    description:
+      '团队护航中枢！仅开启「策略手牌」模式时可选。手牌上限升至 4 张且开局必获 1 张【无懈可击】；第 4 轮起每 4 大轮回合开始自动补牌（未满 4 张且手中无【无懈可击】时必补无懈，已有则抽随机卡；满 4 张则待命至腾出空位立即补发）；打出【无懈可击】挡刀成功即反抽 1 张（替队友挡刀再 +80 金）。',
   },
   {
     id: 'scout',
@@ -223,9 +225,9 @@ export const TEAM_ROLE_LIST: TeamRoleMeta[] = [
     badgeText: '信使·锦囊调度',
     accentColor: '#0891B2',
     requiresStrategyCards: true,
-    prosText: '开局送1卡 · 每3轮【锦囊调度】：传1张给队友并自抽1张 / 弃1张重抽新卡',
+    prosText: '开局送1卡 · 每3轮【锦囊调度】：传1张给队友并自抽1张 / 弃1张换2张（超限自选弃1）',
     consOrCostText: '仅开启「策略手牌」模式时可选，主动技冷却 3 轮',
-    description: '团队牌库枢纽！开局自动获赠 1 张随机策略卡；每 3 轮可在投骰前发动主动技【锦囊调度】（二选一）：① 军令传策：选 1 张手牌转赠给存活且未满手牌的队友，并自己补抽 1 张新卡；② 运筹重铸：弃置 1 张手牌并重抽 1 张与原卡不同的策略卡。',
+    description: '团队牌库枢纽！开局自动获赠 1 张随机策略卡；每 3 轮可在投骰前发动主动技【锦囊调度】（二选一）：① 军令传策：选 1 张手牌转赠给存活且未满手牌的队友，并自己补抽 1 张新卡；② 运筹重铸：弃置 1 张手牌并重抽 2 张与原卡不同的新卡（若超出个人手牌上限，从全部手牌中自选丢弃 1 张）。',
   },
   {
     id: 'tinker',

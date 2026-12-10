@@ -61,7 +61,8 @@ import {
   LORD_TALENT_META,
   SCOUT_START_BONUS,
   STRATEGIST_ALLY_NULLIFY_BONUS_CASH,
-  STRATEGIST_START_LOW_HAND_THRESHOLD,
+  STRATEGIST_FIRST_SUPPLY_ROUND,
+  STRATEGIST_SUPPLY_COOLDOWN,
   STRATEGY_CARD_LIST,
   STRATEGY_CARD_META,
   TAG_LABELS,
@@ -1771,6 +1772,8 @@ export class GameEngine {
           action.cardIndex,
           action.targetPlayerId
         );
+      case 'TEAM_COURIER_RECAST_DISCARD':
+        return this.handleTeamCourierRecastDiscard(state, currentPlayer, action.discardIndex);
       case 'TEAM_TINKER_SKILL':
         return this.handleTeamTinkerSkill(
           state,
@@ -3404,22 +3407,6 @@ export class GameEngine {
             `${player.avatarEmoji} ${player.name} 刚好停在自家起点，获得大奖 +${totalBonus} 金币${harvestTag}！`
           );
           this.addTeamBondEnergy(state, player.teamId, TEAM_BOND_GAIN_LAND_START, '停靠起点共振', player);
-        }
-        // 军师策士：经过或停靠自家起点时，若手牌紧缺（<= 1 张）且未满上限，自动补抽 1 张策略卡
-        if (state.config.strategyCards && player.teamRole === 'strategist') {
-          const hand = [...(player.strategyCards ?? [])];
-          const limit = getPlayerStrategyHandLimit(player);
-          if (hand.length <= STRATEGIST_START_LOW_HAND_THRESHOLD && hand.length < limit) {
-            const drawn = this.pickRandomStrategyCardKind(state);
-            hand.push(drawn);
-            player.strategyCards = hand;
-            this.addLog(
-              state,
-              'chance',
-              `🃏 军师策士触发！${player.avatarEmoji} ${player.name} ${remaining > 0 ? '经过' : '停靠'}起点时手牌紧缺，自动补抽 1 张策略卡（${hand.length}/${limit}）！`
-            );
-            this.recordPassiveTrigger(player, 'team_role', 'strategist', '起点补抽 1张策略卡', 'toast');
-          }
         }
       }
     }
@@ -10870,8 +10857,55 @@ export class GameEngine {
     return this.enterBossTurnChoiceOrFork(state, player);
   }
 
+  /** 固定组队【军师策士】：第 4 轮起每 4 大轮回合开始自动补牌（无无懈必补无懈，已有补随机卡；满 4 张保留就绪待命） */
+  private applyStrategistPeriodicSupply(state: GameState, player: PlayerState): void {
+    if (
+      !this.isFixedTeamMode(state) ||
+      !state.config.teamRoles ||
+      !state.config.strategyCards ||
+      player.teamRole !== 'strategist' ||
+      player.bankrupt ||
+      player.jailTurnsLeft > 0
+    ) {
+      return;
+    }
+    const readyRound = player.strategistSupplyReadyRound ?? STRATEGIST_FIRST_SUPPLY_ROUND;
+    if (state.round < readyRound) return;
+
+    const hand = [...(player.strategyCards ?? [])];
+    const limit = getPlayerStrategyHandLimit(player);
+    // 满上限时保留就绪待命（不补牌不耗冷却，也不发金币），待腾出空位后的下一个自己正常回合立即补发
+    if (hand.length >= limit) {
+      return;
+    }
+
+    const needsNullify = !hand.includes('nullify');
+    const drawn: StrategyCardKind = needsNullify
+      ? 'nullify'
+      : this.pickRandomStrategyCardKind(state);
+    hand.push(drawn);
+    player.strategyCards = hand;
+    player.strategistSupplyReadyRound = state.round + STRATEGIST_SUPPLY_COOLDOWN;
+
+    this.addLog(
+      state,
+      'chance',
+      needsNullify
+        ? `🃏 军师策士筹谋触发！${player.avatarEmoji} ${player.name} 手中暂无防身牌，补领 1 张【🛡️ 无懈可击】（${hand.length}/${limit}，下次第 ${player.strategistSupplyReadyRound} 轮）！`
+        : `🃏 军师策士筹谋触发！${player.avatarEmoji} ${player.name} 自动补抽 1 张策略卡（${hand.length}/${limit}，下次第 ${player.strategistSupplyReadyRound} 轮）！`
+    );
+    this.recordPassiveTrigger(
+      player,
+      'team_role',
+      'strategist',
+      needsNullify ? '筹谋补领 无懈可击' : '筹谋补抽 1张策略卡',
+      'toast'
+    );
+  }
+
   /** 魔王围猎：若当前行动者是大魔王，回合前弹出战术二选一（魔步狂飙双骰 vs 暗影摸牌） */
   private enterBossTurnChoiceOrFork(state: GameState, player: PlayerState): GameState {
+    this.applyStrategistPeriodicSupply(state, player);
     if (this.isBossHuntMode(state) && player.factionRole === 'boss') {
       const hand = player.strategyCards ?? [];
       const handLimit = getPlayerStrategyHandLimit(player);
@@ -12475,15 +12509,17 @@ export class GameEngine {
 
   private pickRandomStrategyCardKind(
     state: GameState,
-    excludeKind?: StrategyCardKind
+    excludeKind?: StrategyCardKind | StrategyCardKind[]
   ): StrategyCardKind {
     const allowTeamDuel = this.isFixedTeamMode(state) || Boolean(state.config.redStarTeamDuel);
     const basePool = STRATEGY_CARD_LIST.filter(
       (c) => allowTeamDuel || c.kind !== 'team_duel_challenge'
     );
-    const filteredPool = excludeKind
-      ? basePool.filter((c) => c.kind !== excludeKind)
-      : basePool;
+    const excluded = new Set(
+      Array.isArray(excludeKind) ? excludeKind : excludeKind ? [excludeKind] : []
+    );
+    const filteredPool =
+      excluded.size > 0 ? basePool.filter((c) => !excluded.has(c.kind)) : basePool;
     const pool = filteredPool.length > 0 ? filteredPool : basePool;
     const weighted: StrategyCardKind[] = [];
     for (const item of pool) {
@@ -12859,6 +12895,7 @@ export class GameEngine {
     } else if (roleId === 'astrologer') {
       player.astrologerSkillReadyRound = 1;
     } else if (roleId === 'strategist') {
+      player.strategistSupplyReadyRound = STRATEGIST_FIRST_SUPPLY_ROUND;
       if (state.config.strategyCards) {
         const cardMeta = STRATEGY_CARD_META.nullify;
         player.strategyCards = [...(player.strategyCards ?? []), 'nullify'];
@@ -13056,27 +13093,102 @@ export class GameEngine {
 
     if (mode === 'recast') {
       const [oldKind] = hand.splice(cardIndex, 1);
-      const newKind = this.pickRandomStrategyCardKind(state, oldKind);
-      hand.push(newKind);
-      actor.strategyCards = hand;
+      const firstNew = this.pickRandomStrategyCardKind(state, oldKind);
+      const secondNew = this.pickRandomStrategyCardKind(state, [oldKind, firstNew]);
+      const combinedCards = [...hand, firstNew, secondNew];
+      const handLimit = getPlayerStrategyHandLimit(actor);
       actor.courierSkillReadyRound = state.round + TEAM_COURIER_SKILL_COOLDOWN;
 
+      if (combinedCards.length <= handLimit) {
+        actor.strategyCards = combinedCards;
+        this.addLog(
+          state,
+          'chance',
+          `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 发动【运筹重铸】，弃置 1 张策略卡并重抽了 2 张新卡（手牌 ${combinedCards.length}/${handLimit}，冷却 ${TEAM_COURIER_SKILL_COOLDOWN} 轮）！`
+        );
+        this.setBroadcast(
+          actor,
+          '🎒 锦囊调度 · 运筹重铸！',
+          `${actor.name} 弃置 1 张策略卡并重抽了 2 张全新策略卡！`,
+          'good'
+        );
+        this.recordPassiveTrigger(actor, 'team_role', 'courier', '运筹重铸 1换2', 'toast');
+        return state;
+      }
+
+      actor.strategyCards = [...hand];
+      state.phase = 'TEAM_COURIER_RECAST_DISCARD';
+      state.pendingAction = {
+        type: 'TEAM_COURIER_RECAST_DISCARD',
+        playerId: actor.id,
+        playerName: actor.name,
+        playerEmoji: actor.avatarEmoji,
+        playerAvatarImage: actor.avatarImage,
+        recastFromKind: oldKind,
+        keptCards: [...hand],
+        drawnCards: [firstNew, secondNew],
+        candidateCards: combinedCards,
+        handLimit,
+      };
       this.addLog(
         state,
         'chance',
-        `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 发动【运筹重铸】，弃置 1 张策略卡并重抽了 1 张新卡（冷却 ${TEAM_COURIER_SKILL_COOLDOWN} 轮）！`
+        `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 发动【运筹重铸】（1 换 2），当前备选共 ${combinedCards.length} 张策略卡（上限 ${handLimit} 张），正在自选丢弃 1 张…`
       );
-      this.setBroadcast(
-        actor,
-        '🎒 锦囊调度 · 运筹重铸！',
-        `${actor.name} 弃置 1 张策略卡并重抽了 1 张全新策略卡！`,
-        'good'
-      );
-      this.recordPassiveTrigger(actor, 'team_role', 'courier', '运筹重铸 换1张新卡', 'toast');
       return state;
     }
 
     throw new Error('无效的【锦囊调度】模式');
+  }
+
+  private handleTeamCourierRecastDiscard(
+    state: GameState,
+    actor: PlayerState,
+    discardIndex: number
+  ): GameState {
+    if (
+      state.phase !== 'TEAM_COURIER_RECAST_DISCARD' ||
+      state.pendingAction?.type !== 'TEAM_COURIER_RECAST_DISCARD'
+    ) {
+      throw new Error('当前不在【运筹重铸】溢出弃牌阶段');
+    }
+    const pending = state.pendingAction;
+    if (pending.playerId !== actor.id) {
+      throw new Error('只有本人可选择要丢弃的策略手牌');
+    }
+    if (
+      !Number.isInteger(discardIndex) ||
+      discardIndex < 0 ||
+      discardIndex >= pending.candidateCards.length
+    ) {
+      throw new Error('请选择有效的策略手牌丢弃');
+    }
+
+    const nextHand = [...pending.candidateCards];
+    nextHand.splice(discardIndex, 1);
+    actor.strategyCards = nextHand;
+    state.pendingAction = null;
+    state.phase = 'WAIT_ROLL';
+
+    this.addLog(
+      state,
+      'chance',
+      `🎒 锦囊信使 ${actor.avatarEmoji} ${actor.name} 完成【运筹重铸】，从 ${pending.candidateCards.length} 张牌中丢弃 1 张并保留 ${nextHand.length}/${pending.handLimit} 张手牌（冷却 ${TEAM_COURIER_SKILL_COOLDOWN} 轮）！`
+    );
+    this.setBroadcast(
+      actor,
+      '🎒 锦囊调度 · 运筹重铸！',
+      `${actor.name} 完成 1 换 2 策略整备，筛选保留了 ${nextHand.length} 张精锐手牌！`,
+      'good'
+    );
+    this.recordPassiveTrigger(
+      actor,
+      'team_role',
+      'courier',
+      `运筹重铸 ${pending.candidateCards.length}选${nextHand.length}`,
+      'toast'
+    );
+    return state;
   }
 
   private grantTinkerBounty(

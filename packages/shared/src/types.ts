@@ -538,6 +538,8 @@ export interface PlayerState {
   scoutSkillReadyRound?: number;
   /** 固定组队【锦囊信使】主动技「锦囊调度」下次可用大轮数（冷却 3 轮） */
   courierSkillReadyRound?: number;
+  /** 固定组队【军师策士】第 4 轮起每 4 大轮自动补给下次可用大轮数 */
+  strategistSupplyReadyRound?: number;
   /** 疾风斥候【疾风神行】赋予的下次普通掷骰双骰择优 +1 步增益 */
   scoutDiceBoost?: boolean;
   /** 机关巧匠主动技【战术干扰】下次可用大轮次（冷却 3 轮） */
@@ -677,6 +679,7 @@ export type TurnPhase =
   | 'TEAM_EMERGENCY_AID' // 固定组队 2v2：队友欠款即将卖兽/破产时询问是否紧急输血救急
   | 'TEAM_ALLY_STATION'  // 固定组队 2v2：踩到队友动物格触发友军补给站（特训/借骑/补给）
   | 'TEAM_GHOST_SUPPORT' // 固定组队 2v2：破产队友作为幽灵军师向存活队友提供战术支援
+  | 'TEAM_COURIER_RECAST_DISCARD' // 固定组队【锦囊信使】运筹重铸 1 换 2 超出上限：自选丢弃 1 张
   | 'DEBT_SETTLE'        // 资金不足，卖动物抵债或宣布破产
   | 'GAME_OVER';         // 游戏结束
 
@@ -1166,6 +1169,24 @@ export interface PendingBossTurnChoice {
   handFull: boolean;
 }
 
+export interface PendingTeamCourierRecastDiscard {
+  type: 'TEAM_COURIER_RECAST_DISCARD';
+  playerId: string;
+  playerName: string;
+  playerEmoji: string;
+  playerAvatarImage?: string;
+  /** 本次运筹重铸弃置的原始策略卡 */
+  recastFromKind: StrategyCardKind;
+  /** 保留的原手牌 */
+  keptCards: StrategyCardKind[];
+  /** 本次重铸新抽到的 2 张策略卡 */
+  drawnCards: StrategyCardKind[];
+  /** 合并后的候选全手牌（keptCards + drawnCards），玩家可从全部牌中任选 1 张丢弃 */
+  candidateCards: StrategyCardKind[];
+  /** 当前策略手牌上限（最终丢弃后保留的张数） */
+  handLimit: number;
+}
+
 export interface PendingStartCornerRoll {
   type: 'START_CORNER_ROLL';
   playerId: string;
@@ -1299,6 +1320,7 @@ export type PendingAction =
   | PendingTeamEmergencyAid
   | PendingTeamAllyStation
   | PendingTeamGhostSupport
+  | PendingTeamCourierRecastDiscard
   | PendingDebt;
 
 export interface GameLogEntry {
@@ -2644,6 +2666,7 @@ export type GameActionPayload =
   | { type: 'AUCTION_ACTION'; action: 'bid' | 'pass'; amount?: number }
   | { type: 'TEAM_SCOUT_SKILL'; targetPlayerId: string }
   | { type: 'TEAM_COURIER_SKILL'; mode: 'transfer' | 'recast'; cardIndex: number; targetPlayerId?: string }
+  | { type: 'TEAM_COURIER_RECAST_DISCARD'; discardIndex: number }
   | { type: 'TEAM_TINKER_SKILL'; mode: 'slow' | 'sabotage'; targetPlayerId: string }
   | { type: 'TEAM_ASTROLOGER_SKILL'; targetPlayerId: string }
   | { type: 'ASTROLOGER_STEP_DECISION'; delta: -1 | 0 | 1 }
@@ -2831,6 +2854,12 @@ export function getPendingActorId(game: Pick<GameState, 'phase' | 'pendingAction
   }
   if (game.phase === 'TEAM_GHOST_SUPPORT' && game.pendingAction?.type === 'TEAM_GHOST_SUPPORT') {
     return game.pendingAction.ghostPlayerId;
+  }
+  if (
+    game.phase === 'TEAM_COURIER_RECAST_DISCARD' &&
+    game.pendingAction?.type === 'TEAM_COURIER_RECAST_DISCARD'
+  ) {
+    return game.pendingAction.playerId;
   }
   if (game.phase === 'DEBT_SETTLE' && game.pendingAction?.type === 'DEBT_SETTLE') {
     return game.pendingAction.playerId;

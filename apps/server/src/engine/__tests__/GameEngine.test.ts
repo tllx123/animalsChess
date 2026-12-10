@@ -22,6 +22,8 @@ import {
   STRATEGY_CHANCE_CARDS,
   STRATEGY_HAND_LIMIT,
   STRATEGIST_ALLY_NULLIFY_BONUS_CASH,
+  STRATEGIST_FIRST_SUPPLY_ROUND,
+  STRATEGIST_SUPPLY_COOLDOWN,
   TAG_LABELS,
   TEAM_ASTROLOGER_SKILL_COOLDOWN,
   TEAM_BOND_AEGIS_EMPTY_REFUND,
@@ -7382,7 +7384,7 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(blueGroup?.totalAssets).toBe(3000 + (blueGroup?.totalAnimalValue ?? 0));
   });
 
-  it('军师策士加强：开局必送无懈、过/停起点低手牌补抽、自己挡刀反抽与未开策略卡不可选', () => {
+  it('军师策士加强：开局必送无懈、起点不再补牌、第4轮起每4轮智能补牌（满4张待命）及自己挡刀反抽', () => {
     const engine = new GameEngine(() => 0.0); // 掷骰1点
     const state = engine.createInitialGameState('r_strategist_buff', make2v2Slots(), {
       ...DEFAULT_GAME_CONFIG,
@@ -7402,7 +7404,9 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
 
     const p1 = state.players[0];
     const p3 = state.players[2];
+    const p4 = state.players[3];
     expect(p1.strategyCards).toEqual(['nullify']);
+    expect(p1.strategistSupplyReadyRound).toBe(STRATEGIST_FIRST_SUPPLY_ROUND);
 
     // 1) 保自己打出无懈可击，也能反抽 1 张且不发放替队友挡刀赏金
     p3.strategyCards = ['freeze_turn'];
@@ -7420,7 +7424,7 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     expect(p1.strategyCards?.length).toBe(1);
     expect(p1.cash).toBe(p1CashBeforeSelf);
 
-    // 2) 停靠自家起点：手牌 <= 1 张补抽 1 张；手牌 >= 2 张不补抽
+    // 2) 停靠自家起点不再补抽策略卡（即使手牌 <= 1 张）
     const allNodes = state.mapNodes ?? MAP_NODES;
     const prevToCorner = allNodes.find((n) => n.next.includes(p1.homeCornerId))!;
     p1.strategyCards = ['odd_dice'];
@@ -7430,17 +7434,52 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
     state.pendingAction = null;
     engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
     expect(p1.position).toBe(p1.homeCornerId);
-    expect(p1.strategyCards?.length).toBe(2);
+    expect(p1.strategyCards).toEqual(['odd_dice']);
 
-    // 手牌已经 2 张再停起点不再补抽
-    p1.position = prevToCorner.id;
-    state.currentPlayerIndex = 0;
-    state.phase = 'WAIT_ROLL';
-    state.pendingAction = null;
-    engine.applyAction(state, 'p1', { type: 'ROLL_DICE' });
-    expect(p1.strategyCards?.length).toBe(2);
+    // 3) 第 4 轮起每 4 大轮回合开始自动补牌：
+    // 3a) 轮到 p1（round=4）手中无【无懈可击】时，必补 1 张【无懈可击】，并进入下个 4 轮冷却
+    const prevToP4Corner = allNodes.find((n) => n.next.includes(p4.homeCornerId))!;
+    const advanceFromP4ToP1 = (targetRoundBeforeWrap: number) => {
+      p4.position = prevToP4Corner.id;
+      p4.jailTurnsLeft = 0;
+      state.round = targetRoundBeforeWrap;
+      state.currentPlayerIndex = 3;
+      state.phase = 'WAIT_ROLL';
+      state.pendingAction = null;
+      engine.applyAction(state, 'p4', { type: 'ROLL_DICE' });
+    };
 
-    // 3) 未开策略卡时，军师策士不可出现在可选职业池且直接选择报错拦截
+    p1.strategyCards = ['odd_dice'];
+    advanceFromP4ToP1(3); // p4 走完 wrap 到 p1，state.round 变为 4
+    expect(state.round).toBe(4);
+    expect(state.currentPlayerIndex).toBe(0);
+    expect(p1.strategyCards).toEqual(['odd_dice', 'nullify']);
+    expect(p1.strategistSupplyReadyRound).toBe(4 + STRATEGIST_SUPPLY_COOLDOWN);
+
+    // 3b) 第 8 轮（round=8）手中已有【无懈可击】且未满 4 张时，自动补抽 1 张随机策略卡，冷却至第 12 轮
+    advanceFromP4ToP1(7);
+    expect(state.round).toBe(8);
+    expect(p1.strategyCards?.length).toBe(3);
+    expect(p1.strategistSupplyReadyRound).toBe(8 + STRATEGIST_SUPPLY_COOLDOWN);
+
+    // 3c) 第 12 轮（round=12）手牌已满 4/4 张时：不补牌也不补金币，保持就绪待命（strategistSupplyReadyRound 仍为 12）
+    p1.strategyCards = ['nullify', 'odd_dice', 'even_dice', 'power_rage'];
+    const p1CashBeforeFull = p1.cash;
+    advanceFromP4ToP1(11);
+    expect(state.round).toBe(12);
+    expect(p1.strategyCards?.length).toBe(4);
+    expect(p1.cash).toBe(p1CashBeforeFull);
+    expect(p1.strategistSupplyReadyRound).toBe(12);
+
+    // 打掉 1 张手牌腾出空位后，下次轮到自己回合（第 13 轮）立即补领并重新进入 +4 轮冷却（第 17 轮）
+    p1.strategyCards = ['odd_dice', 'even_dice', 'power_rage'];
+    advanceFromP4ToP1(12);
+    expect(state.round).toBe(13);
+    expect(p1.strategyCards?.length).toBe(4);
+    expect(p1.strategyCards).toContain('nullify');
+    expect(p1.strategistSupplyReadyRound).toBe(13 + STRATEGIST_SUPPLY_COOLDOWN);
+
+    // 4) 未开策略卡时，军师策士不可出现在可选职业池且直接选择报错拦截
     const noCardState = engine.createInitialGameState('r_strategist_nocard', make2v2Slots(), {
       ...DEFAULT_GAME_CONFIG,
       randomStartCorner: false,
@@ -7538,18 +7577,49 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
       })
     ).toThrow();
 
-    // 2c) 运筹重铸：弃置原卡并重抽 1 张不同卡种，进入 3 轮冷却
+    // 2c) 运筹重铸（未满上限）：弃置原卡并重抽 2 张不同新卡，直接留存 2 张，进入 3 轮冷却
     courier.strategyCards = ['odd_dice'];
     engine.applyAction(state, 'p1', {
       type: 'TEAM_COURIER_SKILL',
       mode: 'recast',
       cardIndex: 0,
     });
-    expect(courier.strategyCards?.length).toBe(1);
-    expect(courier.strategyCards?.[0]).not.toBe('odd_dice');
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(courier.strategyCards?.length).toBe(2);
+    expect(courier.strategyCards).not.toContain('odd_dice');
+    expect(new Set(courier.strategyCards).size).toBe(2);
     expect(courier.courierSkillReadyRound).toBe(1 + TEAM_COURIER_SKILL_COOLDOWN * 2);
 
-    // 2d) AI 决策可顺利选择传递对象并执行不抛错
+    // 2c-2) 运筹重铸（3/3 满上限 1 换 2）：进入 4 选 3 自选丢弃阶段，且支持直接丢弃原有旧牌而非仅限新牌
+    state.round = 1 + TEAM_COURIER_SKILL_COOLDOWN * 2;
+    courier.strategyCards = ['odd_dice', 'even_dice', 'power_rage'];
+    const recastOverflowState = engine.applyAction(state, 'p1', {
+      type: 'TEAM_COURIER_SKILL',
+      mode: 'recast',
+      cardIndex: 0,
+    });
+    expect(recastOverflowState.phase).toBe('TEAM_COURIER_RECAST_DISCARD');
+    expect(recastOverflowState.pendingAction?.type).toBe('TEAM_COURIER_RECAST_DISCARD');
+    if (recastOverflowState.pendingAction?.type === 'TEAM_COURIER_RECAST_DISCARD') {
+      expect(recastOverflowState.pendingAction.keptCards).toEqual(['even_dice', 'power_rage']);
+      expect(recastOverflowState.pendingAction.drawnCards).toHaveLength(2);
+      expect(recastOverflowState.pendingAction.drawnCards).not.toContain('odd_dice');
+      expect(recastOverflowState.pendingAction.candidateCards).toHaveLength(4);
+      const expectedRemaining = [
+        'power_rage',
+        ...recastOverflowState.pendingAction.drawnCards,
+      ];
+      // 选择丢弃下标 0 的原有旧牌 'even_dice'
+      const afterDiscardState = engine.applyAction(recastOverflowState, 'p1', {
+        type: 'TEAM_COURIER_RECAST_DISCARD',
+        discardIndex: 0,
+      });
+      expect(afterDiscardState.phase).toBe('WAIT_ROLL');
+      expect(afterDiscardState.pendingAction).toBeNull();
+      expect(courier.strategyCards).toEqual(expectedRemaining);
+    }
+
+    // 2d) AI 决策可顺利选择传递对象并执行不抛错，且队友满牌时 AI 可自动重铸并在溢出阶段自选丢弃
     const ai = new AIController();
     courier.isAI = true;
     state.round = 20;
@@ -7563,6 +7633,22 @@ describe('P1 玩法：领主天赋、队内职业分工、黑市拍卖与盲盒�
       targetPlayerId: 'p2',
     });
     expect(() => engine.applyAction(state, 'p1', aiAction!)).not.toThrow();
+
+    state.round = 30;
+    ally.strategyCards = ['nullify', 'power_rage', 'toll_boost'];
+    courier.strategyCards = ['odd_dice', 'even_dice', 'remote_dice'];
+    const aiRecastAction = ai.decideAction(state);
+    expect(aiRecastAction?.type).toBe('TEAM_COURIER_SKILL');
+    if (aiRecastAction?.type === 'TEAM_COURIER_SKILL') {
+      expect(aiRecastAction.mode).toBe('recast');
+    }
+    engine.applyAction(state, 'p1', aiRecastAction!);
+    expect(state.phase).toBe('TEAM_COURIER_RECAST_DISCARD');
+    const aiDiscardAction = ai.decideAction(state);
+    expect(aiDiscardAction?.type).toBe('TEAM_COURIER_RECAST_DISCARD');
+    engine.applyAction(state, 'p1', aiDiscardAction!);
+    expect(state.phase).toBe('WAIT_ROLL');
+    expect(courier.strategyCards?.length).toBe(3);
   });
 
   it('固定组队职业选择每次随机抽 6 个，并确保剔除同队队友已选职业', () => {

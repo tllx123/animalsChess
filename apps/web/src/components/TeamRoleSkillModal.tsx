@@ -389,7 +389,7 @@ export function TeamRoleSkillModal({
                     }`}
                   >
                     <div className="flex w-full items-center justify-between gap-2">
-                      <span className="text-base font-black">🔄 运筹重铸</span>
+                      <span className="text-base font-black">🔄 运筹重铸 · 1换2</span>
                       <span
                         className={`shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-black ${
                           canRecast ? 'bg-indigo-600 text-white' : 'bg-slate-200 text-slate-500'
@@ -436,7 +436,10 @@ export function TeamRoleSkillModal({
                     >
                       弃置选中的{' '}
                       <b>{selectedMeta ? `【${selectedMeta.name}】` : '1 张策略卡'}</b>
-                      ，立即重抽 <b>1 张与原卡不同</b> 的新策略卡！
+                      ，重抽 <b>2 张与原卡不同</b> 的新卡！
+                      {hand.length >= handLimit
+                        ? `（当前已满 ${hand.length}/${handLimit} 张，抽后可从全部 ${hand.length + 1} 张中自选丢弃 1 张）`
+                        : '（未超上限直接净赚 +1 张手牌）'}
                     </p>
                     {recastBlockReason && (
                       <div className="mt-2 rounded-lg bg-rose-100/90 px-2 py-1 text-[10.5px] font-extrabold text-rose-700">

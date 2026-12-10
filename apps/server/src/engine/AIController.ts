@@ -239,12 +239,14 @@ export class AIController {
               targetPlayerId: ally.id,
             };
           }
-          const lowValIdx = hand.findIndex((c) => c === 'odd_dice' || c === 'even_dice');
-          if (lowValIdx !== -1) {
+          // 队友已满牌或不可传牌时：找手牌里价值最低的牌发动 1 换 2 运筹重铸（补牌或 4 选 3 提纯）
+          const worstIdx = this.pickWorstStrategyCardIndex(hand);
+          const worstKind = hand[worstIdx];
+          if (worstKind && (hand.length < getPlayerStrategyHandLimit(currentPlayer) || this.scoreStrategyCard(worstKind) < 85)) {
             return {
               type: 'TEAM_COURIER_SKILL',
               mode: 'recast',
-              cardIndex: lowValIdx,
+              cardIndex: worstIdx,
             };
           }
         }
@@ -825,6 +827,15 @@ export class AIController {
         return { type: 'STAR_BLACK_CHOOSE', animalInstanceId: best.instanceId };
       }
 
+      case 'TEAM_COURIER_RECAST_DISCARD': {
+        const pending = state.pendingAction;
+        if (pending?.type !== 'TEAM_COURIER_RECAST_DISCARD') return null;
+        return {
+          type: 'TEAM_COURIER_RECAST_DISCARD',
+          discardIndex: this.pickWorstStrategyCardIndex(pending.candidateCards),
+        };
+      }
+
       case 'CHANCE_DRAW':
         return { type: 'CHANCE_DRAW' };
 
@@ -833,54 +844,12 @@ export class AIController {
         if (pending?.type === 'CHANCE_DISPLAY' && pending.pendingStrategyCard) {
           const newKind = pending.pendingStrategyCard;
           const hand = currentPlayer.strategyCards ?? [];
-          const scoreCard = (k: StrategyCardKind): number => {
-            switch (k) {
-              case 'remote_dice':
-                return 95;
-              case 'cull_animal':
-                return 94;
-              case 'banish_loop':
-                return 91;
-              case 'duel_challenge':
-                return 90;
-              case 'team_duel_challenge':
-                return 89;
-              case 'nullify':
-                return 88;
-              case 'swap_mount':
-                return 87;
-              case 'swap_position':
-                return 84;
-              case 'slow_curse':
-                return 80;
-              case 'freeze_turn':
-                return 78;
-              case 'cash_raid':
-                return 76;
-              case 'power_rage':
-                return 74;
-              case 'toll_boost':
-                return 72;
-              case 'double_dice':
-                return 68;
-              case 'odd_dice':
-              case 'even_dice':
-                return 64;
-            }
-          };
           if (hand.length > 0) {
-            let worstIdx = 0;
-            let worstScore = Infinity;
-            hand.forEach((k, idx) => {
-              const dupPenalty = hand.filter((x) => x === k).length > 1 ? 8 : 0;
-              const s = scoreCard(k) - dupPenalty;
-              if (s < worstScore) {
-                worstScore = s;
-                worstIdx = idx;
-              }
-            });
+            const worstIdx = this.pickWorstStrategyCardIndex(hand);
+            const worstDupPenalty = hand.filter((x) => x === hand[worstIdx]).length > 1 ? 8 : 0;
+            const worstScore = this.scoreStrategyCard(hand[worstIdx]) - worstDupPenalty;
             const newDupPenalty = hand.includes(newKind) ? 6 : 0;
-            const newScore = scoreCard(newKind) - newDupPenalty;
+            const newScore = this.scoreStrategyCard(newKind) - newDupPenalty;
             if (newScore > worstScore) {
               return { type: 'CHANCE_CONFIRM', replaceStrategyIndex: worstIdx };
             }
@@ -1063,6 +1032,58 @@ export class AIController {
       default:
         return null;
     }
+  }
+
+  /** 为 AI 评估单张策略手牌的基础战术价值 */
+  private scoreStrategyCard(k: StrategyCardKind): number {
+    switch (k) {
+      case 'remote_dice':
+        return 95;
+      case 'cull_animal':
+        return 94;
+      case 'banish_loop':
+        return 91;
+      case 'duel_challenge':
+        return 90;
+      case 'team_duel_challenge':
+        return 89;
+      case 'nullify':
+        return 88;
+      case 'swap_mount':
+        return 87;
+      case 'swap_position':
+        return 84;
+      case 'slow_curse':
+        return 80;
+      case 'freeze_turn':
+        return 78;
+      case 'cash_raid':
+        return 76;
+      case 'power_rage':
+        return 74;
+      case 'toll_boost':
+        return 72;
+      case 'double_dice':
+        return 68;
+      case 'odd_dice':
+      case 'even_dice':
+        return 64;
+    }
+  }
+
+  /** 从手牌或候选列表中选出综合价值最低（重复牌降权）的策略卡下标 */
+  private pickWorstStrategyCardIndex(cards: StrategyCardKind[]): number {
+    let worstIdx = 0;
+    let worstScore = Infinity;
+    cards.forEach((k, idx) => {
+      const dupPenalty = cards.filter((x) => x === k).length > 1 ? 8 : 0;
+      const s = this.scoreStrategyCard(k) - dupPenalty;
+      if (s < worstScore) {
+        worstScore = s;
+        worstIdx = idx;
+      }
+    });
+    return worstIdx;
   }
 
   /**

@@ -3923,6 +3923,11 @@ export function GameView({
                   {(() => {
                     const pending = game.pendingAction;
                     const actorLabel = currentPlayer?.isAI ? `🤖 ${currentPlayer.name}` : currentPlayer?.name ?? '玩家';
+                    if (game.phase === 'TEAM_COURIER_RECAST_DISCARD') {
+                      return pendingActor?.isAI
+                        ? `🎒 ${pendingActor.name} 正在运筹重铸筛选手牌`
+                        : `🎒 等 ${pendingActor?.name} 运筹重铸丢弃 1 张手牌`;
+                    }
                     if (game.phase === 'BOSS_TURN_CHOICE') {
                       return pendingActor?.isAI
                         ? `👑 ${pendingActor.name} 正在抉择魔步狂飙或暗影摸牌`

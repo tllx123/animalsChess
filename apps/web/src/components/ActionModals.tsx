@@ -380,6 +380,7 @@ export function ActionModals({
   const [lockedSlotIdx, setLockedSlotIdx] = useState<number | null>(null);
   const [revealBurst, setRevealBurst] = useState(false);
   const [replaceStrategyIdx, setReplaceStrategyIdx] = useState<number | null>(null);
+  const [recastDiscardIdx, setRecastDiscardIdx] = useState<number | null>(null);
   const [selectedDebtAnimalIds, setSelectedDebtAnimalIds] = useState<string[]>([]);
   const [selectedBuybackTileIds, setSelectedBuybackTileIds] = useState<string[]>([]);
   const [selectedBlackRidingId, setSelectedBlackRidingId] = useState<string | null>(null);
@@ -477,6 +478,7 @@ export function ActionModals({
 
   useEffect(() => {
     setReplaceStrategyIdx(null);
+    setRecastDiscardIdx(null);
   }, [pending?.type, pending?.type === 'CHANCE_DISPLAY' ? pending.pendingStrategyCard : undefined]);
 
   useEffect(() => {
@@ -6973,6 +6975,124 @@ export function ActionModals({
                   );
                 })}
               </div>
+            </div>
+          );
+        })()}
+
+        {/* 锦囊信使【运筹重铸】1 换 2 超出上限：从全部手牌中自选丢弃 1 张 */}
+        {pending?.type === 'TEAM_COURIER_RECAST_DISCARD' && (() => {
+          const actor = game.players.find((p) => p.id === pending.playerId);
+          const recastFromMeta = STRATEGY_CARD_META[pending.recastFromKind];
+          const keptCount = pending.keptCards.length;
+          const pickedKind =
+            recastDiscardIdx !== null ? pending.candidateCards[recastDiscardIdx] : undefined;
+          const pickedMeta = pickedKind ? STRATEGY_CARD_META[pickedKind] : null;
+          return (
+            <div className="p-5 sm:p-6">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-gradient-to-r from-cyan-600 to-indigo-600 px-3 py-1 text-xs font-black text-white shadow-sm">
+                  🎒 运筹重铸 · 1 换 2 整理手牌
+                </span>
+                <span className="rounded-full bg-indigo-100 px-2.5 py-0.5 text-[11px] font-black text-indigo-800">
+                  {pending.candidateCards.length} 选 {pending.handLimit} 张保留
+                </span>
+              </div>
+
+              <h3 className="mt-3 text-lg font-black text-slate-900 sm:text-xl">
+                手牌已达 {pending.candidateCards.length}/{pending.handLimit} 张，请自选丢弃 1 张
+              </h3>
+              <p className="mt-1 flex flex-wrap items-center gap-1 text-xs font-semibold text-slate-600">
+                <InlinePlayerBadge
+                  avatarEmoji={pending.playerEmoji ?? actor?.avatarEmoji}
+                  avatarImage={pending.playerAvatarImage ?? actor?.avatarImage}
+                  name={pending.playerName ?? actor?.name}
+                />
+                <span>
+                  弃置了【{recastFromMeta.emoji} {recastFromMeta.name}】并抽得 2 张新卡；
+                  可从以下全部 {pending.candidateCards.length} 张牌（含原手牌与新抽牌）中任选 1 张丢弃：
+                </span>
+              </p>
+
+              <div className="mt-3.5 space-y-2 text-left">
+                {pending.candidateCards.map((kind, idx) => {
+                  const meta = STRATEGY_CARD_META[kind];
+                  const isNewDrawn = idx >= keptCount;
+                  const isPicked = recastDiscardIdx === idx;
+                  return (
+                    <button
+                      key={`${kind}-${idx}`}
+                      type="button"
+                      onClick={() => setRecastDiscardIdx(isPicked ? null : idx)}
+                      className={`flex w-full items-center justify-between gap-2.5 rounded-2xl border-2 px-3.5 py-2.5 text-left transition ${
+                        isPicked
+                          ? 'border-rose-500 bg-rose-50/90 ring-2 ring-rose-200'
+                          : isNewDrawn
+                            ? 'border-indigo-200 bg-indigo-50/50 hover:border-indigo-400 hover:bg-indigo-50'
+                            : 'border-slate-200 bg-white hover:border-amber-300 hover:bg-amber-50/40'
+                      }`}
+                    >
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <span
+                          className={`flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-xl ${
+                            isPicked
+                              ? 'bg-rose-100'
+                              : isNewDrawn
+                                ? 'bg-indigo-100/90'
+                                : 'bg-slate-100'
+                          }`}
+                        >
+                          {meta.emoji}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-sm font-black text-slate-900">
+                              {meta.name}
+                            </span>
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black ${
+                                isNewDrawn
+                                  ? 'bg-indigo-600 text-white'
+                                  : 'bg-slate-200/80 text-slate-600'
+                              }`}
+                            >
+                              {isNewDrawn ? '✨ 新抽' : '原手牌'}
+                            </span>
+                            <span className="shrink-0 rounded bg-amber-100/80 px-1.5 py-0.5 text-[10px] font-bold text-amber-800">
+                              {meta.tierLabel}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 truncate text-[11px] font-medium text-slate-600">
+                            {meta.shortHint}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`shrink-0 rounded-full px-2.5 py-1 text-[11px] font-black ${
+                          isPicked
+                            ? 'bg-rose-600 text-white shadow-xs'
+                            : 'bg-slate-100 text-slate-500'
+                        }`}
+                      >
+                        {isPicked ? '将丢弃' : '选此丢弃'}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <button
+                type="button"
+                disabled={recastDiscardIdx === null}
+                onClick={() => {
+                  if (recastDiscardIdx === null) return;
+                  send({ type: 'TEAM_COURIER_RECAST_DISCARD', discardIndex: recastDiscardIdx });
+                }}
+                className="mt-4 w-full rounded-2xl bg-gradient-to-r from-rose-600 to-amber-600 py-3 text-sm font-black text-white shadow-md transition hover:brightness-105 disabled:cursor-not-allowed disabled:bg-slate-200 disabled:bg-none disabled:text-slate-400 disabled:shadow-none"
+              >
+                {pickedMeta
+                  ? `🗑️ 确认丢弃【${pickedMeta.name}】，保留剩余 ${pending.handLimit} 张`
+                  : `请先点选上方 1 张要丢弃的手牌`}
+              </button>
             </div>
           );
         })()}

@@ -969,8 +969,14 @@ export function LobbyView({
             </div>
 
             {/* 右侧：历史积分榜 / 核心玩法规则速览 */}
-            <div className="flex flex-col rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-5">
-              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div
+              className={`flex flex-col rounded-3xl border border-amber-200 bg-white p-6 shadow-sm lg:col-span-5 ${
+                rightTab === 'leaderboard' && visibleLeaderboard.length > 0
+                  ? 'lg:h-0 lg:min-h-full'
+                  : ''
+              }`}
+            >
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div className="flex rounded-xl bg-amber-50 p-1">
                   <button
                     onClick={() => setRightTab('leaderboard')}
@@ -1005,9 +1011,8 @@ export function LobbyView({
               </div>
 
               {rightTab === 'leaderboard' ? (
-                <div className="mt-4 flex flex-1 flex-col justify-between">
-                  <div>
-                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                <div className="mt-4 flex min-h-0 flex-1 flex-col">
+                  <div className="mb-2.5 flex shrink-0 items-center justify-between gap-2">
                       <div className="flex shrink-0 items-center gap-1.5">
                         <div className="inline-flex rounded-lg border border-amber-200 bg-amber-50/70 p-0.5">
                           <button
@@ -1251,7 +1256,7 @@ export function LobbyView({
                         )}
                       </div>
                     ) : (
-                      <div className="max-h-[380px] space-y-2 overflow-y-auto pr-1">
+                      <div className="max-h-[380px] min-h-0 flex-1 space-y-2 overflow-y-auto pr-1 lg:max-h-none">
                         {visibleLeaderboard.map((item, index) => {
                           const rank = index + 1;
                           const isMe = !item.isAI && item.name === playerName.trim();
@@ -1338,7 +1343,6 @@ export function LobbyView({
                         })}
                       </div>
                     )}
-                  </div>
                 </div>
               ) : (
                 <ul className="mt-4 space-y-3 text-xs leading-relaxed text-slate-600">
@@ -3476,7 +3480,7 @@ export function LobbyView({
                 title: '🛡️ 队内双人职业分工',
                 status: cfg.teamRoles ? '已开启' : '未开启',
                 active: Boolean(cfg.teamRoles),
-                desc: '开局固定 2v2 同队两人依次从总计 9 个职业池中每次随机抽取 6 个（自动剔除队友已选职业）认领专属职业（开启将自动关闭领主天赋三选一）：① 破阵先锋（决斗 +100 攻、胜场 +100 金，买兽贵 10%）；② 领地大亨（买兽 9 折顶省 100、路费 +10% 上限 +120、队友踩自家地 +100 金，决斗 -50 攻）；③ 军师策士（仅开策略卡进池：手牌上限升至 4 张、开局必送【无懈可击】、过/停起点手牌 ≤1 张补抽 1 张、无懈挡刀成功反抽 1 张且救队友额外 +80 金）；④ 疾风斥候（过/停起点 +150 金，每 3 轮可发动主动技令自己或队友双骰择优 +1 步）；⑤ 铁壁卫士（自己路费减免 15% 顶减 150，队友实付路费 ≥300 银行补 +100 每轮限 1 次，过/停起点 -100 金）；⑥ 驯兽导师（2v2 协同 +80 战力且绿星/决斗胜顺带给在场队友坐骑 +40 攻或 +80 金，抵债卖兽折现 -10%）；⑦ 锦囊信使（仅开策略卡进池：开局送 1 张随机卡，每 3 轮可发动主动技【锦囊调度】传 1 张给队友并自抽 1 张，或弃 1 张重抽新卡）；⑧ 机关巧匠（每 3 轮可干扰敌方：双骰取小或 1 轮内路费 -25% 顶减 150，迟滞结算或队友踩拆台领地获 +50 金赏金）；⑨ 占星祭司（自己踩棋盘五色星格队友 +40 金，每 4 轮可令己方下次普通掷骰后 ±1 步三选一，自身决斗战力 -60）。',
+                desc: '开局固定 2v2 同队两人依次从总计 9 个职业池中每次随机抽取 6 个（自动剔除队友已选职业）认领专属职业（开启将自动关闭领主天赋三选一）：① 破阵先锋（决斗 +100 攻、胜场 +100 金，买兽贵 10%）；② 领地大亨（买兽 9 折顶省 100、路费 +10% 上限 +120、队友踩自家地 +100 金，决斗 -50 攻）；③ 军师策士（仅开策略卡进池：手牌上限升至 4 张、开局必送【无懈可击】、第 4 轮起每 4 大轮回合开始自动补牌（无无懈必补无懈、已有补随机卡，满 4 张待命至腾出空位立即补发）、无懈挡刀成功反抽 1 张且救队友额外 +80 金）；④ 疾风斥候（过/停起点 +150 金，每 3 轮可发动主动技令自己或队友双骰择优 +1 步）；⑤ 铁壁卫士（自己路费减免 15% 顶减 150，队友实付路费 ≥300 银行补 +100 每轮限 1 次，过/停起点 -100 金）；⑥ 驯兽导师（2v2 协同 +80 战力且绿星/决斗胜顺带给在场队友坐骑 +40 攻或 +80 金，抵债卖兽折现 -10%）；⑦ 锦囊信使（仅开策略卡进池：开局送 1 张随机卡，每 3 轮可发动主动技【锦囊调度】传 1 张给队友并自抽 1 张，或弃 1 张重抽 2 张新卡，超出上限则从全部牌中自选丢弃 1 张）；⑧ 机关巧匠（每 3 轮可干扰敌方：双骰取小或 1 轮内路费 -25% 顶减 150，迟滞结算或队友踩拆台领地获 +50 金赏金）；⑨ 占星祭司（自己踩棋盘五色星格队友 +40 金，每 4 轮可令己方下次普通掷骰后 ±1 步三选一，自身决斗战力 -60）。',
               },
               {
                 title: '⚡ 组队羁绊能量槽 & 合体技',
